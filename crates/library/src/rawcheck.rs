@@ -271,9 +271,8 @@ pub struct RawCheckReport {
 /// `piles` lists each pile's members by file name with their [`ev100`];
 /// frames in no pile are each their own. Frames without a preview measure are
 /// left for the standard chores. Lowest priority: it decodes one frame at a
-/// time on its own lowest-priority thread ([`crate::raw_check_pool`]), and
-/// before each waits while a grouping scan or any other analysis chore is
-/// running. `progress` counts frames checked; `on_round` is called after each
+/// time on its own lowest-priority thread ([`crate::raw_check_pool`]).
+/// `progress` counts frames checked; `on_round` is called after each
 /// round that decoded something, once its results are stored.
 pub fn raw_check_collection(
     dir: &str,
@@ -281,11 +280,7 @@ pub fn raw_check_collection(
     progress: &std::sync::atomic::AtomicUsize,
     on_round: &(dyn Fn() + Sync),
 ) -> RawCheckReport {
-    raw_check_collection_with(dir, piles, progress, on_round, &|p| {
-        // Before each frame, here and not on a pool thread, while anything else runs.
-        crate::wait_for_other_work();
-        raw_clip_job(p)
-    })
+    raw_check_collection_with(dir, piles, progress, on_round, &raw_clip_job)
 }
 
 /// Count the clipped photosites of the raw at `path` on the raw check's own

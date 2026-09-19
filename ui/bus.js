@@ -8,13 +8,16 @@
 // (dispatched locally, so a publisher hears its own message without a round
 // trip).
 //
-// Semantics mirror the Rust side exactly:
+// Semantics follow the Rust side, except for matching:
 //   - Broadcast: every matching subscriber gets every message.
 //   - Alive only: there is no history or replay. `Bus.on` hears what is
 //     published after it is called, nothing before.
-//   - Topics are `/`-delimited and hierarchical; a subscriber matches by
-//     prefix. `Bus.on("scan/", cb)` takes the whole scan family; `Bus.on("",
-//     cb)` takes everything; `Bus.on("scan/done", cb)` takes just that topic.
+//   - Topics are `/`-delimited and hierarchical; `Bus.on` matches by prefix
+//     only (Rust's `Filter` also has an exact match; this side has none).
+//     `Bus.on("scan/", cb)` takes the whole scan family; `Bus.on("", cb)` takes
+//     everything; `Bus.on("scan/done", cb)` takes `scan/done` and anything that
+//     starts with it, so name the topic whole and check `msg.topic` when only
+//     that one is wanted.
 //
 // Loaded before main.js/library.js/develop.js so they can use `window.Bus`.
 (() => {
@@ -397,6 +400,9 @@
     if (!panel) build();
     panel.hidden = false;
     isOpen = true;
+    // Over Develop the native photo covers every DOM overlay: move it aside, as the
+    // Tasks panel does (ui/main.js).
+    if (typeof suspendViewportForOverlay === "function") suspendViewportForOverlay(true, "messages");
     renderAll();
     if (filterEl) filterEl.focus();
   }
@@ -404,6 +410,7 @@
   function closePanel() {
     if (panel) panel.hidden = true;
     isOpen = false;
+    if (typeof suspendViewportForOverlay === "function") suspendViewportForOverlay(false, "messages");
   }
 
   function toggle() {
@@ -427,6 +434,9 @@
       e.preventDefault();
       toggle();
     } else if (e.key === "Escape" && isOpen) {
+      // The panel takes this Escape: it must not also leave Develop or close another overlay.
+      e.preventDefault();
+      e.stopImmediatePropagation();
       closePanel();
     }
   });

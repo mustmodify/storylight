@@ -247,15 +247,27 @@ pub struct Monitor {
     working_path: std::path::PathBuf,
 }
 
+/// Bytes as GiB to one decimal: whole numbers read "0 / 15 GiB free" on a nearly full disk.
+fn gib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)
+}
+
+/// `p` made absolute against the current directory (not resolved further): a relative path
+/// never starts with a disk's mount point, so the working disk was never found.
+fn absolute(p: std::path::PathBuf) -> std::path::PathBuf {
+    std::path::absolute(&p).unwrap_or(p)
+}
+
 impl Monitor {
     /// A monitor watching the given working directory's disk (pass the catalog
     /// / cache root), with the platform's default GPU probe.
     pub fn new(working_path: impl Into<std::path::PathBuf>) -> Self {
+        let working_path = absolute(working_path.into());
         Monitor {
             sys: sysinfo::System::new(),
             disks: sysinfo::Disks::new_with_refreshed_list(),
             probe: gpu::default_probe(),
-            working_path: working_path.into(),
+            working_path,
         }
     }
 
@@ -298,12 +310,7 @@ impl Monitor {
             } else {
                 Score::Unknown
             },
-            detail: format!(
-                "{} / {} GiB free ({:.0}%)",
-                avail / (1 << 30),
-                total / (1 << 30),
-                avail_frac * 100.0
-            ),
+            detail: format!("{} / {} GiB free ({:.0}%)", gib(avail), gib(total), avail_frac * 100.0),
         };
 
         self.disks.refresh(false);
@@ -350,8 +357,8 @@ impl Monitor {
                     score: score_storage(free_frac, free_gib),
                     detail: format!(
                         "{} / {} GiB free on {} ({:.0}%)",
-                        d.available_space() / (1 << 30),
-                        d.total_space() / (1 << 30),
+                        gib(d.available_space()),
+                        gib(d.total_space()),
                         d.mount_point().display(),
                         free_frac * 100.0
                     ),
@@ -368,6 +375,22 @@ impl Monitor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gib_is_shown_to_one_decimal_so_a_small_disk_does_not_read_zero() {
+        assert_eq!(super::gib(15 * (1 << 30) + (1 << 29)), "15.5");
+        assert_eq!(super::gib((1 << 29) as u64), "0.5", "half a GiB is not 0");
+    }
+
+    /// MSG-31: a relative working path never starts with any disk's mount point, so the
+    /// storage health read Unknown; made absolute first, it matches.
+    #[test]
+    fn a_relative_working_path_is_made_absolute() {
+        let a = super::absolute(std::path::PathBuf::from("."));
+        assert!(a.is_absolute(), "{}", a.display());
+        let already = std::env::temp_dir();
+        assert_eq!(super::absolute(already.clone()), already);
+    }
+
     use super::*;
 
     #[test]
@@ -476,7 +499,7 @@ mod tests {
     /// A sample carries the memory the OS reports available, in bytes: the decode
     /// store plans its budget from it, so 0 (or another unit) would shrink the
     /// store to the open photo. Read against the machine's own total and against
-    /// the whole GiB the sample's own memory line reports from the same reading.
+    /// the GiB the sample's own memory line reports from the same reading.
     #[test]
     fn a_sample_carries_the_available_memory_in_bytes() {
         let health = Monitor::new(std::env::temp_dir()).with_probe(Box::new(gpu::NullProbe)).sample();
@@ -485,7 +508,8 @@ mod tests {
         let (available, total) = (health.available_memory, sys.total_memory());
         assert!(available > 0, "some memory is available");
         assert!(available <= total, "{available} available of {total}");
-        let line_gib: u64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
-        assert_eq!(available >> 30, line_gib, "the sample's own line: {}", health.memory.detail);
+        let line_gib: f64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
+        let gib = available as f64 / (1u64 << 30) as f64;
+        assert!((gib - line_gib).abs() <= 0.1, "the sample's own line: {} for {gib}", health.memory.detail);
     }
 }

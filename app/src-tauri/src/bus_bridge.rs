@@ -49,7 +49,7 @@ pub fn init(app: tauri::AppHandle) {
     // webview. `app.emit` is safe from this background (dispatcher) thread.
     let bridge = bus().subscribe(Filter::All, move |m| {
         if m.origin == Origin::Backend {
-            let _ = app.emit(BRIDGE_EVENT, m.clone());
+            let _ = app.emit(BRIDGE_EVENT, m);
         }
     });
 

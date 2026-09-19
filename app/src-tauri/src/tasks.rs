@@ -331,10 +331,10 @@ impl Active {
 impl Drop for Active {
     fn drop(&mut self) {
         if !self.settled {
-            // Dropped without an explicit outcome: an early return, a cancel, or
-            // a panic unwinding through it. `end` no-ops if the task already
-            // settled, so this only fires for a genuine loose end.
-            end(self.id, "error", "cancelled");
+            // Dropped without an explicit outcome: an early return or a cancel, or a
+            // panic unwinding through it, which is its own outcome (MSG-26). `end` no-ops
+            // if the task already settled, so this only fires for a genuine loose end.
+            end(self.id, "error", if std::thread::panicking() { "panicked" } else { "cancelled" });
         }
     }
 }
@@ -1058,6 +1058,26 @@ mod progress_tests {
 
     /// #223: a pass that counts its own frames sets the denominator after it
     /// started with none, and progress steps then follow it.
+    /// MSG-26: a task whose work panics is recorded as panicked, not as cancelled.
+    #[test]
+    fn a_task_that_panics_is_recorded_as_panicked_not_cancelled() {
+        let spec = |label: &str| Spec { kind: "test", label: label.into(), resource: Resource::Io, class: Class::Chore, total: 0 };
+        let panicking = Active::start(&spec("panics"));
+        let id = panicking.id();
+        let _quiet = storylight_ingest::PanicQuiet::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = panicking;
+            panic!("a decoder blew up");
+        }));
+        assert!(r.is_err());
+        let detail = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail)).unwrap();
+        assert_eq!(detail(id), ("error".to_string(), "panicked".to_string()));
+        let early = Active::start(&spec("returns early"));
+        let id = early.id();
+        drop(early);
+        assert_eq!(detail(id), ("error".to_string(), "cancelled".to_string()), "a plain drop is still a cancel");
+    }
+
     #[test]
     fn a_pass_sets_its_total_after_the_task_started() {
         let task = Active::start(&Spec {
