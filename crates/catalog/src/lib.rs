@@ -1826,6 +1826,13 @@ impl Catalog {
         Ok(out)
     }
 
+    /// Set the write connection's WAL auto-checkpoint threshold, in pages (0 turns it off).
+    /// SQLite runs the checkpoint inside whichever commit crosses it, with the writer held.
+    pub fn set_wal_autocheckpoint(&self, pages: i64) -> Result<()> {
+        self.writer().pragma_update(None, "wal_autocheckpoint", pages)?;
+        Ok(())
+    }
+
     /// How many transactions [`Catalog::transaction`] has committed.
     pub fn transactions(&self) -> u64 {
         self.committed.load(std::sync::atomic::Ordering::Relaxed)
