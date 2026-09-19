@@ -1,8 +1,10 @@
 # Export: the developed photo, full size, as a file
 
-**Status:** v0.1 (2026-09-13), planner, for the Code Reviewer and then a
-builder. Phase 1 is ready to build; it does not depend on JW's export
-settings (item 143, open), which choose defaults and options in Phase 2.
+**Status:** v0.2 (2026-09-13), planner, for the Code Reviewer and then a
+builder. Phase 1 is ready to build. Item 143 is answered (JW, 2026-09-13):
+"export 100% jpg to a folder specified in config and changeable on the fly."
+That sets the quality and the destination below; there is no separate Phase 2
+of settings unless JW asks for one.
 Todo #84. JW (2026-09-13, item 142): "remember that ultimately, the exports ARE
 critical since that's the final deliverable."
 
@@ -83,8 +85,9 @@ small; the test includes a region across a tile edge.
 
 ### 3.3 The file
 
-- JPEG, 8-bit sRGB, quality 90 by default (Phase 2 makes it JW's setting),
-  4:4:4 chroma (no subsampling: it softens colour edges).
+- JPEG, 8-bit sRGB, **quality 100** (143), full size, 4:4:4 chroma (no
+  subsampling: it softens colour edges). Expect roughly 20-40 MB per 45 MP
+  photo; measure it (§4).
 - Embed an sRGB ICC profile (a small, freely licensed sRGB profile, its source
   and licence recorded beside it), so colour-managed viewers show it right.
 - Metadata: camera, lens, exposure, ISO, capture time, copied from the raw;
@@ -100,19 +103,25 @@ small; the test includes a region across a tile edge.
   per tile, cancellable through the generic task cancel. The command returns
   the task id at once; nothing waits on the window thread (CONTRIBUTING §6b).
   The result is announced with the existing task facts.
-- Phase 1 UI: "Export…" on the open photo in Develop and on a selection in
-  the Library, writing to a folder the user picks (remembered), never into a
-  collection's folder (`refuse_library_dir`). Name: the original's stem plus
-  `.jpg`. Several photos export one after another as one task.
+- **The folder is one setting** (143: "a folder specified in config and
+  changeable on the fly"). It lives with the other settings (working name
+  `export_folder`; the final name goes through docs/naming.md). Export writes
+  there with no dialog. "Change folder…" next to Export (and the Settings
+  screen) both set that same setting, so a change made on the fly is the new
+  default: one control, one setting. Until it is set, the first Export asks
+  for it. Never a collection's folder (`refuse_library_dir`).
+- Phase 1 UI: "Export" on the open photo in Develop and on a selection in
+  the Library. Name: the original's stem plus `.jpg`. Several photos export
+  one after another as one task.
 - MCP: `frame_render` moves onto this path (the developed render), its
   description says so, and the old preview-only behaviour is removed.
 
 ### 3.5 Not in Phase 1
 
-Resizing, output sharpening, other formats (TIFF, 16-bit, AVIF/JPEG XL),
-other colour spaces, presets, watermarks, HDR output, and the float DNG
-(merged HDR) as a source (Develop cannot open it yet, WP6). Phase 2 adds what
-JW's answers to 143 and its follow-ups ask for.
+Resizing, output sharpening, a quality setting, other formats (TIFF, 16-bit,
+AVIF/JPEG XL), other colour spaces, presets, watermarks, HDR output, and the
+float DNG (merged HDR) as a source (Develop cannot open it yet, WP6). Each
+waits for JW to ask.
 
 ## 4. Measure first
 
@@ -131,16 +140,20 @@ JW's answers to 143 and its follow-ups ask for.
   tile edge, on a raw with every slider moved, a crop and a straighten.
 - **Geometry:** export of a cropped, straightened, flipped portrait has the
   crop's size in pixels and is upright with Orientation 1.
-- **File:** the JPEG decodes, is sRGB with the embedded profile, carries
+- **File:** the JPEG decodes, is quality 100 (read back its quantisation
+  tables: all ones) and 4:4:4, is sRGB with the embedded profile, carries
   camera, lens, exposure and capture time, and does not overwrite.
+- **Folder:** export writes to the configured folder; changing it from the
+  Export control changes the setting (read back), and the next export uses
+  it; an unset folder asks first; a collection's folder is refused.
 - **Task:** progress per tile; cancel mid-way leaves no partial file; the
   outcome is "cancelled".
 - **MCP:** `frame_render` returns the developed render (differs from the
   embedded preview when an edit is set).
 
-## 6. For JW (item 143 open; follow-ups numbered by the Code Reviewer)
+## 6. JW's answer (item 143, 2026-09-13)
 
-His usual Lightroom export settings decide Phase 2: format and quality, size,
-output sharpening, colour space, metadata to keep or strip, file naming,
-destination, presets. Phase 1's defaults (full size, sRGB JPEG q90, metadata
-kept, original name, a folder you pick) stand until then.
+"export 100% jpg to a folder specified in config and changeable on the fly."
+Full size, JPEG quality 100, to one configured folder that can be changed at
+export time. Phase 1's earlier placeholder (q90, a folder picked each time)
+is replaced by this.
