@@ -72,9 +72,8 @@ fn today(a: &Folder, b: &Folder, b_at: f64, first: usize) -> Run {
     let (ta, tb) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let spawn = |dir: String, skip: HashSet<String>, buf: Arc<lib::ScanBuffer>, done: Arc<AtomicBool>, at: Arc<AtomicUsize>| {
         std::thread::spawn(move || {
-            let pause = AtomicBool::new(false);
             let progress = AtomicUsize::new(0);
-            lib::scan_collection_into(&dir, lib::GroupingParams::default(), &progress, &buf, &skip, &pause).unwrap();
+            lib::scan_collection_into(&dir, lib::GroupingParams::default(), &progress, &buf, &skip).unwrap();
             at.store(Instant::now().duration_since(t0).as_millis() as usize, Relaxed);
             done.store(true, Relaxed);
         })

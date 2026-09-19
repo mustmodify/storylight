@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use storylight_library as lib;
@@ -57,7 +57,6 @@ fn watch(dir: &str, order: &[String]) -> Timeline {
     let counter = AtomicUsize::new(0);
     let buf = lib::ScanBuffer::default();
     let skip = HashSet::new();
-    let pause = AtomicBool::new(false);
     let t0 = Instant::now();
     let mut tl = Timeline::default();
     let positions = |buf: &lib::ScanBuffer| -> Vec<usize> {
@@ -71,7 +70,7 @@ fn watch(dir: &str, order: &[String]) -> Timeline {
         at
     };
     std::thread::scope(|s| {
-        let h = s.spawn(|| lib::scan_collection_into(dir, params, &counter, &buf, &skip, &pause));
+        let h = s.spawn(|| lib::scan_collection_into(dir, params, &counter, &buf, &skip));
         loop {
             let n = counter.load(Relaxed);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -156,8 +155,7 @@ fn main() {
         let dir = left_behind.to_string_lossy().into_owned();
         std::thread::spawn(move || {
             let buf = lib::ScanBuffer::default();
-            let pause = AtomicBool::new(false);
-            let _ = lib::scan_collection_into(&dir, lib::GroupingParams::default(), &a_progress, &buf, &HashSet::new(), &pause);
+            let _ = lib::scan_collection_into(&dir, lib::GroupingParams::default(), &a_progress, &buf, &HashSet::new());
         });
     }
     std::thread::sleep(Duration::from_millis(1500));
