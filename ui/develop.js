@@ -2066,8 +2066,10 @@ async function pushDevelop() {
 // every drag-tick render.
 
 let histogramTimer = null;
+let histogramRetries = 0;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
+  histogramRetries = 0;
   histogramTimer = setTimeout(refreshHistogram, 150);
 }
 
@@ -2078,7 +2080,10 @@ async function refreshHistogram() {
   try {
     h = await invoke("histogram");
   } catch {
-    return; // viewport not ready yet — next call will catch up
+    // The viewport is not ready, or the histogram shader is still compiling (the first
+    // Develop open of a run): ask again shortly, for up to 20 s.
+    if (histogramRetries++ < 40) histogramTimer = setTimeout(refreshHistogram, 500);
+    return;
   }
   drawHistogram(canvas, h);
 }

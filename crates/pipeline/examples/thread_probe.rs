@@ -102,6 +102,19 @@ fn stats(name: &str, mut ms: Vec<f64>) {
     );
 }
 
+/// `Viewport::histogram`, asked again until the shader the viewport compiles in the background is ready.
+fn histogram_when_ready(v: &mut Viewport) -> anyhow::Result<storylight_pipeline::HistogramData> {
+    let t = Instant::now();
+    loop {
+        match v.histogram() {
+            Err(e) if t.elapsed() < Duration::from_secs(60) && e.to_string().contains("still compiling") => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
@@ -147,8 +160,11 @@ fn main() -> anyhow::Result<()> {
     // ---------------------------------------------------------------- 1
     println!("\n1. Today: everything on the window thread");
     {
+        let t = Instant::now();
         let mut v = Viewport::new(child.0 as isize, 1280, 800)?;
+        println!("  Viewport::new: {:.0} ms (the first entry to Develop waits for this)", ms(t));
         println!("  adapter: {} (software: {})", v.adapter_info, v.is_software);
+        let first_histogram = Instant::now();
         let mut load = Vec::new();
         for _ in 0..4 {
             let t = Instant::now();
@@ -168,9 +184,11 @@ fn main() -> anyhow::Result<()> {
         }
         stats("render (drag frame)", r);
         let mut h = Vec::new();
+        histogram_when_ready(&mut v)?;
+        println!("  first histogram: {:.0} ms after the viewport was ready to load a photo (the shader compiles meanwhile)", ms(first_histogram));
         for _ in 0..30 {
             let t = Instant::now();
-            v.histogram()?;
+            histogram_when_ready(&mut v)?;
             h.push(ms(t));
             pump();
         }
@@ -191,7 +209,7 @@ fn main() -> anyhow::Result<()> {
             for (name, c, straighten, quarters, flip) in cases {
                 (v.params.crop_x, v.params.crop_y, v.params.crop_w, v.params.crop_h) = (c[0], c[1], c[2], c[3]);
                 (v.params.straighten, v.params.rotate_quarters, v.params.flip_h) = (straighten, quarters, flip);
-                let hd = v.histogram()?;
+                let hd = histogram_when_ready(&mut v)?;
                 let flat: Vec<u32> = [&hd.r, &hd.g, &hd.b, &hd.luma].iter().flat_map(|c| c.iter().copied()).collect();
                 println!("  histogram buckets, {name}: {} pixels counted per channel, checksum {:016x}", hd.r.iter().sum::<u32>(), {
                     use std::hash::{Hash, Hasher};
@@ -246,7 +264,7 @@ fn main() -> anyhow::Result<()> {
                     v.render()?;
                 }
                 Cmd::Histogram => {
-                    v.histogram()?;
+                    histogram_when_ready(&mut v)?;
                 }
                 Cmd::Resize(w, h) => {
                     v.resize(w, h);

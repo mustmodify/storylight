@@ -25,22 +25,18 @@
       display: grid;
       /* Rows are pinned explicitly rather than auto-placed: the warning
          banner is an optional middle row, and when it is display:none its
-         row collapses to 0 while the active view keeps the 1fr row. Without
-         the pinning, inserting the banner pushed the view into an implicit
-         third row and the banner ate the whole screen. */
+         row collapses to 0 while the active view keeps the 1fr row. Auto
+         placement would put the view in an implicit third row. */
       grid-template-rows: 44px auto 1fr;
-      /* ONE column, pinned to the window — `minmax(0, 1fr)`, never a bare
+      /* ONE column, pinned to the window: `minmax(0, 1fr)`, never a bare
          `auto`/`1fr`. A grid track's automatic minimum is its content's
-         min-content width, so with an implicit `auto` column the body grew to
-         the WIDEST row's min-content and every other row grew with it. The
-         header is that widest row (brand + four tabs + Tasks/Rescan/settings +
-         the health pill ≈ 770 px), so narrowing the window past that pushed the
-         Develop slider panel clean off the right edge — and `overflow: hidden`
-         meant you could not even scroll to it. Measured before the fix: at a
-         520 px window the body laid out 771 px wide and the panel's right edge
-         sat 251 px past the window. `minmax(0, …)` lets the column shrink with
-         the window and makes the header's own overflow the header's problem,
-         which it now handles below. */
+         min-content width, so an `auto` column would grow to the widest row
+         (the header: brand, view tabs, Tasks/Rescan/settings and the health
+         pill, about 770 px) and every other row with it, pushing the Develop
+         slider panel off the right edge of a narrow window, where
+         `overflow: hidden` leaves no way to scroll to it. `minmax(0, …)` lets
+         the column shrink with the window; the header handles its own
+         overflow (below). */
       grid-template-columns: minmax(0, 1fr);
       user-select: none;
       overflow: hidden;
@@ -49,37 +45,31 @@
       grid-row: 1;
       display: flex; align-items: center; gap: 16px;
       padding: 0 14px; border-bottom: 1px solid var(--line);
-      /* The header is what used to set the whole app's minimum width. It may
-         now shrink: the brand and the view tabs are the parts worth keeping,
+      /* The header may shrink below its content, so it never sets the app's
+         minimum width: the brand and the view tabs are the parts worth keeping,
          so everything else gives way first. */
       min-width: 0;
     }
-    /* The view tabs never shrink — they are how you leave the screen, and a
+    /* The view tabs never shrink: they are how you leave the screen, and a
        flex item allowed to shrink below its content just overflows its own box
-       and paints over its neighbour. The breadcrumb absorbs the squeeze
-       instead (it ellipsizes, which the tabs cannot). */
-    header nav { flex: 0 0 auto; }
+       and paints over its neighbour. The status items give way instead (see the
+       media queries below). */
+    header nav { flex: 0 0 auto; display: flex; gap: 4px; margin-left: 8px; }
     header .icon-btn { flex: 0 0 auto; }
-    /* The top nav is three things (JW 2026-08-23): **branding**, the **major
-       sections**, and **status**. Nothing about the open photo belongs here —
-       that is the Info card in the Develop panel — which is what makes the
-       header's width finite and knowable instead of following the longest
-       collection name in the library.
-       Branding and the sections are the two that must survive; status gives way
-       first, in order: "System Health:" drops to its pill (the number is the
-       information, the words are not), then Rescan hides — a rare action that
-       lives in the header only by habit. Both are still one window-width away
-       from coming back. */
+    /* The top nav is three things: **branding**, the **major sections**, and
+       **status**. Nothing about the open photo belongs here (that is the Info
+       card in the Develop panel), which keeps the header's width finite and
+       knowable instead of following the longest collection name in the library.
+       Branding and the sections must survive; status gives way first, in order:
+       "System Health:" drops to its pill (the number is the information, the
+       words are not), then Rescan hides, a rare action. */
     @media (max-width: 1050px) { #health-label { font-size: 0; gap: 0; } }
     @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
-    /* Scoped to `header` on purpose (2026-08-23). These were bare `nav` element
-       selectors, written when the header held the only <nav> in the document —
-       so the moment Develop got a nav of its own it inherited `margin-left: 8px`
-       and `flex: 0 0 auto`, which indented it 8 px and stopped it stretching, and
-       it came out 15 px narrower than the buttons beneath it. */
-    header nav { display: flex; gap: 4px; margin-left: 8px; }
+    /* Scoped to `header` on purpose: a bare `nav` selector would also match the
+       Develop nav and give it the header's `margin-left: 8px` and
+       `flex: 0 0 auto`. */
     header nav button {
       background: none; border: 0; color: var(--dim);
       font: inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
@@ -93,9 +83,9 @@
     }
     .icon-btn:hover { color: var(--text); border-color: var(--dim); }
 
-    /* System-health readout, right of the cog. The pill's background + text
-       colour are set from the score by SLScore (ui/score.js) — the one place a
-       0–4 score becomes a colour. Neutral until the first health sample. */
+    /* System-health readout, right of the cog. The pill's dot and border colour
+       are set from the score by SLScore (ui/score.js), the one place a 0–4 score
+       becomes a colour. Neutral until the first health sample. */
     #health-label {
       display: flex; align-items: center; gap: 7px; white-space: nowrap;
       color: var(--dim); font-size: 13px;
@@ -131,7 +121,8 @@
     #health-dropdown .hd-build {
       margin-top: 6px; padding: 6px 6px 2px; border-top: 1px solid var(--line);
       color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums;
-      /* Wrap rather than widen the dropdown — the width is fixed on purpose. */
+      /* Wrap rather than widen the dropdown: it has a min-width, and a long
+         build string would otherwise grow it. */
       white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
     }
     #health-dropdown .hd-build.working { color: var(--accent); }
@@ -181,17 +172,16 @@
        to that: `minmax(0, 1fr)` lets the photo column shrink below its
        content's minimum (a bare `1fr` cannot), and `minmax(0, 300px)` gives the
        panel 300 px when there is room and lets it narrow instead of sliding off
-       when there is not. A fixed `300px` track plus a `1fr` that will not
-       shrink is what put the sliders past the right edge. */
+       when there is not (a fixed `300px` track plus a `1fr` that will not
+       shrink would put the sliders past the right edge). */
     #view-develop { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
     #viewport { background: #101012; min-width: 0; }
     aside {
       background: var(--panel); border-left: 1px solid var(--line);
       padding: 14px; display: flex; flex-direction: column; gap: 16px;
       overflow-y: auto;
-      /* Without this an over-wide child (the histogram canvas has a 600 px
-         intrinsic width) would set the panel's minimum and re-create the
-         overflow one level down. */
+      /* An over-wide child (the histogram canvas has a 600 px intrinsic width)
+         would otherwise set the panel's minimum and overflow the panel. */
       min-width: 0; overflow-x: hidden;
     }
     button.primary {
@@ -310,11 +300,9 @@
     }
     .thumbs.all .thumb { width: 100%; height: 92px; }
     /* The waiting state. It has to read as "a picture is coming", not as a
-       hole: the old gradient topped out at #1d1d20 against a #1c1c1f page,
-       so a tile with no image yet was indistinguishable from nothing at all
-       — which is what made a slow collection look broken rather than busy.
-       An inset frame says "something belongs here", and the sweep says the
-       app has not forgotten about it. The image paints over both. */
+       hole, so it is lighter than the #1c1c1f page: an inset frame says
+       "something belongs here", and the sweep says the app has not forgotten
+       about it. The image paints over both. */
     .thumb.ph {
       background:
         linear-gradient(100deg, #202024 8%, #2b2b31 22%, #202024 36%) 0 0 / 300% 100%,
@@ -326,8 +314,8 @@
     /* Someone scrolling a wall of these does not need them all pulsing. */
     @media (prefers-reduced-motion: reduce) { .thumb.ph { animation: none; } }
 
-    /* A thumbnail that failed to load — a 404 from thumb://, most often an
-       unplugged card or a file the decoder refuses. Instead of the browser's
+    /* A thumbnail that failed to load: a 404 from thumb://, for an unplugged card
+       or a file the decoder refuses (a DNG gets `.unsupported`, below). Instead of the browser's
        broken-image glyph, show a steady "?" card. A broken <img> lays out as a
        non-replaced element, so its ::before/::after DO render: ::before paints
        over the glyph, ::after draws the mark — no element swap and no src
@@ -426,8 +414,8 @@
       display: flex; align-items: center; justify-content: center; gap: 6px;
     }
     /* A dot per group: hollow when the group is at its defaults, solid once
-       anything in it has been changed (JW 2026-08-23) — so you can see which
-       groups you have touched without opening all six. `currentColor` is what
+       anything in it has been changed, so you can see which groups you have
+       touched without opening all six. `currentColor` is what
        makes it legible both on the dim resting tab and on the accent-filled
        active one without a second rule. */
     .dev-tabs .tab-dot {
@@ -438,10 +426,10 @@
     /* Reset / Before, directly under the nav and acting on the shown group. */
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions[hidden] { display: none; }
-    /* Secondary button: an outline, no fill (JW 2026-08-23). Neither `.btn` nor
-       `.geo-btn` is one — both sit on `--raised` — so this is the first, and it
-       is named generically because it will not be the last. These act ON the
-       group above them, so they must not compete with it for attention. */
+    /* Secondary button: an outline, no fill. Neither `.btn` nor `.geo-btn` is
+       one (both sit on `--raised`), and it is named generically for other
+       secondary buttons. These act ON the group above them, so they must not
+       compete with it for attention. */
     .btn-secondary {
       flex: 1; cursor: pointer; padding: 5px 0; font: inherit; font-size: 12.5px;
       line-height: 1.2; color: var(--dim); background: none;
@@ -609,9 +597,9 @@
       background: #15151a; overflow: hidden; border-color: #26262b;
       display: flex; flex-direction: column;
       /* A single frame of film reads a touch smaller than the collection and
-         pile tiles, but sits HIGH in its cell rather than dead-centre (JW) —
-         grown to ~90% and nudged up so its top comes ~half way to the cell edge,
-         springing to full size in place on hover. */
+         pile tiles, but sits HIGH in its cell rather than dead-centre:
+         90% of the cell and nudged up so its top comes ~half way to the cell
+         edge, springing to full size in place on hover. */
       transform: translateY(-4%) scale(.9);
       transition: transform .16s ease;
     }
@@ -674,7 +662,7 @@
 
     /* --- Welcome packed layout (welcome-packery) ------------------------- */
     /* Within the packed grid, a tile fills the block of cells it spans instead
-       of a fixed 176px square. Collections carry an inline span — width by
+       of the fixed 176px square of the base rules. Collections carry an inline span — width by
        image-count tier, height by orientation; base tiles are 2x2. The art
        grows, the caption sits under it. (Child-collection tiles in the library
        view keep the fixed-size rules above — they are not inside .home-grid.) */
@@ -685,9 +673,9 @@
     .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
     .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
     .home-grid .home-tile .cap { flex: 0 0 auto; }
-    /* A filler photo keeps the filmstrip look on Welcome (JW asked for it back):
-       the base .home-photo treatment applies — scaled to ~80% of the cell with
-       sprocket bands top & bottom, springing to full size on hover. The 1x1 cell
+    /* A filler photo keeps the filmstrip look on Welcome: the base .home-photo
+       treatment applies (scaled to 90% of the cell, nudged up, with sprocket
+       bands top & bottom, springing to full size on hover). The 1x1 cell
        is snug, so tighten the film's side inset a touch; no caption (no room). */
     .home-grid .home-photo .frame { padding: 0 7px; }
     .home-grid .home-photo .cap { display: none; }
@@ -711,8 +699,7 @@
     .crumbs button:hover { text-decoration: underline; }
 
     /* Collections that live inside the open collection, shown above its own
-       piles. Fixed 176px tracks because the Welcome tiles are built for them
-       (a collection tile spans two). */
+       piles. */
     /* Aiming at ~1.5x a plain tile rather than the 2x Welcome uses: a 2:1
        cover crops hard, and these are folders in a folder, not the shop
        window. The track is a *minimum* so a row always fills the width, and
@@ -750,7 +737,7 @@
     .grouping { }
     .grouping.selected .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
     .stack {
-      position: relative; width: 100%; aspect-ratio: 1; cursor: pointer;
+      position: relative; width: 100%; aspect-ratio: 1; cursor: grab; touch-action: none;
       perspective: 700px;
     }
     .stack .sheet {
@@ -770,7 +757,6 @@
       -webkit-user-drag: none; user-select: none;
     }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
-    .stack { cursor: grab; touch-action: none; }
     .drag-ghost {
       position: fixed; z-index: 999; pointer-events: none; opacity: .9;
       filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);
@@ -872,16 +858,17 @@
       display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px;
       max-height: 50vh; overflow-y: auto; padding-right: 4px;
     }
-    .frame-grid figure { cursor: pointer; }
+    .frame-grid figure {
+      cursor: pointer; border-radius: 5px; padding: 3px; user-select: none; touch-action: none; position: relative;
+    }
     .frame-grid img {
       width: 100%; height: 96px; object-fit: cover; border-radius: 4px;
       background: #131315; display: block;
       content-visibility: auto; contain-intrinsic-size: 140px 96px;
+      /* Stop the browser's native image drag from preempting our pointer drag. */
+      -webkit-user-drag: none; user-select: none;
     }
     .frame-grid figcaption { color: var(--faint); font-size: 11px; margin-top: 3px; }
-    .frame-grid figure { border-radius: 5px; padding: 3px; user-select: none; touch-action: none; position: relative; }
-    /* Stop the browser's native image drag from preempting our pointer drag. */
-    .frame-grid img { -webkit-user-drag: none; user-select: none; }
     .q-badge {
       position: absolute; top: 7px; right: 7px; z-index: 5;
       min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
@@ -928,6 +915,12 @@
     .scan-label { color: var(--dim); margin-bottom: 12px; }
     .scan-label b { color: var(--text); font-variant-numeric: tabular-nums; }
     .scan-track { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
+    .scan-fill { height: 100%; width: 0%; background: var(--accent); transition: width .16s linear; }
+    /* No count to show yet (the sidecar-reading phase, #113): sweep instead of
+       sitting at 0%, so the bar says "working" rather than "stuck". */
+    .scan-fill.indeterminate { width: 30%; transition: none; animation: scan-sweep 1.1s ease-in-out infinite; }
+    @keyframes scan-sweep { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+    @media (prefers-reduced-motion: reduce) { .scan-fill.indeterminate { animation: none; width: 100%; opacity: .45; } }
     /* Flag filter (#82). Hiding, not re-rendering — see applyFlagFilter. */
     .flag-filter { display: inline-flex; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; overflow: hidden; }
     .flag-filter button { cursor: pointer; padding: 5px 10px; font-size: 12px; color: var(--dim);
@@ -938,13 +931,6 @@
     .filtered-out { display: none !important; }
     #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
       padding: 40px 0; text-align: center; color: var(--dim); }
-    .scan-fill { height: 100%; width: 0%; background: var(--accent); transition: width .16s linear; }
-    /* No count to show yet (the sidecar-reading phase, #113): sweep instead of
-       sitting at 0%, so the bar says "working" rather than "stuck". */
-    .scan-fill.indeterminate { width: 30%; transition: none; animation: scan-sweep 1.1s ease-in-out infinite; }
-    @keyframes scan-sweep { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
-    @media (prefers-reduced-motion: reduce) { .scan-fill.indeterminate { animation: none; width: 100%; opacity: .45; } }
-    /* the slim strip shown in the collection head while partials stream in */
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it
        would push the content down, which can bounce the trigger back and
@@ -969,6 +955,14 @@
     .coll-compact .spacer { flex: 1; }
     .coll-compact .btn { padding: 5px 10px; }
 
+    /* Import's action bar once two or more events are selected (updateMergeBar in main.js);
+       z-index 40 is the drawer tier's number (STYLE.md). */
+    #merge-bar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: 40;
+      background: var(--raised); border: 1px solid var(--accent); border-radius: 8px;
+      padding: 10px 14px; display: flex; gap: 10px; align-items: center;
+    }
+    /* The slim strip shown in the collection head while partials stream in. */
     .scan-strip { display: flex; align-items: center; gap: 12px; color: var(--dim); margin: 4px 0 2px; }
     .scan-strip b { color: var(--text); font-variant-numeric: tabular-nums; }
     .scan-strip .scan-track { flex: 0 0 220px; }
@@ -1028,15 +1022,15 @@
     .task-detail { color: var(--dim); font-size: 12px; margin-top: 3px; }
     .task-empty { color: var(--dim); padding: 16px; text-align: center; }
 
-    /* ---- collection: stack loupe (an opened pile) ----
-       EXPERIMENT (2026-08-09, JW): a bottom drawer instead of a full-screen
-       swap, so the collection grid stays visible (dimmed, but NOT blurred or
-       inert) above it — the grid must stay scrollable and a real drop target
-       the whole time, since dragging frames out of the drawer onto a stack
-       up there is the point (wireFrameDrag's document.elementFromPoint finds
-       any .stack on screen, drawer or not, as long as pointer-events aren't
-       disabled). Opening a stack should feel like pulling something up, not
-       changing screens or losing access to the rest of the collection. */
+    /* ---- collection: stack drawer (an opened pile) ----
+       A bottom drawer, not a full-screen swap, so the collection grid stays
+       visible (dimmed, but NOT blurred or inert) above it. The grid must stay
+       scrollable and a real drop target the whole time, since dragging frames
+       out of the drawer onto a stack up there is the point (wireFrameDrag's
+       document.elementFromPoint finds any .stack on screen, drawer or not, as
+       long as pointer-events aren't disabled). Opening a stack should feel like
+       pulling something up, not changing screens or losing access to the rest
+       of the collection. */
     .groupings { transition: opacity .22s ease; }
     .groupings.receding { opacity: .55; }
 
@@ -1262,8 +1256,8 @@
     .adv-head { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase;
       letter-spacing: .06em; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); }
     /* ---------------- fonts (bundled for offline; OFL, see ui/fonts) ---------------- */
-    /* Subset to woff2 (#139): 168 KB of full TTFs became 15.7 KB, embedded in
-       the binary at compile time. Both faces are used ONLY by the splash.
+    /* Subset woff2 files, embedded in the binary at compile time. Both faces
+       are used ONLY by the splash.
        - Megrim renders one fixed string, the wordmark, so it carries exactly
          the nine letters of "storylight" (884 bytes).
        - DM Sans keeps all printable ASCII, NOT just the four status phrases:
@@ -1276,8 +1270,9 @@
     @font-face { font-family: "DM Sans"; src: url("./fonts/DMSans-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
 
     /* ---------------- startup loading overlay (loading.js) ----------------
-       A chore, by the four principles: shown only while the app loads, removed
-       on the first Home render (SLLoading.finish), and reduced-motion aware. */
+       A chore, by the four principles: shown while the app loads and for at
+       least SLLoading's MIN_MS, removed on the first Home render
+       (SLLoading.finish), and reduced-motion aware. */
     #sl-loading { position: fixed; inset: 0; z-index: 9000; overflow: hidden; background: #080610;
       transition: opacity .78s ease; }
     #sl-loading.sl-hide { opacity: 0; pointer-events: none; }
@@ -1334,8 +1329,8 @@
       <button id="tab-analysis">Analysis</button>
       <button id="tab-dev" hidden>&lt;dev&gt;</button>
     </nav>
-    <!-- Kept as an empty hook: renderDevelopNav clears it, and nothing about
-         the open photo belongs in the top nav (JW: branding, sections, status). -->
+    <!-- An empty hook: renderDevelopNav clears it; nothing about the open photo
+         belongs in the top nav (branding, sections, status). -->
     <div id="develop-nav" class="dev-nav" hidden></div>
     <div class="spacer"></div>
     <div id="tasks-panel" class="tasks-panel" hidden></div>
@@ -1387,9 +1382,9 @@
     <div id="viewport"></div>
     <aside>
       <canvas id="histogram" width="600" height="120"></canvas>
-      <!-- Info card: which photo this is, and the path back to it. Under the
-           histogram by default (JW 2026-08-23); see renderInfoCard. -->
-      <!-- Develop nav (JW 2026-08-23): Info · Color · Shape · Light · Detail ·
+      <!-- Info card: which photo this is, and the path back to it. Shown on the
+           Info tab; see renderInfoCard. -->
+      <!-- Develop nav: Info · Color · Shape · Light · Detail ·
            Other, directly under the histogram. One group at a time; see
            DEVELOP_TABS in develop.js for what lives where. -->
       <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>

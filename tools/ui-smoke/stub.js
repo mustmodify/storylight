@@ -212,6 +212,12 @@ window.__TAURI__ = {
       if (cmd === "winnow_points") {
         return Promise.resolve(window.__SL_WINNOW_POINTS ? window.__SL_WINNOW_POINTS(args) : args.paths.map((path) => ({ path, cx: args.x, cy: args.y, matched: true, w: 8000, h: 6000 })));
       }
+      // histogram: refused this many times first, as while the viewport's histogram shader
+      // is still compiling (#598); set by a check.
+      if (cmd === "histogram" && window.__SL_HISTOGRAM_FAIL > 0) {
+        window.__SL_HISTOGRAM_FAIL--;
+        return Promise.reject("the histogram shader is still compiling");
+      }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }

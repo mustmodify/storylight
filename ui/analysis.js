@@ -209,12 +209,6 @@ function syncDevelopToContext() {
   loadDevelopPhoto(frame.path);
 }
 
-tabs.develop.onclick = () => {
-  showView("develop");
-  syncDevelopToContext(); // a different photo opens itself (and clears the debt below)
-  if (viewportReopenOwed && currentDevelopPath) reopenForRebuiltViewport();
-};
-
 window.addEventListener("keydown", (e) => {
   if (!views.analysis.classList.contains("active")) return;
   if (e.target.matches("input, textarea")) return;

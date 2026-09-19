@@ -1098,7 +1098,8 @@ struct HistogramResult {
 /// pipeline `set_params`/`open_image` render, minus the vignette). Callers
 /// should throttle this — it is a GPU readback (~96 ms) on the render thread,
 /// which reads it only when nothing else is queued — rather than call it on
-/// every slider-drag tick the way `set_params` is.
+/// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
+/// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
 #[tauri::command]
 async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1173,7 +1174,7 @@ fn probe_lightroom() -> bool {
 }
 
 /// Publish which screen the UI is on, for the `screen_get` MCP tool.
-/// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
+/// Fire-and-forget from the ticker in ui/main.js ("screen reporting") whenever the screen changes.
 ///
 /// This only updates memory; the in-process MCP server reads the cell directly
 /// (app/src-tauri/src/mcp.rs). Nothing is written to disk, so there is no stale
