@@ -453,6 +453,107 @@
     }
   });
 
+  // --- HDR merge screen, the shell (WP4 4a, docs/design/hdr-merge-plan.md) ------------------
+  // "Merge HDR..." beside a bracket's badge opens a screen with the bracket's mergeable raws
+  // (named by EV offset from the Base), the picture, and the sidebar with three tabs; exactly
+  // the window, no page scroll at 1600x900, 1280x720 and 900x1400; nothing computed.
+  section("the HDR merge screen: sources, layout, sizes", () => {
+    const mapWas = bracketMap, openWas = openLoupeG;
+    const bodyWas = document.body.style.cssText;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    const tag = (id, role, ev) => ({ id, role, size: 5, ev });
+    try {
+      // Pure helpers.
+      ok("hdrOffsetLabel: a dark frame is -2 EV with a real minus, the Base 0, a bright one +2 EV",
+        hdrOffsetLabel(-2) === "\u22122 EV" && hdrOffsetLabel(0) === "0" && hdrOffsetLabel(2) === "+2 EV" && hdrOffsetLabel(1.5) === "+1.5 EV" && hdrOffsetLabel(null) === HDR_WORDS.noEv,
+        [hdrOffsetLabel(-2), hdrOffsetLabel(0), hdrOffsetLabel(2), hdrOffsetLabel(1.5)].join(" | "));
+      ok("hdrLayoutFor: top below 900, left above 1100, and in between whatever it was (no flicker at the breakpoint)",
+        hdrLayoutFor(850, "left") === "top" && hdrLayoutFor(1200, "top") === "left" && hdrLayoutFor(1000, "top") === "top" && hdrLayoutFor(1000, "left") === "left" && hdrLayoutFor(901, "left") === "left" && hdrLayoutFor(1099, "top") === "top");
+
+      // A bracket of three raws (the darkest has the highest ev), the camera's JPG, and a bracket-less frame.
+      const set = [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3"), fr("m.JPG"), fr("lone.CR3")];
+      bracketMap = {
+        "c:/p/m1.cr3": tag("m1.CR3", "base", 8), // the mid exposure
+        "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), // two stops darker: ev100 higher
+        "c:/p/m3.cr3": tag("m1.CR3", "wing", 6), // two stops brighter
+        "c:/p/m.jpg": tag("m1.CR3", "result", null),
+      };
+      const src = hdrSources(set, bracketOf, "m1.CR3");
+      ok("only the mergeable raws are sources (no JPG, no frame outside the bracket)", src.length === 3 && src.every((x) => /\.CR3$/.test(x.filename) && x.filename !== "lone.CR3"), JSON.stringify(src.map((x) => x.filename)));
+      ok("sources run darkest first, each named by its offset from the Base",
+        src.map((x) => hdrOffsetLabel(x.offset)).join(" / ") === "\u22122 EV / 0 / +2 EV" && src[1].base && src[0].filename === "m2.CR3",
+        src.map((x) => hdrOffsetLabel(x.offset)).join(" / "));
+
+      // The button beside the badge, only where there is something to merge.
+      openLoupeG = { frames: set };
+      const host = document.createElement("div");
+      host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
+      const base = host.querySelector('figure[data-file="m1.CR3"]');
+      const btn = base && base.querySelector("[data-merge-open]");
+      ok("the base frame of a bracket carries Merge HDR... beside its HDR badge",
+        !!btn && btn.textContent.trim() === HDR_WORDS.open && btn.parentElement === base.querySelector(".bracket-badge").parentElement, base && base.innerHTML.slice(0, 400));
+      bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m.jpg": tag("m1.CR3", "result", null), "c:/p/m2.cr3": tag("m1.CR3", "result", null) };
+      openLoupeG = { frames: set };
+      host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
+      ok("a bracket with fewer than two raws that can be merged has none", !host.querySelector("[data-merge-open]"));
+
+      // Open the screen.
+      bracketMap = {
+        "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6), "c:/p/m.jpg": tag("m1.CR3", "result", null),
+      };
+      openLoupeG = { frames: set };
+      const callsBefore = (window.__SL_CALLS || []).length;
+      // Opening may log the view change, move the window title and park the Develop viewport, nothing else.
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
+      ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
+      const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
+      ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
+        cards.length === 3 && cards.map((c) => c.querySelector(".hdr-ev").textContent).join(" / ") === "\u22122 EV / 0 / +2 EV" && cards[1].classList.contains("base") && !!cards[1].querySelector(".hdr-base-tag"),
+        cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+      const mainImg = document.querySelector("#hdr-main img");
+      ok("the picture shows the Base before any merge", !!mainImg && mainImg.alt === "m1.CR3", mainImg && mainImg.alt);
+      const tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+      ok("three tabs, Automatic the only one open before a merge",
+        tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility,Contribution" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
+        tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
+      ok("one Merge HDR button, and nothing computed (opening asked the backend for nothing)",
+        $("hdr-merge").textContent.trim() === HDR_WORDS.merge && $("hdr-merge").disabled && strayCalls().length === 0,
+        `${$("hdr-merge").outerHTML} calls ${JSON.stringify((window.__SL_CALLS || []).slice(callsBefore))}`);
+      cards[0].click();
+      ok("clicking a source puts it in the picture", document.querySelector("#hdr-main img").alt === "m2.CR3" && document.querySelector("#hdr-sources .hdr-source.shown").dataset.path === "C:/p/m2.CR3");
+
+      // Exactly the window: at three sizes, nothing overflows the view and every region has room.
+      const view = views.hdr;
+      const inside = (el, box) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 20 && r.height > 20 && r.left >= box.left - 1 && r.top >= box.top - 1 && r.right <= box.right + 1 && r.bottom <= box.bottom + 1;
+      };
+      for (const [w, h, want] of [[1600, 900, "left"], [1280, 720, "left"], [900, 1400, "top"]]) {
+        document.body.style.cssText = `width:${w}px;height:${h}px;margin:0;overflow:hidden`;
+        hdrFit();
+        const box = view.getBoundingClientRect();
+        const noScroll = view.scrollWidth <= view.clientWidth + 1 && view.scrollHeight <= view.clientHeight + 1;
+        const regions = ["#hdr-sources", "#hdr-main", ".hdr-side", ".hdr-source", "#hdr-merge"].map((q) => [q, document.querySelector(q)]);
+        const bad = regions.filter(([, el]) => !inside(el, box)).map(([q]) => q);
+        ok(`${w}x${h}: ${want} layout, no page scroll, every region inside the view`,
+          hdrState.layout === want && noScroll && bad.length === 0,
+          `layout ${hdrState.layout}; view ${view.clientWidth}x${view.clientHeight} scroll ${view.scrollWidth}x${view.scrollHeight}; outside: ${bad.join(",")}`);
+        const mainBox = document.getElementById("hdr-main").getBoundingClientRect();
+        ok(`${w}x${h}: the picture gets a good part of the work area`, mainBox.width * mainBox.height > 0.3 * box.width * box.height, `${Math.round(mainBox.width)}x${Math.round(mainBox.height)} of ${Math.round(box.width)}x${Math.round(box.height)}`);
+      }
+
+      // Back returns to the stack.
+      hdrClose();
+      ok("Back leaves the merge screen for the library", !views.hdr.classList.contains("active") && views.library.classList.contains("active"));
+      ok("hdrOpen refuses a bracket that is not in the open stack", hdrOpen("nope") === false);
+    } finally {
+      document.body.style.cssText = bodyWas;
+      bracketMap = mapWas;
+      openLoupeG = openWas;
+      if (views.hdr.classList.contains("active")) showView("library");
+    }
+  });
+
   // --- HDR WP2: the stack tile says it holds brackets; thumbnails version by mtime
   section("collection tile HDR badge", () => {
     const mapWas = bracketMap;

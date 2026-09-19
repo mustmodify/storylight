@@ -37,8 +37,8 @@ pub struct McpCtx {
     pub screen: uistate::Shared,
 }
 
-const SCREENS: [&str; 8] =
-    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "dev"];
+const SCREENS: [&str; 9] =
+    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "hdr", "dev"];
 
 /// The answer to `screen_get`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes
@@ -1970,7 +1970,7 @@ mod tests {
     /// is unrecognized.
     #[test]
     fn current_screen_knows_every_tab_the_app_has() {
-        for screen in ["welcome", "import", "collections", "develop", "analysis", "dev"] {
+        for screen in ["welcome", "import", "collections", "develop", "analysis", "hdr", "dev"] {
             let shared: uistate::Shared = Default::default();
             *shared.lock().unwrap() = Some(json!({"screen": screen, "detail": null}).to_string());
             assert_eq!(current_screen(&shared), screen, "{screen}");

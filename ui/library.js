@@ -2126,8 +2126,14 @@ function bracketBadge(f) {
   const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
   const extra = mates.length - raws;
   const open = expandedBrackets.has(b.id);
+  // "Merge HDR..." beside the badge (ui/hdr.js): only when two or more of the bracket's frames are
+  // raws that can be merged.
+  const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length;
+  const merge = mergeable >= 2
+    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(b.id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
+    : "";
   return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(b.id)}"
-            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>`;
+            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>${merge}`;
 }
 
 /// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
@@ -2226,6 +2232,16 @@ function wireFrameFigures(g, panel) {
       });
       tog.addEventListener("dblclick", (ev) => ev.stopPropagation());
       tog.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    }
+
+    const mergeBtn = fig.querySelector("[data-merge-open]");
+    if (mergeBtn) {
+      mergeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        hdrOpen(mergeBtn.dataset.mergeOpen);
+      });
+      mergeBtn.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      mergeBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     }
 
     fig.addEventListener("contextmenu", (ev) => {
@@ -4447,6 +4463,7 @@ tabs.library.onclick = () => showLibrary();
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+  if (views.hdr.classList.contains("active")) { hdrClose(); return; }
   if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (views.develop.classList.contains("active") && zoomOutOne()) return;

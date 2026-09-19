@@ -362,6 +362,7 @@ const views = {
   library: $("view-library"),
   develop: $("view-develop"),
   analysis: $("view-analysis"),
+  hdr: $("view-hdr"), // the HDR merge screen (ui/hdr.js): no tab, opened from a bracket's badge
   dev: $("view-dev"),
 };
 const tabs = {
