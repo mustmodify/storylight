@@ -140,16 +140,9 @@ fn main() {
         "setup", "open ms", "longest ms", "p95 ms", ">20ms", "max -wal", "checkpoints"
     );
     let rounds: usize = std::env::args().nth(2).map(|a| a.parse().unwrap()).unwrap_or(2);
-    let setups: [(&str, Option<i64>, Option<(u64, u64)>); 8] = [
-        ("default auto-checkpoint (1000 pages)", None, None),
-        ("auto-checkpoint every 200 pages", Some(200), None),
-        ("auto-checkpoint every 50 pages", Some(50), None),
-        ("auto-checkpoint off, nothing else", Some(0), None),
-        ("off + background PASSIVE at 1000 pages", Some(0), Some((1000, 200))),
-        ("off + background PASSIVE at 250 pages", Some(0), Some((250, 100))),
-        ("auto 16000 (64 MB) + background at 250", Some(16000), Some((250, 100))),
-        ("auto 4000 (16 MB) + background at 250", Some(4000), Some((250, 100))),
-    ];
+    // The catalog now checkpoints on its own thread (checkpoint.rs); the other setups of the
+    // header were measured with a probe-side checkpointer before it shipped.
+    let setups: [(&str, Option<i64>, Option<(u64, u64)>); 1] = [("shipped: auto 16000 + event-driven PASSIVE", None, None)];
     for round in 1..=rounds {
         for (k, (label, auto, bg)) in setups.iter().enumerate() {
             let dir = root.join(format!("r{round}-{k}"));

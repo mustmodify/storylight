@@ -1920,6 +1920,11 @@ fn main() {
                         Ok(()) => applog::sys("catalog backup rotated on exit"),
                         Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
                     }
+                    // The log goes back into the database and the -wal file is cut to nothing, so
+                    // the next start opens a settled catalog (#595).
+                    if let Err(e) = cat.0.checkpoint_truncate() {
+                        applog::warn("sys", &format!("catalog checkpoint on exit failed: {e}"));
+                    }
                 }
             }
         });
