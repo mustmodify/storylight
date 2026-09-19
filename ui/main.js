@@ -1239,6 +1239,7 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
+  $("export-folder").value = settings.export_folder || "";
   updateTmplPreview();
   refreshClaudeStatus();
   loadDevSettings();
@@ -1415,6 +1416,10 @@ $("browse-root").onclick = async () => {
     updateTmplPreview();
   }
 };
+$("browse-export").onclick = async () => {
+  const d = await open({ directory: true, title: "Choose the folder exports go to", defaultPath: $("export-folder").value || undefined });
+  if (d) $("export-folder").value = d;
+};
 $("settings-save").onclick = async () => {
   const prevGap = settings.gap_secs;
   const next = {
@@ -1423,6 +1428,7 @@ $("settings-save").onclick = async () => {
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
+    export_folder: $("export-folder").value.trim(),
   };
   // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused
   // save left the screens running on settings the backend never took). A refusal is said in the dialog.
@@ -1496,25 +1502,43 @@ function suspendViewportForOverlay(suspend, who = "overlay") {
 // library.js) — sliders live in develop.js (buildDevelopPanel / pushDevelop).
 
 // ------------------------------------------------------------------ export (#84)
-// "Export..." saves photos with their Develop edits as full-size JPEGs in a folder the person
-// picks (and the next export starts in). The backend runs it as a task; the Tasks panel shows
-// it, and when it ends a dialog says what happened.
-const EXPORT_FOLDER_KEY = "storylight.export.folder";
+// "Export..." saves photos with their Develop edits as full-size JPEGs (quality 100) in the one
+// export folder, a setting (settings.export_folder; JW item 143). The first export asks for it
+// when it is not set; "Change folder..." and the Settings screen set the same value. The backend
+// runs the export as a task; the Tasks panel shows it, and when it ends a dialog says what happened.
 const exportsRunning = new Map(); // task id -> the folder it writes to
 
-async function exportPhotos(paths) {
-  if (!paths || !paths.length) return;
-  let last = "";
-  try { last = localStorage.getItem(EXPORT_FOLDER_KEY) || ""; } catch (_) {}
+// Ask for the export folder and save it as the setting. The folder, or null when the person
+// cancelled or it could not be saved (that is said).
+async function chooseExportFolder() {
   const dest = await open({
     directory: true,
-    defaultPath: last || undefined,
-    title: paths.length === 1 ? "Export this photo to a folder" : `Export ${paths.length} photos to a folder`,
+    defaultPath: settings.export_folder || undefined,
+    title: "Choose the folder exports go to",
   });
-  if (!dest) return;
-  try { localStorage.setItem(EXPORT_FOLDER_KEY, dest); } catch (_) {}
+  if (!dest) return null;
+  const next = { ...settings, export_folder: dest };
   try {
-    const id = await invoke("photo_export_run", { paths, dest });
+    await Bus.request("ingest.settings.set", { settings: next });
+  } catch (e) {
+    slog(`export folder not saved: ${e}`, "error");
+    try { await window.__TAURI__.dialog.message(`The export folder was not saved: ${(e && e.message) || e}`, { title: "Export", kind: "error" }); } catch (_) {}
+    return null;
+  }
+  settings = next;
+  return dest;
+}
+
+// Export `paths` to the export folder. `change` asks for a folder first (the "Change folder..."
+// control: it sets the setting, then exports); so does an export with no folder set yet.
+async function exportPhotos(paths, { change = false } = {}) {
+  if (!paths || !paths.length) return;
+  if (change || !settings.export_folder) {
+    if (!(await chooseExportFolder())) return;
+  }
+  const dest = settings.export_folder;
+  try {
+    const id = await invoke("photo_export_run", { paths });
     exportsRunning.set(id, dest);
     slog(`export started: ${paths.length} photo(s) to ${dest}`);
   } catch (e) {

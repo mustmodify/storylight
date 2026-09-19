@@ -23,8 +23,8 @@ const TILE: u32 = 2048;
 /// How long the offscreen viewport is kept after an export.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
-/// JPEG quality until the export settings (docs/design/export.md section 6) say otherwise.
-pub const JPEG_QUALITY: u8 = 90;
+/// JPEG quality: 100, JW's answer to item 143 (docs/design/export.md section 6). Not a setting.
+pub const JPEG_QUALITY: u8 = 100;
 
 /// What the user is told when the graphics device cannot be made.
 const NO_GRAPHICS: &str = "Not enough graphics memory to export while Develop is open";
@@ -249,24 +249,35 @@ pub fn cancel(task: u64) -> bool {
     }
 }
 
-/// Export these photos, each with its own edit, into `dest`, one after another as one task
-/// (an action: the user is waiting). Returns the task id at once; the outcome is the task's
-/// (`task/done` or `task/error`, with its text in the detail: "3 exported", "2 exported, 1
-/// failed", or why nothing was). `dest` must be an absolute folder outside the photo library.
+/// The folder Export writes to: the `export_folder` setting, made if it is missing. Refused
+/// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
+/// or inside the photo library (an export never lands among the originals).
+fn export_dest(cat: &Catalog) -> Result<PathBuf, String> {
+    let dest = PathBuf::from(cat.settings().export_folder.trim());
+    if !dest.is_absolute() {
+        return Err("Choose a folder to export into.".into());
+    }
+    crate::mcp::refuse_library_dir(cat, &dest).map_err(|_| {
+        format!("The export folder {} is inside the photo library. Choose a folder outside it: an export could replace an original.", dest.display())
+    })?;
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// Export these photos, each with its own edit, into the export folder setting, one after
+/// another as one task (an action: the user is waiting). Returns the task id at once; the
+/// outcome is the task's (`task/done` or `task/error`, with its text in the detail: "3
+/// exported", "2 exported, 1 failed", or why nothing was). The folder is read when the command
+/// runs, so a change made at export time (the Export control saves it first) is the one used.
 /// (A working name: the command.)
 #[tauri::command]
-pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, dest: String) -> Result<u64, String> {
+pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
-    let dest_dir = PathBuf::from(dest.trim());
-    if !dest_dir.is_absolute() {
-        return Err("Choose a folder to export into.".into());
-    }
     let cat = cat.0.clone();
-    crate::mcp::refuse_library_dir(&cat, &dest_dir)?;
-    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Could not create the folder {}: {e}", dest_dir.display()))?;
+    let dest_dir = export_dest(&cat)?;
     let label = match paths.as_slice() {
         [one] => format!("Export {}", crate::applog::base(one)),
         many => format!("Export {} photos", many.len()),
@@ -373,6 +384,33 @@ mod tests {
     }
 
     /// Stopped between tiles: the typed outcome and no file.
+    #[test]
+    fn the_export_folder_is_the_setting_and_an_unset_or_library_one_is_refused() {
+        let f = fixture("folder");
+        let save = |folder: &str| {
+            let mut s = f.cat.settings();
+            s.export_folder = folder.into();
+            f.cat.save_settings(&s).unwrap();
+        };
+        assert!(export_dest(&f.cat).unwrap_err().contains("Choose a folder"), "unset: the UI is to ask first");
+        save("relative/out");
+        assert!(export_dest(&f.cat).is_err(), "a relative folder is refused");
+        let out = f.dir.join("out").join("deeper");
+        save(&out.to_string_lossy());
+        assert_eq!(export_dest(&f.cat).unwrap(), out);
+        assert!(out.is_dir(), "a missing folder is made");
+        // Changing the setting (what the Export control does) is the next export's folder.
+        let other = f.dir.join("other");
+        save(&other.to_string_lossy());
+        assert_eq!(export_dest(&f.cat).unwrap(), other);
+        // A collection's own folder is never an export destination.
+        let coll = f.dir.join("coll");
+        std::fs::create_dir_all(&coll).unwrap();
+        f.cat.collection_add(&storylight_ingest::pathkey::canon_keep_case(&coll.to_string_lossy()), "Coll", "registered").unwrap();
+        save(&coll.to_string_lossy());
+        assert!(export_dest(&f.cat).unwrap_err().contains("inside the photo library"), "a collection's folder is refused");
+    }
+
     #[test]
     fn a_cancelled_export_leaves_no_file() {
         if skip_without_gpu() {

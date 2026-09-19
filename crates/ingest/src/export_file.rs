@@ -1,5 +1,5 @@
 //! The file an export writes (docs/design/export.md section 3.3): a JPEG of the developed
-//! pixels, 8-bit sRGB, 4:4:4, quality 90 by default, with an embedded sRGB profile, the
+//! pixels, 8-bit sRGB, 4:4:4, quality 100, with an embedded sRGB profile, the
 //! camera's EXIF facts (Orientation 1: the rotation is in the pixels), the pick flag as XMP,
 //! and a name that never replaces another file.
 //!
@@ -319,14 +319,14 @@ mod tests {
         std::fs::write(Path::new(&dir).join("srgb.icc"), srgb_icc()).unwrap();
         let (w, h) = (256, 256);
         let rgb: Vec<u8> = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, 128]).collect();
-        let jpeg = encode_jpeg(&rgb, w, h, 90, &ExportMeta { facts: facts(), flag: 1 }).unwrap();
+        let jpeg = encode_jpeg(&rgb, w, h, 100, &ExportMeta { facts: facts(), flag: 1 }).unwrap();
         std::fs::write(Path::new(&dir).join("sample.jpg"), jpeg).unwrap();
     }
 
     #[test]
     fn the_jpeg_decodes_carries_its_profile_and_is_444() {
         let (w, h) = (64, 48);
-        let jpeg = encode_jpeg(&picture(w, h), w, h, 90, &ExportMeta { facts: facts(), flag: 1 }).unwrap();
+        let jpeg = encode_jpeg(&picture(w, h), w, h, 100, &ExportMeta { facts: facts(), flag: 1 }).unwrap();
         let img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).expect("decodes");
         assert_eq!((img.width(), img.height()), (w, h));
         let has = |needle: &[u8]| jpeg.windows(needle.len()).any(|win| win == needle);
@@ -341,10 +341,43 @@ mod tests {
         }
     }
 
+    /// The 8-bit quantisation tables of `jpeg` (DQT segments, FF DB), each as its 64 values.
+    fn quant_tables(jpeg: &[u8]) -> Vec<Vec<u8>> {
+        let (mut out, mut i) = (Vec::new(), 2);
+        while i + 4 <= jpeg.len() && jpeg[i] == 0xFF {
+            let (marker, len) = (jpeg[i + 1], u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize);
+            if marker == 0xDB {
+                let mut at = i + 4;
+                while at < i + 2 + len {
+                    assert_eq!(jpeg[at] >> 4, 0, "an 8-bit table");
+                    out.push(jpeg[at + 1..at + 65].to_vec());
+                    at += 65;
+                }
+            }
+            if marker == 0xDA {
+                break;
+            }
+            i += 2 + len;
+        }
+        out
+    }
+
+    #[test]
+    fn a_quality_100_file_has_all_ones_quantisation_tables_and_a_lower_one_does_not() {
+        let (w, h) = (64, 48);
+        let meta = ExportMeta { facts: facts(), flag: 1 };
+        let tables = quant_tables(&encode_jpeg(&picture(w, h), w, h, 100, &meta).unwrap());
+        assert!(!tables.is_empty(), "the file has quantisation tables");
+        assert!(tables.iter().all(|t| t.iter().all(|&q| q == 1)), "quality 100 quantises by one: {tables:?}");
+        // The control: the same reader sees a coarser table at 90, so the check can fail.
+        let at90 = quant_tables(&encode_jpeg(&picture(w, h), w, h, 90, &meta).unwrap());
+        assert!(at90.iter().any(|t| t.iter().any(|&q| q > 1)), "quality 90 is coarser");
+    }
+
     #[test]
     fn the_exif_carries_the_camera_facts_and_orientation_one() {
         let (w, h) = (32, 32);
-        let jpeg = encode_jpeg(&picture(w, h), w, h, 90, &ExportMeta { facts: facts(), flag: 0 }).unwrap();
+        let jpeg = encode_jpeg(&picture(w, h), w, h, 100, &ExportMeta { facts: facts(), flag: 0 }).unwrap();
         let exif = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&jpeg)).expect("EXIF reads back");
         let text = |t: Tag| exif.get_field(t, In::PRIMARY).map(|f| f.display_value().to_string());
         assert_eq!(text(Tag::Make).as_deref(), Some("\"Canon\""));
@@ -365,9 +398,9 @@ mod tests {
 
     #[test]
     fn a_photo_with_no_facts_still_gets_a_valid_file() {
-        let jpeg = encode_jpeg(&picture(16, 16), 16, 16, 90, &ExportMeta::default()).unwrap();
+        let jpeg = encode_jpeg(&picture(16, 16), 16, 16, 100, &ExportMeta::default()).unwrap();
         assert!(image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).is_ok());
-        assert!(encode_jpeg(&[0u8; 5], 16, 16, 90, &ExportMeta::default()).is_err(), "a short buffer is refused");
+        assert!(encode_jpeg(&[0u8; 5], 16, 16, 100, &ExportMeta::default()).is_err(), "a short buffer is refused");
     }
 
     #[test]

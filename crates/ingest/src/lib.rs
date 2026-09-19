@@ -1836,6 +1836,11 @@ pub struct Settings {
     /// declining to publish is not the same as declining to listen.
     #[serde(default = "yes")]
     pub store_lightroom_sidecars: bool,
+    /// Where Export writes its JPEGs (docs/design/export.md section 3.4; a working name).
+    /// Empty until the first export asks for it; the Export control and the Settings screen
+    /// both set this one value.
+    #[serde(default)]
+    pub export_folder: String,
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -1852,6 +1857,7 @@ impl Default for Settings {
             gap_secs: 3600,
             verify_after_copy: true,
             store_lightroom_sidecars: true,
+            export_folder: String::new(),
         }
     }
 }

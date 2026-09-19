@@ -2313,20 +2313,31 @@
     // --- Export... (#84) ------------------------------------------------------
     try {
       const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run");
-      try { localStorage.removeItem(EXPORT_FOLDER_KEY); } catch (_) {}
+      const savedFolders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ingest.settings.set");
+      const was = settings.export_folder;
+      settings.export_folder = "";
       window.__SL_OPEN_ANSWER = null;
       await exportPhotos(["E:/Shoot/IMG_1.CR3"]);
-      ok("cancelling the folder dialog exports nothing", calls().length === 0);
+      ok("with no folder set, the first export asks for one; cancelling exports nothing", window.__SL_OPENS.length > 0 && calls().length === 0 && savedFolders().length === 0);
       window.__SL_OPEN_ANSWER = "E:/Out";
       const before = calls().length;
       await exportPhotos(["E:/Shoot/IMG_1.CR3", "E:/Shoot/IMG_2.CR3"]);
       const call = calls()[before];
-      ok("the photos and the folder go to the backend", !!call && call.args.dest === "E:/Out" && call.args.paths.length === 2, JSON.stringify(call));
-      ok("the folder is remembered", (() => { try { return localStorage.getItem(EXPORT_FOLDER_KEY) === "E:/Out"; } catch (_) { return true; } })());
+      ok("the photos go to the backend, which reads the folder from the setting (none passed)", !!call && call.args.dest === undefined && call.args.paths.length === 2, JSON.stringify(call));
+      const saved = savedFolders();
+      ok("the chosen folder was saved as the setting", saved.length === 1 && JSON.stringify(saved[0].args.payload).includes("E:/Out") && settings.export_folder === "E:/Out", JSON.stringify(saved));
+      const opensBefore = window.__SL_OPENS.length;
       window.__SL_OPEN_ANSWER = "E:/Other";
       await exportPhotos(["E:/Shoot/IMG_3.CR3"]);
+      ok("with the folder set, the next export does not ask", window.__SL_OPENS.length === opensBefore && calls().length === before + 2 && settings.export_folder === "E:/Out");
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"], { change: true });
       const opens = window.__SL_OPENS;
-      ok("the next export starts in the last folder", opens[opens.length - 1].defaultPath === "E:/Out", JSON.stringify(opens[opens.length - 1]));
+      ok("Change folder... asks, starting in the current folder", opens.length === opensBefore + 1 && opens[opens.length - 1].defaultPath === "E:/Out", JSON.stringify(opens[opens.length - 1]));
+      ok("...and the new folder is the setting, used at once", settings.export_folder === "E:/Other" && savedFolders().length === 2 && calls().length === before + 3);
+      window.__SL_OPEN_ANSWER = null;
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"], { change: true });
+      ok("cancelling Change folder... keeps the setting and exports nothing", settings.export_folder === "E:/Other" && calls().length === before + 3);
+      settings.export_folder = was;
       // The task ends: the person is told, and can open the folder.
       window.__SL_CONFIRM_ANSWER = true;
       const nConfirms = (window.__SL_CONFIRMS || []).length;

@@ -90,6 +90,7 @@ const CANNED = {
     gap_secs: 3600,
     verify_after_copy: true,
     store_lightroom_sidecars: true,
+    export_folder: "",
   },
   library_collections: [],
   library_flags: {},
