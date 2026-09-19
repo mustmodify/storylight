@@ -241,7 +241,7 @@ pub use ops::snaps;
 /// inverse puts `before` back, removes the ones it created, and returns the
 /// photos grouping had not handled yet (`ungrouped`) to that state, so the
 /// next scan groups them.
-fn ops_of(collection: &str, before: &[PileSnap], after: &[PileSnap], ungrouped: Vec<String>) -> (Op, Op) {
+pub(super) fn ops_of(collection: &str, before: &[PileSnap], after: &[PileSnap], ungrouped: Vec<String>) -> (Op, Op) {
     let missing = |from: &[PileSnap], other: &[PileSnap]| -> Vec<String> {
         from.iter().filter(|p| !other.iter().any(|o| o.uuid == p.uuid)).map(|p| p.uuid.clone()).collect()
     };

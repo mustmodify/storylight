@@ -277,7 +277,10 @@ Each phase ends in something JW can see. Do them in order unless noted.
 **Phase 2: merge screen shell.** "Merge HDR..." on a bracket opens the screen
 (section 4) with the real frames, the three tabs, sources left, fitting one
 window at 1600x900, 1280x720 and a tall window. No merge yet. Accept: no page
-scroll at those sizes; only mergeable raws appear as sources.
+scroll at those sizes; only mergeable raws appear as sources. **Built
+2026-09-13 (Dev-3, #588 4a)**: `ui/hdr.js`, the view `hdr`, the layout of
+`prototypes/hdr_merge_layout_demo.html` (copied here); the sources are named by
+their EV offset from the Base (`BracketTag.ev`).
 
 **Phase 3: engine spike.** Align the raws and produce an automatic merge preview
 for one bracket; compare it with the camera's HDR JPG and write down what is

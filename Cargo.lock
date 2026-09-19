@@ -5199,6 +5199,7 @@ dependencies = [
  "image",
  "libmimalloc-sys",
  "mimalloc",
+ "rawler",
  "serde",
  "serde_json",
  "storylight-bus",

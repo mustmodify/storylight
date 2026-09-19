@@ -196,7 +196,7 @@ window.__TAURI__ = {
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
               reply_to: args.id,
-              payload: err ? { error: err } : null,
+              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? null,
               origin: "backend",
             })
           );

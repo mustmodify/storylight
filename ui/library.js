@@ -2367,8 +2367,14 @@ function bracketBadge(f) {
   const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
   const extra = mates.length - raws;
   const open = expandedBrackets.has(b.id);
+  // "Merge HDR..." beside the badge (ui/hdr.js): only when two or more of the bracket's frames are
+  // raws that can be merged.
+  const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length;
+  const merge = mergeable >= 2
+    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(b.id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
+    : "";
   return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(b.id)}"
-            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>`;
+            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>${merge}`;
 }
 
 /// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
@@ -2467,6 +2473,16 @@ function wireFrameFigures(g, panel) {
       });
       tog.addEventListener("dblclick", (ev) => ev.stopPropagation());
       tog.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    }
+
+    const mergeBtn = fig.querySelector("[data-merge-open]");
+    if (mergeBtn) {
+      mergeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        hdrOpen(mergeBtn.dataset.mergeOpen);
+      });
+      mergeBtn.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      mergeBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     }
 
     fig.addEventListener("contextmenu", (ev) => {
@@ -3414,11 +3430,26 @@ if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
 // one per image in Develop (which keeps its own Ctrl+Z there). Ctrl+Z steps back
 // the newest change whoever made it; it's a request, and the photo.flag.changed fact
 // above repaints whatever it touched.
-async function stepLibraryHistory(redo) {
+async function stepLibraryHistory(redo, confirmed = false) {
   try {
-    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "library" });
+    const payload = { scope: "library" };
+    // Undoing an HDR merge deletes its file: the history asks first ({ status: "confirm" }), unless
+    // Settings has turned the question off or the person just said yes.
+    if (!redo && (confirmed || (typeof settings !== "undefined" && settings && settings.hdr_confirm_undo === false))) payload.confirmed = true;
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", payload);
     const verb = redo ? "redo" : "undo";
-    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    if (r.status === "confirm") {
+      const a = await hdrAskUndo(r.file);
+      if (a.dontAsk && typeof settings !== "undefined" && settings) {
+        settings = { ...settings, hdr_confirm_undo: false };
+        Bus.request("ingest.settings.set", { settings }).catch((e) => slog(`settings not saved: ${e}`, "warn"));
+      }
+      if (a.yes) return stepLibraryHistory(false, true);
+      slog(`undo: kept "${r.label}"`);
+      return;
+    }
+    if (r.status === "working") slog(`${verb}: ${r.label} (making the merged picture again)`);
+    else if (r.status === "applied") slog(`${verb}: ${r.label}`);
     else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": those photos changed since, so it was dropped`, "error");
     else slog(`nothing to ${verb}`);
   } catch (e) {
@@ -4714,6 +4745,7 @@ tabs.library.onclick = () => showLibrary();
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+  if (views.hdr.classList.contains("active")) { hdrClose(); return; }
   if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (views.develop.classList.contains("active") && zoomOutOne()) return;

@@ -736,7 +736,20 @@
     }
 
     /* a grouping drawn as a pile of prints */
-    .groupings { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 30px 22px; }
+    /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
+       least, as many as fit, never more than five: the track's minimum is also a fifth of the
+       width less the four gaps, so a sixth never fits however wide the window is (the 1px
+       keeps a row that is exactly full from rounding down to four). Below 1440px the wrap is
+       the 1100px it always was, so a tile stays about the size it was (235px at 1048 content
+       width, where it was 245px); from 1440px the Library's wrap widens so five fit, tiles
+       about 245-256px. */
+    @media (min-width: 1440px) { .library-wrap { max-width: 1480px; } }
+    .groupings {
+      --stack-gap-x: 36px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(max(235px, calc((100% - 4 * var(--stack-gap-x)) / 5 - 1px)), 1fr));
+      gap: 52px var(--stack-gap-x);
+    }
     .grouping { }
     .grouping.selected .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
     .stack {
@@ -1107,6 +1120,73 @@
     .stack .tile-hdr { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); z-index: 20; cursor: default; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
     .stack .tile-hdr.split { background: rgba(0,0,0,.4); color: #ddd; font-weight: 500; }
     .bracket-badge:hover, .bracket-badge.open { background: var(--accent); color: #000; }
+    /* HDR merge screen (ui/hdr.js, docs/design/hdr-merge.md 4.1): exactly the view, no page
+       scroll; every flex/grid child may shrink (min-height/min-width 0) and only the
+       sidebar's panel scrolls. Pictures are sized by the box they sit in (.fit), from
+       their own aspect, never by their width, so a letterboxed picture stays registered
+       with anything drawn over it. Sources on the left; in a narrow work area they move
+       to a row above the picture (hysteresis in hdrLayoutFor). */
+    #view-hdr { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .hdr { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; }
+    .hdr-head { display: flex; align-items: center; gap: 12px; padding: 8px 10px 0; min-width: 0; }
+    .hdr-tabs { display: flex; gap: 3px; padding: 3px; background: var(--panel); border-radius: 7px; min-width: 0; }
+    .hdr-tab { border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 5px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
+    .hdr-tab.active { background: var(--accent); color: #111; }
+    .hdr-tab:disabled { opacity: .45; cursor: default; }
+    .hdr-work { display: grid; gap: 10px; padding: 10px; min-width: 0; min-height: 0; }
+    .hdr.layout-left .hdr-work {
+      grid-template-columns: clamp(170px, 22%, 280px) minmax(0, 1fr) clamp(250px, 25%, 380px);
+      grid-template-rows: minmax(0, 1fr); grid-template-areas: "src main side";
+    }
+    .hdr.layout-top .hdr-work {
+      grid-template-columns: minmax(0, 1fr) clamp(230px, 32%, 320px);
+      grid-template-rows: clamp(96px, 22%, 190px) minmax(0, 1fr); grid-template-areas: "src src" "main side";
+    }
+    .hdr-sources { grid-area: src; display: flex; gap: 8px; min-width: 0; min-height: 0; }
+    .hdr.layout-left .hdr-sources { flex-direction: column; }
+    .hdr.layout-top .hdr-sources { flex-direction: row; }
+    .hdr-main { grid-area: main; }
+    .hdr-side { grid-area: side; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+    .hdr-panel { flex: 1 1 0; min-height: 0; overflow-y: auto; background: var(--panel); border-radius: 8px; padding: 12px; }
+    .hdr-panel h3 { margin: 0 0 8px; font-size: 14px; }
+    .hdr-panel p { margin: 0; color: var(--dim); font-size: 12px; line-height: 1.45; }
+    .hdr-actions { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
+    .hdr-note { margin: 0; color: var(--dim); font-size: 11px; }
+    #hdr-merge { padding: 10px 12px; }
+    #hdr-merge:disabled { opacity: .55; cursor: default; }
+    .hdr .fit { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; background: #0c0c0e; overflow: hidden; }
+    .hdr .fit img { display: block; width: min(100cqw, calc(100cqh * var(--ar, 1.5))); aspect-ratio: var(--ar, 1.5); height: auto; object-fit: contain; }
+    .hdr-main { border-radius: 8px; }
+    .hdr-source { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 2px solid var(--line); border-radius: 7px; overflow: hidden; background: #0c0c0e; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+    .hdr-source.shown { border-color: var(--accent); }
+    .hdr-undo { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 420px; }
+    .hdr-undo::backdrop { background: rgba(0,0,0,.55); }
+    .hdr-undo h2 { margin: 0 0 8px; font-size: 15px; }
+    .hdr-undo p { margin: 0 0 10px; color: var(--dim); font-size: 13px; }
+    .hdr-undo .checkline { margin-bottom: 12px; font-size: 12px; }
+    .hdr-undo-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+    .hdr-views { display: flex; gap: 3px; padding: 3px; background: #1a1a1d; border-radius: 7px; margin: 12px 0 8px; }
+    .hdr-view { flex: 1 1 0; border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 4px 8px; font: inherit; cursor: pointer; }
+    .hdr-view.active { background: var(--accent); color: #111; }
+    .hdr-view:disabled { opacity: .45; cursor: default; }
+    .hdr-legend { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--dim); }
+    .hdr-legend li { display: flex; align-items: center; gap: 7px; padding: 2px 0; }
+    .hdr-legend i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
+    .hdr-legend b { margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
+    .hdr-main.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; place-items: stretch; }
+    .hdr-cmp { margin: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .hdr-cmp .fit { flex: 1 1 0; }
+    .hdr-cmp figcaption { padding: 3px 6px; font-size: 11px; color: var(--dim); text-align: center; background: var(--panel); }
+    .hdr-status { margin-top: 8px !important; }
+    .hdr-status.failed { color: #e07a6b !important; }
+    .hdr-status.done { color: var(--text) !important; }
+    .hdr-panel progress { width: 100%; margin: 8px 0; }
+    .hdr-source.result { border-color: var(--accent); }
+    .hdr-source-head { display: flex; align-items: center; gap: 6px; padding: 3px 7px; background: var(--panel); font-size: 12px; min-width: 0; white-space: nowrap; }
+    .hdr-ev { font-variant-numeric: tabular-nums; }
+    .hdr-name { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+    .hdr-base-tag { font-style: normal; font-size: 10px; background: var(--accent); color: #111; border-radius: 3px; padding: 0 5px; }
+    .bracket-badge.merge-open { margin-left: 2px; }
     .dng-badge { cursor: default; }
     /* On a stack tile (the cover is a DNG): the bottom-left corner, clear of the
        count (top right) and the flags (top left). */
@@ -1219,6 +1299,36 @@
     }
     .frame-grid figure.trophy .flag-badge { left: 32px; }
     .stack-loupe .frame-grid figure.trophy { box-shadow: inset 0 0 0 3px rgba(217,164,65,.9); }
+
+    /* A flag border (#610): 1px in the flag's colour on a picked or rejected photo, 2px on hover,
+       in the drawer and in Winnow (it reuses these figures), with a 2px gap to the photo. Every
+       photo, flagged or not, is inset 4px in its tile (the gap plus the widest border), so all
+       photos are one size and nothing moves when a flag changes or the pointer comes. The
+       border is a ::after whose INNER edge is fixed 2px from the tile's edge: at rest it is
+       inset 1px with a 1px border, on hover inset 0 with a 2px one, so it grows outward and the
+       gap holds. The grey hover outline of an unflagged photo is drawn in that same place
+       (outline 2px, offset -2px), and gives way on a pick or reject. The 3px accent outline of
+       a selected figure and the inset focus and trophy rings paint over the border: selection
+       still reads. The badges and the caption move in with the photo. */
+    .stack-loupe .frame-grid figure > img:not(.winnow-zoom) {
+      width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; border-radius: 4px;
+    }
+    .stack-loupe .frame-grid .flag-badge { top: 10px; left: 11px; }
+    .stack-loupe .frame-grid figure.trophy .flag-badge { left: 36px; }
+    .stack-loupe .frame-grid .trophy-badge { top: 9px; left: 11px; }
+    .stack-loupe .frame-grid .q-badge { top: 11px; right: 11px; }
+    .stack-loupe .frame-grid figcaption { left: 4px; right: 4px; bottom: 4px; border-radius: 0 0 4px 4px; }
+    .stack-loupe .frame-grid figure.pick::after,
+    .stack-loupe .frame-grid figure.reject::after {
+      content: ""; position: absolute; inset: 1px; z-index: 4; pointer-events: none;
+      border: 1px solid var(--flag-border); border-radius: 5px;
+    }
+    .stack-loupe .frame-grid figure.pick { --flag-border: var(--good); }
+    .stack-loupe .frame-grid figure.reject { --flag-border: var(--bad); }
+    .stack-loupe .frame-grid figure.pick:hover::after,
+    .stack-loupe .frame-grid figure.reject:hover::after { inset: 0; border-width: 2px; border-radius: 6px; }
+    .stack-loupe .frame-grid figure.pick:hover:not(.selected),
+    .stack-loupe .frame-grid figure.reject:hover:not(.selected) { outline: none; }
 
     /* settings */
     dialog {
@@ -1407,7 +1517,7 @@
 
   <!-- ---------------- library ---------------- -->
   <section id="view-library" class="view">
-    <div class="import-wrap">
+    <div class="import-wrap library-wrap">
       <div id="library-crumbs" class="crumbs"></div>
       <div id="library-body"></div>
     </div>
@@ -1442,6 +1552,28 @@
     <aside id="analysis-panel"></aside>
   </section>
 
+  <!-- ---------------- HDR merge (ui/hdr.js; the screen is a view without a tab: it is opened
+       from a bracket's badge in the open stack) ---------------- -->
+  <section id="view-hdr" class="view">
+    <div id="hdr" class="hdr layout-left">
+      <header class="hdr-head">
+        <button type="button" id="hdr-back" class="btn"></button>
+        <div id="hdr-tabs" class="hdr-tabs" role="tablist"></div>
+      </header>
+      <div id="hdr-work" class="hdr-work">
+        <div id="hdr-sources" class="hdr-sources" aria-label="Exposures"></div>
+        <div id="hdr-main" class="fit hdr-main"></div>
+        <aside class="hdr-side">
+          <div id="hdr-panel" class="hdr-panel"></div>
+          <div class="hdr-actions">
+            <p id="hdr-merge-note" class="hdr-note"></p>
+            <button type="button" id="hdr-merge" class="primary"></button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
   <!-- ---------------- dev (dev mode only; ui/devboard.js) ---------------- -->
   <section id="view-dev" class="view">
     <div class="dev-wrap">
@@ -1457,6 +1589,17 @@
       <div data-efficiency class="dev-eff"></div>
     </div>
   </section>
+
+  <!-- Undoing an HDR merge deletes its file (ui/hdr.js, hdrAskUndo): asked first -->
+  <dialog id="hdr-undo-dialog" class="hdr-undo">
+    <h2 id="hdr-undo-title"></h2>
+    <p id="hdr-undo-text"></p>
+    <label class="checkline"><input type="checkbox" id="hdr-undo-dont" /> <span id="hdr-undo-dont-label"></span></label>
+    <div class="row hdr-undo-buttons">
+      <button class="btn" id="hdr-undo-cancel" type="button"></button>
+      <button class="primary" id="hdr-undo-ok" type="button"></button>
+    </div>
+  </dialog>
 
   <dialog id="settings">
     <h2>Settings</h2>
@@ -1501,6 +1644,13 @@
       <input type="checkbox" id="verify" />
       <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
         <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
+      </label>
+    </div>
+    <div class="checkline">
+      <input type="checkbox" id="confirm-hdr-undo" />
+      <label for="confirm-hdr-undo" style="margin:0">Ask before undoing an HDR merge
+        <small>Undoing a merge deletes the merged file for good (not to the Recycle Bin), so Storylight asks
+          first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
       </label>
     </div>
     <div class="checkline">
@@ -1576,6 +1726,7 @@
   <script src="./main.js"></script>
   <script src="./library.js"></script>
   <script src="./winnow.js"></script>
+  <script src="./hdr.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>

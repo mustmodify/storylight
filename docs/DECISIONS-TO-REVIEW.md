@@ -13,6 +13,64 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **The HDR merge as a task (4b), its history entry and its names** (Dev-3, 2026-09-13, #588 WP4;
+  the Tech Lead's rulings of the same day). The Merge HDR button sends the command `hdr.merge.run`,
+  which answers `{ task }` at once; the merge runs as that task (an Action, on the blocking pool; one
+  at a time, a second request is refused), writes `<Base stem>-SL-HDR.dng` next to the sources only
+  when it has finished (so a cancelled or failed merge leaves nothing), registers it with the
+  collection scan, and puts it in the stack the Base is in. The screen follows the existing task
+  facts (`task/progress`, `task/done` whose detail is the file's path, `task/error` with the detail
+  `cancelled`), not events of its own; Cancel sends `task.cancel` (one generic command, backed by a
+  registry of cancel flags in `tasks.rs`; the merge checks its flag between steps and in its row
+  loops). **Never held by the health throttle** (an Action; JW item 36: the user is waiting). The
+  merge is ONE library history entry, "HDR merge" (topic `hdr.merge.run`): **undo asks "Are you
+  sure? This can't be undone."** (with "Don't show this again") and then deletes the file for good
+  (not the Recycle Bin) and forgets its row; **redo makes the merge again from its recipe** (a small
+  JSON file in the app's local data, `hdr-recipes\<entry id>.json`, which also tells undo what to
+  delete) and redoes the entry when the file is back. If the file was moved out of its collection
+  since, undo is a conflict and deletes nothing. **New names, for JW to confirm** (working names,
+  item 157): the command ids `hdr.merge.run` and `task.cancel` (and the verb `cancel`, added to the
+  list in the id rule); the lane step `hdr.merge.finish` (not a command, like `pile.reset.begin`);
+  the task kind `hdr-merge` and label "HDR merge <file>"; the history label "HDR merge"; the setting
+  `hdr_confirm_undo` (Settings, under the gear: "Ask before undoing an HDR merge", on by default);
+  the request field `confirmed` on `history.undo` and the reply status `confirm` / `working`.
+  After a merge the screen offers **Photo | Problems | Compare** (ui/hdr.js): Problems is the merged
+  picture with what no frame held (red: too bright in every frame; blue: too dark) and what moved
+  (orange: the Base was kept) and what could not be used (yellow) tinted on it, with each colour's share;
+  Compare puts the merge beside the camera's own HDR JPG, labelled "Camera's HDR JPG (tone-mapped
+  reference, not an input)" (off when the bracket has none). The Problems picture and its shares are
+  kept beside the recipe and read with `hdr.merge.get` (a fourth working command id, verb `get`).
+  On JW's Estatoe set 9034-36 the overlay marks 0.39% as moved (water and leaves) and 0.01% as clipped.
+  Not on main yet: `photo.added` (#559 I1 is unlanded), so the new file is registered by the
+  collection scan, which is the same path an import used before #559. Verified on JW's Estatoe Falls
+  raws (an `#[ignore]`d test, run by hand): merge, thumbnail of the DNG, one history entry, undo
+  with confirmation (file deleted), redo (file made again, entry back). Reverse: delete
+  `mutations/hdr.rs`, the two rows and `hdr::FINISH` in `commands/mod.rs`, the confirm/redo branches
+  in `mutations/history.rs`, `spawn_job_task` and the cancel registry in `tasks.rs`, the setting and
+  its dialog, `Mode`/`Merge HDR` wiring in `ui/hdr.js`.
+
+- **The HDR merge screen's shell, and its names** (Dev-3, 2026-09-13, #588 WP4 step
+  4a). "Merge HDR…" sits beside a bracket's HDR badge on the base frame of the
+  open stack (shown only when two or more of its frames are raws that can be
+  merged) and opens a screen of its own: the bracket's mergeable raws in a column
+  on the left, each named by its EV offset from the Base (`−2 EV`, `0`,
+  `+2 EV`; darkest first), the picture, and a right sidebar with three tabs
+  (Automatic, Eligibility, Contribution; the last two disabled until a merge exists)
+  and one Merge HDR button (disabled: the merge is step 4b). Exactly the window, no
+  page scroll at 1600x900, 1280x720 and 900x1400 (ui-smoke checks all three); the
+  exposures move to a row above the picture below a 1000 px work area, with 10%
+  hysteresis. Esc, Back and the mouse's Back leave it for the stack. The layout is
+  the prototype's (`docs/design/prototypes/hdr_merge_layout_demo.html`, copied
+  here). **New names, for JW to confirm**: the view `hdr` (a view with no header
+  tab: `#view-hdr`, `ui/hdr.js`, `hdrOpen`/`hdrClose`) and so the MCP screen name
+  `hdr` that `screen_get` reports (the word is the concept's own; "merge" is
+  already the pile verb); the words "Merge HDR…" (the entry), "Merge HDR"
+  (the button), the tab names, "Exposures", "Base" (all in `HDR_WORDS`, one place);
+  `BracketTag.ev` (the frame's metered EV at ISO 100, which the screen needs to
+  name a source by its offset). Reverse: delete `ui/hdr.js`, its markup and CSS in
+  `ui/index.html`, `hdr` in `views` (`ui/main.js`) and `SCREENS` (`mcp.rs`), the
+  button in `bracketBadge` and the `goBack` line (`ui/library.js`), the `ev` field.
+
 - **The app and slcli allocate through mimalloc, not the Windows heap** (Dev-3,
   2026-09-12, #575; decided by the Planner). Why: rawler's CR3 decoder makes
   a separate ~16 KB allocation for every decoded line, from several threads at
