@@ -90,6 +90,7 @@ const CANNED = {
     gap_secs: 3600,
     verify_after_copy: true,
     store_lightroom_sidecars: true,
+    export_folder: "",
   },
   library_collections: [],
   library_flags: {},
@@ -241,7 +242,15 @@ window.__TAURI__ = {
   // sets __SL_CONFIRM_ANSWER (true/false, or "throw") and reads
   // __SL_CONFIRMS for what was asked.
   dialog: {
-    open: () => Promise.resolve(null),
+    // A check sets __SL_OPEN_ANSWER (a folder, or null for cancel) and reads __SL_OPENS for what was asked.
+    open: (opts) => {
+      (window.__SL_OPENS || (window.__SL_OPENS = [])).push(opts);
+      return Promise.resolve(window.__SL_OPEN_ANSWER === undefined ? null : window.__SL_OPEN_ANSWER);
+    },
+    message: (message, opts) => {
+      (window.__SL_MESSAGES || (window.__SL_MESSAGES = [])).push({ message, opts });
+      return Promise.resolve();
+    },
     confirm: (message, opts) => {
       (window.__SL_CONFIRMS || (window.__SL_CONFIRMS = [])).push({ message, opts });
       const a = window.__SL_CONFIRM_ANSWER;

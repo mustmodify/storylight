@@ -2411,6 +2411,56 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Export... (#84) ------------------------------------------------------
+    try {
+      const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run");
+      const savedFolders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ingest.settings.set");
+      const was = settings.export_folder;
+      settings.export_folder = "";
+      window.__SL_OPEN_ANSWER = null;
+      await exportPhotos(["E:/Shoot/IMG_1.CR3"]);
+      ok("with no folder set, the first export asks for one; cancelling exports nothing", window.__SL_OPENS.length > 0 && calls().length === 0 && savedFolders().length === 0);
+      window.__SL_OPEN_ANSWER = "E:/Out";
+      const before = calls().length;
+      await exportPhotos(["E:/Shoot/IMG_1.CR3", "E:/Shoot/IMG_2.CR3"]);
+      const call = calls()[before];
+      ok("the photos go to the backend, which reads the folder from the setting (none passed)", !!call && call.args.dest === undefined && call.args.paths.length === 2, JSON.stringify(call));
+      const saved = savedFolders();
+      ok("the chosen folder was saved as the setting", saved.length === 1 && JSON.stringify(saved[0].args.payload).includes("E:/Out") && settings.export_folder === "E:/Out", JSON.stringify(saved));
+      const opensBefore = window.__SL_OPENS.length;
+      window.__SL_OPEN_ANSWER = "E:/Other";
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"]);
+      ok("with the folder set, the next export does not ask", window.__SL_OPENS.length === opensBefore && calls().length === before + 2 && settings.export_folder === "E:/Out");
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"], { change: true });
+      const opens = window.__SL_OPENS;
+      ok("Change folder... asks, starting in the current folder", opens.length === opensBefore + 1 && opens[opens.length - 1].defaultPath === "E:/Out", JSON.stringify(opens[opens.length - 1]));
+      ok("...and the new folder is the setting, used at once", settings.export_folder === "E:/Other" && savedFolders().length === 2 && calls().length === before + 3);
+      window.__SL_OPEN_ANSWER = null;
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"], { change: true });
+      ok("cancelling Change folder... keeps the setting and exports nothing", settings.export_folder === "E:/Other" && calls().length === before + 3);
+      settings.export_folder = was;
+      // The task ends: the person is told, and can open the folder.
+      window.__SL_CONFIRM_ANSWER = true;
+      const nConfirms = (window.__SL_CONFIRMS || []).length;
+      const id = 4242;
+      exportsRunning.set(id, "E:/Out");
+      window.__SL_EMIT("bus://message", { topic: "task/done", payload: { id, label: "Export 2 photos", detail: "2 exported" }, origin: "backend" });
+      await new Promise((r) => setTimeout(r, 60));
+      const asked = (window.__SL_CONFIRMS || []).slice(nConfirms);
+      ok("a finished export says what it did and offers the folder", asked.length === 1 && asked[0].message.includes("2 exported") && asked[0].opts.okLabel === "Show folder", JSON.stringify(asked));
+      ok("...and 'Show folder' reveals it", window.__SL_CALLS.some((c) => c.cmd === "ingest_reveal" && c.args.path === "E:/Out"));
+      const messages = (window.__SL_MESSAGES || []).length;
+      exportsRunning.set(4243, "E:/Out");
+      window.__SL_EMIT("bus://message", { topic: "task/error", payload: { id: 4243, label: "Export 1 photo", detail: "Not enough graphics memory to export while Develop is open" }, origin: "backend" });
+      await new Promise((r) => setTimeout(r, 60));
+      const said = (window.__SL_MESSAGES || []).slice(messages);
+      ok("a failed export shows why", said.length === 1 && said[0].message.includes("graphics memory"), JSON.stringify(said));
+      window.__SL_CONFIRM_ANSWER = undefined;
+      window.__SL_OPEN_ANSWER = undefined;
+    } catch (e) {
+      results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- XMP-18: a key combination is not the bare key's binding ---------------------
     try {
       ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");

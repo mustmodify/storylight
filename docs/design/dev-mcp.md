@@ -116,7 +116,12 @@ HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a comm
 re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
 to another crate between builds is not seen until this crate rebuilds.
 
-### Old servers and the two-cold rule (#587)
+### Old servers and the cold-alone rule (#587, #606)
+
+(#606, 2026-09-13: the rule became "a cold build always runs alone" and the trigger
+below is now `cold_holds_alone`, which also skips a warm lease starting beside a cold one and a
+cold lease starting beside any holder; the first version, `two_cold_never_hold_together`, is
+dropped when the store opens. What follows describes the original case, #587.)
 
 Every server ticks the queue, so a server older than a rule can break it: on 2026-09-13 a
 `lease-wait` run from a stale copy of the exe (`<worktree root>\_tools`, built before #556)
