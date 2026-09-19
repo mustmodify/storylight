@@ -4306,6 +4306,167 @@
       results.push({ name: "one import per group (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a primary import answers at once; the Library opens its collection (#559) ---
+    try {
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName() };
+      const dest = "E:/Photography/2026/Zoo Visit";
+      const shot = { path: "D:/DCIM/100CANON/_T1A0201.CR3", filename: "_T1A0201.CR3", captured: "2026-10-05 12:00:00", epoch: 1, size: 10, is_raw: true };
+      const mkGroup = (key) => ({ key, name: "Zoo Visit", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false });
+      const [g, g2] = [mkGroup("smoke|early|1"), mkGroup("smoke|early|2")];
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        // The command answers with where it is going and nothing else: the copy carries on.
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: dest }) });
+        CANNED.library_describe = { path: dest, name: "Zoo Visit", count: 0, present: true };
+        const entered = [];
+        enterCollection = async (c) => { entered.push(c.path); };
+        groups = [g, g2];
+        window.render();
+        const at = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        at(g.key).querySelector('[data-act="import"]').click();
+        await wait(60);
+        ok("the Library opens on the collection as soon as the import has started", entered[0] === dest && activeViewName() === "library", `${entered} ${activeViewName()}`);
+        ok("...and the event stays busy until the import has ended", importing.has(g.key) && !doneCards.has(g.key));
+
+        // The outcome arrives as an event: the record goes on the event and its done card is built.
+        const outcome = { destination: dest, copied: 1, skipped: 0, verified: false, failures: [], warnings: [] };
+        const record = { destination: dest, imported_at: "2026-10-26 09:00:00", file_count: 1, verified: false, content_hash: "h", copies: [] };
+        window.__SL_EMIT("ingest://done", { key: g.key, destination: dest, outcome, record });
+        await wait(60);
+        ok("ingest://done ends the import and builds the done card", !importing.has(g.key) && doneCards.get(g.key)?.outcome.copied === 1 && groups[0].imported?.imported_at === "2026-10-26 09:00:00",
+          `importing=${importing.has(g.key)} card=${!!doneCards.get(g.key)}`);
+
+        // An import that failed says so and gives the buttons back.
+        showView("import");
+        at(g2.key).querySelector('[data-act="import"]').click();
+        await wait(60);
+        ok("a second import is busy too", importing.has(g2.key));
+        window.__SL_EMIT("ingest://done", { key: g2.key, destination: dest, error: "disk full" });
+        await wait(60);
+        ok("a failed import says so", /Import failed: disk full/.test(at(g2.key).querySelector(".progress-note").textContent), at(g2.key).querySelector(".progress-note").textContent);
+        ok("...and can be started again", !importing.has(g2.key) && at(g2.key).querySelector('[data-act="import"]').disabled === false);
+      } finally {
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        if (saved.describe === undefined) delete CANNED.library_describe; else CANNED.library_describe = saved.describe;
+        importing.delete(g.key);
+        importing.delete(g2.key);
+        doneCards.delete(g.key);
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "import answers at once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the Library while an import fills a collection (#559, lane B) -----------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, every: ARRIVE_REGROUP_EVERY_MS, view: activeViewName() };
+      const A = { path: "E:/Photography/2026/Zoo Day", name: "Zoo Day", count: 0, start: "", end: "", total_bytes: 0 };
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && (!c.args || c.args.path === A.path)).length;
+      const landed = (names, t0 = 1000) =>
+        window.__SL_EMIT("bus://message", {
+          topic: "photo.added",
+          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), mtimes: names.map((_, i) => t0 + i) },
+          origin: "backend",
+        });
+      const tiles = () => [...document.querySelectorAll("#library-body .groupings > .grouping")];
+      const names = (from, n) => Array.from({ length: n }, (_, i) => `_T1A${String(from + i).padStart(4, "0")}.CR3`);
+      try {
+        window.__SL_CANNED.library_open = [];
+        window.__SL_CANNED.library_scan_progress = [];
+        ARRIVE_REGROUP_EVERY_MS = 200;
+        markImporting(A.path, "k-imp", 40);
+        await enterCollection(A);
+        await wait(40);
+        ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
+        ok("opening a collection that is being imported into starts no scan", calls("library_scan_progress") === 0);
+        window.__SL_EMIT("ingest://progress", { key: "k-imp", phase: "copy", done: 12, total: 40, current: "x", bytes_done: 1, bytes_verified: 0, bytes_total: 2 });
+        ok("the header follows the copy's progress", document.getElementById("import-status")?.textContent === "importing 12 of 40", document.getElementById("import-status")?.textContent);
+
+        // Photos land: the tiles are appended at the end, and the first never moves.
+        landed(names(1, 2));
+        await wait(30);
+        ok("a photo.added fact appends a tile for each new photo", tiles().length === 2, String(tiles().length));
+        const first = tiles()[0];
+        const at = first.getBoundingClientRect();
+        landed(names(3, 4));
+        await wait(30);
+        const now = first.getBoundingClientRect();
+        ok("...and a later batch leaves the first tile where it is", tiles()[0] === first && tiles().length === 6 && now.left === at.left && now.top === at.top,
+          `${tiles().length} ${at.left},${at.top} -> ${now.left},${now.top}`);
+
+        // A batch of four fades in one after another; every tile ends fully shown.
+        const batch = tiles().slice(2, 6);
+        const delay = (el) => parseFloat(getComputedStyle(el).animationDelay);
+        ok("the fourth tile of a batch starts its fade after the first", delay(batch[3]) > delay(batch[0]) && Math.abs(delay(batch[3]) - 0.15) < 0.01, batch.map(delay).join(","));
+        await wait(300);
+        // The page here is not painted, so its animation clock may not run: play each fade to its end.
+        tiles().forEach((t) => t.getAnimations().forEach((a) => a.finish()));
+        ok("...and every tile ends at full opacity", tiles().every((t) => getComputedStyle(t).opacity === "1"), tiles().map((t) => getComputedStyle(t).opacity).join(","));
+
+        // Grouping waits for the first ten photos, then runs at most once per interval.
+        landed(names(7, 3)); // 9 landed: not yet
+        await wait(60);
+        ok("nothing is grouped before ten photos have landed", calls("library_scan_progress") === 0, String(calls("library_scan_progress")));
+        landed(names(10, 1)); // the tenth
+        await wait(60);
+        ok("the tenth photo starts the first grouping pass", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        landed(names(11, 2));
+        await wait(60);
+        ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        await wait(300);
+        ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
+        ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
+
+        // The end of the import: one last pass, and the header goes back to a count.
+        // A photo that lands under a filter it does not pass is remembered, not drawn (#591).
+        const savedFlag = flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()];
+        flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()] = 1; // one pick, so the grid exists under the filter
+        setFlagFilter("picks");
+        await wait(30);
+        const before = tiles().length;
+        ok("under Picks only the grid shows just the pick", before === 1, String(before));
+        const pilesText = () => document.querySelector(".collection-head .event-meta span:nth-child(3)")?.textContent;
+        const pilesBefore = pilesText();
+        ARRIVE_REGROUP_EVERY_MS = 5000; // no regroup pass redraws the grid under the check
+        landed(names(13, 1));
+        await wait(30);
+        ok("a photo.added under Picks only draws no tile for an unflagged photo", tiles().length === before, `${before} -> ${tiles().length}`);
+        ok("...and the header's pile count does not change", pilesText() === pilesBefore, `${pilesBefore} -> ${pilesText()}`);
+        if (savedFlag === undefined) delete flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()]; else flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()] = savedFlag;
+        ARRIVE_REGROUP_EVERY_MS = 200;
+        setFlagFilter("all");
+        await wait(30);
+        ok("...and the photo is there when the filter is lifted", tiles().length === 13, String(tiles().length));
+        importEnded(A.path, "k-imp");
+        await wait(350);
+        ok("the end of the import runs a last pass", calls("library_scan_progress") === 3, String(calls("library_scan_progress")));
+        ok("...and the header stops saying importing", !document.getElementById("import-status") && /13 photos/.test(document.querySelector(".collection-head .event-meta")?.textContent || ""),
+          document.querySelector(".collection-head .event-meta")?.textContent);
+      } finally {
+        importingColls.delete(A.path);
+        inflightScans.delete(A.path);
+        groupingsCache.delete(A.path);
+        ARRIVE_REGROUP_EVERY_MS = saved.every;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "the Library while importing (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- an import that broke off says so, and finishes into its folder ----
     try {
       const savedGroups = groups;

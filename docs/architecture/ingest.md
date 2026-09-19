@@ -109,6 +109,12 @@ delete that skips it.
 `copy_verified` (public) re-reads the staged copy before publishing it; the
 library's "new collection" move uses it (@docs/architecture/library.md).
 
+`import_group_landing` is `import_group` that also calls
+`on_landed(Landed { path, mtime })` for each file as it lands (copied and
+published, or found already there and compared), in the order of the shots; a
+failed file is not announced. The app records the landed files and announces
+them in 250 ms batches (`app/src-tauri/src/landing.rs`, #559).
+
 ## State
 
 Import records, event names/merges/splits, and settings live in the SQLite

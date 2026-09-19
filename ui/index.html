@@ -1043,6 +1043,14 @@
     .grouping { transition: opacity .32s ease, transform .32s cubic-bezier(.2,.75,.25,1); }
     /* Arrival: rise and fade in from just below the growing edge. */
     .grouping.arriving { opacity: 0; transform: translateY(16px) scale(.96); }
+    /* A photo that has just landed during an import (#559): it fades in, no
+       movement (the tiles already on screen stay put), each one --arrive-step
+       after the one before it in its batch (library.js sets --n, and a smaller
+       --arrive-step on a batch of more than five). Tuned here, no rebuild of
+       logic: JW 2026-09-12, "fading in over 0.2s every 0.05s". */
+    :root { --arrive-fade: 200ms; --arrive-step: 50ms; }
+    .grouping.landing { opacity: 0; animation: landing-in var(--arrive-fade) ease-out forwards; animation-delay: calc(var(--arrive-step) * var(--n, 0)); }
+    @keyframes landing-in { to { opacity: 1; } }
     /* A pile whose count just grew (a frame arrived into it): one soft pulse. */
     .grouping.grew .stack { animation: pile-grew .5s ease; }
     @keyframes pile-grew {
