@@ -1276,6 +1276,21 @@ pub struct ExportImage {
     pub w: u32,
     pub h: u32,
     pub rgb: Vec<u8>,
+    /// Where the time went, for the stages example and the task's log.
+    pub times: ExportTimes,
+}
+
+/// Time spent by an export, summed over its tiles (milliseconds), and the slowest tile: a tile
+/// must stay well under the GPU driver's 2 s timeout.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExportTimes {
+    pub tiles: usize,
+    /// Drawing a tile: the full-resolution window (demosaic, denoise) and the display pass.
+    pub render_ms: f64,
+    /// Waiting for the GPU to finish and copying the tile back to memory.
+    pub readback_ms: f64,
+    /// The slowest tile, draw plus readback.
+    pub slowest_tile_ms: f64,
 }
 
 /// Pixels of context an export tile draws beyond its own edges. None are needed: the
@@ -1828,6 +1843,12 @@ impl Viewport {
         Some((dw as f32 * c.w, dh as f32 * c.h))
     }
 
+    /// Bytes of GPU memory this viewport's device has allocated (textures and buffers), when
+    /// the driver reports it: what a second viewport costs beside Develop's.
+    pub fn gpu_memory_bytes(&self) -> Option<u64> {
+        self.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
+    }
+
     /// The offscreen target's pixels as tightly packed rows (4 bytes a pixel, or 8 for a
     /// half-float format), the whole target.
     fn read_offscreen(&self) -> Result<Vec<u8>> {
@@ -1891,6 +1912,7 @@ impl Viewport {
         let mut rgb = vec![0u8; fw as usize * fh as usize * 3];
         self.panes.clear();
         let mut done = 0usize;
+        let mut times = ExportTimes { tiles: total, ..Default::default() };
         for ty in 0..rows {
             for tx in 0..cols {
                 if !progress(done, total) {
@@ -1910,8 +1932,15 @@ impl Viewport {
                     label: None,
                     label_px: 0.0,
                 }];
+                let t_render = Instant::now();
                 self.render()?;
+                let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+                let t_read = Instant::now();
                 let pixels = self.read_offscreen()?;
+                let read_ms = t_read.elapsed().as_secs_f64() * 1e3;
+                times.render_ms += render_ms;
+                times.readback_ms += read_ms;
+                times.slowest_tile_ms = times.slowest_tile_ms.max(render_ms + read_ms);
                 let (ix, iy) = ((x0 - wx0) as usize, (y0 - wy0) as usize);
                 for row in 0..th as usize {
                     let src = ((iy + row) * side as usize + ix) * 4;
@@ -1925,7 +1954,7 @@ impl Viewport {
         }
         self.panes.clear();
         progress(total, total);
-        Ok(ExportImage { w: fw, h: fh, rgb })
+        Ok(ExportImage { w: fw, h: fh, rgb, times })
     }
 
     /// Drop the current image so the next render shows only the background.
