@@ -2711,6 +2711,91 @@
       results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #474 shell/UI nits ----------------------------------------------------------------------
+    try {
+      // SHL-35: the Tasks button's spinner is built once; updating it only changes the count's text.
+      const tasksWas = tasksList;
+      try {
+        tasksList = [{ state: "running" }];
+        renderTasksButton();
+        const spin = document.querySelector("#tasks-btn .spin");
+        ok("one running task: the spinner shows and the button says 1 task", !!spin && spin.style.display !== "none" && /1 task$/.test($("tasks-btn").textContent.trim()), $("tasks-btn").innerHTML);
+        tasksList = [{ state: "running" }, { state: "running" }];
+        renderTasksButton();
+        ok("a second task changes the count's text and leaves the spinner element alone (its turn is not restarted)",
+          document.querySelector("#tasks-btn .spin") === spin && /2 tasks$/.test($("tasks-btn").textContent.trim()), $("tasks-btn").innerHTML);
+        tasksList = [];
+        renderTasksButton();
+        ok("with nothing running the button says Tasks and the spinner is hidden", $("tasks-btn").textContent.trim() === "Tasks" && spin.style.display === "none");
+      } finally {
+        tasksList = tasksWas;
+        renderTasksButton();
+      }
+
+      // SHL-60: the health dropdown and tooltip follow a tick whose score is unreadable.
+      const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        $("health-dropdown").hidden = false;
+        updateHealthPill({ score: null, health: null });
+        const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
+        ok("a tick with no readable score blanks the open dropdown, not leaving the last numbers", rows.length === 4 && rows.every((t) => t === "\u2014"), JSON.stringify(rows));
+        ok("...and the tooltip", /CPU \u2014 \u00b7 Memory \u2014/.test($("health-label").title), $("health-label").title);
+      } finally {
+        $("health-dropdown").hidden = ddHiddenWas;
+        lastHealthTick = tickWas;
+      }
+
+      // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
+      const prevSettings = settings, failWas = window.__SL_BUS_FAIL;
+      try {
+        if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+        const before = settings;
+        openSettings();
+        $("lib-root").value = "E:/Changed";
+        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "disk full" };
+        $("settings-save").click();
+        await wait(60);
+        ok("a refused save does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
+        ok("...says so in the dialog, which stays open", !$("settings-error").hidden && /not saved/i.test($("settings-error").textContent) && $("settings").open, `${$("settings-error").textContent} open=${$("settings").open}`);
+        window.__SL_BUS_FAIL = failWas;
+        $("settings-save").click();
+        await wait(60);
+        ok("a save that is accepted takes the new settings and closes the dialog", settings !== before && settings.library_root === "E:/Changed" && !$("settings").open && $("settings-error").hidden, JSON.stringify(settings));
+      } finally {
+        window.__SL_BUS_FAIL = failWas;
+        if ($("settings").open) $("settings").close();
+        settings = prevSettings;
+      }
+
+      // SHL-59: two quick rebinds both persist, written from memory with no read of the stored map.
+      const keymapWas = { keymap: JSON.stringify(KEYMAP), overrides: JSON.stringify(keymapOverrides) };
+      try {
+        const reads = () => window.__SL_CALLS.filter((c) => c.cmd === "keymap_get").length;
+        const r0 = reads();
+        await Promise.all([setKeyBinding("pick", ["q"]), setKeyBinding("reject", ["w"])]);
+        const sets = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "keymap.set").map((c) => JSON.parse(c.args.payload.json));
+        const last = sets[sets.length - 1] || {};
+        ok("two quick rebinds are both in what was last saved", JSON.stringify(last.pick) === '["q"]' && JSON.stringify(last.reject) === '["w"]', JSON.stringify(last));
+        ok("...and nothing was read first", reads() === r0, `${reads() - r0} reads`);
+      } finally {
+        for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+        Object.assign(KEYMAP, JSON.parse(keymapWas.keymap));
+        for (const k of Object.keys(keymapOverrides)) delete keymapOverrides[k];
+        Object.assign(keymapOverrides, JSON.parse(keymapWas.overrides));
+      }
+
+      // SHL-27: subsections nest as deep as the report does.
+      const deep = analysisSectionHtml(
+        { id: "a", title: "A", rows: [], subsections: [{ id: "b", title: "B", rows: [], subsections: [{ id: "c", title: "C", rows: [] }] }] },
+        new Set()
+      );
+      ok("a subsection of a subsection is drawn", /data-sub="b"/.test(deep) && /data-sub="c"/.test(deep), deep);
+    } catch (e) {
+      results.push({ name: "#474 nits (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #325: restoring the last location skips a folder that is gone -------
     try {
       const saved = { restored: restoredLocation, enter: enterCollection, canned: { ...window.__SL_CANNED } };

@@ -108,7 +108,8 @@ function analysisRowHtml(r) {
 function analysisSubHtml(s) {
   return (
     `<div class="an-sub" data-sub="${esc(s.id)}">${esc(s.title)}</div>` +
-    s.rows.map(analysisRowHtml).join("")
+    s.rows.map(analysisRowHtml).join("") +
+    (s.subsections || []).map(analysisSubHtml).join("")
   );
 }
 
