@@ -1795,6 +1795,11 @@ fn main() {
                 // named pipe. The thread blocks on connections forever, so it gets
                 // its own; it holds only this Arc, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // Changes to the user's data are requests with one receiver
+                // each; register them before anything can send one, the MCP
+                // server's tool calls included (MSG-24).
+                commands::init(catalog.clone());
+                ui_writes::init(catalog.clone());
                 // The MCP server, hosted in THIS process (never a second app),
                 // reached over a named pipe by the thin `storylight-mcp` relay. Its
                 // own thread (it blocks on connections forever); holds only clones
@@ -1803,10 +1808,6 @@ fn main() {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
                     std::thread::spawn(move || mcp::serve_pipe(ctx));
                 }
-                // Changes to the user's data are requests with one receiver
-                // each; register them before anything can send one.
-                commands::init(catalog.clone());
-                ui_writes::init(catalog.clone());
                 // Command timing (dev mode only): the collector and the bus sink.
                 timing::init();
                 timing::configure(&devtools::settings(&catalog));

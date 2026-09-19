@@ -256,7 +256,7 @@ fn run() -> Result<(), String> {
     let frames: Vec<Src> = loaded.into_iter().map(|(s, _, _)| s).collect();
     let run = hdr::merge_set(frames, base, calibrate, &mut |name, secs| eprintln!("  {name}: {secs:.2}s"))?;
     times.extend(run.times.iter().cloned());
-    let hdr::Run { frames, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, ghosts, merged, .. } = run;
+    let hdr::Run { frames, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, gains, ghosts, merged, .. } = run;
     let (w, h) = (frames[base].raw.width, frames[base].raw.height);
     let (hw, hh) = (w / 2, h / 2);
     eprintln!("sensor {w}x{h}; sigma_read {sigma_raw:.2} raw units ({sigma_how}); scales {scales:?}");
@@ -316,7 +316,7 @@ fn run() -> Result<(), String> {
         let mut s: Vec<f32> = merged.e.iter().step_by(101).copied().collect();
         percentile(&mut s, 0.9999)
     };
-    let merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
+    let mut merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
     let merge_png = stage(&mut times, "render merge", || render(&merged_raw, 0.0));
     merge_png.save(out_dir.join("merge.png")).map_err(|e| e.to_string())?;
     render(&merged_raw, -2.0).save(out_dir.join("merge-2ev.png")).map_err(|e| e.to_string())?;
@@ -355,7 +355,13 @@ fn run() -> Result<(), String> {
         "Storylight HDR spike. Sources: {}. tau {GHOST_TAU} stops, clip margin {CLIP_MARGIN}, crush {CRUSH_SIGMAS} sigma, hat 0.02..0.92 ramps 0.10.",
         frames.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")
     );
-    stage(&mut times, "write DNG", || write_dng(&dng_path, &merged_raw, &metas[base], &merge_png, &note))?;
+    // E5: the file's white is the merge's ceiling, and BaselineExposure says by how much.
+    let RawImageData::Float(samples) = &mut merged_raw.data else { unreachable!("the merge is float") };
+    let ceiling = hdr::ceiling(&scales, &gains, samples);
+    let baseline = hdr::baseline_exposure(ceiling);
+    hdr::scale_to_ceiling(samples, ceiling);
+    let note = format!("{note} Scaled to the merge's ceiling ({ceiling:.3}x the Base's white); BaselineExposure {:+.3}.", baseline.0 as f32 / baseline.1 as f32);
+    stage(&mut times, "write DNG", || write_dng(&dng_path, &merged_raw, &metas[base], &merge_png, &note, Some(baseline)))?;
     let size = std::fs::metadata(&dng_path).map(|m| m.len()).unwrap_or(0);
     let readback = stage(&mut times, "read back (rawler)", || rawler::decode_file(&dng_path));
     let readback_report = match &readback {
@@ -364,7 +370,7 @@ fn run() -> Result<(), String> {
                 RawImageData::Float(d) => (true, d.iter().copied().fold(f32::MIN, f32::max)),
                 RawImageData::Integer(d) => (false, *d.iter().max().unwrap_or(&0) as f32),
             };
-            if let Ok(()) = render(r, 0.0).save(out_dir.join("readback.png")) {}
+            if let Ok(()) = render(r, baseline.0 as f32 / baseline.1 as f32).save(out_dir.join("readback.png")) {}
             json!({ "ok": true, "float": is_float, "width": r.width, "height": r.height, "cpp": r.cpp,
                     "max": max, "white": r.whitelevel.0, "black": r.blacklevel.levels.iter().map(|b| b.as_f32()).collect::<Vec<_>>(),
                     "same_size_as_base": (r.width, r.height) == (w, h) })
@@ -399,6 +405,7 @@ fn run() -> Result<(), String> {
         "frames": frame_rows,
         "flagged_pct": { "clipped_everywhere": flagged[1], "crushed_everywhere": flagged[2], "border": flagged[3], "other": flagged[4] },
         "headroom_stops_median_where_base_clipped": headroom, "headroom_pixels_sampled": headroom_n,
+        "ceiling": ceiling, "baseline_exposure_stops": baseline.0 as f32 / baseline.1 as f32,
         "e_p99_99": max_e, "e_p99_99_stops": max_e.max(1e-6).log2(),
         "shadow_gain": { "sigma_base": shadow_gain.0, "sigma_merged": shadow_gain.1, "stops": shadow_gain.2, "block": [shadow_gain.3, shadow_gain.4] },
         "dng": { "path": dng_path.display().to_string(), "bytes": size }, "readback": readback_report,

@@ -19,7 +19,8 @@ use std::time::Instant;
 use rawler::dng::writer::DngWriter;
 use rawler::dng::{CropMode, DngCompression, DngPhotometricConversion, DNG_VERSION_V1_4};
 use rawler::rawimage::{BlackLevel, WhiteLevel};
-use rawler::tags::{ExifTag, TiffCommonTag};
+use rawler::formats::tiff::SRational;
+use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
@@ -51,8 +52,9 @@ pub const CLIP_MARGIN: f32 = 0.02;
 pub const CRUSH_SIGMAS: f32 = 4.0;
 /// Ghost test: stops of disagreement with the Base after alignment.
 pub const GHOST_TAU: f32 = 0.5;
-/// Most the alignment may move a wing, in half-resolution pixels (64 at full).
-pub const MAX_SHIFT_HALF: i32 = 32;
+/// Most the alignment may move a wing, in half-resolution pixels (128 at full; 126 was
+/// measured on a hand-held set, hdr-merge-spike.md section 10; the pyramid reaches 63).
+pub const MAX_SHIFT_HALF: i32 = 64;
 pub const PYRAMID_LEVELS: usize = 6;
 /// Alignment scores closer than this (a fraction of the compared bits) tie.
 pub const TIE_FRACTION: f64 = 2e-4;
@@ -629,6 +631,8 @@ pub struct Run {
     pub fits: Vec<Option<Fit>>,
     /// Share of compared pixels each wing's ghost mask flagged.
     pub ghost_area: Vec<f64>,
+    /// The gain applied per frame (1 unless `calibrate` and the fit was believable).
+    pub gains: Vec<f32>,
     /// Soft ghost mask per wing at half resolution (empty for the Base).
     pub ghosts: Vec<Vec<f32>>,
     pub merged: Merged,
@@ -725,7 +729,33 @@ pub fn merge_set(
     // --- merge --------------------------------------------------------------------------
     let merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts));
 
-    Ok(Run { frames, base, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, ghosts, merged, times })
+    Ok(Run { frames, base, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, gains, ghosts, merged, times })
+}
+
+/// The merge's ceiling (E5, #588): the highest value in the merge, in the Base's units
+/// (its white = 1). Usually the darkest frame at its clip, `scale / gain`, but a pixel
+/// clipped in every frame takes the darkest frame's raw value, which a sensor can carry
+/// past the white level the file declares, so the samples' own maximum counts too (the
+/// first set measured: 8.0 by the scales, 9.41 in the data). The DNG is written divided
+/// by it so its own white level (1) is the merge's ceiling, as Lightroom's and
+/// LightCraft's are, and nothing is above it.
+pub fn ceiling(scales: &[f32], gains: &[f32], e: &[f32]) -> f32 {
+    let by_scale = scales.iter().zip(gains).map(|(s, g)| s / g).fold(1.0, f32::max);
+    by_scale.max(e.par_iter().copied().reduce(|| f32::MIN, f32::max))
+}
+
+/// Divide the merged samples (`RawImageData::Float`) by `ceiling` (in place), so the brightest possible value is the
+/// file's white level. A reader that clips at the white level then loses nothing, and one
+/// that applies `BaselineExposure` ([`baseline_exposure`]) shows the Base's brightness.
+pub fn scale_to_ceiling(samples: &mut [f32], ceiling: f32) {
+    let k = 1.0 / ceiling;
+    samples.par_iter_mut().for_each(|v| *v *= k);
+}
+
+/// `BaselineExposure` (DNG tag 50730, stops) for a file scaled by `ceiling`: `log2(ceiling)`
+/// as a signed rational in thousandths of a stop, the precision the tag is read back at.
+pub fn baseline_exposure(ceiling: f32) -> (i32, i32) {
+    ((ceiling.max(1e-6).log2() * 1000.0).round() as i32, 1000)
 }
 
 /// The merge as a raw: the Base's tags and mosaic with the merged radiance as
@@ -754,13 +784,21 @@ pub fn unique_dng_path(out_dir: &Path, base_name: &str) -> PathBuf {
     p
 }
 
-pub fn write_dng(path: &Path, merged_raw: &RawImage, meta: &rawler::decoders::RawMetadata, preview: &image::RgbImage, note: &str) -> Result<(), String> {
+/// `baseline_exposure` is [`baseline_exposure`]'s answer for a file scaled by [`ceiling`]
+/// (`None` writes no tag: the samples are in the Base's units, as before E5).
+pub fn write_dng(
+    path: &Path, merged_raw: &RawImage, meta: &rawler::decoders::RawMetadata, preview: &image::RgbImage, note: &str,
+    baseline_exposure: Option<(i32, i32)>,
+) -> Result<(), String> {
     let e = |e: rawler::dng::writer::DngError| e.to_string();
     let file = File::create(path).map_err(|e| e.to_string())?;
     let mut dng = DngWriter::new(BufWriter::new(file), DNG_VERSION_V1_4).map_err(e)?;
     dng.load_base_tags(merged_raw).map_err(e)?;
     dng.load_metadata(meta).map_err(e)?;
     dng.root_ifd_mut().add_tag(TiffCommonTag::Software, "Storylight HDR spike");
+    if let Some((n, d)) = baseline_exposure {
+        dng.root_ifd_mut().add_tag(DngTag::BaselineExposure, SRational::new(n, d));
+    }
     dng.root_ifd_mut().add_tag(ExifTag::ImageDescription, note);
     let prev = image::DynamicImage::ImageRgb8(preview.clone());
     {
@@ -814,6 +852,25 @@ mod tests {
         assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
     }
 
+    /// E5 (#588): the file's white level is the merge's ceiling, and BaselineExposure
+    /// gives the Base's brightness back.
+    #[test]
+    fn the_ceiling_is_the_darkest_frames_clip_and_the_exposure_tag_undoes_the_scaling() {
+        let none: &[f32] = &[0.5, 2.0];
+        assert!((ceiling(&[1.0, 8.4, 0.13], &[1.0, 1.0, 1.0], none) - 8.4).abs() < 1e-6, "the darkest frame, scaled up, at its clip");
+        assert!((ceiling(&[1.0, 8.4, 0.13], &[1.0, 1.05, 1.0], none) - 8.4 / 1.05).abs() < 1e-5, "its fitted gain counts");
+        assert_eq!(ceiling(&[1.0, 8.0], &[1.0, 1.0], &[0.5, 9.41, 3.0]), 9.41, "a pixel clipped everywhere can carry more than the scale says");
+        let (n, d) = baseline_exposure(9.41);
+        assert_eq!(d, 1000);
+        assert!((n as f32 / d as f32 - 9.41f32.log2()).abs() < 1e-3, "{n}/{d}");
+        let mut v = vec![0.5f32, 4.7, 9.41, 0.0];
+        scale_to_ceiling(&mut v, 9.41);
+        assert!((v[2] - 1.0).abs() < 1e-6, "the ceiling is the white level");
+        assert!((v[0] - 0.5 / 9.41).abs() < 1e-6);
+        let back = v[1] * 2f32.powf(n as f32 / d as f32);
+        assert!((back - 4.7).abs() < 0.01, "applying the exposure restores the Base's units: {back}");
+    }
+
     #[test]
     fn the_engine_id_is_a_hash_of_the_source_that_changes_with_it() {
         assert_eq!(fnv1a(b""), 0xcbf29ce484222325, "FNV-1a of nothing is its offset basis");
@@ -859,6 +916,44 @@ mod tests {
         let narrow = align_luma(&base, &wing, w, h, 20);
         assert!(narrow.capped, "28 px is past a window of 20");
         assert_eq!(narrow.shift.0, 20);
+    }
+
+    /// Smooth value noise at four scales: structure at every scale of the pyramid
+    /// that, unlike `texture`'s sines, repeats nowhere (a repeat lets a coarse level
+    /// settle on the wrong period).
+    fn noise(x: i32, y: i32) -> f32 {
+        let lattice = |i: i32, j: i32, seed: u32| -> f32 {
+            let mut h = (i as u32).wrapping_mul(0x9E3779B1) ^ (j as u32).wrapping_mul(0x85EBCA6B) ^ seed.wrapping_mul(0xC2B2AE35);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B3C6D);
+            h ^= h >> 12;
+            (h & 0xFFFF) as f32 / 65535.0
+        };
+        let mut v = 0.0;
+        for (k, cell) in [64.0f32, 32.0, 16.0, 8.0].iter().enumerate() {
+            let (fx, fy) = (x as f32 / cell, y as f32 / cell);
+            let (i, j) = (fx.floor() as i32, fy.floor() as i32);
+            let (tx, ty) = (fx - i as f32, fy - j as f32);
+            let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+            let a = lattice(i, j, k as u32) * (1.0 - sx) + lattice(i + 1, j, k as u32) * sx;
+            let b = lattice(i, j + 1, k as u32) * (1.0 - sx) + lattice(i + 1, j + 1, k as u32) * sx;
+            v += (a * (1.0 - sy) + b * sy) / (k as f32 + 1.0);
+        }
+        v / 2.083
+    }
+
+    /// E6 (#588): hand-held frames at 8192 px wide were measured shifted by up to 126
+    /// full-resolution pixels (Estatoe Falls, 63 half-resolution); a window of 32
+    /// half-resolution pixels clamped them. A shift of 50 is found, not capped.
+    #[test]
+    fn a_hand_held_shift_of_fifty_half_resolution_pixels_is_found() {
+        let (w, h) = (1024, 1024);
+        let base = image(w, h, noise);
+        let (dx, dy) = (-50, 17);
+        let wing = image(w, h, |x, y| noise(x - dx, y - dy) * 0.9);
+        let a = align(&pyramid(&base, w, h), &pyramid(&wing, w, h));
+        assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
+        assert!(!a.capped);
     }
 
     /// A sky: the bitmaps agree at any shift along it, so every candidate ties. The

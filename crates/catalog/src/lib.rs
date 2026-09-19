@@ -549,6 +549,47 @@ impl CatalogTx<'_> {
         self.insert_draft_piles(coll, piles)
     }
 
+    /// The swap of [`Catalog::replace_draft_piles`]: drop the collection's old drafts and make
+    /// the staged ones, set-based. A photo that already has an entry (a kept pile, a
+    /// placement the user made while the staging ran) is not taken, and a draft left with
+    /// no photo is not made; positions are the photo's place among the pile's remaining members.
+    fn swap_in_staged_drafts(&self, coll: i64, stage: &str) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='pile'
+               AND parent_id IN (SELECT id FROM piles WHERE collection_id=?1 AND draft=1)",
+            [coll],
+        )?;
+        self.tx.execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
+        let base: i64 = self.tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM piles", [], |r| r.get(0))?;
+        // The uuid is given here, not left to the table's AFTER INSERT trigger: that is one
+        // more statement for every pile, inside the one transaction a press waits behind.
+        self.tx.execute(
+            &format!(
+                "INSERT INTO piles(id, collection_id, name, draft, uuid)
+                 SELECT ?2 + idx, ?1, name, 1, {} FROM
+                   (SELECT DISTINCT s.idx AS idx, s.name AS name FROM {stage} s
+                     WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.child_kind='photo' AND e.child_id=s.photo_id)
+                     ORDER BY s.idx)",
+                schema::UUID_EXPR
+            ),
+            params![coll, base],
+        )?;
+        self.tx.execute(
+            &format!(
+                "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
+                 SELECT 'pile', ?1 + idx, 'photo', photo_id, n FROM
+                   (SELECT s.idx AS idx, s.photo_id AS photo_id,
+                           row_number() OVER (PARTITION BY s.idx ORDER BY s.pos) - 1 AS n
+                      FROM {stage} s
+                     WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.child_kind='photo' AND e.child_id=s.photo_id))
+                 WHERE true
+                 ON CONFLICT(child_kind, child_id) DO NOTHING"
+            ),
+            params![base],
+        )?;
+        Ok(())
+    }
+
     /// Add draft piles without disturbing existing ones — the **incremental**
     /// cluster: only newly-ungrouped images are clustered, and their piles are
     /// appended, leaving every existing pile (kept or draft) intact.
@@ -992,7 +1033,28 @@ pub struct Catalog {
     readers: ReadPool,
     /// Path the DB lives at, for backups.
     db_path: PathBuf,
+    /// Transactions committed through [`Catalog::transaction`], for the tests and probes
+    /// that check how a bulk write is cut up.
+    committed: std::sync::atomic::AtomicU64,
 }
+
+/// Rows a bulk writer commits in one transaction, sized so one chunk holds the writer
+/// about 10 ms (measured at 4000 photos by `examples/writer_hold_bulk.rs`, #387; the
+/// longest flag press behind a chunk, release build): capture times 7 ms at 100 rows,
+/// mtimes 5 ms at 250, loose placement 8 ms at 100; EXIF and stats rows are heavier
+/// (about 200 us a row with their JSON), so 40; a draft pile of five photos is about
+/// 2.5 ms to stage and 2.5 ms to add.
+const LOAD_CHUNK: usize = 100;
+const MTIME_CHUNK: usize = 250;
+const EXIF_CHUNK: usize = 40;
+const STATS_CHUNK: usize = 40;
+const LOOSE_CHUNK: usize = 100;
+/// Draft piles staged in one transaction by [`Catalog::replace_draft_piles`].
+const STAGE_CHUNK: usize = 15;
+/// Draft piles appended in one transaction by [`Catalog::add_draft_piles`].
+const ADD_CHUNK: usize = 12;
+/// How long a bulk write lets go of the writer between chunks.
+const CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// A fixed pool of read-only SQLite connections, handed out one at a time and
 /// returned on drop. Blocks only when every connection is checked out at once.
@@ -1130,7 +1192,7 @@ impl Catalog {
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
         let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
-        let cat = Self { conn: Mutex::new(conn), readers, db_path: db_path.to_path_buf() };
+        let cat = Self { conn: Mutex::new(conn), readers, db_path: db_path.to_path_buf(), committed: Default::default() };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
         cat.seed_labels(label_defaults)?;
@@ -1760,7 +1822,31 @@ impl Catalog {
         let ctx = CatalogTx { tx };
         let out = f(&ctx)?;
         ctx.tx.commit()?;
+        self.committed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// How many transactions [`Catalog::transaction`] has committed.
+    pub fn transactions(&self) -> u64 {
+        self.committed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Commit `rows` a chunk at a time, one transaction per chunk, and let go of the writer
+    /// for [`CHUNK_PAUSE`] between chunks (#387). A background pass storing a whole
+    /// collection in one transaction held the one writer for 60-500 ms at 4000 photos, and
+    /// a flag press or an edit waited all of it. The lock is not fair: without the pause the
+    /// same thread takes it straight back, so a waiter would still wait for every chunk.
+    /// A chunk that fails ends the write; the earlier chunks stay committed, which is fine
+    /// for rows that arrive a few at a time anyway (EXIF, stats, capture times, loose
+    /// placement).
+    fn in_chunks<T>(&self, rows: &[T], size: usize, mut write: impl FnMut(&CatalogTx, &T) -> Result<()>) -> Result<()> {
+        for (i, chunk) in rows.chunks(size.max(1)).enumerate() {
+            if i > 0 {
+                std::thread::sleep(CHUNK_PAUSE);
+            }
+            self.transaction(|tx| chunk.iter().try_for_each(|r| write(tx, r)))?;
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------- piles (v7)
@@ -1790,34 +1876,73 @@ impl Catalog {
     }
 
     /// Persist a clustering result, replacing this collection's draft piles and
-    /// leaving kept piles alone (a full re-cluster). One transaction.
+    /// leaving kept piles alone (a full re-cluster). Staged in chunks, swapped in by one
+    /// short transaction: a reader never sees half of it (#387).
     pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        // A whole collection's drafts in one transaction held the writer for 400-500 ms at
+        // 4000 photos (#387), and a press waited all of it. The new set is staged in
+        // chunks into a temp table (this connection only: no reader sees it), then one
+        // short transaction swaps it in, so a reader sees the old set whole or the new
+        // set whole.
+        static STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let collection_path = pathkey::canon_keep_case(collection_path);
-        self.transaction(|tx| tx.replace_draft_piles(&collection_path, piles))
+        let coll: i64 = self
+            .reader()
+            .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
+            .context("collection not registered")?;
+        // A table of its own for each call, dropped at the end: dropping is quick, deleting
+        // thousands of rows from a shared one was not.
+        let stage = format!("temp.draft_stage_{}", STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.transaction(|tx| {
+            tx.tx.execute_batch(&format!(
+                "CREATE TEMP TABLE {} (idx INTEGER NOT NULL, name TEXT, pos INTEGER NOT NULL, photo_id INTEGER NOT NULL)",
+                stage.trim_start_matches("temp.")
+            ))?;
+            Ok(())
+        })?;
+        let indexed: Vec<(usize, &NewDraftPile)> = piles.iter().enumerate().collect();
+        let staged = self.in_chunks(&indexed, STAGE_CHUNK, |tx, (idx, pile)| {
+            for (pos, file) in pile.files.iter().enumerate() {
+                let id = photo_id(&tx.tx, coll, file)?;
+                tx.tx.execute(
+                    &format!("INSERT INTO {stage}(idx, name, pos, photo_id) VALUES(?1, ?2, ?3, ?4)"),
+                    params![*idx as i64, pile.name, pos as i64, id],
+                )?;
+            }
+            Ok(())
+        });
+        let swapped = staged.and_then(|()| self.transaction(|tx| tx.swap_in_staged_drafts(coll, &stage)));
+        let _ = self.transaction(|tx| Ok(tx.tx.execute_batch(&format!("DROP TABLE {stage}"))?));
+        swapped
     }
 
     /// Append draft piles for newly-ungrouped images without touching existing
-    /// piles (the incremental cluster). One transaction.
+    /// piles (the incremental cluster). A chunk of piles a transaction (#387).
     pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
         let collection_path = pathkey::canon_keep_case(collection_path);
-        self.transaction(|tx| tx.add_draft_piles(&collection_path, piles))
+        let coll: i64 = self
+            .reader()
+            .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
+            .context("collection not registered")?;
+        self.in_chunks(piles, ADD_CHUNK, |tx, pile| tx.insert_draft_piles(coll, std::slice::from_ref(pile)))
     }
 
     /// Record photos the grouping scan handled but left out of every pile as
     /// loose photos of the collection, so they count as grouped. A photo that
-    /// already has an entry keeps it. One transaction.
+    /// already has an entry keeps it. A chunk of files a transaction (#387).
     pub fn place_loose(&self, collection_path: &str, files: &[String]) -> Result<()> {
         let collection_path = pathkey::canon_keep_case(collection_path);
-        self.transaction(|tx| {
-            let coll = tx.collection_id(&collection_path)?;
-            for f in files {
-                let id = photo_id(&tx.tx, coll, f)?;
-                tx.tx.execute(
-                    "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
-                     VALUES('collection', ?1, 'photo', ?2)",
-                    params![coll, id],
-                )?;
-            }
+        let coll: i64 = self
+            .reader()
+            .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
+            .context("collection not registered")?;
+        self.in_chunks(files, LOOSE_CHUNK, |tx, f| {
+            let id = photo_id(&tx.tx, coll, f)?;
+            tx.tx.execute(
+                "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
+                 VALUES('collection', ?1, 'photo', ?2)",
+                params![coll, id],
+            )?;
             Ok(())
         })
     }
@@ -1917,21 +2042,14 @@ impl Catalog {
     /// Store loaded metadata for a batch of images in one transaction (the Load
     /// pass). Updates only `captured_at` on rows that already exist.
     pub fn load_images(&self, images: &[LoadedImage]) -> Result<()> {
-        self.transaction(|tx| {
-            for img in images {
-                tx.load_image(&img.path, img.captured_at)?;
-            }
-            Ok(())
-        })
+        self.in_chunks(images, LOAD_CHUNK, |tx, img| tx.load_image(&img.path, img.captured_at))
     }
 
     /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
     /// scan's, so a reopened collection can version its thumbnails by them.
     pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
-        self.transaction(|tx| {
-            for (path, mtime) in rows {
-                tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
-            }
+        self.in_chunks(rows, MTIME_CHUNK, |tx, (path, mtime)| {
+            tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             Ok(())
         })
     }
@@ -1939,23 +2057,15 @@ impl Catalog {
     /// Store EXIF facts for a batch of images in one transaction (the EXIF pass,
     /// v10). One lock, one commit — same discipline as `load_images`.
     pub fn set_exif_rows(&self, rows: &[ExifRow]) -> Result<()> {
-        self.transaction(|tx| {
-            for r in rows {
-                tx.set_exif(&r.path, r.model.as_deref(), r.exif_json.as_deref(), r.captured_at, r.width, r.height)?;
-            }
-            Ok(())
+        self.in_chunks(rows, EXIF_CHUNK, |tx, r| {
+            tx.set_exif(&r.path, r.model.as_deref(), r.exif_json.as_deref(), r.captured_at, r.width, r.height)
         })
     }
 
     /// Store develop-state stats for a batch of images in one transaction (the
     /// image-stats pass, v11).
     pub fn set_stats_rows(&self, rows: &[StatsRow]) -> Result<()> {
-        self.transaction(|tx| {
-            for r in rows {
-                tx.set_stats(&r.path, &r.stats_json)?;
-            }
-            Ok(())
-        })
+        self.in_chunks(rows, STATS_CHUNK, |tx, r| tx.set_stats(&r.path, &r.stats_json))
     }
 
     /// Of the images under `dir` (a collection folder), the canonical paths that
@@ -3657,6 +3767,161 @@ mod tests {
         assert!(cat.writer().is_autocommit(), "no transaction left open on the recovered connection");
         let n: i64 = cat.writer().query_row("SELECT COUNT(*) FROM photos WHERE path='c:/x/a.cr3'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0, "the half-done write was rolled back, not joined by the next writer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A collection of `n` photos registered in a fresh catalog (c:/bench/shoot/IMG_00000.cr3 ...).
+    fn bulk_catalog(test: &str, n: usize) -> (std::sync::Arc<super::Catalog>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sl-bulk-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        cat.collection_add("c:/bench/shoot", "shoot", "registered").unwrap();
+        let rows: Vec<super::StatsRow> =
+            (0..n).map(|i| super::StatsRow { path: format!("c:/bench/shoot/img_{i:05}.cr3"), stats_json: "{}".into() }).collect();
+        cat.set_stats_rows(&rows).unwrap();
+        (std::sync::Arc::new(cat), dir)
+    }
+
+    /// #387: each bulk writer commits a chunk of rows at a time and lets the writer go
+    /// between chunks, so a flag press waits for one chunk (about 10 ms), not the whole
+    /// collection (60-500 ms measured at 4000 photos). Counted in transactions, not time.
+    #[test]
+    fn the_bulk_writers_commit_in_chunks() {
+        let n = 1050;
+        let (cat, dir) = bulk_catalog("chunks", n);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let used = |f: &dyn Fn()| {
+            let before = cat.transactions();
+            f();
+            cat.transactions() - before
+        };
+        let imgs: Vec<super::LoadedImage> = (0..n).map(|i| super::LoadedImage { path: path(i), captured_at: Some(1_700_000_000 + i as i64) }).collect();
+        assert_eq!(used(&|| cat.load_images(&imgs).unwrap()), 11, "load_images: 100 a transaction");
+        let mt: Vec<(String, i64)> = (0..n).map(|i| (path(i), 1_600_000_000 + i as i64)).collect();
+        assert_eq!(used(&|| cat.set_mtimes(&mt).unwrap()), 5, "set_mtimes: 250 a transaction");
+        let ex: Vec<super::ExifRow> = (0..n)
+            .map(|i| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some("{}".into()), captured_at: Some(1_700_000_000 + i as i64), width: Some(4), height: Some(3) })
+            .collect();
+        assert_eq!(used(&|| cat.set_exif_rows(&ex).unwrap()), 27, "set_exif_rows: 40 a transaction");
+        let st: Vec<super::StatsRow> = (0..n).map(|i| super::StatsRow { path: path(i), stats_json: "{\"v\":2}".into() }).collect();
+        assert_eq!(used(&|| cat.set_stats_rows(&st).unwrap()), 27, "set_stats_rows: 40 a transaction");
+        let loose: Vec<String> = (0..n).map(|i| format!("img_{i:05}.cr3")).collect();
+        assert_eq!(used(&|| cat.place_loose("c:/bench/shoot", &loose).unwrap()), 11, "place_loose: 100 a transaction");
+        assert_eq!(used(&|| cat.set_stats_rows(&[]).unwrap()), 0, "nothing to write takes no transaction");
+
+        // Chunked, every row still arrives.
+        let stored = cat.images_of("c:/bench/shoot").unwrap();
+        assert_eq!(stored.len(), n);
+        assert!(stored.iter().all(|s| s.mtime == Some(1_600_000_000 + s.path.trim_start_matches("c:/bench/shoot/img_").trim_end_matches(".cr3").parse::<i64>().unwrap())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #387: replacing a collection's draft piles writes the new set in chunks without
+    /// showing it, then swaps it in with one short transaction, so a reader (the grid
+    /// opening, a sheet, an undo) sees the old set whole or the new set whole, never half.
+    #[test]
+    fn replace_draft_piles_is_never_seen_half_done() {
+        let n = 3000;
+        let (cat, dir) = bulk_catalog("replace", n);
+        let names = |lo: usize, hi: usize| -> Vec<String> { (lo..hi).map(|i| format!("img_{i:05}.cr3")).collect() };
+        let piles_of_5 = |offset: usize| -> Vec<super::NewDraftPile> {
+            (0..n / 5).map(|k| super::NewDraftPile { name: Some(format!("g{offset}-{k}")), files: names(k * 5, k * 5 + 5) }).collect()
+        };
+        cat.replace_draft_piles("c:/bench/shoot", &piles_of_5(0)).unwrap();
+        let old = cat.piles_of("c:/bench/shoot").unwrap();
+        assert_eq!(old.len(), n / 5);
+
+        let before = cat.transactions();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (cat, done) = (cat.clone(), done.clone());
+            let new = piles_of_5(1);
+            std::thread::spawn(move || {
+                cat.replace_draft_piles("c:/bench/shoot", &new).unwrap();
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let mut seen_old = 0;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let now = cat.piles_of("c:/bench/shoot").unwrap();
+            assert_eq!(now.len(), n / 5, "never a half set");
+            let first = now[0].name.clone().unwrap();
+            let prefix = if first.starts_with("g0-") { seen_old += 1; "g0-" } else { "g1-" };
+            assert!(now.iter().all(|p| p.name.as_deref().unwrap().starts_with(prefix)), "one set whole, not a mix");
+        }
+        writer.join().unwrap();
+        assert!(seen_old > 0, "a read between the chunks got the old set");
+        let chunks = (n / 5 + 14) / 15;
+        assert_eq!(cat.transactions() - before, chunks as u64 + 3, "stage table, one transaction a chunk, the swap, the clean-up");
+        let after = cat.piles_of("c:/bench/shoot").unwrap();
+        assert_eq!(after.len(), n / 5);
+        assert!(after.iter().enumerate().all(|(k, p)| p.draft && p.name.as_deref() == Some(format!("g1-{k}").as_str()) && p.files == names(k * 5, k * 5 + 5)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The swap keeps what the old replace kept: a photo a kept pile or a placement already
+    /// holds is not taken, and a draft left with no photo is not made.
+    #[test]
+    fn replace_draft_piles_leaves_placed_photos_alone() {
+        let (cat, dir) = bulk_catalog("replace-placed", 12);
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        cat.replace_draft_piles("c:/bench/shoot", &[super::NewDraftPile { name: None, files: vec![f(0), f(1), f(2)] }]).unwrap();
+        // The user stacks images 1, 2 and 3 into a kept pile.
+        cat.update_pile(None, Some(&[f(1), f(2), f(3)]), super::Actor::User, Some("c:/bench/shoot")).unwrap();
+        cat.replace_draft_piles(
+            "c:/bench/shoot",
+            &[
+                super::NewDraftPile { name: Some("a".into()), files: vec![f(0), f(1), f(4)] },
+                super::NewDraftPile { name: Some("b".into()), files: vec![f(2), f(3)] },
+                super::NewDraftPile { name: Some("c".into()), files: vec![f(5), f(6)] },
+            ],
+        )
+        .unwrap();
+        let piles = cat.piles_of("c:/bench/shoot").unwrap();
+        let drafts: Vec<(Option<String>, Vec<String>)> = piles.iter().filter(|p| p.draft).map(|p| (p.name.clone(), p.files.clone())).collect();
+        assert_eq!(
+            drafts,
+            [(Some("a".into()), vec![f(0), f(4)]), (Some("c".into()), vec![f(5), f(6)])],
+            "1 stays in the kept pile, and b (both members placed) is not made"
+        );
+        assert!(piles.iter().any(|p| !p.draft && p.files.len() == 3), "the kept pile is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Appending draft piles (the incremental cluster) goes a chunk of piles at a time too.
+    #[test]
+    fn add_draft_piles_commits_in_chunks() {
+        let (cat, dir) = bulk_catalog("add-drafts", 650);
+        let piles: Vec<super::NewDraftPile> =
+            (0..130).map(|k| super::NewDraftPile { name: None, files: (k * 5..k * 5 + 5).map(|i| format!("img_{i:05}.cr3")).collect() }).collect();
+        let before = cat.transactions();
+        cat.add_draft_piles("c:/bench/shoot", &piles).unwrap();
+        assert_eq!(cat.transactions() - before, 11, "130 piles: 12 a transaction");
+        assert_eq!(cat.piles_of("c:/bench/shoot").unwrap().len(), 130);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A press made while a long bulk write is running commits before the write is over.
+    #[test]
+    fn a_flag_press_gets_in_between_the_chunks_of_a_bulk_write() {
+        let n = 6000;
+        let (cat, dir) = bulk_catalog("between", n);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (cat, done) = (cat.clone(), done.clone());
+            std::thread::spawn(move || {
+                let imgs: Vec<super::LoadedImage> =
+                    (0..n).map(|i| super::LoadedImage { path: format!("c:/bench/shoot/img_{i:05}.cr3"), captured_at: Some(i as i64) }).collect();
+                cat.load_images(&imgs).unwrap();
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        let finished_first = done.load(std::sync::atomic::Ordering::SeqCst);
+        writer.join().unwrap();
+        assert!(!finished_first, "the press waited for the whole write instead of getting in between its chunks");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

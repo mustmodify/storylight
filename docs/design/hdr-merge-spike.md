@@ -388,6 +388,8 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 | E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
 | E1b a clipped Base is not overruled by one wing's mask | unchanged | unchanged | unchanged | unchanged | unchanged (DNG byte-identical to E1a) | 0.22% | same |
 | E2 leave out pixels next to a clipped photosite (3x3 max, 0.80 to 0.96) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | **-0.005** / +0.011 | 3.91% / 1.65% | **0.04%** (LR 0.00%) | merge stages 4.7 s (4.5 before) |
+| E3 colour noise: measured, no change (see below) | | | | | | | |
+| E5 scale to the ceiling, write BaselineExposure +3.234 | unchanged | unchanged | unchanged | unchanged | unchanged | 0.04% | merge and write stages unchanged (the early stages' wall times that run were 3x slower: the machine was busy with other builds) |
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
@@ -465,3 +467,79 @@ is the place, on the merged file like any other. **Recommendation: no change to 
 for E3; the gap is not a merge defect.** If JW wants it closed in the merge anyway, the
 cheap form is a chroma-only median on the demosaiced half-size view, which is a Develop
 feature, not a WP4 engine one.
+
+**The end-to-end check for E3 stays open until WP6** (Tech Lead's ruling on E3, relayed
+2026-09-13: not a merge defect, no chroma smoothing in the merge; a merged raw is a master and
+denoise is an edit). "Left to Develop's colour noise reduction" holds only once Develop can
+open the float DNG: today the GPU path reads a float raw as zeros (WP6). So the check that
+closes E3 is the merged DNG in Develop with colour NR at its default, exported, compared with
+Lightroom's export (JW, item 142: the export is the deliverable). Not done; waits for WP6.
+
+**E5 reading.** The file is written divided by the merge's ceiling (`hdr::ceiling`: the
+larger of the darkest frame at its clip, 8.0 here, and the data's own maximum, 9.41: a pixel
+clipped in every frame takes the darkest frame's raw value, which the sensor carries past the
+declared white; the first version used the scale alone and the read-back maximum was 1.18,
+caught by the check below) and carries `BaselineExposure` +3.234 (`log2` of it, in thousandths,
+tag 50730 as a signed rational). Lightroom's is +3.56 (the 3.29 stops its ceiling is above
+the Base's white, and 0.27 of its own). Checks: the read-back DNG's maximum is exactly 1.0,
+its white level 1, `BaselineExposure` read back from the file; and with the harness adding
+the exposure back (a reader that applies the tag), every figure above is the same as before
+the scaling, to the digit (clipped p50, noise, foliage, gains, disagreement, cloud rim). A
+reader that clips at the white level now loses nothing; one that ignores the tag shows the
+picture 3.2 stops dark, as it would Lightroom's. **Storylight's own readers do not apply
+`BaselineExposure` yet** (rawler 0.8 does not put it in `RawImage`; the CPU half-size path
+and the thumbnails of a merged DNG would be dark): that belongs to WP6 with the Develop path,
+and is the reason a merged DNG must not be offered to the library before it. Format (half
+float with lossless compression, or lossless JPEG XL) is WP6's measurement, unchanged:
+this file is still 179 MB uncompressed 32-bit float.
+
+### E6, hand-held alignment: measured on Estatoe Falls (2026-08-23, 11 brackets, #585)
+
+All ten three-frame brackets of `E:\Photography6\Estatoe Falls with Meadow Wardens`
+(`_T1A9023` to `_T1A9064`; `_T1A9018-21` is four frames and the bracket detector refuses it
+as one set) were merged with `hdr_spike` as it stood after E5, then again with the shift
+window raised. Per wing: the whole-frame shift in full-resolution pixels, and the share of
+bitmap pixels that still disagree at that shift (`xor`: at no shift to at the shift, the
+merge's own alignment score; 0.000-0.001 on every tripod set), and the share of compared
+pixels the ghost test then masks.
+
+| set (first frame) | wing 1 shift | xor no shift to shift | ghost | wing 2 shift | xor | ghost | what it is |
+|---|---|---|---|---|---|---|---|
+| 9034 | 0, 0 | 0.000 / 0.000 | 0.2% | 0, 0 | 0.000 / 0.000 | 0.1% | still (Lightroom's merge exists: 0.19% of pixels differ by more than half a stop, section 9's harness) |
+| 9030 | 2, 0 | 0.005 to 0.001 | 0.7% | 6, 0 | 0.038 to 0.006 | 1.8% | hand-held, translation fixes it |
+| 9042 | -4, -20 | 0.062 to 0.005 | 0.7% | -10, -56 | 0.100 to 0.016 | 16.4% | hand-held, translation fixes it; water |
+| 9050 | 10, 34 | 0.040 to 0.006 | 6.3% | 8, 22 | 0.029 to 0.007 | 9.1% | hand-held, translation fixes it |
+| 9054 | 2, **-78** (was -64, capped) | 0.014 to 0.003 | 24.6% | 42, **-88** (was -64) | 0.050 to 0.016 (was 0.022 at the cap) | 24.9% | hand-held, **capped before**; blur at the left of the frame |
+| 9023 | **-90** (was -64, capped) | 0.091 to 0.081 | 23.6% | 0, 0 | 0.064 to 0.064 | 26.1% | camera moving during the exposure (blurred sides) |
+| 9038 | -126, -50 (was -64) | 0.188 to 0.173 | 46.3% | -124, -34 | 0.127 to 0.117 | 35.5% | **intentional camera movement**: every frame a different smear; not a bracket to merge |
+| 9046 | 0, 10 | 0.056 to 0.053 | 15.7% | 0, 8 | 0.053 to 0.047 | 19.9% | hand-held, sharp; the shift does not help: foreground and water |
+| 9058 | 0, -2 | 0.018 to 0.017 | 1.0% | 0, -2 | 0.031 to 0.030 | 9.6% | hand-held, big rock close to the lens |
+| 9062 | -4, -2 | 0.034 to 0.021 | 0.6% | -4, -4 | 0.050 to 0.030 | 2.4% | hand-held, big rock close to the lens |
+
+**What the numbers say.** (1) One shift of the whole frame is enough where the scene is far
+away: sets 9030, 9042 and 9050 fall to 0.001-0.016 after it, 4 to 56 px of shift, no rotation
+visible in the score. (2) **The window was too small**: 9054, 9023 and 9038 asked for 78, 88,
+90, 124 and 126 pixels and were clamped to 64 (`capped`), and 9054's second wing reads
+0.022 at the cap and 0.016 free. The window is now 64 half-resolution pixels (128 at full
+resolution; the pyramid reaches 63); the change is the constant `MAX_SHIFT_HALF` and a test
+(a 50 px shift on a 1024 px noise image: found, not clamped; red at 32). (3) What is left,
+0.017-0.05 on 9046, 9058 and 9062 (hand-held, a big rock or the stream in the near
+foreground), is either parallax or rotation that a single shift cannot take out, or the
+scene moving (water, leaves); the numbers cannot tell which. A block-by-block residual
+search was tried on top (each 128 px block aligned on its own with `align_luma`) and does not
+separate them: on the tripod set it reports the same 2 px median residual, the bitmaps of
+frames three stops apart disagree at that scale from noise, so it was not kept. (4) 9038 is
+not a merge case at all (the camera swept during all three frames), and 9023, whose sides are blurred the same way, is close to it.
+
+**Recommendation for E6, not a port yet.** Keep the one-shift alignment with the larger
+window: it is right for the far-scene hand-held sets and the cost is a constant. Whether
+LightCraft's feature fit, per-block refinement and one resample would take the remaining
+0.02-0.05 down needs a reference we do not have for a hand-held set: Lightroom's merge of
+`_T1A9042` and of `_T1A9058` (hand-held, the first with water, the second with a rock
+close to the lens; both Auto Align on, Deghost default, saved next to the originals) would
+give the harness the same comparison section 9 makes on a tripod set (the ghost areas and the
+foreground detail against what JW actually gets). Until then the numbers do not show a
+residual misalignment that the ghost test does not already contain (its masks, 0.6-25%,
+send those pixels to the Base). Ask JW for those two merges (through the Code Reviewer).
+Memory: the merge stays on the Bayer plane (3 frames of 45 MP, 4.6 s of merge stages here),
+unlike LightCraft's after-demosaic ~4 GB.

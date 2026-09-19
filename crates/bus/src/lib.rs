@@ -12,20 +12,21 @@
 //!
 //! - **Broadcast, one-to-many.** One `publish` reaches every live subscriber
 //!   whose topic filter matches. There is no addressing and no reply — a reply
-//!   is just another message. (The old `ScanControl` mailbox in the shell was
-//!   *point-to-point* addressing; this supersedes it as the general mechanism.)
+//!   is just another message. (Point-to-point is a request: see below.)
 //! - **Alive messages only.** There is no history, no replay, no durability. A
 //!   subscriber hears what is published *after* it subscribes and nothing from
 //!   before. This is deliberate (design §1/§5/§9: no durable queue — on a crash
 //!   nothing is in flight, and the fingerprint cache is the durability that
 //!   pays). A message is a live signal, not a stored record.
-//! - **Publishing never blocks.** `publish` hands the message to a bounded
+//! - **Publishing never blocks.** `publish` hands the message to the dispatcher's
 //!   channel and returns immediately; a slow subscriber can never stall the
 //!   thread that published — principle 1 (the UI/an action must never wait on a
-//!   chore). Under a genuine flood the bounded channel drops the newest message
-//!   and counts it (`dropped()`), rather than growing without bound — principle
-//!   2 (be a good neighbour to the machine). Milestone-shaped traffic (a scan
-//!   started, a task finished) never comes close; the bound is a safety valve.
+//!   chore). The channel is unbounded, with a counted soft bound for broadcasts:
+//!   under a genuine flood `publish` drops the newest broadcast and counts it
+//!   (`Bus::stats()`), rather than growing without bound — principle 2 (be a good
+//!   neighbour to the machine). Milestone-shaped traffic (a scan started, a task
+//!   finished) never comes close; the bound is a safety valve. Requests and their
+//!   replies are never dropped.
 //! - **One dispatcher thread**, blocked on `recv` when idle (zero CPU — not the
 //!   every-2s poll that finding #26 condemns). It owns delivery, so subscriber
 //!   callbacks run *off* the publisher's thread: a callback may itself publish
@@ -450,7 +451,7 @@ impl Bus {
 
     /// Publish a message. Returns immediately — never blocks the caller. If the
     /// dispatch channel is momentarily full (a flood far past milestone
-    /// traffic), the message is dropped and counted; see [`Bus::dropped`].
+    /// traffic), the message is dropped and counted; see [`Bus::stats`].
     pub fn publish(&self, msg: Message) {
         broadcast(&self.dispatch, &self.health, msg);
     }
@@ -646,14 +647,6 @@ impl Bus {
         Subscription { id, subs: Arc::downgrade(&self.subs) }
     }
 
-    /// How many messages `publish` has dropped because the dispatch channel was
-    /// full. Nonzero means a real publish storm outran delivery — worth a look,
-    /// but never a correctness problem for alive-only signals. Expected to stay
-    /// zero in normal use.
-    pub fn dropped(&self) -> u64 {
-        self.health.dropped.load(Relaxed)
-    }
-
     /// A snapshot of the bus's own health counters (drops and slow deliveries).
     pub fn stats(&self) -> BusStats {
         BusStats {
@@ -722,14 +715,6 @@ mod tests {
     /// received message back over a channel and wait a bounded time. A real
     /// delivery arrives in well under this; a timeout means it never came.
     const WAIT: Duration = Duration::from_secs(2);
-
-    fn collector() -> (std::sync::mpsc::Sender<String>, impl Fn(&Message) + Send + 'static) {
-        let (tx, _rx) = channel::<String>();
-        let tx2 = tx.clone();
-        (tx, move |m: &Message| {
-            let _ = tx2.send(m.topic.clone());
-        })
-    }
 
     #[test]
     fn delivers_to_a_subscriber() {
@@ -1086,9 +1071,8 @@ mod tests {
     }
 
     /// A reply is never dropped, even when the broadcast queue is flooded past
-    /// its bound (a broadcast in that state is dropped and counted): the sender
-    /// no longer waits on a private channel, so the broadcast reply is all it
-    /// gets (TODO #169).
+    /// its bound (a broadcast in that state is dropped and counted): a reply reaches
+    /// a waiting sender and the broadcast alike.
     #[test]
     fn a_reply_survives_a_broadcast_flood() {
         let bus = Bus::new();
@@ -1117,13 +1101,6 @@ mod tests {
         start_signal_tx.send(()).unwrap();
         let got = done_rx.recv_timeout(Duration::from_secs(10)).expect("the reply arrived");
         assert_eq!(got, id);
-    }
-
-    // Referenced so the shared helper doesn't warn when only some tests use it.
-    #[test]
-    fn collector_helper_is_wired() {
-        let (_tx, cb) = collector();
-        cb(&Message::backend("noop", Value::Null));
     }
 
     // ------------------------------------------------------- command timing

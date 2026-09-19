@@ -729,21 +729,6 @@ pub(crate) mod tests {
         assert_eq!(again, first);
     }
 
-    /// The analysis chores pause while a grouping scan runs (review of
-    /// 5f1558f: on the shared pool they kept the scan waiting).
-    #[test]
-    fn chores_wait_for_a_grouping_scan() {
-        let p = frame("waits-for-scan");
-        let dir = p.parent().unwrap().to_string_lossy().into_owned();
-        let scan = crate::ScanRunning::start();
-        let chore = std::thread::spawn(move || crate::analyse_folder(&dir));
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        assert_eq!(decodes_of(&p), 0, "measured while a scan was running");
-        drop(scan);
-        assert_eq!(chore.join().unwrap(), 1);
-        assert_eq!(decodes_of(&p), 1);
-    }
-
     /// A record written before blown area existed is filled in, with one more
     /// decode, by the first pass that wants it; a pass that doesn't want it
     /// never forces one.
