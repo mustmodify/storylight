@@ -11,8 +11,11 @@
 //! Measured 2026-09-13 (4000 photos, this machine, two rounds, ms): load_images 272-426,
 //! set_mtimes 64-151, set_exif_rows 395-417, set_stats_rows 323-340, replace_draft_piles
 //! 412-509, add_draft_piles 516-520, place_loose (1000 files) 79-93, restore_exif_capture_times
-//! 16-17; each one transaction, so a press behind it waits that long. The app's 200-row stats
+//! 16-17; each one transaction, so a press behind it waited that long. The app's 200-row stats
 //! batches with a 5 ms gap: longest press 29-30 ms, 4 of ~73 over 20 ms.
+//! After chunking (this file, fresh catalog a round): p95 press 2.5-8 ms for every writer; the
+//! longest 17-29 ms, from a WAL auto-checkpoint landing in a chunk (with wal_autocheckpoint off
+//! the longest is 4-12 ms for every writer, 0 presses over 20 ms; idle presses: longest 0.4-4.5).
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,14 +66,18 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("sl-writer-hold-bulk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let cat = Arc::new(Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap().0);
-    cat.collection_add(DIR, "shoot", "registered").unwrap();
-    // The photos exist, as in a library already opened once.
     let stats = |round: usize| -> Vec<StatsRow> {
         let json = format!("{{\"v\":1,\"pad\":\"{}\"}}{round}", "x".repeat(430));
         (0..n).map(|i| StatsRow { path: path(i), stats_json: json.clone() }).collect()
     };
-    cat.set_stats_rows(&stats(0)).unwrap();
+    // A fresh catalog for each round (the photos exist, as in a library already opened once,
+    // and none is placed yet: a placed photo is not taken by a draft pile).
+    let fresh = |round: usize| -> Arc<Catalog> {
+        let cat = Arc::new(Catalog::open_at(&dir.join(format!("t{round}.slcat")), None, None).unwrap().0);
+        cat.collection_add(DIR, "shoot", "registered").unwrap();
+        cat.set_stats_rows(&stats(0)).unwrap();
+        cat
+    };
     let exif = |round: usize| -> Vec<ExifRow> {
         let json = format!("{{\"model\":\"Canon EOS R5\",\"pad\":\"{}\"}}{round}", "e".repeat(1500));
         (0..n)
@@ -94,7 +101,11 @@ fn main() {
         println!("{label:<44} {:>9.1} {:>11.1} {:>9.1} {:>10} {:>8}", r.0, r.1, r.2, r.3, r.4);
     };
 
+    let cat = fresh(0);
+    row("idle: presses with no writer", measure(&cat, |_| std::thread::sleep(std::time::Duration::from_millis(600))));
+    println!();
     for round in 1..=2 {
+        let cat = fresh(round);
         let imgs: Vec<LoadedImage> = (0..n).map(|i| LoadedImage { path: path(i), captured_at: Some(1_700_000_000 + (round * 7 + i) as i64) }).collect();
         row("load_images (all)", measure(&cat, move |c| c.load_images(&imgs).unwrap()));
         let mt: Vec<(String, i64)> = (0..n).map(|i| (path(i), 1_700_000_000 + (round * 5 + i) as i64)).collect();
@@ -110,13 +121,13 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }));
+        let loose: Vec<String> = (n - n / 4..n).map(name).collect();
+        row(&format!("place_loose ({} files)", loose.len()), measure(&cat, move |c| c.place_loose(DIR, &loose).unwrap()));
         let p = piles(5);
         row(&format!("replace_draft_piles ({} piles of 5)", n / 5), measure(&cat, move |c| c.replace_draft_piles(DIR, &p).unwrap()));
         cat.replace_draft_piles(DIR, &[]).unwrap();
         let p = piles(5);
         row(&format!("add_draft_piles ({} piles of 5)", n / 5), measure(&cat, move |c| c.add_draft_piles(DIR, &p).unwrap()));
-        let loose: Vec<String> = (0..n / 4).map(name).collect();
-        row(&format!("place_loose ({} files)", loose.len()), measure(&cat, move |c| c.place_loose(DIR, &loose).unwrap()));
         row("restore_exif_capture_times", measure(&cat, move |c| {
             c.restore_exif_capture_times(DIR).unwrap();
         }));
