@@ -32,7 +32,7 @@ const ALLOWED: &[(&str, &str)] = &[
 /// spans lines, or is followed by a blank line or a comment, is still read; one
 /// whose `fn` is not found within [`SCAN_LINES`] lines is an error here, not a
 /// command quietly left unchecked.
-fn sync_commands(sources: &[String]) -> Vec<String> {
+fn window_thread_commands(sources: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for text in sources {
         let lines: Vec<&str> = text.lines().collect();
@@ -48,7 +48,7 @@ fn sync_commands(sources: &[String]) -> Vec<String> {
                         attr_text.push(' ');
                         attr_text.push_str(next.trim());
                     }
-                    None => panic!("sync_commands: no closing `]` within {SCAN_LINES} lines of `{}`", l.trim()),
+                    None => panic!("window_thread_commands: no closing `]` within {SCAN_LINES} lines of `{}`", l.trim()),
                 }
             }
             let close = attr_text.find(']').expect("checked above");
@@ -64,7 +64,7 @@ fn sync_commands(sources: &[String]) -> Vec<String> {
             } else {
                 match lines[last + 1..].iter().take(SCAN_LINES).map(|s| s.trim()).find(|s| s.contains("fn ") && !s.starts_with("//")) {
                     Some(f) => f,
-                    None => panic!("sync_commands: no `fn` within {SCAN_LINES} lines after `{}`", l.trim()),
+                    None => panic!("window_thread_commands: no `fn` within {SCAN_LINES} lines after `{}`", l.trim()),
                 }
             };
             if f.contains("async fn") {
@@ -133,15 +133,15 @@ async fn also_not_sync() {}
 "#
         // The attribute is spelled @@ here: this file is scanned for commands too, and the sample is not one.
         .replace("@@", &format!("#[{}", "tauri::command"));
-        let found = sync_commands(&[src.to_string()]);
+        let found = window_thread_commands(&[src.to_string()]);
         assert_eq!(found, ["after_a_blank_line", "after_a_multiline_attribute", "after_another_attribute"]);
-        let lonely = std::panic::catch_unwind(|| sync_commands(&["#[tauri::command]\n\n\n// nothing follows\n".to_string()]));
+        let lonely = std::panic::catch_unwind(|| window_thread_commands(&["#[tauri::command]\n\n\n// nothing follows\n".to_string()]));
         assert!(lonely.is_err(), "an attribute with no fn after it is an error");
     }
 
     #[test]
     fn no_unlisted_command_runs_on_the_window_thread() {
-        let unlisted: Vec<String> = sync_commands(&sources())
+        let unlisted: Vec<String> = window_thread_commands(&sources())
             .into_iter()
             .filter(|n| !ALLOWED.iter().any(|(a, _)| a == n))
             .collect();
@@ -149,13 +149,13 @@ async fn also_not_sync() {}
             unlisted.is_empty(),
             "synchronous commands run on the window thread (CONTRIBUTING 6b): {unlisted:?}. \
              Make them async (`async fn` + spawn_blocking, or #[tauri::command(async)]), \
-             or add them to ALLOWED in sync_commands.rs with a reason a reviewer can check."
+             or add them to ALLOWED in window_thread_commands.rs with a reason a reviewer can check."
         );
     }
 
     #[test]
     fn the_list_has_no_stale_entries() {
-        let sync = sync_commands(&sources());
+        let sync = window_thread_commands(&sources());
         let stale: Vec<&str> = ALLOWED.iter().map(|(a, _)| *a).filter(|a| !sync.iter().any(|n| n == a)).collect();
         assert!(stale.is_empty(), "listed but no longer a synchronous command; remove: {stale:?}");
     }
@@ -165,6 +165,6 @@ async fn also_not_sync() {}
         // One line, so this fixture's own text never starts a line with the
         // attribute and the scan of the real sources doesn't count it.
         let src = "#[tauri::command]\n/// doc\nfn a(x: u8) {}\n#[tauri::command]\nasync fn b() {}\n#[tauri::command(async)]\nfn c() {}\n#[tauri::command]\npub fn d() {}\n#[tauri::command(rename_all = \"snake_case\")]\nfn e() {}\n#[tauri::command(rename_all = \"snake_case\", async)]\nfn f() {}\n#[tauri::command] pub fn g() {}\n";
-        assert_eq!(sync_commands(&[src.to_string()]), vec!["a", "d", "e", "g"]);
+        assert_eq!(window_thread_commands(&[src.to_string()]), vec!["a", "d", "e", "g"]);
     }
 }
