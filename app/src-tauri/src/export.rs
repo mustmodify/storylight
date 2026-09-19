@@ -330,6 +330,10 @@ pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths:
 mod tests {
     use super::*;
 
+    /// The export tests that take or park the process-wide engine run one at a time: another
+    /// test's export empties `ENGINE` while it runs, and `engine_parked()` would read that (#609).
+    static ENGINE_TEST: Mutex<()> = Mutex::new(());
+
     struct Fixture {
         dir: PathBuf,
         cat: Catalog,
@@ -361,6 +365,7 @@ mod tests {
     /// file, the engine is kept for the next export, and a second export never replaces the first.
     #[test]
     fn an_export_writes_the_developed_photo_and_never_replaces_a_file() {
+        let _own = ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         if skip_without_gpu() {
             return;
         }
@@ -413,6 +418,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_export_leaves_no_file() {
+        let _own = ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         if skip_without_gpu() {
             return;
         }
@@ -426,6 +432,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_unreadable_photo_is_a_plain_failure() {
+        let _own = ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("missing");
         let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
