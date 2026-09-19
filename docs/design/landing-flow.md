@@ -196,9 +196,11 @@ lease holds no other lease does, and a cold lease starts holding only when no
 lease holds; the second place is for two warm builds. The builder says which
 when taking the lease (`build_lease_add { cold: true|false }`; omitted counts
 as cold), and the queue (and the store's trigger `cold_holds_alone`) admits a
-lease only if that holds. A cold head waiting for warm holders does not keep a
-free place empty: a warm lease behind it may take it (#581), but never while a
-cold lease holds. The builder knows before running: did I just make the
+lease only if that holds. A cold head waiting for warm holders keeps its place
+in line (#607, the Tech Lead): no new warm lease is admitted behind it, or
+chained warm leases would starve it. Warm holders already running are never
+pre-empted, a free place may sit idle until they end, and warm leases flow again
+when the cold build ends. The builder knows before running: did I just make the
 worktree, touch `Cargo.lock`, or edit a low crate?
 
 **Measuring a build** (JW's question). Yes: sample the machine while one

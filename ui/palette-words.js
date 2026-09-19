@@ -26,6 +26,7 @@ const PALETTE_WORDS = [
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },
+  { words: ["back"], view: "back", label: "Back one level, as Esc does", takes: "none" },
 ];
 
 // -------------------------------------------------------------- matching (section 6)

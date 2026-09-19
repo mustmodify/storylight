@@ -1722,29 +1722,22 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
             .query_row(&format!("{waiting} ORDER BY id LIMIT 1"), params![at, WAIT_TIMEOUT_SECS], row)
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some(mut head) = next else { return Ok(()) };
+        let Some(head) = next else { return Ok(()) };
         // A cold build uses every core (JW, 2026-09-13: "a cold build always runs
         // alone", #606): while a cold lease holds, no other lease does, and a cold
         // lease starts holding only when none does. Warm leases hold together, up
-        // to the places. The head goes first whenever it fits. A cold head that
-        // waits only for warm holders does not leave a free place empty: the
-        // first WARM waiter behind it takes it (#581), but never while a cold
-        // lease holds, since then no one fits. The head is checked again every
-        // time a place frees.
+        // to the places. Only the head is ever admitted (#607, the Tech Lead): a
+        // cold head that waits for warm holders keeps its place in line, so no
+        // new warm lease passes it (chained warm leases would starve it); the
+        // warm holders already running are never pre-empted, and the queue flows
+        // again when the cold build ends. The head is checked again every time a
+        // place frees.
         let cold_holder: i64 = conn
             .query_row("SELECT COUNT(*) FROM leases WHERE state='holding' AND cold=1", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let blocked = if head.2 { holding > 0 } else { cold_holder > 0 };
         if blocked {
-            if !head.2 || cold_holder > 0 {
-                return Ok(());
-            }
-            let warm: Option<(i64, i64, bool)> = conn
-                .query_row(&format!("{waiting} AND cold=0 ORDER BY id LIMIT 1"), params![at, WAIT_TIMEOUT_SECS], row)
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let Some(w) = warm else { return Ok(()) };
-            head = w;
+            return Ok(());
         }
         let (id, est, _) = head;
         // Conditional on a free place, checked in the same statement, so the
@@ -2885,12 +2878,12 @@ mod tests {
         assert_eq!(lease_state(&w, g), "waiting", "never more than 3 hold");
     }
 
-    /// #581 under #606: a cold head that waits only for warm holders does not
-    /// stop a warm lease behind it from taking a free place; while a cold lease
-    /// holds, nothing passes it. A cold lease never passes a cold head.
+    /// #607 (the Tech Lead, 2026-09-13): once a cold lease heads the queue, no new
+    /// warm lease is admitted, or chained warm leases starve it. The warm holders
+    /// already running keep going; when the cold build ends, warm leases flow again.
     #[test]
-    fn a_warm_lease_passes_a_cold_head_that_waits_only_for_warm_holders() {
-        let w = World::new("warmpass");
+    fn a_cold_head_admits_no_new_warm_lease_but_never_stops_a_running_one() {
+        let w = World::new("coldhead");
         w.set(true, 2);
         let add = |agent: &str, cold: bool| {
             lease_id(&w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30, "cold": cold})))
@@ -2899,20 +2892,17 @@ mod tests {
         let b = add("b", true);
         let c = add("c", false);
         let d = add("d", true);
-        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, a), "holding", "a warm holder is never pre-empted");
         assert_eq!(lease_state(&w, b), "waiting", "cold: it waits for every holder to end");
-        assert_eq!(lease_state(&w, c), "holding", "(a) warm, behind the cold head: takes the free place");
-        assert_eq!(lease_state(&w, d), "waiting", "(c) cold, behind a cold head: never passes it");
+        assert_eq!(lease_state(&w, c), "waiting", "warm, behind the cold head: a place is free but it waits");
+        assert_eq!(lease_state(&w, d), "waiting", "cold, behind a cold head: never passes it");
 
-        // The cold head goes first whenever it fits: once every holder is gone.
         w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
-        assert_eq!(lease_state(&w, b), "waiting", "c still holds");
-        w.ok("build_lease_set", json!({"id": c, "agent": "c", "state": "released"}));
-        assert_eq!(lease_state(&w, b), "holding", "nobody holds: the cold head starts, before d");
-        assert_eq!(lease_state(&w, d), "waiting");
-        // While it holds, a warm lease behind it does not pass.
-        let e = add("e", false);
-        assert_eq!(lease_state(&w, e), "waiting", "a place is free, but the cold build runs alone");
+        assert_eq!(lease_state(&w, b), "holding", "the holder ended: the cold head runs, before the second warm");
+        assert_eq!(lease_state(&w, c), "waiting", "a cold build runs alone");
+        w.ok("build_lease_set", json!({"id": b, "agent": "b", "state": "released"}));
+        assert_eq!(lease_state(&w, c), "holding", "the cold build ended: the warm lease goes next, in order");
+        assert_eq!(lease_state(&w, d), "waiting", "d is cold and c holds");
     }
 
     /// #587: a server older than the two-cold rule (its promote() has no such
