@@ -84,7 +84,7 @@ const CANNED = {
     ],
   },
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
-  settings_get: {
+  ingest_settings: {
     library_root: "E:/Photography",
     folder_template: "{yyyy}/{name}",
     gap_secs: 3600,
