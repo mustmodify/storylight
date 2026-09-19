@@ -1145,7 +1145,7 @@ fn export_dir(out_dir: Option<&str>) -> Result<std::path::PathBuf, String> {
 }
 
 /// An absolute, plain spelling of `p` (no `\?\` prefix) without touching the disk.
-fn plain_absolute(p: &std::path::Path) -> String {
+pub(crate) fn plain_absolute(p: &std::path::Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.to_string_lossy().into_owned();
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
@@ -1155,7 +1155,7 @@ fn plain_absolute(p: &std::path::Path) -> String {
 /// not be one where photos live, or a re-encode could replace an original (a
 /// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
 /// collection, and the library root, with everything under them.
-fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
+pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
     let here = plain_absolute(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
     let root = cat.settings().library_root;
@@ -1201,29 +1201,15 @@ fn write_new_jpeg(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> std::io::R
     unreachable!()
 }
 
-/// Pixel size of an encoded JPEG, read from its header.
-fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg).into_dimensions().ok()
-}
-
-/// Does the catalog hold a Develop edit for this source photo that changes its
-/// picture? The edit is keyed by the source file's path, whatever its spelling.
-fn has_develop_edit(cat: &Catalog, src: &std::path::Path) -> bool {
-    match cat.develop_get(&src.to_string_lossy()) {
-        Ok(Some((params, _))) => crate::mutations::develop::is_edited(&params, crate::decodes_as_raw(src)),
-        _ => false,
-    }
-}
-
-/// Export named frames as oriented JPEGs at a chosen long edge into a directory,
-/// returning the written paths. A frame whose source is smaller than the long
-/// edge is written at its own size (never enlarged) and named in the reply. So
-/// is a written frame whose source has a stored Develop edit: the export is the
-/// camera's own rendition, so the reply says the edit was not applied. The
-/// one RPC-shaped tool here: "render at this size" has no resource behind it.
-/// Writes files (never the catalog), so it keeps the server's catalog-read-only
-/// stance; the decode is `storylight_ingest`'s embedded-preview path (nothing is
-/// demosaiced), orientation applied.
+/// Render named frames as JPEGs, developed: each with its stored Develop edit (the defaults when
+/// it has none), as Develop shows it, fitted to a chosen long edge, into a directory, returning
+/// the written paths. A frame whose picture is smaller than the long edge is written at its own
+/// size (never enlarged) and named in the reply. Up to 4096 px the picture is drawn from the
+/// working image in one pass (about a Develop frame); a longer edge goes through the
+/// full-resolution tiles (`export.rs`). It needs the graphics device the export uses: a frame
+/// that cannot be developed is listed as failed with the plain reason. The one RPC-shaped tool
+/// here: "render at this size" has no resource behind it. Writes files (never the catalog), so it
+/// keeps the server's catalog-read-only stance.
 fn frame_render(
     cat: &Catalog,
     collection_id: &str,
@@ -1270,33 +1256,38 @@ fn frame_render(
 
     let mut written: Vec<(String, usize)> = Vec::new();
     let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
-    let mut edited: Vec<String> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for name in to_render {
         let Some(src) = frame_file(&dir, name) else {
             failed.push((name.clone(), "not found in this collection".into()));
             continue;
         };
-        match storylight_ingest::thumbnail_jpeg(&src.to_string_lossy(), long_edge) {
-            Ok(bytes) => {
-                let stem = src
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| name.clone());
-                match write_new_jpeg(&out, &stem, &bytes) {
-                    Ok(dest) => {
-                        written.push((dest.to_string_lossy().into_owned(), bytes.len()));
-                        if let Some((w, h)) = jpeg_size(&bytes).filter(|&(w, h)| w.max(h) < long_edge) {
-                            not_enlarged.push((name.clone(), w, h));
-                        }
-                        if has_develop_edit(cat, &src) {
-                            edited.push(name.clone());
-                        }
-                    }
-                    Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
+        let src_str = pathkey::canon(&src.to_string_lossy());
+        let developed = crate::export::develop_photo(cat, &src_str, Some(long_edge), &storylight_pipeline::CancelFlag::default(), &mut |_, _| true);
+        let developed = match developed {
+            Ok(d) => d,
+            Err(e) => {
+                failed.push((name.clone(), e.message()));
+                continue;
+            }
+        };
+        let (w, h) = (developed.image.w, developed.image.h);
+        let bytes = match storylight_ingest::export_file::encode_jpeg(&developed.image.rgb, w, h, crate::export::JPEG_QUALITY, &developed.meta) {
+            Ok(b) => b,
+            Err(e) => {
+                failed.push((name.clone(), format!("{e:#}")));
+                continue;
+            }
+        };
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+        match write_new_jpeg(&out, &stem, &bytes) {
+            Ok(dest) => {
+                written.push((dest.to_string_lossy().into_owned(), bytes.len()));
+                if w.max(h) < long_edge {
+                    not_enlarged.push((name.clone(), w, h));
                 }
             }
-            Err(e) => failed.push((name.clone(), e.to_string())),
+            Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
         }
     }
 
@@ -1337,15 +1328,6 @@ fn frame_render(
         }
         out_txt.push('\n');
         out_txt.push_str(&grade_histogram("Acceptability of the requested frames", &scores));
-    }
-    if !edited.is_empty() {
-        out_txt.push_str(&format!(
-            "\n{} of these {} frames have Develop edits that were not applied: {} \
-             (frame_render exports the camera's own rendition; an export that applies the edits is todo #84).\n",
-            edited.len(),
-            written.len(),
-            edited.join(", ")
-        ));
     }
     Ok(text_reply(out_txt))
 }
@@ -2088,6 +2070,10 @@ mod tests {
         assert!(e && t.contains("library"), "...and so is one anywhere under the library root: {t}");
         assert_eq!(std::fs::read(coll.join("a.jpg")).unwrap(), original, "the original JPEG is untouched");
         assert!(!root.join("lib").join("new-folder").exists(), "no folder was made in the library");
+        if !crate::export::gpu_or_skip("the rendering half of render_frames_never_overwrites") {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
 
         // Outside the library: a file already there is kept, and the new one gets a suffix.
         let (t, e) = render(json!(["x.png"]), &out);
@@ -2113,6 +2099,9 @@ mod tests {
     /// at; when every source is big enough the reply says nothing about it.
     #[test]
     fn render_frames_does_not_enlarge_a_small_source_and_names_it() {
+        if !crate::export::gpu_or_skip("render_frames_does_not_enlarge") {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("sl-mcp-render-small-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
@@ -2150,23 +2139,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// frame_render writes the camera's rendition, so the reply names the
-    /// frames it wrote whose stored Develop edit would have changed the
-    /// picture: an unedited frame, a row holding only the panel's defaults and
-    /// a frame that was not written are not named, and with none to name the
-    /// reply says nothing about it.
+    /// frame_render develops each frame: a stored crop changes the written picture, a frame with
+    /// no edit is written whole, and the reply no longer says anything about edits not applied.
     #[test]
-    fn render_frames_names_the_written_frames_whose_develop_edits_it_did_not_apply() {
+    fn render_frames_applies_the_develop_edits() {
+        if !crate::export::gpu_or_skip("render_frames_applies_the_develop_edits") {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("sl-mcp-render-edited-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
-        for (i, f) in ["plain.png", "edited.png", "cropped.png", "defaults.png"].iter().enumerate() {
+        for (i, f) in ["plain.png", "cropped.png", "bright.png"].iter().enumerate() {
             pic(40 * i as u8).save(coll.join(f)).unwrap();
         }
-        std::fs::write(coll.join("broken.png"), b"not an image").unwrap();
-
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
@@ -2176,70 +2163,39 @@ mod tests {
             let spelled = coll.join(file).to_string_lossy().replace('\\', "/").to_ascii_uppercase();
             cat.develop_set(&spelled, &edit.to_string()).unwrap();
         };
-        save("edited.png", json!({"exposure": 0.5}));
-        save("cropped.png", json!({"crop_left": 0.1}));
-        save("broken.png", json!({"exposure": 0.5}));
-        // The whole panel at its resting values, as Develop saves it for an untouched PNG.
-        save(
-            "defaults.png",
-            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50,
-                   "sharpen_amount": 0, "sharpen_radius": 1, "noise_color": 0, "crop_left": 0,
-                   "flip_h": false, "rotate_quarters": 0, "profile": null}),
-        );
-        let warning = |files: Value, out: &str| {
-            let dir = root.join(out);
-            let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}));
-            assert!(!e, "{t}");
-            t.lines().find(|l| l.contains("Develop edits")).map(str::to_string)
+        save("cropped.png", json!({"crop_left": 0.5}));
+        save("bright.png", json!({"exposure": 2.0}));
+        let out = root.join("out");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["plain.png", "cropped.png", "bright.png"], "out_dir": out.to_string_lossy()}));
+        assert!(!e, "{t}");
+        assert!(!t.contains("not applied") && !t.contains("Develop edits"), "the reply says nothing about unapplied edits: {t}");
+        let size = |f: &str| image::image_dimensions(out.join(f)).unwrap();
+        assert_eq!(size("plain.jpg"), (64, 48), "an unedited frame is written whole");
+        assert_eq!(size("cropped.jpg"), (32, 48), "the stored crop is applied: half the width");
+        let mean = |f: &str| {
+            let img = image::open(out.join(f)).unwrap().to_rgb8();
+            img.pixels().map(|p| p.0[0] as f64).sum::<f64>() / img.pixels().count() as f64
         };
-
-        let w = warning(json!(["plain.png", "edited.png"]), "one-of-two").expect("the edited frame is named");
-        assert!(w.starts_with("1 of these 2 frames have Develop edits that were not applied: edited.png"), "{w}");
-        assert!(!w.contains("plain.png"), "the unedited frame is not named: {w}");
-        assert!(w.contains("#84"), "the line says where the export that applies edits is tracked: {w}");
-
-        let w = warning(json!(["cropped.png"]), "crop-only").expect("a crop alone is an edit");
-        assert!(w.starts_with("1 of these 1 frames have Develop edits that were not applied: cropped.png"), "{w}");
-
-        let w = warning(json!(["plain.png", "defaults.png", "broken.png", "cropped.png"]), "mixed").expect("one is named");
-        assert!(w.contains("1 of these 3 frames") && w.contains("cropped.png"), "only frames that were written are counted: {w}");
-        assert!(!w.contains("broken.png") && !w.contains("defaults.png"), "a frame that failed, or only had default values, is not named: {w}");
-
-        assert_eq!(warning(json!(["plain.png", "defaults.png", "broken.png"]), "none"), None, "nothing edited, so the reply is silent about it");
+        assert!(mean("bright.jpg") > 120.0, "exposure +2 is applied: the red channel of an 80 frame reads {}", mean("bright.jpg"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Whether a stored edit counts depends on what the file is, and
-    /// has_develop_edit reads that from the file: a raw opened in Develop and
-    /// saved untouched stores its own Detail defaults (40 sharpening, 25 colour
-    /// noise reduction), which are no edit on a raw and are one on any other
-    /// file; switching a raw's sharpening off is an edit.
+    /// The argument checks need no graphics device.
     #[test]
-    fn has_develop_edit_reads_a_raws_detail_defaults_from_the_file() {
-        let root = std::env::temp_dir().join(format!("sl-mcp-has-develop-edit-{}", std::process::id()));
+    fn render_frames_checks_its_arguments_before_it_needs_a_gpu() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-args-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let (raw, png) = (root.join("a.cr3"), root.join("b.png"));
-        std::fs::write(&raw, b"\0\0\0\x18ftypcrx \0\0\0\x01").unwrap();
-        image::RgbImage::new(8, 8).save(&png).unwrap();
-        let cat = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0;
-        let store = |file: &std::path::Path, row: Value| cat.develop_set(&file.to_string_lossy(), &row.to_string()).unwrap();
-        // The whole panel, as Develop saves it for a photo whose sliders were not touched.
-        let panel = |sharpen: f64, color: f64| {
-            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50,
-                   "sharpen_amount": sharpen, "sharpen_radius": 1, "noise_color": color,
-                   "crop_left": 0, "flip_h": false, "rotate_quarters": 0, "profile": null})
-        };
-
-        store(&raw, panel(40.0, 25.0));
-        store(&png, panel(40.0, 25.0));
-        assert!(!has_develop_edit(&cat, &raw), "a raw's Detail defaults are no edit on a raw");
-        assert!(has_develop_edit(&cat, &png), "the same values are an edit on a file that is not a raw");
-
-        store(&raw, json!({"exposure": 0.5}));
-        assert!(has_develop_edit(&cat, &raw), "exposure is an edit on a raw");
-        store(&raw, panel(0.0, 0.0));
-        assert!(has_develop_edit(&cat, &raw), "switching a raw's sharpening and colour noise reduction off is an edit");
+        std::fs::create_dir_all(root.join("Shoot")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&root.join("Shoot").to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let (t, e) = call(&ctx, "frame_render", json!({"filenames": ["a.png"]}));
+        assert!(e && t.contains("collection_id is required"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid}));
+        assert!(e && t.contains("filenames is required"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png"], "out_dir": "relative/folder"}));
+        assert!(e && t.contains("absolute"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

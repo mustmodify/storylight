@@ -1196,6 +1196,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      ${row("File", `<button class="info-link" id="info-export" title="Save this photo with its edits as a full-size JPEG">Export...</button> <button class="info-link" id="info-export-folder" title="Choose the folder exports go to, then export this photo there">Change folder...</button>`)}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
       <!-- Crop diagram: the whole picture faded, with the kept region outlined.
            Filled in by updateCropPreview and hidden while nothing is cropped. -->
@@ -1215,6 +1216,10 @@ function renderInfoCard(ctx) {
   };
   // The two crumbs kept their jobs, they just moved. `backToCollection` and
   // `backToGrouping` live in library.js, which loads before this file.
+  const exportBtn = el.querySelector("#info-export");
+  if (exportBtn) exportBtn.onclick = () => exportPhotos(frame.path ? [frame.path] : []);
+  const exportFolderBtn = el.querySelector("#info-export-folder");
+  if (exportFolderBtn) exportFolderBtn.onclick = () => exportPhotos(frame.path ? [frame.path] : [], { change: true });
   const coll = el.querySelector("#info-coll");
   const stack = el.querySelector("#info-stack");
   if (coll) coll.onclick = () => backToCollection();

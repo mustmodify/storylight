@@ -189,11 +189,16 @@ so cargo rebuilds the touched crate and relinks: the measured warm run used
 freshly seeded worktree (our 11 crates, ~10 min), a changed `Cargo.lock` or
 toolchain, or a touched crate low in the dependency order (`bus`,
 `catalog`, `ingest`), which rebuilds everything above it; those runs hit
-100%. The rule: **the second place is for warm builds. Two cold builds never
-hold together.** The builder says which when taking the lease
-(`build_lease_add { cold: true|false }`; omitted counts as cold), and the
-queue admits a lease into the second place only if it or the current holder
-is warm (#556). The builder knows before running: did I just make the
+100%. The rule: **a cold build always runs alone** (JW, 2026-09-13, "yes",
+#606; it began on 2026-09-12 as "two cold builds never hold together", #556,
+and the machine froze twice with a cold build beside a warm one). While a cold
+lease holds no other lease does, and a cold lease starts holding only when no
+lease holds; the second place is for two warm builds. The builder says which
+when taking the lease (`build_lease_add { cold: true|false }`; omitted counts
+as cold), and the queue (and the store's trigger `cold_holds_alone`) admits a
+lease only if that holds. A cold head waiting for warm holders does not keep a
+free place empty: a warm lease behind it may take it (#581), but never while a
+cold lease holds. The builder knows before running: did I just make the
 worktree, touch `Cargo.lock`, or edit a low crate?
 
 **Measuring a build** (JW's question). Yes: sample the machine while one

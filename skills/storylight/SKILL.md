@@ -58,7 +58,7 @@ the Storylight repo.
 | `frame_analysis_get` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `photo_search` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
 | `photo_search` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
 | `capture_time_list` | diagnose a wrong date (EXIF vs file time) | fast |
-| `frame_render` | export oriented, web-sized JPEGs of the camera's own rendition (Develop edits and crops are not applied, and the reply names the frames that have them); `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
+| `frame_render` | export web-sized JPEGs, developed: the user's Develop edits and crops are applied; `min_score` skips soft frames. (`sheet_get` is the fast preview.) | decodes and draws on the GPU; about a second a frame up to 4096 px |
 | `photo_flag_set` | set/clear pick/reject flags (`collection_id`, `filenames`, `flag`: `pick`, `reject` or null) | **writes the user's catalog** (one undoable step) |
 | `pile_set` | make a stack from frames (`collection_id`, `filenames`); with `stack_id`: add, remove, merge stacks, rename, or `dissolve: true` (photos untouched) | **writes** (each call one undoable step) |
 | `command_list` / `command_run` | every command the app runs, with its raw request schema; run one by id (only those with an agent tool) | `command_run` **writes** the way the command does |
@@ -98,12 +98,10 @@ Tags only exist after the collection has been opened in the app once.
    for this shoot. Report skipped frames to the user; don't drop silently. A
    frame whose source is smaller than `long_edge` is never enlarged: it is
    written at its own size and the reply names it with that size; tell the
-   user. The JPEGs are the camera's own rendition, without the user's Develop
-   edits or crops. When a frame it wrote has a stored Develop edit, the reply
-   ends with "N of these M frames have Develop edits that were not applied:
-   <names>" (nothing when none do): tell the user which ones, and if they will
-   be shared let them decide first. `history_list` (`collection_id` +
-   `filename`) shows what a named photo's edits were.
+   user. The JPEGs are developed: the user's Develop edits and crops are applied,
+   as they see the photo in Develop (a photo with no edits gets Develop's
+   default look). `history_list` (`collection_id` + `filename`)
+   shows what a named photo's edits were.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
 and listed by `frame_list`; the user's judgement outranks a score. Only call
