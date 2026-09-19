@@ -1882,8 +1882,7 @@ function applyPartialLive(next0) {
   applyFlagFilter();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
 }
@@ -3160,8 +3159,7 @@ function setFlagFilter(v) {
 /// leaves the view immediately under "Hide rejects".
 function applyFlagFilter() {
   // The header and an open drawer say what is shown, not what is there (#591).
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
   if (openLoupeG) {
     const sub = document.querySelector(".stack-loupe .loupe-sub");
     if (sub) sub.textContent = loupeSubText(openLoupeG);
@@ -3175,6 +3173,13 @@ function applyFlagFilter() {
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
 /// on, the plain count otherwise (#591).
+/// The header's photo count, as shown. While an import is filling the collection that cell is the
+/// import's own status (#import-status, kept by paintImportStatus), which a count must not replace.
+function paintShownCount() {
+  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
+  if (photosEl && !photosEl.querySelector("#import-status")) photosEl.textContent = shownCountText();
+}
+
 function shownCountText() {
   const total = groupings.reduce((n, g) => n + g.frames.length, 0);
   if (flagFilter === "all") return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo");
