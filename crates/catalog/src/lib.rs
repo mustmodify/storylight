@@ -392,6 +392,7 @@ impl HistoryEntry {
 }
 
 pub mod schema;
+mod checkpoint;
 pub use ing::pathkey;
 pub use ing::pathkey::{canon, dir_prefix};
 
@@ -1057,6 +1058,44 @@ pub struct Catalog {
     /// Transactions committed through [`Catalog::transaction`], for the tests and probes
     /// that check how a bulk write is cut up.
     committed: std::sync::atomic::AtomicU64,
+    /// The WAL checkpoint thread's shared state, and the thread (joined when the catalog drops).
+    checkpointer: std::sync::Arc<checkpoint::Checkpointer>,
+    checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// The write connection, held. Letting it go tells the checkpoint thread that a write may
+/// have grown the log (#595).
+struct WriterGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Connection>,
+    checkpointer: &'a checkpoint::Checkpointer,
+}
+
+impl std::ops::Deref for WriterGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for WriterGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.guard
+    }
+}
+
+impl Drop for WriterGuard<'_> {
+    fn drop(&mut self) {
+        self.checkpointer.note_write();
+    }
+}
+
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        self.checkpointer.stop();
+        if let Some(h) = self.checkpoint_thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = h.join();
+        }
+    }
 }
 
 /// Rows a bulk writer commits in one transaction, sized so one chunk holds the writer
@@ -1198,6 +1237,11 @@ impl Catalog {
             .with_context(|| format!("open catalog at {}", db_path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // The automatic checkpoint runs inside the commit that crosses it, with the writer
+        // held (20-45 ms behind a flag press at the default 1000 pages): here it is only a
+        // safety net, and the checkpoint thread does the work (checkpoint.rs, #595).
+        conn.pragma_update(None, "wal_autocheckpoint", checkpoint::SAFETY_PAGES)?;
+        conn.pragma_update(None, "journal_size_limit", checkpoint::JOURNAL_LIMIT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         // Wait, don't fail, on a lock. Matters most for the second process:
         // `--mcp` opens the same file, and without a timeout a write collision
@@ -1213,7 +1257,22 @@ impl Catalog {
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
         let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
-        let cat = Self { conn: Mutex::new(conn), readers, db_path: db_path.to_path_buf(), committed: Default::default() };
+        let checkpointer = std::sync::Arc::new(checkpoint::Checkpointer::new(db_path));
+        let thread = {
+            let cp = checkpointer.clone();
+            std::thread::Builder::new()
+                .name("storylight-checkpoint".into())
+                .spawn(move || cp.run(BUSY_TIMEOUT))
+                .expect("spawn the checkpoint thread")
+        };
+        let cat = Self {
+            conn: Mutex::new(conn),
+            readers,
+            db_path: db_path.to_path_buf(),
+            committed: Default::default(),
+            checkpointer,
+            checkpoint_thread: Mutex::new(Some(thread)),
+        };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
         cat.seed_labels(label_defaults)?;
@@ -1444,11 +1503,11 @@ impl Catalog {
 
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
-    fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn writer(&self) -> WriterGuard<'_> {
         let asked = timing::requested();
         let guard = self.lock_conn();
         timing::acquired(asked);
-        guard
+        WriterGuard { guard, checkpointer: &self.checkpointer }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
@@ -1845,6 +1904,20 @@ impl Catalog {
         ctx.tx.commit()?;
         self.committed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// Set the write connection's WAL auto-checkpoint threshold, in pages (0 turns it off).
+    /// SQLite runs the checkpoint inside whichever commit crosses it, with the writer held.
+    pub fn set_wal_autocheckpoint(&self, pages: i64) -> Result<()> {
+        self.writer().pragma_update(None, "wal_autocheckpoint", pages)?;
+        Ok(())
+    }
+
+    /// Checkpoint the log completely and cut the file back, on a clean exit. Waits for readers
+    /// (up to the busy timeout), so only the exit calls it.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.writer().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))?;
+        Ok(())
     }
 
     /// How many transactions [`Catalog::transaction`] has committed.
@@ -3929,6 +4002,96 @@ mod tests {
         cat.add_draft_piles("c:/bench/shoot", &piles).unwrap();
         assert_eq!(cat.transactions() - before, 11, "130 piles: 12 a transaction");
         assert_eq!(cat.piles_of("c:/bench/shoot").unwrap().len(), 130);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Poll `f` for up to five seconds.
+    fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+        let t = std::time::Instant::now();
+        while !f() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "never happened: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Wait until the checkpoint thread has nothing left from earlier writes: neither its wake
+    /// count nor its run count moves for 150 ms (a checkpoint the burst started can finish after
+    /// its last wake, on a busy machine).
+    fn settle(cat: &super::Catalog) {
+        let mut last = (u64::MAX, u64::MAX);
+        eventually("the thread settled", || {
+            let now = (cat.checkpointer.wakes(), cat.checkpointer.runs());
+            let held = now == last;
+            last = now;
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            held && (cat.checkpointer.wakes(), cat.checkpointer.runs()) == now
+        });
+    }
+
+    /// Enough chunked stats writes to push the log well past the checkpoint threshold.
+    fn grow_the_log(cat: &super::Catalog, n: usize) {
+        let rows: Vec<super::StatsRow> = (0..n)
+            .map(|i| super::StatsRow { path: format!("c:/bench/shoot/img_{i:05}.cr3"), stats_json: format!("{{\"pad\":\"{}\"}}", "x".repeat(430)) })
+            .collect();
+        cat.set_stats_rows(&rows).unwrap();
+    }
+
+    /// #595: the checkpoint thread copies the log back once it passes the threshold, so it
+    /// does not sit at its largest until the app closes.
+    #[test]
+    fn the_checkpoint_thread_backfills_a_log_past_the_threshold() {
+        let (cat, dir) = bulk_catalog("cp-backfill", 4000);
+        grow_the_log(&cat, 4000);
+        eventually("a background checkpoint ran", || cat.checkpointer.runs() > 0);
+        // A write after the burst wakes it once more; then every frame of the log is in the database.
+        cat.meta_set("k", "v").unwrap();
+        eventually("every frame backfilled", || {
+            let (_busy, log, done): (i64, i64, i64) = cat
+                .writer()
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            log == done
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Event-driven: nothing wakes the thread while nothing is written.
+    #[test]
+    fn an_idle_catalog_does_no_checkpoint_work() {
+        let (cat, dir) = bulk_catalog("cp-idle", 1000);
+        grow_the_log(&cat, 1000);
+        settle(&cat);
+        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!((cat.checkpointer.runs(), cat.checkpointer.wakes()), (runs, wakes), "no wake-ups and no checkpoints while idle");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_checkpoint_thread_ends_when_the_catalog_drops() {
+        let (cat, dir) = bulk_catalog("cp-drop", 10);
+        let cp = cat.checkpointer.clone();
+        assert!(!cp.ended());
+        drop(std::sync::Arc::try_unwrap(cat).ok().expect("the only owner"));
+        assert!(cp.ended(), "dropping the catalog joined the thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A checkpoint in progress does not hold the write connection: with the thread stuck
+    /// inside its first checkpoint, writes still go through.
+    #[test]
+    fn a_checkpoint_in_progress_does_not_hold_the_writer() {
+        let (cat, dir) = bulk_catalog("cp-free", 4000);
+        // Let the setup's own writes settle, then make the next checkpoint a long one.
+        settle(&cat);
+        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
+        cat.checkpointer.pause_inside_checkpoints(60_000);
+        grow_the_log(&cat, 4000);
+        eventually("the thread woke", || cat.checkpointer.wakes() > wakes);
+        assert_eq!(cat.checkpointer.runs(), runs, "the thread is still inside its checkpoint");
+        let t = std::time::Instant::now();
+        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the press did not wait for the checkpoint");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
