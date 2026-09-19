@@ -19,6 +19,9 @@ serde_json = "1"
 anyhow = { workspace = true }
 storylight-pipeline = { path = "../../crates/pipeline" }
 storylight-ingest = { path = "../../crates/ingest" }
+# The HDR merge task reads the bracket's raws itself (mutations/hdr.rs); the version the pipeline and
+# ingest crates already use.
+rawler = "0.8"
 storylight-library = { path = "../../crates/library" }
 storylight-catalog = { path = "../../crates/catalog" }
 storylight-bus = { path = "../../crates/bus" }
