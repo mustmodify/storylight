@@ -50,6 +50,10 @@ pub struct BracketTag {
     pub role: Role,
     /// Frames in the set, results included.
     pub size: usize,
+    /// The frame's metered EV at ISO 100 ([`crate::rawcheck::ev100`]; a darker frame has the
+    /// higher number), so the merge screen can label a source by its offset from the Base
+    /// (`-2 EV`, `0`, `+2 EV`) without reading the file. `None` when the header had none.
+    pub ev: Option<f64>,
 }
 
 impl BracketTag {
@@ -120,7 +124,7 @@ pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, Bra
     for s in shots {
         if is_unreadable_output(s) {
             // Ignored, and not part of any run: it must not bridge or pad a set.
-            out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0 });
+            out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0, ev: None });
         } else {
             sorted.push(s);
         }
@@ -178,7 +182,7 @@ fn tag_run(run: &[&Shot], min_span: f64, out: &mut HashMap<String, BracketTag>) 
         } else {
             Role::Wing
         };
-        out.insert(s.filename.clone(), BracketTag { id: id.clone(), role, size: run.len() });
+        out.insert(s.filename.clone(), BracketTag { id: id.clone(), role, size: run.len(), ev: s.ev.filter(|e| e.is_finite()) });
     }
 }
 
@@ -188,6 +192,23 @@ mod tests {
 
     fn shot(name: &str, epoch: i64, raw: bool, ev: Option<f64>) -> Shot {
         Shot { filename: name.into(), epoch, raw, ev, unreadable: false }
+    }
+
+    /// The merge screen labels each source by its offset from the Base, so a tag carries
+    /// its frame's EV (a darker frame has the higher number).
+    #[test]
+    fn a_tag_carries_its_frames_ev() {
+        let shots = vec![
+            shot("a.cr3", 100, true, Some(8.0)),
+            shot("b.cr3", 101, true, Some(10.0)),
+            shot("c.cr3", 102, true, Some(6.0)),
+            shot("d.jpg", 103, false, None),
+        ];
+        let tags = detect(&shots, WINDOW_SECS, MIN_SPAN_EV);
+        assert_eq!(tags["a.cr3"].ev, Some(8.0));
+        assert_eq!(tags["b.cr3"].ev, Some(10.0));
+        assert_eq!(tags["c.cr3"].ev, Some(6.0));
+        assert_eq!(tags["d.jpg"].ev, None, "a finished picture has no metered EV");
     }
 
     /// A derived DNG whose pixels the caller found unreadable (Lightroom 14+'s JPEG XL).

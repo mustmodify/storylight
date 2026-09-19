@@ -14,6 +14,8 @@ mod cancel;
 pub mod rawread;
 
 pub use cancel::{CancelFlag, Cancelled};
+/// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
+pub use wgpu::TextureFormat;
 
 /// Drop the calling thread to below-normal OS priority. Used for startup/index
 /// chores (the DCP scan warm-up) so they yield their core to any interactive
@@ -1286,6 +1288,49 @@ impl Pane {
     };
 }
 
+/// A developed frame for the file: 8-bit RGB, rows top to bottom.
+pub struct ExportImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+    /// Where the time went, for the stages example and the task's log.
+    pub times: ExportTimes,
+}
+
+/// Time spent by an export, summed over its tiles (milliseconds), and the slowest tile: a tile
+/// must stay well under the GPU driver's 2 s timeout.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExportTimes {
+    pub tiles: usize,
+    /// Drawing a tile: the full-resolution window (demosaic, denoise) and the display pass.
+    pub render_ms: f64,
+    /// Waiting for the GPU to finish and copying the tile back to memory.
+    pub readback_ms: f64,
+    /// The slowest tile, draw plus readback.
+    pub slowest_tile_ms: f64,
+}
+
+/// Pixels of context an export tile draws beyond its own edges. None are needed: the
+/// full-resolution window already pads every window by `WINDOW_PAD`, so no tap is clamped at
+/// a tile's edge (measured: tiles of 256 to 1741 pixels, margin 0 and 16, all within one
+/// level of the one-piece render on a noise raw with every edit). The export takes a margin
+/// anyway, for an edit that someday reads further.
+pub const EXPORT_TILE_MARGIN: u32 = 0;
+
+/// The texture an offscreen viewport draws into.
+fn offscreen_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen-target"),
+        size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
 /// Glyphs a pane label can hold (two floats of six 4-bit codes).
 pub const LABEL_MAX: usize = 12;
 /// Label band height in font pixels: 7 for the glyphs, 2 above and below.
@@ -1498,7 +1543,10 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
 }
 
 pub struct Viewport {
-    surface: wgpu::Surface<'static>,
+    /// The window's surface; None for an offscreen viewport ([`Viewport::new_offscreen`]).
+    surface: Option<wgpu::Surface<'static>>,
+    /// What an offscreen viewport draws into (`config`'s size and format).
+    offscreen: Option<wgpu::Texture>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -1510,7 +1558,10 @@ pub struct Viewport {
     denoise: DenoisePass,
     mipgen: MipGenPass,
     convert: ConvertPass,
-    histogram: HistogramPass,
+    /// The histogram's compute pipeline. Compiling it takes 8 of the 9.5 s a release build
+    /// spends making a device (FXC optimises the whole grading shader), so an offscreen
+    /// viewport, which never draws a histogram, does not make one.
+    histogram: Option<HistogramPass>,
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
@@ -1570,9 +1621,32 @@ impl Viewport {
             })?
         };
 
+        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true)
+    }
+
+    /// A viewport with no window, drawing into a texture of its own (`format`: Rgba8Unorm
+    /// for an 8-bit export), on a GPU device of its own: what an export renders with
+    /// (docs/design/export.md). It is the Develop view, so what it draws is what Develop
+    /// shows at the same pane. Fails, never panics, when the GPU cannot give a device.
+    pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..Default::default()
+        });
+        Self::with_gpu(instance, None, width, height, format, false)
+    }
+
+    fn with_gpu(
+        instance: wgpu::Instance,
+        surface: Option<wgpu::Surface<'static>>,
+        width: u32,
+        height: u32,
+        offscreen_format: wgpu::TextureFormat,
+        with_histogram: bool,
+    ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
+            compatible_surface: surface.as_ref(),
             force_fallback_adapter: false,
         }))
         .context("no suitable GPU adapter")?;
@@ -1613,25 +1687,37 @@ impl Viewport {
         }
         device.set_device_lost_callback(move |reason, msg| note(format!("device lost ({reason:?}): {msg}")));
 
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| !f.is_srgb())
-            .or_else(|| caps.formats.first().copied())
-            .ok_or_else(|| anyhow!("the GPU offers no format for this window"))?;
+        let (format, alpha_mode) = match &surface {
+            Some(surface) => {
+                let caps = surface.get_capabilities(&adapter);
+                let format = caps
+                    .formats
+                    .iter()
+                    .copied()
+                    .find(|f| !f.is_srgb())
+                    .or_else(|| caps.formats.first().copied())
+                    .ok_or_else(|| anyhow!("the GPU offers no format for this window"))?;
+                (format, caps.alpha_modes[0])
+            }
+            None => (offscreen_format, wgpu::CompositeAlphaMode::Opaque),
+        };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: width.max(1),
             height: height.max(1),
             present_mode: wgpu::PresentMode::AutoNoVsync,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 1,
         };
-        surface.configure(&device, &config);
+        let offscreen = match &surface {
+            Some(surface) => {
+                surface.configure(&device, &config);
+                None
+            }
+            None => Some(offscreen_target(&device, &config)),
+        };
 
         let (bind_layout, pipeline) = display_pipeline(&device, format);
 
@@ -1658,7 +1744,7 @@ impl Viewport {
         let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
         let convert = ConvertPass::new(&device);
-        let histogram = HistogramPass::new(&device);
+        let histogram = with_histogram.then(|| HistogramPass::new(&device));
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no-detail"),
@@ -1675,6 +1761,7 @@ impl Viewport {
         Ok(Self {
             lost,
             surface,
+            offscreen,
             device,
             queue,
             config,
@@ -1746,7 +1833,176 @@ impl Viewport {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
-        self.surface.configure(&self.device, &self.config);
+        match &self.surface {
+            Some(surface) => surface.configure(&self.device, &self.config),
+            None => self.offscreen = Some(offscreen_target(&self.device, &self.config)),
+        }
+    }
+
+    /// The size in pixels of the frame an export covers: the loaded image's full resolution
+    /// (a raw's sensor photosites; the working image's own size when there is no
+    /// full-resolution window to be had: a non-raw, a non-Bayer raw), cropped and turned as
+    /// Develop shows it. None with no image.
+    pub fn export_frame_size(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.export_frame_exact()?;
+        Some((w.round().max(1.0) as u32, h.round().max(1.0) as u32))
+    }
+
+    /// [`Viewport::export_frame_size`] before rounding: the frame's real size in output
+    /// pixels. Tiles are placed against this, so every output pixel lands where the same
+    /// pixel of the whole frame would (a crop is a fraction of the photo, rarely a whole
+    /// number of pixels).
+    fn export_frame_exact(&self) -> Option<(f32, f32)> {
+        let img = self.image.as_ref()?;
+        let (w, h) = match &img.sensor {
+            Some((tex, _)) => (tex.width(), tex.height()),
+            None => (img.width, img.height),
+        };
+        let o = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
+        let (dw, dh) = if matches!(o, 5 | 6 | 7 | 8) { (h, w) } else { (w, h) };
+        let c = self.params.effective_crop(dw as f32 / dh.max(1) as f32);
+        Some((dw as f32 * c.w, dh as f32 * c.h))
+    }
+
+    /// Bytes of GPU memory this viewport's device has allocated (textures and buffers), when
+    /// the driver reports it: what a second viewport costs beside Develop's.
+    pub fn gpu_memory_bytes(&self) -> Option<u64> {
+        self.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
+    }
+
+    /// The offscreen target's pixels as tightly packed rows (4 bytes a pixel, or 8 for a
+    /// half-float format), the whole target.
+    fn read_offscreen(&self) -> Result<Vec<u8>> {
+        let tex = self.offscreen.as_ref().ok_or_else(|| anyhow!("not an offscreen viewport"))?;
+        let bpp = tex.format().block_copy_size(None).unwrap_or(4);
+        let (w, h) = (tex.width(), tex.height());
+        let row = w * bpp;
+        let padded = (row + 255) & !255;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("export-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("export-readback") });
+        encoder.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+        rx.recv().map_err(|e| anyhow!("readback never answered: {e}"))??;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((row * h) as usize);
+        for y in 0..h as usize {
+            out.extend_from_slice(&data[y * padded as usize..y * padded as usize + row as usize]);
+        }
+        drop(data);
+        buffer.unmap();
+        Ok(out)
+    }
+
+    /// Render the developed frame at full size, `tile` pixels square at a time, each tile
+    /// drawn as the Develop view of that part of the frame at 1:1 (one pane whose window is
+    /// the tile plus `margin` pixels of context, so the full-resolution window and every
+    /// tap sees what the whole-frame view would), and return it as 8-bit RGB. `progress` is
+    /// asked before each tile with (tiles done, tiles in all); returning false cancels with
+    /// [`Cancelled`]. For an offscreen 8-bit viewport ([`Viewport::new_offscreen`]).
+    pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
+        let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
+        let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
+        anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
+        let tile = tile.clamp(1, self.max_texture_side().saturating_sub(2 * margin).max(1));
+        let side = tile + 2 * margin;
+        if self.config.width != side || self.config.height != side {
+            self.resize(side, side);
+        }
+        let bpp = self.offscreen.as_ref().map_or(4, |t| t.format().block_copy_size(None).unwrap_or(4)) as usize;
+        anyhow::ensure!(bpp == 4, "export_rgb8 needs an 8-bit target");
+        let (cols, rows) = (fw.div_ceil(tile), fh.div_ceil(tile));
+        let total = (cols * rows) as usize;
+        let mut rgb = vec![0u8; fw as usize * fh as usize * 3];
+        self.panes.clear();
+        let mut done = 0usize;
+        let mut times = ExportTimes { tiles: total, ..Default::default() };
+        for ty in 0..rows {
+            for tx in 0..cols {
+                if !progress(done, total) {
+                    self.panes.clear();
+                    return Err(anyhow::Error::new(Cancelled));
+                }
+                let (x0, y0) = (tx * tile, ty * tile);
+                let (tw, th) = (tile.min(fw - x0), tile.min(fh - y0));
+                let (wx0, wy0) = (x0.saturating_sub(margin), y0.saturating_sub(margin));
+                let (wx1, wy1) = ((x0 + tw + margin).min(fw), (y0 + th + margin).min(fh));
+                let (ww, wh) = (wx1 - wx0, wy1 - wy0);
+                let (vw, vh) = (side as f32, side as f32);
+                self.panes = vec![Pane {
+                    rect: [0.0, 0.0, ww as f32 / vw, wh as f32 / vh],
+                    window: [wx0 as f32 / exact_w, wy0 as f32 / exact_h, ww as f32 / exact_w, wh as f32 / exact_h],
+                    outline: None,
+                    label: None,
+                    label_px: 0.0,
+                }];
+                let t_render = Instant::now();
+                self.render()?;
+                let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+                let t_read = Instant::now();
+                let pixels = self.read_offscreen()?;
+                let read_ms = t_read.elapsed().as_secs_f64() * 1e3;
+                times.render_ms += render_ms;
+                times.readback_ms += read_ms;
+                times.slowest_tile_ms = times.slowest_tile_ms.max(render_ms + read_ms);
+                let (ix, iy) = ((x0 - wx0) as usize, (y0 - wy0) as usize);
+                for row in 0..th as usize {
+                    let src = ((iy + row) * side as usize + ix) * 4;
+                    let dst = ((y0 as usize + row) * fw as usize + x0 as usize) * 3;
+                    for px in 0..tw as usize {
+                        rgb[dst + px * 3..dst + px * 3 + 3].copy_from_slice(&pixels[src + px * 4..src + px * 4 + 3]);
+                    }
+                }
+                done += 1;
+            }
+        }
+        self.panes.clear();
+        progress(total, total);
+        Ok(ExportImage { w: fw, h: fh, rgb, times })
+    }
+
+    /// The developed frame at a size that fits `long_edge` pixels on its long side (never
+    /// larger than the frame itself), drawn in one pass from the working image: the Develop view
+    /// zoomed to fit, no full-resolution window and no tiles. What a web album wants: about the
+    /// time of one Develop frame, not of a 45 MP export. For an offscreen 8-bit viewport.
+    pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
+        anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
+        let bpp = self.offscreen.as_ref().map_or(4, |t| t.format().block_copy_size(None).unwrap_or(4));
+        anyhow::ensure!(bpp == 4, "export_fit_rgb8 needs an 8-bit target");
+        let scale = (long_edge.max(1) as f64 / fw.max(fh) as f64).min(1.0);
+        let (w, h) = (((fw as f64 * scale).round() as u32).max(1), ((fh as f64 * scale).round() as u32).max(1));
+        anyhow::ensure!(w <= self.max_texture_side() && h <= self.max_texture_side(), "{w}x{h} is too big for this GPU");
+        if self.config.width != w || self.config.height != h {
+            self.resize(w, h);
+        }
+        self.panes.clear();
+        let t_render = Instant::now();
+        self.render()?;
+        let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        let t_read = Instant::now();
+        let pixels = self.read_offscreen()?;
+        let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
+        let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        Ok(ExportImage { w, h, rgb, times })
     }
 
     /// Drop the current image so the next render shows only the background.
@@ -2395,16 +2651,18 @@ impl Viewport {
         // from it via `textureSampleLevel`.
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
-        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("histogram-bind"),
-            layout: &self.histogram.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
-            ],
-        }));
+        self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("histogram-bind"),
+                layout: &hp.bind_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                ],
+            })
+        });
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -2489,16 +2747,18 @@ impl Viewport {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
-        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("histogram-bind"),
-            layout: &self.histogram.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
-            ],
-        }));
+        self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("histogram-bind"),
+                layout: &hp.bind_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                ],
+            })
+        });
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -2662,14 +2922,21 @@ impl Viewport {
             img_aspect * (c.w / c.h.max(1e-6))
         };
 
-        let frame = match self.surface.get_current_texture() {
-            Ok(f) => f,
-            Err(_) => {
-                self.surface.configure(&self.device, &self.config);
-                self.surface.get_current_texture()?
-            }
+        let frame = match &self.surface {
+            Some(surface) => Some(match surface.get_current_texture() {
+                Ok(f) => f,
+                Err(_) => {
+                    surface.configure(&self.device, &self.config);
+                    surface.get_current_texture()?
+                }
+            }),
+            None => None,
         };
-        let view = frame.texture.create_view(&Default::default());
+        let view = match (&frame, &self.offscreen) {
+            (Some(f), _) => f.texture.create_view(&Default::default()),
+            (None, Some(t)) => t.create_view(&Default::default()),
+            (None, None) => anyhow::bail!("this viewport has neither a window nor a target"),
+        };
 
         // One pass per pane. They share the one Params uniform, so each pane
         // writes it and submits before the next: a `write_buffer` is applied
@@ -2792,7 +3059,9 @@ impl Viewport {
             self.queue.submit([encoder.finish()]);
             cleared = true;
         }
-        frame.present();
+        if let Some(frame) = frame {
+            frame.present();
+        }
 
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
     }
@@ -2890,10 +3159,13 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        let Some(hp) = &self.histogram else {
+            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+        };
         let Some(img) = &self.image else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
         };
-        let Some(pipeline) = self.histogram.pipeline.get() else {
+        let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
         };
         let (w, h) = (img.width, img.height);
@@ -2907,7 +3179,7 @@ impl Viewport {
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
         self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), &PaneUniform::WHOLE);
-        self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
+        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
@@ -2925,21 +3197,21 @@ impl Viewport {
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
         encoder.copy_buffer_to_buffer(
-            &self.histogram.buckets_buf,
+            &hp.buckets_buf,
             0,
-            &self.histogram.staging_buf,
+            &hp.staging_buf,
             0,
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
 
-        let slice = self.histogram.staging_buf.slice(..);
+        let slice = hp.staging_buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.device
             .poll(wgpu::PollType::Wait)
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
         let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
-        self.histogram.staging_buf.unmap();
+        hp.staging_buf.unmap();
 
         let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
         out.r.copy_from_slice(&buckets[0..256]);
@@ -4991,17 +5263,180 @@ mod tests {
         Viewport::new(hwnd.0 as isize, w, h).ok()
     }
 
+    /// Develop's edits as a test sets them: every kind of stage that reads a neighbourhood
+    /// or a position (sharpening, vignette, clarity, dehaze, texture, noise reduction), a
+    /// crop and a straighten.
+    fn busy_params(vp: &mut Viewport) {
+        let p = &mut vp.params;
+        p.exposure_ev = 0.4;
+        p.contrast = 12.0;
+        p.sharpen_amount = 60.0;
+        p.sharpen_radius = 1.5;
+        p.vignette_amount = -35.0;
+        p.clarity = 25.0;
+        p.dehaze = 15.0;
+        p.texture = 20.0;
+        p.noise_color = 0.3;
+        // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
+        // photosite: the 1:1 view is exact there.
+        (p.crop_x, p.crop_y, p.crop_w, p.crop_h) = (0.125, 0.0625, 0.75, 0.875);
+    }
+
+    /// #84: an export is Develop at 100%, a tile at a time. Cut in different tile sizes (one
+    /// that does not divide the frame, too), the same edit must come out the same to one 8-bit
+    /// level per channel: a seam at a tile edge, a wrong margin or a clamped tap, would differ.
+    #[test]
+    fn an_export_comes_out_the_same_whatever_the_tile_size() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        busy_params(&mut vp);
+        let (fw, fh) = vp.export_frame_size().expect("an image is loaded");
+        assert_eq!((fw, fh), (1536, 1792), "the crop is {fw}x{fh}");
+        let reference = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("tiles");
+        assert_eq!((reference.w, reference.h), (fw, fh));
+        for tile in [256, 300, 1024] {
+            let other = vp.export_rgb8(tile, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("tiles");
+            let worst = reference.rgb.iter().zip(&other.rgb).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "tiles of {tile} differ from tiles of 512 by {worst} levels");
+        }
+    }
+
+    /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ
+    /// by more than a level (a window the size of the frame is not a window the size of a tile:
+    /// measured, all of the other tilings agree with each other exactly), so a handful is the
+    /// allowance; a seam would be thousands.
+    #[test]
+    fn an_export_in_tiles_matches_the_same_render_in_one_piece() {
+        let Ok(mut vp) = Viewport::new_offscreen(2048, 2048, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        busy_params(&mut vp);
+        let (fw, fh) = vp.export_frame_size().unwrap();
+        let whole = vp.export_rgb8(fw.max(fh), 0, &mut |_, _| true).unwrap();
+        let tiled = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).unwrap();
+        let off = (0..(fw * fh) as usize).filter(|i| (0..3).any(|c| whole.rgb[i * 3 + c].abs_diff(tiled.rgb[i * 3 + c]) > 1)).count();
+        assert!(off <= 8, "{off} of {} pixels differ by more than a level", fw * fh);
+    }
+
+    /// The fit render (an album's picture: the whole developed frame at a small size, from the
+    /// working image, no tiles) is the same picture as the full-size export shrunk: the same
+    /// frame, the same colours. It never enlarges: a frame smaller than the long edge keeps its size.
+    #[test]
+    fn a_fit_render_is_the_export_shrunk_and_never_enlarged() {
+        let Ok(mut vp) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw_wh(2048, 1024)).expect("load");
+        busy_params(&mut vp);
+        let full = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full size");
+        let fit = vp.export_fit_rgb8(256).expect("fit");
+        // 1536x896 (the crop of 2048x1024) at long edge 256: 256x149.
+        assert_eq!((fit.w, fit.h), (256, ((256.0 * full.h as f64 / full.w as f64).round()) as u32));
+        let mean = |img: &ExportImage| -> [f64; 3] {
+            let mut m = [0f64; 3];
+            for px in img.rgb.chunks_exact(3) {
+                for c in 0..3 {
+                    m[c] += px[c] as f64;
+                }
+            }
+            m.map(|s| s / (img.rgb.len() / 3) as f64)
+        };
+        let (a, b) = (mean(&full), mean(&fit));
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 3.0, "channel {c}: full {:.1} fit {:.1}", a[c], b[c]);
+        }
+        let big = vp.export_fit_rgb8(20_000).expect("a long edge past the frame");
+        assert_eq!((big.w, big.h), (full.w, full.h), "never enlarged: the frame's own size");
+    }
+
+    /// A straightened photo, or a crop between photosites, samples between texels, so a
+    /// tile's window and the whole frame's differ in the last bits of every coordinate, and sharpening on a noise raw (every
+    /// photosite unlike its neighbours) turns that into the odd pixel far off. That is not a
+    /// seam: a few in ten thousand, anywhere. A seam would sit on a tile's edge, so none may.
+    #[test]
+    fn a_straightened_export_has_no_seam_at_the_tile_edges() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        busy_params(&mut vp);
+        (vp.params.crop_x, vp.params.crop_y, vp.params.crop_w, vp.params.crop_h) = (0.1, 0.05, 0.8, 0.85);
+        vp.params.straighten = 3.0;
+        let (fw, fh) = vp.export_frame_size().unwrap();
+        let whole = vp.export_rgb8(fw.max(fh), 0, &mut |_, _| true).unwrap();
+        let tiled = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).unwrap();
+        let (mut off, mut on_an_edge) = (0usize, 0usize);
+        for i in 0..(fw * fh) as usize {
+            if (0..3).any(|c| whole.rgb[i * 3 + c].abs_diff(tiled.rgb[i * 3 + c]) > 1) {
+                off += 1;
+                let (x, y) = (i as u32 % fw, i as u32 / fw);
+                if [x % 512, y % 512].iter().any(|m| *m <= 2 || *m >= 509) {
+                    on_an_edge += 1;
+                }
+            }
+        }
+        assert!(off * 2_000 <= (fw * fh) as usize, "{off} of {} pixels differ", fw * fh);
+        assert!(on_an_edge * 100 <= off.max(1) * 5 + 1, "{on_an_edge} of the {off} differing pixels sit on a tile edge");
+    }
+
+    /// The frame an export covers is the cropped, straightened, rotated one, at full
+    /// resolution: a quarter turn swaps its sides, and a crop shrinks it.
+    #[test]
+    fn the_export_frame_follows_the_crop_and_the_rotation() {
+        let Ok(mut vp) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(vp.export_frame_size(), None, "no image yet");
+        vp.load_decoded(&synthetic_raw_wh(2048, 1024)).expect("load");
+        assert_eq!(vp.export_frame_size(), Some((2048, 1024)), "full size: the sensor's own photosites");
+        (vp.params.crop_x, vp.params.crop_y, vp.params.crop_w, vp.params.crop_h) = (0.0, 0.0, 0.5, 0.25);
+        assert_eq!(vp.export_frame_size(), Some((1024, 256)), "the crop is a fraction of what Develop shows");
+        vp.params.rotate_quarters = 1;
+        assert_eq!(vp.export_frame_size(), Some((512, 512)), "a quarter turn swaps the sides it is a fraction of");
+    }
+
+    /// Cancelling between tiles ends the export with the typed error and no image.
+    #[test]
+    fn an_export_can_be_cancelled_between_tiles() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(1024)).expect("load");
+        let mut seen = Vec::new();
+        let r = vp.export_rgb8(256, 0, &mut |done, total| {
+            seen.push((done, total));
+            done < 2
+        });
+        let e = r.err().expect("cancelled");
+        assert!(e.downcast_ref::<Cancelled>().is_some(), "{e:#}");
+        assert_eq!(seen, [(0, 16), (1, 16), (2, 16)], "asked before every tile, stopped when it said no");
+    }
+
     /// A grainy 2×2-Bayer raw, `full`×`full` photosites, as decode_raw would
     /// hand it over.
     fn synthetic_raw(full: u32) -> DecodedRaw {
-        let half = full / 2;
+        synthetic_raw_wh(full, full)
+    }
+
+    /// [`synthetic_raw`] with sides of its own.
+    fn synthetic_raw_wh(full_w: u32, full_h: u32) -> DecodedRaw {
+        let (half_w, half_h) = (full_w / 2, full_h / 2);
         DecodedRaw {
-            bayer: (0..full * full).map(|i| (1000 + (i * 7919 % 97) * 10) as u16).collect(),
-            full_w: full,
-            full_h: full,
-            w: half,
-            h: half,
-            uniform: passthrough_uniform("RGGB", 0.0, 4000.0, [1.0, 1.0, 1.0], (half, half)),
+            bayer: (0..full_w * full_h).map(|i| (1000 + (i.wrapping_mul(7919) % 97) * 10) as u16).collect(),
+            full_w,
+            full_h,
+            w: half_w,
+            h: half_h,
+            uniform: passthrough_uniform("RGGB", 0.0, 4000.0, [1.0, 1.0, 1.0], (half_w, half_h)),
             bayer_2x2: true,
             look_data: Vec::new(),
             orientation: 1,
@@ -5014,7 +5449,7 @@ mod tests {
             decode_ms: 0.0,
             profile_ms: 0.0,
             white: 4000,
-            crop: [0, 0, full as usize, full as usize],
+            crop: [0, 0, full_w as usize, full_h as usize],
             pattern: Some([[0, 1], [1, 2]]),
         }
     }

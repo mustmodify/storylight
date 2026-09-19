@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod copycheck;
+pub mod export_file;
 pub mod localdata;
 pub mod pathkey;
 
@@ -1889,6 +1890,16 @@ pub struct Settings {
     /// declining to publish is not the same as declining to listen.
     #[serde(default = "yes")]
     pub store_lightroom_sidecars: bool,
+    /// Ask "Are you sure? This can't be undone." before undoing an HDR merge, which deletes the
+    /// merged file for good (JW, hdr-merge-plan.md D1). Off: undo deletes it at once. The
+    /// dialog's own "Don't show this again" turns this off; Settings turns it back on.
+    #[serde(default = "yes")]
+    pub hdr_confirm_undo: bool,
+    /// Where Export writes its JPEGs (docs/design/export.md section 3.4; a working name).
+    /// Empty until the first export asks for it; the Export control and the Settings screen
+    /// both set this one value.
+    #[serde(default)]
+    pub export_folder: String,
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -1905,6 +1916,8 @@ impl Default for Settings {
             gap_secs: 3600,
             verify_after_copy: true,
             store_lightroom_sidecars: true,
+            hdr_confirm_undo: true,
+            export_folder: String::new(),
         }
     }
 }

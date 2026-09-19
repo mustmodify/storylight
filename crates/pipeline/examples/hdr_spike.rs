@@ -73,16 +73,7 @@ fn stage<T>(times: &mut Vec<(String, f64)>, name: &str, f: impl FnOnce() -> T) -
 /// Half-size sRGB 8-bit from a raw (integer or float) through the pipeline's CPU
 /// path, with a simple `x^(1/2.2)` curve, `stops` of exposure applied first.
 fn render(raw: &RawImage, stops: f32) -> image::RgbImage {
-    let profile = color::camera_neutral(raw);
-    let (rgb, w, h) = demosaic_half_with(raw, &profile).expect("demosaic");
-    let k = 2f32.powf(stops);
-    let mut img = image::RgbImage::new(w, h);
-    for (i, px) in img.pixels_mut().enumerate() {
-        for c in 0..3 {
-            px.0[c] = ((rgb[i * 3 + c] * k).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
-        }
-    }
-    img
+    hdr::preview(raw, stops).expect("demosaic")
 }
 
 /// The same picture with a plain global tone map: `stops` of exposure, then a
@@ -254,7 +245,8 @@ fn run() -> Result<(), String> {
     let metas: Vec<rawler::decoders::RawMetadata> = loaded.iter().map(|(_, _, m)| m.clone()).collect();
     let infos: Vec<Info> = loaded.iter().map(|(_, i, _)| i.clone()).collect();
     let frames: Vec<Src> = loaded.into_iter().map(|(s, _, _)| s).collect();
-    let run = hdr::merge_set(frames, base, calibrate, &mut |name, secs| eprintln!("  {name}: {secs:.2}s"))?;
+    let run = hdr::merge_set(frames, base, calibrate, &storylight_pipeline::CancelFlag::default(), &mut |name, secs| eprintln!("  {name}: {secs:.2}s"))
+        .map_err(|e| e.to_string())?;
     times.extend(run.times.iter().cloned());
     let hdr::Run { frames, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, gains, ghosts, merged, .. } = run;
     let (w, h) = (frames[base].raw.width, frames[base].raw.height);

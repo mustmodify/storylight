@@ -225,6 +225,8 @@ fn end(id: u64, state: &str, detail: &str) {
     // subscribers (a future re-cluster reactor; the Tasks presence row) will act
     // on. Only published when this call actually settled the task (an already-
     // settled task returned above), so it fires exactly once per task.
+    // A task that ended has nothing left to cancel.
+    forget_cancel(id);
     if let Some(label) = label {
         crate::bus_bridge::publish(
             &format!("task/{state}"),
@@ -764,6 +766,118 @@ where
         // The worker panicked: `active` was already dropped there and recorded
         // the error. Surface a message for the caller.
         Err(join) => Err(join.to_string()),
+    }
+}
+
+// ---------------------------------------------------------- cancelling a task
+//
+// A task that can be stopped hands its [`CancelFlag`] to [`register_cancel`]; whoever wants it
+// stopped (the `task.cancel` command, behind a Cancel button) calls [`cancel`] with the task's
+// id. The flag is the pipeline's, the one a decode checks at its stop points; the work checks it
+// where it can stop cleanly and returns `Cancelled`, and the task ends as `error: cancelled` on
+// the bus (`task/error`), like any early return. A task that never registered a flag cannot be
+// cancelled, and says so.
+
+static CANCELS: Mutex<Vec<(u64, storylight_pipeline::CancelFlag)>> = Mutex::new(Vec::new());
+
+/// Make task `id` cancellable with `flag`.
+pub fn register_cancel(id: u64, flag: storylight_pipeline::CancelFlag) {
+    if let Ok(mut v) = CANCELS.lock() {
+        v.retain(|(i, _)| *i != id);
+        v.push((id, flag));
+    }
+}
+
+/// Ask task `id` to stop. `false` when there is no such running task that can be cancelled.
+pub fn cancel(id: u64) -> bool {
+    let flag = CANCELS.lock().ok().and_then(|v| v.iter().find(|(i, _)| *i == id).map(|(_, f)| f.clone()));
+    match flag {
+        Some(f) => {
+            f.set();
+            true
+        }
+        None => false,
+    }
+}
+
+fn forget_cancel(id: u64) {
+    if let Ok(mut v) = CANCELS.lock() {
+        v.retain(|(i, _)| *i != id);
+    }
+}
+
+/// Start a user task on the blocking pool and return its id at once, for a command that must not
+/// hold its caller (the merge: `hdr.merge.run`). The closure gets the task id (for [`progress`]
+/// and [`register_cancel`]) and answers with the detail the task is `done` with (the bus's
+/// `task/done` carries it), or fails the task; a [`storylight_pipeline::Cancelled`] fails it as
+/// `cancelled`. The task is registered before this returns, so its id is already real.
+pub fn spawn_job_task<F>(spec: Spec, f: F) -> u64
+where
+    F: FnOnce(u64) -> anyhow::Result<String> + Send + 'static,
+{
+    let (resource, class) = (spec.resource, spec.class);
+    let active = Active::start(&spec);
+    let task = active.id();
+    tauri::async_runtime::spawn_blocking(move || {
+        throttle_for_job(resource, class, task);
+        match f(task) {
+            Ok(detail) => active.finish(&detail),
+            Err(e) if e.downcast_ref::<storylight_pipeline::Cancelled>().is_some() => active.fail("cancelled"),
+            Err(e) => active.fail(&e.to_string()),
+        }
+    });
+    task
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    /// The registry the `task.cancel` command is backed by: a registered flag is set by `cancel`,
+    /// an unknown id is `false`, and a task that ended is forgotten.
+    #[test]
+    fn cancel_sets_a_registered_flag_and_a_finished_task_is_forgotten() {
+        let id = start(&Spec { kind: "test", label: "cancellable".into(), resource: Resource::Io, class: Class::Action, total: 0 });
+        let flag = storylight_pipeline::CancelFlag::default();
+        register_cancel(id, flag.clone());
+        assert!(!cancel(id + 1_000_000), "an id nobody registered");
+        assert!(!flag.is_set());
+        assert!(cancel(id));
+        assert!(flag.is_set(), "the work sees it");
+        finish(id, "done");
+        assert!(!cancel(id), "a task that ended has nothing to cancel");
+    }
+
+    /// A job started with `spawn_job_task` has its id before it runs, ends as `cancelled` when its
+    /// flag stops it, and as `done` with its detail otherwise.
+    #[test]
+    fn a_spawned_job_returns_its_id_at_once_and_ends_as_cancelled_when_stopped() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (id_tx, id_rx) = std::sync::mpsc::channel::<u64>();
+        let id = spawn_job_task(
+            Spec { kind: "test", label: "spawned".into(), resource: Resource::Io, class: Class::Action, total: 0 },
+            move |task| {
+                let flag = storylight_pipeline::CancelFlag::default();
+                register_cancel(task, flag.clone());
+                id_tx.send(task).unwrap();
+                rx.recv().unwrap(); // held until the test cancels it
+                flag.check()?;
+                Ok("done".into())
+            },
+        );
+        assert_eq!(id_rx.recv().unwrap(), id, "the closure is handed the id the caller got");
+        assert!(cancel(id));
+        tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (state, detail) = TASKS.lock().unwrap().iter().find(|t| t.id == id).map(|t| (t.state.clone(), t.detail.clone())).unwrap();
+            if state != "running" {
+                assert_eq!((state.as_str(), detail.as_str()), ("error", "cancelled"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the job did not end");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 

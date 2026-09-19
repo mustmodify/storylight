@@ -17,8 +17,9 @@ overwritten on the next setup, so don't edit it here - edit
 Storylight IS the image pipeline. Do not decode raws, extract embedded JPEGs,
 fix orientation or build montages yourself (no Pillow, no ImageMagick, no
 exiftool) - `frame_render` and `sheet_get` exist so you never touch raw decode
-or orientation by hand. What they give you is the camera's own rendition of each
-frame, not the user's Develop edits (see Render). The `storylight` skill
+or orientation by hand. `frame_render` gives you each frame developed, with the
+user's Develop edits and crop applied (see Render); `sheet_get` is the quick
+preview. The `storylight` skill
 describes every tool.
 
 - **Not catalogued yet?** Import it into Storylight first - that is what it is
@@ -55,19 +56,12 @@ Workflow:
    enlarged: it is written at its own size and the reply names it with that
    size, so say so to the user rather than presenting it as 2048 px.
 
-   **`frame_render` exports the camera's own rendition** of each frame (the
-   preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or
-   TIFF). It **ignores the user's Develop edits** (for example exposure, white
-   balance, noise reduction, their own rotation or straightening) **and their
-   crop**. The reply tells you which frames that affects: when a frame it wrote
-   has a Develop edit stored (a slider, crop, straighten, flip or rotation off
-   its default), the reply ends with "N of these M frames have Develop edits
-   that were not applied: <names>", and says nothing when none do. If you see
-   that line, tell the user which ones and that they were exported unedited and
-   uncropped, and let them decide before anything is published. The line reads
-   each photo's edit as it is now, so a photo whose edits were all undone or
-   reset is not named. `history_list` with `collection_id` and `filename` gives
-   one named photo's Develop history (its slider and crop gestures). An export
+   **`frame_render` renders each frame developed**: the user's Develop edits
+   (exposure, white balance, noise reduction, their own rotation or
+   straightening) and their crop are applied, as they see the photo in Develop,
+   and a photo with no edits gets Develop's default look. An album of edited
+   picks shows them as edited. `history_list` with `collection_id` and `filename`
+   gives one named photo's Develop history (its slider and crop gestures). An export
    that applies the edits is not built yet.
 
 **Groupings.** Storylight's piles are real sub-scenes of the shoot. They are a
