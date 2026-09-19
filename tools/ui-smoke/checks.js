@@ -3155,6 +3155,26 @@
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the header dropdowns close the same way (SHL-61) ----------------------
+    try {
+      const dd = $("health-dropdown"), panel = $("tasks-panel");
+      $("health-pill").click();
+      ok("the health pill opens its dropdown", !dd.hidden);
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok("a pointerdown outside closes the health dropdown", dd.hidden);
+      $("health-pill").click();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok("Esc closes the health dropdown", dd.hidden);
+      panel.hidden = false;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok("Esc closes the Tasks panel too", panel.hidden);
+      panel.hidden = false;
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok("a pointerdown outside closes the Tasks panel", panel.hidden);
+    } catch (e) {
+      results.push({ name: "header dropdowns (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the histogram is asked for again while its shader compiles (#598) ----
     try {
       const pathWas = currentDevelopPath;

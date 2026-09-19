@@ -50,18 +50,5 @@
     return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
   }
 
-  /**
-   * A readable text colour (near-black or near-white) for text sitting on a
-   * `scoreColor` background — the saturated reds want light text, the bright
-   * greens/teals want dark. Chosen by perceived luminance.
-   * @param {string} hex - a "#RRGGBB" colour
-   * @returns {string}
-   */
-  function scoreTextColor(hex) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? "#141410" : "#f5f5f2";
-  }
-
-  window.SLScore = { color: scoreColor, textColor: scoreTextColor };
+  window.SLScore = { color: scoreColor };
 })();

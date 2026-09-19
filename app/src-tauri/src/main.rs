@@ -1173,7 +1173,7 @@ fn probe_lightroom() -> bool {
 }
 
 /// Publish which screen the UI is on, for the `screen_get` MCP tool.
-/// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
+/// Fire-and-forget from the ticker in ui/main.js ("screen reporting") whenever the screen changes.
 ///
 /// This only updates memory; the in-process MCP server reads the cell directly
 /// (app/src-tauri/src/mcp.rs). Nothing is written to disk, so there is no stale

@@ -8,7 +8,7 @@
 // random dark theme. The design source of truth is the intro prototype; this is
 // its port into the app, with the reveal done by fading the overlay rather than
 // crossfading to a gel background (the app chrome is still the charcoal theme —
-// see TODO: adopt the light-field as the app background).
+// see TODO #137: adopt the light-field as the app background).
 // ---------------------------------------------------------------------------
 (function () {
   "use strict";
@@ -65,9 +65,9 @@
   addEventListener("resize", resize);
 
   // ---- envelope / phases ----------------------------------------------
-  const REST = { motion: 0.32, presence: 0.55 };
+  const REST = { motion: 0.32 };
   const env = { motion: 0, presence: 0, target: { motion: 0, presence: 0 } };
-  let phase = "idle", reveal = 0, warp = 0, gather = 0;
+  let phase = "idle", warp = 0;
   function setPhase(p) {
     phase = p;
     if (p === "intro" || p === "sustain" || p === "warp") { env.target.motion = 1; env.target.presence = 1; }
@@ -192,7 +192,6 @@
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now; const k = 1 - Math.pow(0.0015, dt);
     env.motion += (env.target.motion - env.motion) * k; env.presence += (env.target.presence - env.presence) * k;
-    if (phase !== "idle") reveal += (1 - reveal) * k;
     if (phase === "intro" && env.motion > 0.98) setPhase("sustain");
     if (phase === "warp") { warp = Math.min(1, warp + dt / 0.85); if (warp >= 1) setPhase("done"); }
     const boost = (phase === "warp") ? (mode === "aurora" ? 6 : mode === "prism" ? 3 : mode === "waves" ? 2 : 0) : 0;
@@ -315,16 +314,16 @@
     }
   }
 
-  window.SLLoading = { finish: finish, fail: finish, error: showError };
+  window.SLLoading = { finish: finish, error: showError };
 
   // ---- boot ------------------------------------------------------------
   resize();
-  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; reveal = 1; drawMode(); }
+  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); }
   else {
     // Alive and fully visible from frame one — no motion ramp, no fade-in. The
     // field just drifts (its own slow motion) while the words sit there to be
     // read; MIN_MS guarantees that reading beat before the warp.
-    setPhase("intro"); env.motion = 1; env.presence = 1; reveal = 1;
+    setPhase("intro"); env.motion = 1; env.presence = 1;
     last = performance.now(); raf = requestAnimationFrame(frame);
   }
   statusTimer = setInterval(cycleStatus, 900);
