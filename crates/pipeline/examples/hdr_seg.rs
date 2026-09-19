@@ -614,7 +614,7 @@ fn run() -> Result<(), String> {
     let load_s = t0.elapsed().as_secs_f64();
 
     let t1 = Instant::now();
-    let mut run = hdr::merge_set(frames, base, false, &mut |_, _| {})?;
+    let mut run = hdr::merge_set(frames, base, false, &storylight_pipeline::CancelFlag::default(), &mut |_, _| {}).map_err(|e| e.to_string())?;
     let merge_s = t1.elapsed().as_secs_f64();
     let samples = std::mem::take(&mut run.merged.e);
     let merged_raw = hdr::merged_raw(&run.frames[base].raw, samples);

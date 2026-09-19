@@ -358,6 +358,7 @@ const views = {
   library: $("view-library"),
   develop: $("view-develop"),
   analysis: $("view-analysis"),
+  hdr: $("view-hdr"), // the HDR merge screen (ui/hdr.js): no tab, opened from a bracket's badge
   dev: $("view-dev"),
 };
 const tabs = {
@@ -1292,6 +1293,7 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
+  $("confirm-hdr-undo").checked = settings.hdr_confirm_undo !== false;
   $("export-folder").value = settings.export_folder || "";
   updateTmplPreview();
   refreshClaudeStatus();
@@ -1481,6 +1483,7 @@ $("settings-save").onclick = async () => {
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
+    hdr_confirm_undo: $("confirm-hdr-undo").checked,
     export_folder: $("export-folder").value.trim(),
   };
   // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused

@@ -1033,7 +1033,7 @@ pub async fn library_brackets(
 }
 
 /// The body of [`library_brackets`]: the brackets among the photos under `dir`.
-fn brackets_of(
+pub(crate) fn brackets_of(
     cat: &storylight_catalog::Catalog,
     dir: &str,
 ) -> anyhow::Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>> {
