@@ -2,18 +2,14 @@
 //! EXIF capture time, and rows it already overwrote are put back from what the
 //! EXIF pass stored.
 
+mod common;
+use common::{tmp};
+
 use storylight_catalog::{Catalog, ExifRow, LoadedImage};
 
 const COLL: &str = "e:/photography/shoot";
 const EXIF_TIME: i64 = 1_700_000_000; // the shutter
 const MTIME: i64 = 1_759_000_000; // the day the folder was copied
-
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-dates-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.join("catalog.slcat")
-}
 
 fn exif_row(file: &str, json: &str, col: Option<i64>) -> ExifRow {
     ExifRow {

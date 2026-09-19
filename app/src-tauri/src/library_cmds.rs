@@ -1663,6 +1663,12 @@ pub fn library_dissolve_pile(
     library_scan(cat, path, params)
 }
 
+/// The name a folder is registered under: its last component, or the whole path for a drive
+/// root or a share root, which have none.
+fn registered_name(path: &str) -> String {
+    ing::pathkey::display_name(path)
+}
+
 /// Register an existing folder as a library collection.
 #[tauri::command(async)]
 pub fn library_add_collection(
@@ -1673,10 +1679,7 @@ pub fn library_add_collection(
     if !p.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
-    let name = p
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .ok_or("Folder has no name")?;
+    let name = registered_name(&path);
     cat.0.collection_add(&path, &name, "registered").map_err(err)?;
     Ok(lib::describe_collection(&path, &name, None))
 }
@@ -2693,6 +2696,17 @@ mod path_spelling_tests {
         for sp in spellings {
             assert_eq!(pathkey_of(sp), first, "for {sp:?}");
         }
+    }
+
+    /// LIB-138: a drive root or a share root has no last component and used to be refused
+    /// ("Folder has no name").
+    #[test]
+    fn a_drive_root_or_share_root_is_registered_under_its_own_name() {
+        assert_eq!(registered_name(r"E:\Photos\Shoot"), "Shoot");
+        assert_eq!(registered_name(r"E:\"), "E:");
+        assert_eq!(registered_name("E:/"), "E:");
+        assert!(!registered_name(r"\server\photos").is_empty());
+        assert!(std::path::Path::new(r"E:\").file_name().is_none(), "why the old file_name() lookup refused it");
     }
 
     #[test]

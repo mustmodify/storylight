@@ -84,7 +84,7 @@ const CANNED = {
     ],
   },
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
-  settings_get: {
+  ingest_settings: {
     library_root: "E:/Photography",
     folder_template: "{yyyy}/{name}",
     gap_secs: 3600,
@@ -174,6 +174,8 @@ window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       window.__SL_CALLS.push({ cmd, args });
+      // A check can make one command reject: window.__SL_INVOKE_FAIL = { library_collections: "why" }.
+      if (window.__SL_INVOKE_FAIL && window.__SL_INVOKE_FAIL[cmd]) return Promise.reject(window.__SL_INVOKE_FAIL[cmd]);
       // A request's receiver answers later, as its own bus message, like the
       // real one: `<topic>/done` (or `/failed`) with reply_to = the request id.
       // A check can set __SL_BUS_FAIL[topic] = "why" or __SL_BUS_SILENT[topic]

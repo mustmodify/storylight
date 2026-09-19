@@ -2349,6 +2349,143 @@
       results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- XMP-18: a key combination is not the bare key's binding ---------------------
+    try {
+      ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
+      ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
+      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+    } catch (e) {
+      results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Library nits (#462: LIB-123/135/142/170) ---------------------------------
+    try {
+      // LIB-123: a footprint wider than the column count used to loop for ever.
+      ok("a tile wider than the grid still packs", packHeight([[10, 1], [1, 1]], 4) === 2, String(packHeight([[10, 1], [1, 1]], 4)));
+    } catch (e) {
+      results.push({ name: "packHeight (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-142 / LIB-170: the library root's cards.
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      CANNED.library_collections = [
+        { name: "Gone", path: "E:/gone", count: 1, total_bytes: 1000, start: "", end: "", present: false, cover: null },
+        { name: "Here", path: "E:/here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/here/a.cr3" },
+        { name: "Many", path: "E:/many", count: 3, total_bytes: 3000, start: "", end: "", present: true, cover: "E:/many/a.cr3" },
+      ];
+      await renderLibraryRoot();
+      const cards = [...document.querySelectorAll("#library-body .coll-card")];
+      ok("the library root lists a card per collection", cards.length === 3, String(cards.length));
+      ok("a collection of one photo says '1 photo'", / 1 photo(?!s)/.test(cards[0].textContent) && !/1 photos/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+      ok("...and of several, 'photos'", /3 photos/.test(cards[2].textContent));
+      ok("a card with no cover does not shimmer for ever", !cards[0].querySelector("img").classList.contains("ph"), cards[0].querySelector("img").className);
+      ok("...a card with a cover waits for its picture", cards[1].querySelector("img").classList.contains("ph"));
+      CANNED.library_collections = saved.was;
+      collections = saved.collections;
+      openCollection = saved.openCollection;
+    } catch (e) {
+      results.push({ name: "library root cards (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-131: the root says so when the library cannot be read, and a late answer does not
+      // draw over a collection the user opened meanwhile.
+      const savedOpen = openCollection;
+      window.__SL_INVOKE_FAIL = { library_collections: "disk gone" };
+      await renderLibraryRoot();
+      window.__SL_INVOKE_FAIL = null;
+      ok("a library that cannot be read says so", /couldn.t read the library/i.test($("library-body").textContent), $("library-body").textContent);
+      const pending = renderLibraryRoot();
+      openCollection = { name: "Opened", path: "E:/opened" };
+      $("library-body").innerHTML = "<p id=marker>the open collection</p>"; // what opening it drew
+      await pending;
+      ok("a library listing that arrives after a collection was opened does not draw over it", !!document.getElementById("marker"), $("library-body").textContent);
+      openCollection = savedOpen;
+    } catch (e) {
+      window.__SL_INVOKE_FAIL = null;
+      results.push({ name: "library root errors (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-129: the saved location does not pull you away from where you went meanwhile.
+      const savedR = { restored: restoredLocation, open: openCollection, loc: CANNED.ui_location_get, desc: CANNED.library_describe };
+      const describe = { name: "Saved", path: "E:/saved", count: 1, total_bytes: 1, start: "", end: "", present: true, cover: null };
+      const reached = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_exif").length;
+      CANNED.ui_location_get = JSON.stringify({ path: "E:/saved" });
+      CANNED.library_describe = describe;
+      showView("library");
+      restoredLocation = false;
+      let n0 = window.__SL_CALLS.length;
+      let p = restoreLocationOnce();
+      openCollection = { name: "Elsewhere", path: "E:/elsewhere", count: 1 };
+      const a = await p;
+      ok("a collection opened while the saved location was read is not replaced by it", reached(n0) === 0 && a === true, `reached ${reached(n0)}, returned ${a}`);
+      openCollection = null;
+      restoredLocation = false;
+      n0 = window.__SL_CALLS.length;
+      p = restoreLocationOnce();
+      showView("develop");
+      const b = await p;
+      ok("...nor does it pull you out of another screen", reached(n0) === 0 && b === true, `reached ${reached(n0)}, returned ${b}`);
+      restoredLocation = savedR.restored;
+      openCollection = savedR.open;
+      CANNED.ui_location_get = savedR.loc;
+      CANNED.library_describe = savedR.desc;
+    } catch (e) {
+      results.push({ name: "location restore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-148: an empty collection says so, and shows no frame-only controls.
+      const savedE = { open: openCollection, groupings, scan: scanActive, children: childCollections };
+      showView("library");
+      openCollection = { name: "Empty", path: "E:/empty", count: 0, total_bytes: 0, start: "", end: "", present: true };
+      groupings = []; scanActive = false; childCollections = [];
+      renderCollection();
+      const text = $("library-body").textContent;
+      ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("reset-groupings"), $("similarity").closest("label"), $("auto-advance")].every((el) => getComputedStyle(el).display === "none"), $("library-body").querySelector(".collection-head").className);
+      childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
+      renderCollection();
+      ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
+      openCollection = { ...openCollection, count: 3 };
+      groupings = []; scanActive = true; childCollections = [];
+      renderCollection();
+      ok("a collection still being grouped does not claim to be empty", !$("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.noPhotos));
+      openCollection = savedE.open; groupings = savedE.groupings; scanActive = savedE.scan; childCollections = savedE.children;
+    } catch (e) {
+      results.push({ name: "empty collection (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-135: a render in the background does not take the title from the screen you are on.
+      const was = openCollection;
+      showView("develop");
+      openCollection = { name: "BackgroundShoot", path: "E:/bg" };
+      const n0 = window.__SL_CALLS.length;
+      try { renderCollection(); } catch (_) { /* only the title is under test */ }
+      const titled = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "set_window_title" && /BackgroundShoot/.test(c.args.title));
+      ok("rendering the open collection while in Develop leaves the window title alone", titled.length === 0, JSON.stringify(titled));
+      openCollection = was;
+    } catch (e) {
+      results.push({ name: "background title (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the message log costs nothing until the panel is opened (SHL-28, #376) ---
+    // It used to JSON.stringify every payload on arrival and keep 500 of them: 0.4 MB and 0.5 ms
+    // for each pile reply of a big collection, 198 MB held in the worst case.
+    try {
+      let early = 0, late = 0;
+      window.Bus.publish("test.log.early", { toJSON() { early++; return { big: "early" }; } });
+      for (let i = 0; i < 150; i++) window.Bus.publish("test.log.filler", { i });
+      window.Bus.publish("test.log.late", { toJSON() { late++; return { big: "late" }; } });
+      ok("a payload is not stringified while the panel is closed", early === 0 && late === 0, `early ${early}, late ${late}`);
+      window.Bus.showMessages();
+      const rows = [...document.querySelectorAll("#bus-log .bus-row")];
+      const rowOf = (topic) => rows.find((r) => r.textContent.includes(topic));
+      ok("opening it shows a recent message's payload", !!rowOf("test.log.late") && rowOf("test.log.late").textContent.includes('"big":"late"'), String(rowOf("test.log.late") && rowOf("test.log.late").textContent));
+      ok("...and an old message is still listed, its payload not kept", !!rowOf("test.log.early") && !rowOf("test.log.early").textContent.includes('"big":"early"') && early === 0, `early ${early}`);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch (e) {
+      results.push({ name: "message log is lazy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel shows the UI's own requests (MSG-33) --------------
     try {
       const req = window.Bus.request("test.panel.set", { n: 1 });
@@ -3212,6 +3349,34 @@
       ok("a pointerdown outside closes the Tasks panel", panel.hidden);
     } catch (e) {
       results.push({ name: "header dropdowns (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the pending-thumbnail shimmer runs on the compositor (SHL-51) -------------
+    // Animating background-position repaints every pending tile every frame (100 tiles
+    // cost 149 ms/s of main thread, 300 cost 393; an opacity pulse costs under 1).
+    try {
+      const img = document.createElement("img");
+      img.className = "thumb ph";
+      document.body.appendChild(img);
+      const name = getComputedStyle(img).animationName;
+      img.remove();
+      const props = new Set();
+      let reducedOptOut = false;
+      for (const sheet of document.styleSheets) {
+        for (const rule of sheet.cssRules) {
+          if (rule.type === CSSRule.KEYFRAMES_RULE && rule.name === name) {
+            for (const kf of rule.cssRules) for (const p of kf.style) props.add(p);
+          }
+          if (rule.type === CSSRule.MEDIA_RULE && /prefers-reduced-motion/.test(rule.conditionText)) {
+            for (const r of rule.cssRules) if (r.selectorText === ".thumb.ph" && r.style.animationName === "none") reducedOptOut = true;
+          }
+        }
+      }
+      ok("a pending thumbnail animates opacity", props.has("opacity"), `${name}: ${[...props].join(",")}`);
+      ok("...and no property that repaints it (background-position)", ![...props].some((p) => p.startsWith("background")), [...props].join(","));
+      ok("...and reduced motion turns the animation off", reducedOptOut);
+    } catch (e) {
+      results.push({ name: "thumbnail shimmer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the histogram is asked for again while its shader compiles (#598) ----
