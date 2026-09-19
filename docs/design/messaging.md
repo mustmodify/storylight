@@ -20,7 +20,7 @@ genuinely message-driven. That gap was found on 2026-08-23, and this is the fix
 
 | | Broadcast (facts) | Request (work) |
 |---|---|---|
-| Example | `photo.flag.changed`, `scan/done` | `photo.flag.set`, `history.undo` |
+| Example | `photo.flag.changed`, `scan/done`, `photo.added` | `photo.flag.set`, `history.undo` |
 | Who handles it | every subscriber | exactly **one** receiver |
 | Delivery | best-effort; drops when flooded | **never dropped** (unbounded inbox) |
 | Order | publish order | FIFO per receiver, own thread; the commands share one lane (below) |

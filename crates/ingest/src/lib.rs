@@ -918,23 +918,61 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
     on_progress: F,
     pace: P,
 ) -> Result<ImportOutcome> {
-    import_group_via(key, shots, dest_dir, verify, on_progress, pace, copy_to_temp)
+    import_group_landing(key, shots, dest_dir, verify, on_progress, pace, |_| {})
 }
 
-/// [`import_group`] with the staging step passed in, so a test can make a copy
-/// go wrong between the write and the check.
-fn import_group_via<F, P, S>(
+/// A file of an import that is now at its place in the destination folder:
+/// freshly copied (size and header checked, published under its real name) or
+/// found already there and compared with the source. [`import_group_landing`]
+/// hands each one over as it lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Landed {
+    /// Where it is (a full path; may carry a numbered name).
+    pub path: String,
+    /// Its modification time, unix seconds: the copy keeps the card file's,
+    /// which on a camera-written card is the capture time, and what the Library
+    /// scan falls back on when the header has none. `None` when it cannot be read.
+    pub mtime: Option<i64>,
+}
+
+/// [`import_group`] that also calls `on_landed` for each file as it lands, in the
+/// order of `shots` (a file freshly copied, or one found already there and
+/// compared with the source). A file that fails is not announced. The caller
+/// learns of a file the moment it is in the folder, not when the whole run ends
+/// (#559).
+pub fn import_group_landing<F, P, L>(
+    key: &str,
+    shots: &[Shot],
+    dest_dir: &Path,
+    verify: bool,
+    on_progress: F,
+    pace: P,
+    on_landed: L,
+) -> Result<ImportOutcome>
+where
+    F: FnMut(ImportProgress),
+    P: FnMut(),
+    L: FnMut(Landed),
+{
+    import_group_via(key, shots, dest_dir, verify, on_progress, pace, on_landed, copy_to_temp)
+}
+
+/// [`import_group_landing`] with the staging step passed in, so a test can make a
+/// copy go wrong between the write and the check.
+fn import_group_via<F, P, L, S>(
     key: &str,
     shots: &[Shot],
     dest_dir: &Path,
     verify: bool,
     mut on_progress: F,
     mut pace: P,
+    mut on_landed: L,
     stage: S,
 ) -> Result<ImportOutcome>
 where
     F: FnMut(ImportProgress),
     P: FnMut(),
+    L: FnMut(Landed),
     S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
 {
     fs::create_dir_all(dest_dir)
@@ -1001,13 +1039,18 @@ where
         // plan was made, and publishing never replaces a file, so a lost race
         // moves on to the next slot instead of costing anyone a photo.
         let mut races = 0u32;
+        // Where the file is once it has landed (copied here, or found here).
+        let mut landed_at: Option<PathBuf> = None;
         let outcome = loop {
             if slot > MAX_SLOT {
                 break Err("no free name left for this photo".to_string());
             }
             let dest = dest_dir.join(slot_name(&shot.filename, slot));
             match slot_status(src, shot.size, &mut src_hash, &dest) {
-                Slot::Match => break Ok(None),
+                Slot::Match => {
+                    landed_at = Some(dest.clone());
+                    break Ok(None);
+                }
                 Slot::Diff => {
                     slot += 1;
                     races = 0;
@@ -1048,6 +1091,7 @@ where
                     };
                     match commit_temp(&tmp, &dest) {
                         Ok(()) => {
+                            landed_at = Some(dest.clone());
                             break Ok(Some(CopiedFile {
                                 name: shot.filename.clone(),
                                 dest: dest.to_string_lossy().into_owned(),
@@ -1072,6 +1116,7 @@ where
             }
         };
         bytes_done += shot.size;
+        let landed = outcome.is_ok();
         match outcome {
             // Copied, and its size and header checked: that adds nothing to
             // `bytes_verified`, which counts only bytes whose hash has been
@@ -1089,6 +1134,15 @@ where
                 bytes_verified += shot.size;
             }
             Err(e) => failures.push(format!("{}: {e}", shot.filename)),
+        }
+        // Announced the moment it is in the folder, in the order of `shots`.
+        if let (true, Some(at)) = (landed, landed_at) {
+            let mtime = fs::metadata(&at)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            on_landed(Landed { path: at.to_string_lossy().into_owned(), mtime });
         }
     }
 
@@ -2706,6 +2760,59 @@ mod copy_check_tests {
         v
     }
 
+    /// The import tells its caller about each file as it lands, in the order of
+    /// the shots, with the file's mtime: the copied ones, and the ones found
+    /// already there on a second run; a file that fails is not announced (#559).
+    #[test]
+    fn each_file_is_announced_as_it_lands_in_order() {
+        let (src, dest) = (scratch("landed-src"), scratch("landed-dest"));
+        let shots: Vec<Shot> = ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| card_file(&src, n, &sample::file("cr3", &[i as u8 + 1; 4096])))
+            .collect();
+        let mut heard: Vec<Landed> = Vec::new();
+        let mut seen_at_announce: Vec<bool> = Vec::new();
+        let out = import_group_landing("k", &shots, &dest, false, |_| {}, || {}, |l| {
+            seen_at_announce.push(Path::new(&l.path).is_file());
+            heard.push(l);
+        })
+        .unwrap();
+        assert_eq!((out.copied, out.skipped), (3, 0));
+        let tails: Vec<String> = heard.iter().map(|l| Path::new(&l.path).file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(tails, vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"], "in the order of the shots");
+        assert!(seen_at_announce.iter().all(|b| *b), "each file is in the folder by the time it is announced");
+        assert!(heard.iter().all(|l| l.mtime.is_some()), "with its modification time");
+
+        // The same import again: everything is found there, and still announced.
+        let mut again: Vec<Landed> = Vec::new();
+        let out = import_group_landing("k", &shots, &dest, false, |_| {}, || {}, |l| again.push(l)).unwrap();
+        assert_eq!((out.copied, out.skipped), (0, 3));
+        assert_eq!(again, heard, "files found already there are announced as well");
+    }
+
+    #[test]
+    fn a_file_that_fails_is_not_announced() {
+        let (src, dest) = (scratch("landed-fail-src"), scratch("landed-fail-dest"));
+        let shots = vec![
+            card_file(&src, "IMG_0001.CR3", &sample::file("cr3", &[1u8; 4096])),
+            card_file(&src, "IMG_0002.CR3", &sample::file("cr3", &[2u8; 4096])),
+        ];
+        // The second copy comes out with a zeroed header.
+        let zero_second = |tmp: &Path| {
+            if tmp.to_string_lossy().contains("IMG_0002") {
+                let mut b = fs::read(tmp).unwrap();
+                b[..16].fill(0);
+                fs::write(tmp, b).unwrap();
+            }
+        };
+        let mut heard = Vec::new();
+        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, |l| heard.push(l.path), staged_then(zero_second)).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert_eq!(heard.len(), 1, "only the file that landed is announced: {heard:?}");
+        assert!(heard[0].ends_with("IMG_0001.CR3"));
+    }
+
     #[test]
     fn a_copy_cut_short_fails_the_size_check_and_nothing_lands() {
         let (src, dest) = (scratch("cut-src"), scratch("cut-dest"));
@@ -2715,7 +2822,7 @@ mod copy_check_tests {
             let f = fs::OpenOptions::new().write(true).open(tmp).unwrap();
             f.set_len(f.metadata().unwrap().len() - 1).unwrap();
         };
-        let out = import_group_via("k", &[shot], &dest, false, |_| {}, || {}, staged_then(cut_one_byte)).unwrap();
+        let out = import_group_via("k", &[shot], &dest, false, |_| {}, || {}, |_| {}, staged_then(cut_one_byte)).unwrap();
         assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
         assert!(out.failures[0].starts_with("IMG_0001.JPG: ") && out.failures[0].contains("bytes"), "{:?}", out.failures);
         assert_eq!((out.copied, out.skipped, out.verified), (0, 0, false));
@@ -2739,7 +2846,7 @@ mod copy_check_tests {
                 fs::write(tmp, b).unwrap();
             };
             let (src, dest) = (scratch(&format!("hdr2-src-{ext}")), scratch(&format!("hdr2-dest-{ext}")));
-            let out = import_group_via("k", &[card_file(&src, name, &valid)], &dest, false, |_| {}, || {}, staged_then(zero_head)).unwrap();
+            let out = import_group_via("k", &[card_file(&src, name, &valid)], &dest, false, |_| {}, || {}, |_| {}, staged_then(zero_head)).unwrap();
             assert_eq!(out.failures.len(), 1, ".{ext}: {:?}", out.failures);
             assert!(out.failures[0].starts_with(&format!("{name}: ")), "{:?}", out.failures);
             assert_eq!((out.copied, out.verified), (0, false), ".{ext}");
@@ -2762,7 +2869,7 @@ mod copy_check_tests {
                 fs::write(tmp, b).unwrap();
             }
         };
-        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, staged_then(zero_the_middle)).unwrap();
+        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, |_| {}, staged_then(zero_the_middle)).unwrap();
         assert_eq!(out.copied, 2, "the files either side of the bad one are copied");
         assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
         assert!(out.failures[0].starts_with("IMG_0001.CR3: "), "{:?}", out.failures);
@@ -2834,7 +2941,7 @@ mod copy_check_tests {
         ];
         for (i, (what, name, broken, damage)) in cases.into_iter().enumerate() {
             let (src, dest) = (scratch(&format!("further-src-{i}")), scratch(&format!("further-dest-{i}")));
-            let out = import_group_via("k", &[card_file(&src, name, &broken)], &dest, false, |_| {}, || {}, staged_then(damage)).unwrap();
+            let out = import_group_via("k", &[card_file(&src, name, &broken)], &dest, false, |_| {}, || {}, |_| {}, staged_then(damage)).unwrap();
             assert_eq!(out.failures.len(), 1, "{what}: {out:?}");
             assert!(out.failures[0].starts_with(&format!("{name}: ")), "{what}: {:?}", out.failures);
             assert!(out.warnings.is_empty(), "{what}: {out:?}");
@@ -2884,7 +2991,7 @@ mod copy_check_tests {
         };
         let shot = || card_file(&src, "IMG_0001.CR3", &sample::file("cr3", &[0x55u8; 4096]));
 
-        let out = import_group_via("k", &[shot()], &dest, false, |_| {}, || {}, staged_then(flip)).unwrap();
+        let out = import_group_via("k", &[shot()], &dest, false, |_| {}, || {}, |_| {}, staged_then(flip)).unwrap();
         assert!(out.failures.is_empty(), "the size and header look right: {:?}", out.failures);
         assert_eq!(out.copied, 1);
         assert!(!out.verified, "a fresh copy is not verified until it has been verified");
@@ -2898,7 +3005,7 @@ mod copy_check_tests {
 
         // The same, verifying inside the import: the import reports the file and is not verified.
         let dest2 = scratch("flip-dest2");
-        let out = import_group_via("k", &[shot()], &dest2, true, |_| {}, || {}, staged_then(flip)).unwrap();
+        let out = import_group_via("k", &[shot()], &dest2, true, |_| {}, || {}, |_| {}, staged_then(flip)).unwrap();
         assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
         assert!(out.failures[0].starts_with("IMG_0001.CR3: "), "{:?}", out.failures);
         assert!(!out.verified);
