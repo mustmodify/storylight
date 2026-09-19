@@ -1097,7 +1097,8 @@ struct HistogramResult {
 /// pipeline `set_params`/`open_image` render, minus the vignette). Callers
 /// should throttle this — it is a GPU readback (~96 ms) on the render thread,
 /// which reads it only when nothing else is queued — rather than call it on
-/// every slider-drag tick the way `set_params` is.
+/// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
+/// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
 #[tauri::command]
 async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();

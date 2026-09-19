@@ -3155,6 +3155,22 @@
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the histogram is asked for again while its shader compiles (#598) ----
+    try {
+      const pathWas = currentDevelopPath;
+      currentDevelopPath = "E:/a.cr3";
+      window.__SL_HISTOGRAM_FAIL = 2;
+      const n0 = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      scheduleHistogram();
+      await wait(1900);
+      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length - n0;
+      ok("a refused histogram is asked for again until it answers, then no more", asked === 3, `${asked} requests`);
+      window.__SL_HISTOGRAM_FAIL = 0;
+      currentDevelopPath = pathWas;
+    } catch (e) {
+      results.push({ name: "histogram retry (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the UI says where it is; the backend decides what to decode (#533) --
     // A step publishes the Develop position (the photo, its pile, where it sits in
     // it) before it opens the photo, and asks for no decode of a neighbour: which
