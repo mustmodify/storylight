@@ -152,6 +152,17 @@ function paletteStageB(entry, rest, p, spaced = false) {
       : { run: () => paletteGoTo((rows[palette.sel] && rows[palette.sel].frame ? rows[palette.sel].frame : hits[0]).path), what: "search", word };
     return { p, rows, plan, entry, stage: "target", marks };
   }
+  if (entry.view === "back") {
+    const extra = rest.trim();
+    return {
+      p,
+      rows: [{ kind: "note", label: "go back one level, as Esc and the mouse's side button do" }],
+      plan: extra ? need("back takes nothing after it") : { run: () => goBack(), what: "back", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "winnow") {
     const ok = views.library.classList.contains("active") && !!paletteOpenStack();
     return {
