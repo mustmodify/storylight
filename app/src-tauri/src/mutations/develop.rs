@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use storylight_bus::Message;
 use storylight_catalog::{pathkey, Actor, Catalog, Op};
 
-use super::{flag, history};
+use super::history;
 
 pub const TOPIC: &str = "develop.set";
 pub const CHANGED: &str = "develop.changed";
@@ -96,7 +96,7 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
     let before = edit_from(&msg.payload, "before", true)?;
     let after = edit_from(&msg.payload, "after", false)?;
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let keys = set(cat, &msg.id, path, &before, &after, actor).map_err(|e| e.to_string())?;
     Ok(json!({ "path": path, "changed": keys }))
 }

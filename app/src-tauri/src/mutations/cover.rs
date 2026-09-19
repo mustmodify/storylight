@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use storylight_bus::Message;
 use storylight_catalog::{Actor, Catalog, Op, SeqId};
 
-use super::{flag, history};
+use super::history;
 use crate::commands::{apply_change, Change, Run};
 
 pub const TOPIC: &str = "pile.cover.set";
@@ -22,7 +22,7 @@ pub use storylight_catalog::ops::cover_key as key;
 pub fn run(msg: &Message) -> Result<Run, String> {
     let collection = msg.payload.get("collection").and_then(Value::as_str).ok_or("collection is required")?;
     let cover = msg.payload.get("cover").and_then(Value::as_str).filter(|s| !s.is_empty());
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let (c, v) = (collection.to_string(), cover.map(str::to_string));
     Ok(Run::Ops(change(collection, cover, actor, Box::new(move |cat, _| super::describe(cat, &c, v.as_deref())))))
 }
