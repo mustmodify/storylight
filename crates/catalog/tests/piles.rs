@@ -2,14 +2,10 @@
 //! re-clustering, and edited by membership patch. Frames dropped from every
 //! pile become "unpiled" rather than lost.
 
-use storylight_catalog::{Catalog, LoadedImage, NewDraftPile};
+mod common;
+use common::{tmp};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-piles-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.join("catalog.slcat")
-}
+use storylight_catalog::{Catalog, LoadedImage, NewDraftPile};
 
 fn files(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()

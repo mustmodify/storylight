@@ -1139,6 +1139,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     }
     let t = now();
     let mut did = Vec::new();
+    // One transaction: the changes land together or not at all (DVT-19).
+    let tx = immediate(conn)?;
+    let conn = &*tx;
     if let Some(x) = text {
         conn.execute("UPDATE todos SET text=?2, updated_at=?3 WHERE id=?1", params![id, x, t])
             .map_err(|e| e.to_string())?;
@@ -1167,7 +1170,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         }
         None => {}
     }
-    Ok(reply(format!("Todo #{id}: {}. Status now: {}.", did.join(", "), todo_status(conn, id, drop == Some(true) || is_dropped(conn, id)?)?)))
+    let status = todo_status(conn, id, drop == Some(true) || is_dropped(conn, id)?)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!("Todo #{id}: {}. Status now: {}.", did.join(", "), status)))
 }
 
 fn is_dropped(conn: &Connection, id: i64) -> Result<bool, String> {
@@ -3511,6 +3516,22 @@ mod tests {
         let t = w.ok("status_list", json!({"minutes": 600, "limit": 100}));
         assert!(t.starts_with("13 status update(s)"), "widened: {t}");
         assert!(w.ok("status_list", json!({"agent": "nobody"})).starts_with("No status"));
+    }
+
+    /// DVT-19: an edit that fails part-way leaves the todo as it was, not half edited.
+    #[test]
+    fn a_todo_edit_that_fails_part_way_changes_nothing() {
+        let w = World::new("todo-atomic");
+        let id = w.new_todo("Original text");
+        // The store refuses the last of the three updates a text + priority + drop makes.
+        store(&w)
+            .execute_batch("CREATE TRIGGER no_drops BEFORE UPDATE OF dropped_at ON todos BEGIN SELECT RAISE(ABORT, 'no drops today'); END;")
+            .unwrap();
+        let (t, e) = w.call("todo_set", json!({"id": id, "text": "Changed text", "priority": "high", "drop": true}));
+        assert!(e && t.contains("no drops today"), "{t}");
+        let shown = w.ok("todo_list", json!({"id": id}));
+        assert!(shown.contains("Original text") && !shown.contains("Changed text"), "the text edit was rolled back: {shown}");
+        assert!(!shown.contains("priority: high"), "so was the priority: {shown}");
     }
 
     /// DVT-20: a `minutes` too big to turn into seconds is a year, not an overflow panic.

@@ -1,14 +1,10 @@
 //! The per-collection facts `collection_list` reports (#163): photo count,
 //! EXIF coverage and capture range for a folder's own photos, and pile counts.
 
-use storylight_catalog::{Catalog, ExifRow, LoadedImage, NewDraftPile, PhotoSummary};
+mod common;
+use common::{tmp};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-summary-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.join("catalog.slcat")
-}
+use storylight_catalog::{Catalog, ExifRow, LoadedImage, NewDraftPile, PhotoSummary};
 
 fn exif(path: &str, at: i64) -> ExifRow {
     ExifRow {
