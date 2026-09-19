@@ -1,19 +1,27 @@
 //! HDR WP4 4c, measured first (#588): can the Eligibility tab's mosaic be made from a
-//! superpixel segmentation of the merged picture, and what does it cost? A probe, no product
-//! code and no UI: it runs the engine on a bracket (`storylight_pipeline::hdr`), segments the
-//! merged picture into tiles (SLIC superpixels, at a working size of about 1/16 of the frame), gives
-//! every tile an eligibility per exposure (usable where neither clipped nor crushed nor moved),
-//! groups tiles into regions (connected tiles of equal eligibility, small ones absorbed into
-//! their neighbour) and reports the numbers: how many tiles and regions, how big, how well the
-//! tiles follow the picture's edges (against a plain grid of the same count), and the time.
+//! superpixel segmentation of the merged picture, what does it cost, and can the Draft (the picture
+//! re-made from the user's choices) follow an edit fast enough? A probe, no product code and no UI.
+//!
+//! It runs the engine on a bracket (`storylight_pipeline::hdr`), segments the merged picture into
+//! tiles (SLIC superpixels at a working size of about 1/16 of the frame), gives every tile an
+//! eligibility per exposure, groups tiles into regions, and reports the numbers. Then it builds the
+//! Draft at 1/4 of the frame (2048 px wide for a 45 MP raw): a one-off preparation (the exposures binned
+//! to RGB) and the per-edit render (the engine's weights, times the user's choices per region, summed and
+//! tone-mapped), timed against the 300 ms target.
 //!
 //! ```text
-//! cargo run -p storylight-pipeline --release --example hdr_seg -- <out_dir> <raw> <raw> <raw> [--tiles N] [--compact M]
+//! cargo run -p storylight-pipeline --release --example hdr_seg -- <out_dir> <raw> <raw> <raw> [more raws]
 //! ```
+//!
+//! The Tech Lead's rulings (2026-09-13): SLIC at about 1200 tiles, compactness 1; pieces under 0.5%
+//! of the picture are absorbed by union-find with border counts; the three eligibility thresholds are the
+//! named constants below, kept next to each other and tunable.
 
+use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use rawler::RawImageData;
 use rayon::prelude::*;
 use serde_json::json;
 use storylight_ingest::capture;
@@ -21,6 +29,22 @@ use storylight_library::brackets::{self, Role};
 use storylight_library::rawcheck;
 use storylight_pipeline::hdr::{self, Src, CLIP_MARGIN, CRUSH_SIGMAS};
 use storylight_pipeline::{color, demosaic_half_with};
+
+// ------------------------------------------------------------------ the tunable constants
+
+/// An exposure is usable in a tile when under this share of the tile is clipped...
+const CLIPPED_MAX: f32 = 0.20;
+/// ...under this share is crushed...
+const CRUSHED_MAX: f32 = 0.20;
+/// ...and (a wing) under this share is where the engine's ghost mask says something moved.
+const MOVED_MAX: f32 = 0.25;
+/// A region under this share of the picture is absorbed into the neighbour it shares the longest border with.
+const MIN_REGION: f64 = 0.005;
+/// About this many tiles, and how much the tiles keep to a compact shape against following the picture's edges.
+const TILES: usize = 1200;
+const COMPACT: f32 = 1.0;
+/// Half-resolution pixels per working pixel.
+const WORK_FACTOR: usize = 8;
 
 // ------------------------------------------------------------------------------ loading
 
@@ -76,9 +100,8 @@ fn working_picture(merged_raw: &rawler::RawImage, f: usize) -> Work {
 
 // ------------------------------------------------------------------------------------- SLIC
 
-/// SLIC superpixels: k-means on (l, a, b, x, y) in a window of twice the grid step around
-/// each centre. `compact` weighs distance in the picture against distance in colour (stops per
-/// working pixel). Returns the label of every pixel (not necessarily connected: `relabel`).
+/// SLIC superpixels: k-means on (l, a, b, x, y) in a window of twice the grid step around each
+/// centre. Returns the tile of every pixel, every tile one connected piece.
 fn slic(work: &Work, tiles: usize, compact: f32, iters: usize) -> (Vec<u32>, usize) {
     let (w, h) = (work.w, work.h);
     let s = ((w * h) as f32 / tiles as f32).sqrt().max(2.0);
@@ -140,22 +163,60 @@ fn slic(work: &Work, tiles: usize, compact: f32, iters: usize) -> (Vec<u32>, usi
             *l = 0;
         }
     }
-    relabel(&mut label, w, h, (w * h) / (4 * k))
+    connect(&label, w, h, (w * h) / (4 * k))
 }
 
-/// Make every tile one connected piece: pieces of a label split apart become tiles of their own,
-/// and a piece smaller than `min` pixels joins the neighbour it shares the longest border with.
-fn relabel(label: &mut [u32], w: usize, h: usize, min: usize) -> (Vec<u32>, usize) {
-    let mut out = vec![u32::MAX; w * h];
-    let mut sizes: Vec<usize> = Vec::new();
+// --------------------------------------------------------------- union-find with border counts
+
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// Absorb every piece under `min` (by `size`) into the neighbour it shares the longest border with,
+/// smallest first. `adj[i]` holds the border length of piece `i` with each neighbour; absorbing
+/// folds the borders together, so nothing is rescanned. Returns each piece's surviving piece.
+fn absorb(size: &mut [usize], adj: &mut [HashMap<usize, usize>], min: usize) -> Vec<usize> {
+    let n = size.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut heap: BinaryHeap<std::cmp::Reverse<(usize, usize)>> = (0..n).filter(|&i| size[i] < min).map(|i| std::cmp::Reverse((size[i], i))).collect();
+    while let Some(std::cmp::Reverse((sz, i))) = heap.pop() {
+        if parent[i] != i || size[i] != sz || sz >= min {
+            continue; // already absorbed, or grew since it was queued
+        }
+        let Some((&to, _)) = adj[i].iter().max_by_key(|(&o, &len)| (len, std::cmp::Reverse(o))) else { continue };
+        let borders = std::mem::take(&mut adj[i]);
+        for (o, len) in borders {
+            adj[o].remove(&i);
+            if o != to {
+                *adj[to].entry(o).or_default() += len;
+                *adj[o].entry(to).or_default() += len;
+            }
+        }
+        parent[i] = to;
+        size[to] += size[i];
+        if size[to] < min {
+            heap.push(std::cmp::Reverse((size[to], to)));
+        }
+    }
+    (0..n).map(|i| find(&mut parent, i)).collect()
+}
+
+/// Connected pieces of equal label become tiles of their own; a piece under `min` pixels joins the
+/// neighbour it shares the longest border with. Returns the tile of every pixel and the count.
+fn connect(label: &[u32], w: usize, h: usize, min: usize) -> (Vec<u32>, usize) {
+    let mut piece = vec![u32::MAX; w * h];
+    let mut size: Vec<usize> = Vec::new();
     let mut stack = Vec::new();
     for start in 0..w * h {
-        if out[start] != u32::MAX {
+        if piece[start] != u32::MAX {
             continue;
         }
-        let id = sizes.len() as u32;
-        let src = label[start];
-        out[start] = id;
+        let id = size.len() as u32;
+        piece[start] = id;
         stack.push(start);
         let mut n = 0;
         while let Some(p) = stack.pop() {
@@ -164,54 +225,41 @@ fn relabel(label: &mut [u32], w: usize, h: usize, min: usize) -> (Vec<u32>, usiz
             for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
                 if nx < w && ny < h {
                     let q = ny * w + nx;
-                    if out[q] == u32::MAX && label[q] == src {
-                        out[q] = id;
+                    if piece[q] == u32::MAX && label[q] == label[start] {
+                        piece[q] = id;
                         stack.push(q);
                     }
                 }
             }
         }
-        sizes.push(n);
+        size.push(n);
     }
-    // Absorb the small pieces, smallest first.
-    let mut order: Vec<usize> = (0..sizes.len()).filter(|&i| sizes[i] < min).collect();
-    order.sort_by_key(|&i| sizes[i]);
-    let mut parent: Vec<u32> = (0..sizes.len() as u32).collect();
-    let find = |parent: &Vec<u32>, mut i: u32| {
-        while parent[i as usize] != i {
-            i = parent[i as usize];
-        }
-        i
-    };
-    for &i in &order {
-        let mut border: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for p in 0..w * h {
-            if find(&parent, out[p]) != find(&parent, i as u32) {
-                continue;
-            }
-            let (x, y) = (p % w, p / w);
-            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+    let mut adj: Vec<HashMap<usize, usize>> = vec![HashMap::new(); size.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let a = piece[y * w + x] as usize;
+            for (nx, ny) in [(x + 1, y), (x, y + 1)] {
                 if nx < w && ny < h {
-                    let o = find(&parent, out[ny * w + nx]);
-                    if o != find(&parent, i as u32) {
-                        *border.entry(o).or_default() += 1;
+                    let b = piece[ny * w + nx] as usize;
+                    if a != b {
+                        *adj[a].entry(b).or_default() += 1;
+                        *adj[b].entry(a).or_default() += 1;
                     }
                 }
             }
         }
-        if let Some((&to, _)) = border.iter().max_by_key(|(_, n)| **n) {
-            let r = find(&parent, i as u32);
-            parent[r as usize] = to;
-        }
     }
-    let mut remap = std::collections::HashMap::new();
-    for p in out.iter_mut() {
-        let r = find(&parent, *p);
-        let n = remap.len() as u32;
-        *p = *remap.entry(r).or_insert(n);
-    }
-    let count = remap.len();
-    (out, count)
+    let root = absorb(&mut size, &mut adj, min);
+    let mut remap: HashMap<usize, u32> = HashMap::new();
+    let tile_of: Vec<u32> = piece
+        .iter()
+        .map(|&p| {
+            let r = root[p as usize];
+            let n = remap.len() as u32;
+            *remap.entry(r).or_insert(n)
+        })
+        .collect();
+    (tile_of, remap.len())
 }
 
 // --------------------------------------------------------------------------- eligibility
@@ -235,7 +283,7 @@ fn usability(run: &hdr::Run, f: usize, w: usize, h: usize) -> Vec<Usable> {
             let range = s.range();
             let (clip, crush) = (s.white - CLIP_MARGIN * range, s.black + CRUSH_SIGMAS * run.sigma_raw);
             let (mut clipped, mut crushed, mut moved) = (vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]);
-            let block = 2 * f; // raw pixels per working pixel, per side
+            let block = 2 * f;
             for y in 0..h {
                 for x in 0..w {
                     let (mut c, mut k, mut n) = (0u32, 0u32, 0u32);
@@ -270,32 +318,43 @@ fn usability(run: &hdr::Run, f: usize, w: usize, h: usize) -> Vec<Usable> {
         .collect()
 }
 
-/// An exposure is usable in a tile when under 20% of it is clipped, under 20% crushed, and under
-/// 25% moved (the Base is never "moved": it is what the others are compared to).
-fn eligibility_signature(u: &[Usable], px: &[usize]) -> u32 {
-    let mut bits = 0u32;
-    for (i, e) in u.iter().enumerate() {
-        let n = px.len() as f32;
-        let mean = |v: &Vec<f32>| px.iter().map(|&p| v[p]).sum::<f32>() / n;
-        let ok = mean(&e.clipped) < 0.2 && mean(&e.crushed) < 0.2 && mean(&e.moved) < 0.25;
-        bits |= (ok as u32) << i;
-    }
-    bits
+/// What the mosaic keeps for a tile and each exposure: the shares the reasons shown to the user are
+/// made from ("Bright: 12% clipped"), and whether the exposure is usable there by the three constants.
+#[derive(Clone, Debug)]
+struct TileExposure {
+    clipped: f32,
+    crushed: f32,
+    moved: f32,
+    usable: bool,
+}
+
+fn tile_exposures(u: &[Usable], px: &[usize]) -> Vec<TileExposure> {
+    let n = px.len().max(1) as f32;
+    u.iter()
+        .map(|e| {
+            let mean = |v: &Vec<f32>| px.iter().map(|&p| v[p]).sum::<f32>() / n;
+            let (clipped, crushed, moved) = (mean(&e.clipped), mean(&e.crushed), mean(&e.moved));
+            TileExposure { clipped, crushed, moved, usable: clipped < CLIPPED_MAX && crushed < CRUSHED_MAX && moved < MOVED_MAX }
+        })
+        .collect()
+}
+
+fn signature(t: &[TileExposure]) -> u32 {
+    t.iter().enumerate().fold(0, |bits, (i, e)| bits | ((e.usable as u32) << i))
 }
 
 // ---------------------------------------------------------------------------- the regions
 
-/// Tiles of equal eligibility that touch are one region; a region under `min` working pixels
-/// joins the neighbour it shares the longest border with. Returns the region of every tile and the count.
+/// Touching tiles of equal eligibility are one region; a region under `min` working pixels joins
+/// the neighbour it shares the longest border with. Returns the region of every tile and the count.
 fn regions(tile_of: &[u32], tiles: usize, sig: &[u32], w: usize, h: usize, min: usize) -> (Vec<u32>, usize) {
-    // Tile adjacency with border lengths.
-    let mut border: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    let mut border: HashMap<(usize, usize), usize> = HashMap::new();
     for y in 0..h {
         for x in 0..w {
-            let a = tile_of[y * w + x];
+            let a = tile_of[y * w + x] as usize;
             for (nx, ny) in [(x + 1, y), (x, y + 1)] {
                 if nx < w && ny < h {
-                    let b = tile_of[ny * w + nx];
+                    let b = tile_of[ny * w + nx] as usize;
                     if a != b {
                         *border.entry((a.min(b), a.max(b))).or_default() += 1;
                     }
@@ -303,54 +362,48 @@ fn regions(tile_of: &[u32], tiles: usize, sig: &[u32], w: usize, h: usize, min: 
             }
         }
     }
-    let mut size = vec![0usize; tiles];
-    for &t in tile_of {
-        size[t as usize] += 1;
-    }
-    let mut parent: Vec<u32> = (0..tiles as u32).collect();
-    fn find(parent: &mut Vec<u32>, mut i: u32) -> u32 {
-        while parent[i as usize] != i {
-            parent[i as usize] = parent[parent[i as usize] as usize];
-            i = parent[i as usize];
-        }
-        i
-    }
-    for (&(a, b), _) in &border {
-        if sig[a as usize] == sig[b as usize] {
+    let mut parent: Vec<usize> = (0..tiles).collect();
+    for &(a, b) in border.keys() {
+        if sig[a] == sig[b] {
             let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
             if ra != rb {
-                parent[ra as usize] = rb;
+                parent[ra] = rb;
             }
         }
     }
-    // Absorb small regions into their best-bordered neighbour, smallest first, until none is small.
-    loop {
-        let mut rsize: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for t in 0..tiles as u32 {
-            *rsize.entry(find(&mut parent, t)).or_default() += size[t as usize];
-        }
-        let Some((&small, _)) = rsize.iter().filter(|(_, &n)| n < min).min_by_key(|(_, &n)| n) else { break };
-        let mut by: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for (&(a, b), &len) in &border {
-            let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-            if ra == small && rb != small {
-                *by.entry(rb).or_default() += len;
-            } else if rb == small && ra != small {
-                *by.entry(ra).or_default() += len;
-            }
-        }
-        match by.iter().max_by_key(|(_, &n)| n) {
-            Some((&to, _)) => parent[small as usize] = to,
-            None => break, // the whole picture is one region
+    // Regions as pieces: sizes and borders between them, then the same absorption as the tiles'.
+    let mut ids: HashMap<usize, usize> = HashMap::new();
+    let piece_of_tile: Vec<usize> = (0..tiles)
+        .map(|t| {
+            let r = find(&mut parent, t);
+            let n = ids.len();
+            *ids.entry(r).or_insert(n)
+        })
+        .collect();
+    let n = ids.len();
+    let mut size = vec![0usize; n];
+    for &t in tile_of {
+        size[piece_of_tile[t as usize]] += 1;
+    }
+    let mut adj: Vec<HashMap<usize, usize>> = vec![HashMap::new(); n];
+    for (&(a, b), &len) in &border {
+        let (pa, pb) = (piece_of_tile[a], piece_of_tile[b]);
+        if pa != pb {
+            *adj[pa].entry(pb).or_default() += len;
+            *adj[pb].entry(pa).or_default() += len;
         }
     }
-    let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-    let mut region_of_tile = vec![0u32; tiles];
-    for t in 0..tiles as u32 {
-        let r = find(&mut parent, t);
-        let n = remap.len() as u32;
-        region_of_tile[t as usize] = *remap.entry(r).or_insert(n);
-    }
+    let raw_regions = n;
+    let root = absorb(&mut size, &mut adj, min);
+    let mut remap: HashMap<usize, u32> = HashMap::new();
+    let region_of_tile: Vec<u32> = (0..tiles)
+        .map(|t| {
+            let r = root[piece_of_tile[t]];
+            let k = remap.len() as u32;
+            *remap.entry(r).or_insert(k)
+        })
+        .collect();
+    let _ = raw_regions;
     (region_of_tile, remap.len())
 }
 
@@ -394,10 +447,141 @@ fn edge_recall(work: &Work, tile_of: &[u32]) -> f64 {
     hit as f64 / total.max(1) as f64
 }
 
-fn grid_labels(w: usize, h: usize, tiles: usize) -> Vec<u32> {
-    let s = ((w * h) as f32 / tiles as f32).sqrt();
-    let nx = (w as f32 / s).ceil() as usize;
-    (0..w * h).map(|p| (((p / w) as f32 / s) as usize * nx + ((p % w) as f32 / s) as usize) as u32).collect()
+// --------------------------------------------------------------------------------- the Draft
+
+/// The Draft at 1/4 of the frame: every exposure binned to RGB in the Base's units (its white = 1),
+/// with whether it is usable at each pixel. Made once per merge; an edit re-weights and re-sums it.
+struct Draft {
+    w: usize,
+    h: usize,
+    /// `e[f]`: normalised radiance, three floats a pixel.
+    e: Vec<Vec<f32>>,
+    /// `lin[f]`: the exposure's own linear value (its black 0, white 1), for the hat weight.
+    lin: Vec<Vec<f32>>,
+    ok: Vec<Vec<u8>>,
+    scale: Vec<f32>,
+}
+
+fn build_draft(run: &hdr::Run, bin: usize) -> Draft {
+    let (fw, fh) = (run.frames[run.base].raw.width, run.frames[run.base].raw.height);
+    let (w, h) = (fw / bin, fh / bin);
+    let cfa = match &run.frames[run.base].raw.photometric {
+        rawler::rawimage::RawPhotometricInterpretation::Cfa(c) => c.cfa.clone(),
+        _ => panic!("not a mosaic"),
+    };
+    let mut e = Vec::new();
+    let mut lin = Vec::new();
+    let mut ok = Vec::new();
+    for (i, s) in run.frames.iter().enumerate() {
+        let d = s.data();
+        let range = s.range();
+        let (clip, crush) = (s.white - CLIP_MARGIN * range, s.black + CRUSH_SIGMAS * run.sigma_raw);
+        let mut ef = vec![0f32; w * h * 3];
+        let mut lf = vec![0f32; w * h];
+        let mut of = vec![0u8; w * h];
+        ef.par_chunks_mut(w * 3).zip(lf.par_chunks_mut(w)).zip(of.par_chunks_mut(w)).enumerate().for_each(|(y, ((erow, lrow), orow))| {
+            for x in 0..w {
+                let (mut sum, mut cnt) = ([0f32; 3], [0u32; 3]);
+                let mut bad = false;
+                for dy in 0..bin {
+                    for dx in 0..bin {
+                        // The exposure is read where the engine's alignment puts it (the shift is in half-size pixels).
+                        let (px, py) = (x * bin + dx, y * bin + dy);
+                        let (sx, sy) = (px as i32 + 2 * run.shifts[i].0, py as i32 + 2 * run.shifts[i].1);
+                        let inside = sx >= 0 && sy >= 0 && (sx as usize) < fw && (sy as usize) < fh;
+                        let (qx, qy) = if inside { (sx as usize, sy as usize) } else { (px, py) };
+                        bad |= !inside;
+                        let v = d[qy * fw + qx] as f32;
+                        bad |= v >= clip || v <= crush;
+                        let c = match cfa.color_at(qy, qx) {
+                            0 => 0,
+                            2 => 2,
+                            _ => 1,
+                        };
+                        sum[c] += (v - s.black).max(0.0);
+                        cnt[c] += 1;
+                    }
+                }
+                let mut mean = 0f32;
+                for c in 0..3 {
+                    let m = sum[c] / cnt[c].max(1) as f32 / range;
+                    erow[x * 3 + c] = m * run.scales[i];
+                    mean += m / 3.0;
+                }
+                lrow[x] = mean;
+                orow[x] = (!bad) as u8;
+            }
+        });
+        e.push(ef);
+        lin.push(lf);
+        ok.push(of);
+    }
+    Draft { w, h, e, lin, ok, scale: run.scales.clone() }
+}
+
+/// What the user can say about an exposure in a region.
+#[derive(Clone, Copy, PartialEq)]
+enum Choice {
+    Auto,
+    Include,
+    Exclude,
+}
+
+impl Draft {
+    /// The Draft under `choice[region][exposure]`, as 8-bit sRGB at the Draft's size: the engine's
+    /// weights (the hat on the exposure's own value, by exposure time, zero where unusable or moved)
+    /// times the user's choice: Exclude is zero, Include lifts the exposure to at least 15% of the
+    /// weight there (D3's floor), Auto leaves the engine's number.
+    fn render(&self, region_of: &[u32], choice: &[Vec<Choice>], moved: &[Vec<f32>], out: &mut [u8]) {
+        let n = self.e.len();
+        out.par_chunks_mut(self.w * 3).enumerate().for_each(|(y, row)| {
+            for x in 0..self.w {
+                let p = y * self.w + x;
+                let r = region_of[p] as usize;
+                let mut ws = [0f32; 8];
+                let mut total = 0f32;
+                for f in 0..n.min(8) {
+                    let mut wt = if self.ok[f][p] == 1 { crate::hat_weight(self.lin[f][p]) / self.scale[f] } else { 0.0 };
+                    wt *= 1.0 - moved[f][p];
+                    ws[f] = wt;
+                    total += wt;
+                }
+                for f in 0..n.min(8) {
+                    match choice[r][f] {
+                        Choice::Exclude => ws[f] = 0.0,
+                        Choice::Include if self.ok[f][p] == 1 => ws[f] = ws[f].max(0.15 * total),
+                        _ => {}
+                    }
+                }
+                let sw: f32 = ws[..n.min(8)].iter().sum();
+                let mut rgb = [0f32; 3];
+                if sw > 0.0 {
+                    for f in 0..n.min(8) {
+                        for c in 0..3 {
+                            rgb[c] += ws[f] * self.e[f][p * 3 + c];
+                        }
+                    }
+                    for c in 0..3 {
+                        rgb[c] /= sw;
+                    }
+                } else {
+                    for c in 0..3 {
+                        rgb[c] = self.e[0][p * 3 + c];
+                    }
+                }
+                for c in 0..3 {
+                    let v = rgb[c].max(0.0);
+                    let t = v * (1.0 + v / 16.0) / (1.0 + v); // the plain tone map the other probes use
+                    row[x * 3 + c] = (t.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+                }
+            }
+        });
+    }
+}
+
+/// The engine's hat weight (`hdr::hat`), by another name here so the Draft reads in one place.
+fn hat_weight(x: f32) -> f32 {
+    hdr::hat(x).max(1e-3)
 }
 
 // ------------------------------------------------------------------------------------ main
@@ -411,26 +595,15 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut tiles, mut compact) = (1200usize, 3.0f32);
-    let mut rest: Vec<&String> = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--tiles" => tiles = it.next().and_then(|v| v.parse().ok()).ok_or("--tiles N")?,
-            "--compact" => compact = it.next().and_then(|v| v.parse().ok()).ok_or("--compact M")?,
-            _ => rest.push(a),
-        }
+    if args.len() < 4 {
+        return Err("usage: hdr_seg <out_dir> <raw> <raw> [raw..]".into());
     }
-    if rest.len() < 3 {
-        return Err("usage: hdr_seg <out_dir> <raw> <raw> [raw..] [--tiles N] [--compact M]".into());
-    }
-    let out_dir = PathBuf::from(rest.remove(0));
+    let out_dir = PathBuf::from(&args[0]);
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let inputs: Vec<PathBuf> = rest.iter().map(|a| PathBuf::from(a.as_str())).collect();
+    let inputs: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
 
     let t0 = Instant::now();
     let frames: Vec<Src> = inputs.iter().map(|p| load(p)).collect::<Result<_, _>>()?;
-    // The Base: the bracket detector's choice.
     let shots: Vec<brackets::Shot> = inputs
         .iter()
         .zip(&frames)
@@ -446,47 +619,84 @@ fn run() -> Result<(), String> {
     let samples = std::mem::take(&mut run.merged.e);
     let merged_raw = hdr::merged_raw(&run.frames[base].raw, samples);
 
-    const F: usize = 8; // half-resolution pixels per working pixel
+    // --- the mosaic ---------------------------------------------------------------------------
     let t2 = Instant::now();
-    let work = working_picture(&merged_raw, F);
+    let work = working_picture(&merged_raw, WORK_FACTOR);
     let work_s = t2.elapsed().as_secs_f64();
-
     let t3 = Instant::now();
-    let (tile_of, n_tiles) = slic(&work, tiles, compact, 6);
+    let (tile_of, n_tiles) = slic(&work, TILES, COMPACT, 6);
     let slic_s = t3.elapsed().as_secs_f64();
 
     let t4 = Instant::now();
-    let usable = usability(&run, F, work.w, work.h);
+    let usable = usability(&run, WORK_FACTOR, work.w, work.h);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); n_tiles];
     for (p, &t) in tile_of.iter().enumerate() {
         members[t as usize].push(p);
     }
-    let sig: Vec<u32> = members.iter().map(|m| eligibility_signature(&usable, m)).collect();
-    let distinct_sigs = sig.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let tile_info: Vec<Vec<TileExposure>> = members.iter().map(|m| tile_exposures(&usable, m)).collect();
+    let sig: Vec<u32> = tile_info.iter().map(|t| signature(t)).collect();
     let total_px = work.w * work.h;
-    let (region_of_tile, n_regions_small) = regions(&tile_of, n_tiles, &sig, work.w, work.h, total_px / 400); // >= 0.25%
-    let (_, n_regions_raw) = regions(&tile_of, n_tiles, &sig, work.w, work.h, 0);
+    let (region_of_tile, n_regions) = regions(&tile_of, n_tiles, &sig, work.w, work.h, (total_px as f64 * MIN_REGION) as usize);
     let elig_s = t4.elapsed().as_secs_f64();
 
-    // Region areas, largest first.
-    let mut area = vec![0usize; n_regions_small];
+    let mut area = vec![0usize; n_regions];
     for &t in &tile_of {
         area[region_of_tile[t as usize] as usize] += 1;
     }
     let mut areas: Vec<f64> = area.iter().map(|&a| 100.0 * a as f64 / total_px as f64).collect();
     areas.sort_by(|a, b| b.partial_cmp(a).unwrap());
-
-    // The tiles against a plain grid of the same count.
     let recall = edge_recall(&work, &tile_of);
-    let recall_grid = edge_recall(&work, &grid_labels(work.w, work.h, n_tiles));
     let mut tile_sizes: Vec<usize> = members.iter().map(|m| m.len()).collect();
     tile_sizes.sort();
+    let distinct_sigs = sig.iter().collect::<std::collections::BTreeSet<_>>().len();
 
-    // A picture: the merged picture with the tile borders and the regions tinted.
+    // --- the Draft ---------------------------------------------------------------------------------
+    let t5 = Instant::now();
+    let draft = build_draft(&run, 4);
+    let prep_s = t5.elapsed().as_secs_f64();
+    let (dw, dh) = (draft.w, draft.h);
+    // The region and the moved share of every Draft pixel, from the working size and the half-size ghost masks.
+    let region_of: Vec<u32> = (0..dw * dh)
+        .map(|p| {
+            let (x, y) = ((p % dw) * work.w / dw, (p / dw) * work.h / dh);
+            region_of_tile[tile_of[y.min(work.h - 1) * work.w + x.min(work.w - 1)] as usize]
+        })
+        .collect();
+    let hw = run.frames[run.base].raw.width / 2;
+    let moved: Vec<Vec<f32>> = (0..run.frames.len())
+        .map(|f| {
+            if run.ghosts[f].is_empty() {
+                vec![0f32; dw * dh]
+            } else {
+                (0..dw * dh).map(|p| run.ghosts[f][((p / dw) * 2).min(run.frames[0].raw.height / 2 - 1) * hw + ((p % dw) * 2).min(hw - 1)]).collect()
+            }
+        })
+        .collect();
+    let n_exp = run.frames.len();
+    let mut choice: Vec<Vec<Choice>> = vec![vec![Choice::Auto; n_exp]; n_regions];
+    let mut out = vec![0u8; dw * dh * 3];
+    draft.render(&region_of, &choice, &moved, &mut out); // warm
+    let reps = 20;
+    let mut times: Vec<f64> = Vec::new();
+    for k in 0..reps {
+        // An edit: one region's choice for one exposure changes.
+        let r = k % n_regions;
+        choice[r][1 % n_exp] = match k % 3 {
+            0 => Choice::Exclude,
+            1 => Choice::Include,
+            _ => Choice::Auto,
+        };
+        let t = Instant::now();
+        draft.render(&region_of, &choice, &moved, &mut out);
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    image::RgbImage::from_raw(dw as u32, dh as u32, out.clone()).unwrap().save(out_dir.join("draft.png")).map_err(|e| e.to_string())?;
+
+    // A picture of the mosaic.
     let mut img = image::RgbImage::new(work.w as u32, work.h as u32);
     for p in 0..total_px {
-        let l = work.lab[p][0];
-        let v = ((l.exp2() * 1.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+        let v = ((work.lab[p][0].exp2()).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
         let r = region_of_tile[tile_of[p] as usize];
         let tint = [(r * 97 % 200 + 40) as u8, (r * 57 % 200 + 40) as u8, (r * 151 % 200 + 40) as u8];
         let px = [((v as u16 + tint[0] as u16) / 2) as u8, ((v as u16 + tint[1] as u16) / 2) as u8, ((v as u16 + tint[2] as u16) / 2) as u8];
@@ -496,17 +706,19 @@ fn run() -> Result<(), String> {
     }
     img.save(out_dir.join("tiles-and-regions.png")).map_err(|e| e.to_string())?;
 
+    let _ = RawImageData::Float(Vec::new());
     let names: Vec<&str> = run.frames.iter().map(|f| f.name.as_str()).collect();
     let report = json!({
         "set": names,
+        "constants": { "clipped_max": CLIPPED_MAX, "crushed_max": CRUSHED_MAX, "moved_max": MOVED_MAX, "min_region": MIN_REGION, "tiles": TILES, "compact": COMPACT },
         "working_size": [work.w, work.h],
-        "tiles_asked": tiles, "compactness": compact,
         "tiles": n_tiles,
         "tile_px_min_median_max": [tile_sizes[0], tile_sizes[tile_sizes.len() / 2], tile_sizes[tile_sizes.len() - 1]],
-        "edge_recall": { "tiles": recall, "plain_grid_same_count": recall_grid },
-        "eligibility": { "distinct_signatures": distinct_sigs, "regions_before_absorbing": n_regions_raw, "regions": n_regions_small,
+        "edge_recall": recall,
+        "eligibility": { "distinct_signatures": distinct_sigs, "regions": n_regions,
                          "largest_region_areas_pct": areas.iter().take(8).collect::<Vec<_>>(),
                          "regions_over_1pct": areas.iter().filter(|a| **a >= 1.0).count() },
+        "draft": { "size": [dw, dh], "prep_seconds": prep_s, "render_ms": { "min": times[0], "median": times[times.len() / 2], "max": times[times.len() - 1] }, "target_ms": 300 },
         "seconds": { "load": load_s, "merge": merge_s, "working_picture": work_s, "slic": slic_s, "eligibility_and_regions": elig_s },
     });
     std::fs::write(out_dir.join("seg.json"), serde_json::to_string_pretty(&report).unwrap()).map_err(|e| e.to_string())?;

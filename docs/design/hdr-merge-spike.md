@@ -587,3 +587,57 @@ weighting and merge stage takes 0.2-0.5 s at full size, so 1/16 of the pixels sh
 milliseconds, but it has to be measured on the real code path); and the persisted mosaic (tile
 ids, regions, algorithm version, shifts, source identities).
 
+### 11.1 With the Tech Lead's rulings, the Draft measured, the persisted mosaic defined (2026-09-13)
+
+Rulings applied to the probe: SLIC at about 1200 tiles, compactness 1; pieces under 0.5% of the picture
+absorbed by union-find with border counts (nothing rescanned); the three eligibility thresholds are the
+named constants `CLIPPED_MAX` 0.20, `CRUSHED_MAX` 0.20 and `MOVED_MAX` 0.25 side by side (starting values,
+tunable), and the per-tile, per-exposure percentages are kept (the reasons shown to the user are made from them).
+
+| set | tiles | edge recall (grid ~0.53) | regions | over 1% | largest regions | segmentation | **Draft render, 1/4 size** |
+|---|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 | 1174 | 0.77 | 11 | 8 | 41 / 30 / 17% | 0.02 s + 0.07 s | **25 ms** |
+| Estatoe 9034 (still) | 1233 | 0.87 | 1 | 1 | 100% | 0.03 s + 0.08 s | **25 ms** |
+| Estatoe 9042 (water, hand-held) | 1229 | 0.87 | 10 | 7 | 68 / 9 / 7% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9046 (water, foreground) | 1205 | 0.86 | 17 | 10 | 40 / 28 / 10% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9058 (rock close to the lens) | 1207 | 0.87 | 11 | 6 | 67 / 19 / 6% | 0.03 s + 0.07 s | **25 ms** |
+
+The union-find absorption takes the segmentation's slow case (4.6 s) to 0.03 s; regions land at 1-17 (the
+still bracket is one region, as it should be: nothing in it is a problem), against the plan's 5-20 for a
+typical frame. **The Draft re-render is 22-28 ms per edit against the 300 ms target**, at 2048 x 1366 (1/4 of an
+8192-wide frame), on the code the probe has for it: the exposures binned once to RGB at that size (one-off 0.06-0.11 s,
+read where the engine's alignment puts them: without the alignment shifts a hand-held bracket shows
+doubled edges, which the first version of the probe did, and the render below is made with them), then per
+edit the engine's weights (the hat on each exposure's own value, by exposure time, zero where unusable, scaled by
+(1 - moved)) times the user's choice per region (Exclude: zero; Include: at least 15% of the weight there, D3's
+floor; Auto: unchanged), summed and tone-mapped, across all cores. An edit that changes one region's choice for
+one exposure re-renders the whole Draft: 10x under the target before any caching. What it leaves out and the
+real path must add: the alignment's sub-pixel handling (whole-pixel shifts here), the engine's neighbour rule
+(E2) on binned data, and the display transform of the real preview.
+
+**The persisted mosaic** (to be written with the merge's recipe, `hdr-recipes\<merge id>.mosaic.json` and a binary
+`.labels`; undo, reopen and the Draft need it, and it is never re-made silently):
+
+```text
+version:   { "algorithm": "slic-1", "engine": <hdr::ENGINE_ID>, "constants": { clipped_max, crushed_max, moved_max,
+             min_region, tiles, compact }, "format": 1 }
+sources:   [ { "path", "mtime", "size", "ev", "role" } ]        // their identities, in the order of every list below
+alignment: [ { "shift_half_px": [dx, dy] } ]                    // per source, as the merge used them
+working:   { "w", "h", "half_px_per_pixel": 8 }                 // the label map's size and what a pixel of it is
+tiles:     N, label map in the .labels file: tile id per working pixel, u16 little-endian (about 350 KB at 512 x 341)
+tile_stats: per tile, per source: { clipped, crushed, moved } as shares 0..1 (u8 percent is enough); `usable`
+            is derived from them and the constants, never stored, so a changed constant needs no re-segmentation
+regions:   [ { "id", "tiles": [tile ids], "parent": null | region id, "choice": [ "auto"|"include"|"exclude" per source ] } ]
+next_region_id
+```
+
+Rules: tile ids are the segmentation's output and stay as they are for the mosaic's life; region ids are never
+reused (Refine gives its children new ids and records the `parent`; Recombine of siblings removes them and
+restores the parent); the choices are stored by region id and the regions by tile ids, so they survive the
+preview-to-full-resolution scale (a full-size pixel finds its tile through the label map, nearest). Opening a merge
+whose sources, alignment, engine id or algorithm version differ from the stored mosaic's does not use it: the
+screen says the mosaic is out of date and offers to make a new one (the choices are then re-asked, not guessed).
+Every edit (a choice, a Refine, a Recombine) is a library history entry on the mosaic like any other
+(`hdr.region.set`-shaped working ids, to be named with the Code Reviewer before the UI), and a merge's undo
+removes its mosaic with its file.
+
