@@ -52,8 +52,9 @@ pub const CLIP_MARGIN: f32 = 0.02;
 pub const CRUSH_SIGMAS: f32 = 4.0;
 /// Ghost test: stops of disagreement with the Base after alignment.
 pub const GHOST_TAU: f32 = 0.5;
-/// Most the alignment may move a wing, in half-resolution pixels (64 at full).
-pub const MAX_SHIFT_HALF: i32 = 32;
+/// Most the alignment may move a wing, in half-resolution pixels (128 at full; 126 was
+/// measured on a hand-held set, hdr-merge-spike.md section 10; the pyramid reaches 63).
+pub const MAX_SHIFT_HALF: i32 = 64;
 pub const PYRAMID_LEVELS: usize = 6;
 /// Alignment scores closer than this (a fraction of the compared bits) tie.
 pub const TIE_FRACTION: f64 = 2e-4;
@@ -915,6 +916,44 @@ mod tests {
         let narrow = align_luma(&base, &wing, w, h, 20);
         assert!(narrow.capped, "28 px is past a window of 20");
         assert_eq!(narrow.shift.0, 20);
+    }
+
+    /// Smooth value noise at four scales: structure at every scale of the pyramid
+    /// that, unlike `texture`'s sines, repeats nowhere (a repeat lets a coarse level
+    /// settle on the wrong period).
+    fn noise(x: i32, y: i32) -> f32 {
+        let lattice = |i: i32, j: i32, seed: u32| -> f32 {
+            let mut h = (i as u32).wrapping_mul(0x9E3779B1) ^ (j as u32).wrapping_mul(0x85EBCA6B) ^ seed.wrapping_mul(0xC2B2AE35);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B3C6D);
+            h ^= h >> 12;
+            (h & 0xFFFF) as f32 / 65535.0
+        };
+        let mut v = 0.0;
+        for (k, cell) in [64.0f32, 32.0, 16.0, 8.0].iter().enumerate() {
+            let (fx, fy) = (x as f32 / cell, y as f32 / cell);
+            let (i, j) = (fx.floor() as i32, fy.floor() as i32);
+            let (tx, ty) = (fx - i as f32, fy - j as f32);
+            let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+            let a = lattice(i, j, k as u32) * (1.0 - sx) + lattice(i + 1, j, k as u32) * sx;
+            let b = lattice(i, j + 1, k as u32) * (1.0 - sx) + lattice(i + 1, j + 1, k as u32) * sx;
+            v += (a * (1.0 - sy) + b * sy) / (k as f32 + 1.0);
+        }
+        v / 2.083
+    }
+
+    /// E6 (#588): hand-held frames at 8192 px wide were measured shifted by up to 126
+    /// full-resolution pixels (Estatoe Falls, 63 half-resolution); a window of 32
+    /// half-resolution pixels clamped them. A shift of 50 is found, not capped.
+    #[test]
+    fn a_hand_held_shift_of_fifty_half_resolution_pixels_is_found() {
+        let (w, h) = (1024, 1024);
+        let base = image(w, h, noise);
+        let (dx, dy) = (-50, 17);
+        let wing = image(w, h, |x, y| noise(x - dx, y - dy) * 0.9);
+        let a = align(&pyramid(&base, w, h), &pyramid(&wing, w, h));
+        assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
+        assert!(!a.capped);
     }
 
     /// A sky: the bitmaps agree at any shift along it, so every candidate ties. The
