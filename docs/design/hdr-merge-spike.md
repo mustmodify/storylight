@@ -615,16 +615,24 @@ one exposure re-renders the whole Draft: 10x under the target before any caching
 real path must add: the alignment's sub-pixel handling (whole-pixel shifts here), the engine's neighbour rule
 (E2) on binned data, and the display transform of the real preview.
 
-**The persisted mosaic** (to be written with the merge's recipe, `hdr-recipes\<merge id>.mosaic.json` and a binary
-`.labels`; undo, reopen and the Draft need it, and it is never re-made silently):
+**The persisted mosaic** (Tech Lead's review, 2026-09-13: it lives in the catalog; undo, reopen and the Draft need it, and it is
+never re-made silently). One catalog row per merge, beside the merge's recipe and history entry, so undo, relink, backup and
+delete cover it; a catalog table means a schema number, claimed when it is built and coordinated with #590's v16. The JSON below
+is the row's text column and the label map is its blob (about 350 KB); if a file is ever needed it goes under the app's data
+folder keyed by the merge's uuid, never next to the photos. (The 4b recipe, still loose `hdr-recipes\<entry id>.json` files in
+local data, moves into the same row when the table is built: the request, the file it made, the Problems picture's shares.)
 
 ```text
+merge:     <merge uuid>                                          // the row's key; the history entry names it
 version:   { "algorithm": "slic-1", "engine": <hdr::ENGINE_ID>, "constants": { clipped_max, crushed_max, moved_max,
              min_region, tiles, compact }, "format": 1 }
-sources:   [ { "path", "mtime", "size", "ev", "role" } ]        // their identities, in the order of every list below
-alignment: [ { "shift_half_px": [dx, dy] } ]                    // per source, as the merge used them
-working:   { "w", "h", "half_px_per_pixel": 8 }                 // the label map's size and what a pixel of it is
-tiles:     N, label map in the .labels file: tile id per working pixel, u16 little-endian (about 350 KB at 512 x 341)
+sources:   [ { "photo": <the photo's catalog uuid>, "size", "mtime", "ev", "role" } ]   // identity: the uuid, with size and
+                                                                 // mtime as the content check; never the path (relinks and
+                                                                 // moves change paths); listed in the order of every list below
+alignment: [ { "kind": "shift", "half_px": [dx, dy] } ]          // per source, a tagged value (a later alignment kind adds
+                                                                 // its own `kind`, e.g. a homography, without a new format)
+working:   { "w", "h", "half_px_per_pixel": 8 }                  // the label map's size and what a pixel of it is
+tiles:     N, label map (the blob): tile id per working pixel, u16 little-endian (about 350 KB at 512 x 341)
 tile_stats: per tile, per source: { clipped, crushed, moved } as shares 0..1 (u8 percent is enough); `usable`
             is derived from them and the constants, never stored, so a changed constant needs no re-segmentation
 regions:   [ { "id", "tiles": [tile ids], "parent": null | region id, "choice": [ "auto"|"include"|"exclude" per source ] } ]
@@ -637,7 +645,7 @@ restores the parent); the choices are stored by region id and the regions by til
 preview-to-full-resolution scale (a full-size pixel finds its tile through the label map, nearest). Opening a merge
 whose sources, alignment, engine id or algorithm version differ from the stored mosaic's does not use it: the
 screen says the mosaic is out of date and offers to make a new one (the choices are then re-asked, not guessed).
-Every edit (a choice, a Refine, a Recombine) is a library history entry on the mosaic like any other
-(`hdr.region.set`-shaped working ids, to be named with the Code Reviewer before the UI), and a merge's undo
-removes its mosaic with its file.
+Every edit (a choice, a Refine, a Recombine) is a library history entry on the mosaic like any other; its command ids
+(working id `hdr.region.set`) are named together with JW's item 157 (the verb `cancel`, `task.cancel`, `hdr.merge.run`, the merge
+id): the working ids stay until then. A merge's undo removes its mosaic row with its file (the row is deleted in the same step).
 
