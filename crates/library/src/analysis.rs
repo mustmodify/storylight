@@ -661,16 +661,17 @@ pub(crate) mod tests {
     }
 
     /// The thread that measures under a claim keeps the chore's lowest priority
-    /// (principle 2: the machine's other apps come first): the plain thread
-    /// `off_pool_for_claim` makes, and the pool its rayon work goes to. An action
-    /// keeps its own priority.
+    /// (principle 2: the machine's other apps come first), and reads in background mode
+    /// (low I/O priority too, MSG-48): the plain thread `off_pool_for_claim` makes, and the
+    /// pool its rayon work goes to. An action keeps its own priority and normal I/O.
     #[cfg(windows)]
     #[test]
     fn the_claimed_body_of_a_chore_runs_at_the_lowest_priority_and_an_actions_keeps_its_own() {
         use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
         let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
-        let in_chore = crate::chore_pool().install(|| crate::off_pool_for_claim(now));
-        assert_eq!(in_chore, THREAD_PRIORITY_LOWEST.0, "a chore's claimed body is at the lowest priority");
+        let (in_chore, in_chore_bg) = crate::chore_pool().install(|| crate::off_pool_for_claim(|| (now(), crate::in_background_mode())));
+        assert!(in_chore <= THREAD_PRIORITY_LOWEST.0, "a chore's claimed body is at the lowest priority or below: {in_chore}");
+        assert!(in_chore_bg, "...and its disk reads are in background mode");
         // Its rayon work, the decoder's join, runs in the decode pool: also lowest.
         let join_side = crate::chore_pool().install(|| {
             crate::off_pool_for_claim(|| {
@@ -678,9 +679,10 @@ pub(crate) mod tests {
                 a.min(b)
             })
         });
-        assert_eq!(join_side, THREAD_PRIORITY_LOWEST.0, "the decoder's rayon work is at the lowest priority too");
-        let in_action = crate::off_pool_for_claim(now);
+        assert!(join_side <= THREAD_PRIORITY_LOWEST.0, "the decoder's rayon work is at the lowest priority too: {join_side}");
+        let (in_action, in_action_bg) = crate::off_pool_for_claim(|| (now(), crate::in_background_mode()));
         assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
+        assert!(!in_action_bg, "...and its normal I/O");
     }
 
     #[test]
