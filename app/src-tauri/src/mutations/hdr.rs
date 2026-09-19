@@ -12,7 +12,8 @@
 //! the collection (the collection scan finds a new file like any other), and one step on the
 //! command lane ([`FINISH`], which is not a command: the same shape as `pile.reset`'s steps)
 //! puts it in the stack the bracket's Base is in and records ONE library history entry,
-//! "HDR merge" (the stack's `pile.*` facts are the proof for any screen showing it).
+//! "HDR merge" (the stack's `pile.*` facts are the proof for any screen showing it). A Base that
+//! is in no stack records no entry, so that merge cannot be undone: its file stays.
 //!
 //! One merge at a time: three frames of 45 MP are about a gigabyte, and a second request while
 //! one runs is refused.
@@ -182,6 +183,19 @@ fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMetadata)> {
     Ok((Src { name, raw, ev, black, white }, meta))
 }
 
+/// Write the file next to its name as `<name>.part`, then rename it into place, so a crash or a
+/// failed write leaves no half-written DNG for the collection scan to register.
+fn write_beside_then_rename(path: &Path, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let done = write(&part).and_then(|()| std::fs::rename(&part, path).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
 /// The merge as the task runs it: read, merge, write the file, register it, put it in the stack.
 /// Returns the new file's path (the task's `done` detail). A redo makes the same file again and
 /// ends by redoing the history entry instead of recording a new one.
@@ -232,7 +246,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
         baseline.0 as f32 / baseline.1 as f32
     );
     cancel.check()?; // the last place to stop: after this a file exists
-    hdr::write_dng(&path, &merged_raw, &metas[base], &picture, &note, Some(baseline)).map_err(anyhow::Error::msg)?;
+    write_beside_then_rename(&path, |part| hdr::write_dng(part, &merged_raw, &metas[base], &picture, &note, Some(baseline))).map_err(anyhow::Error::msg)?;
     step(1);
 
     // What undo and redo need, kept apart from the catalog: the request, and the file it made; and the
@@ -535,12 +549,34 @@ mod tests {
 
             let undone = history::step(&c, history::LIBRARY, false, Actor::User).unwrap();
             assert!(matches!(undone, history::Outcome::Applied { ref label, .. } if label == "HDR merge"), "{undone:?}");
+            // The step says which entry it stepped, so the caller deleting that entry's file can check.
+            assert!(matches!(&undone, history::Outcome::Applied { msg_id, .. } if *msg_id == entries[0].msg_id), "{undone:?}");
             assert!(!pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "undo takes it out of the stack");
             assert_eq!(pile_files(&c).len(), 3, "and leaves the exposures where they were");
             let redone = history::step(&c, history::LIBRARY, true, Actor::User).unwrap();
             assert!(matches!(redone, history::Outcome::Applied { .. }), "{redone:?}");
             assert!(pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "redo puts it back");
         }
+    }
+
+    /// The file is written beside its name and renamed into place: a write that fails halfway
+    /// leaves neither the file nor the part.
+    #[test]
+    fn a_failed_write_leaves_no_half_file() {
+        let dir = std::env::temp_dir().join(format!("sl-hdr-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bad, good) = (dir.join("bad-SL-HDR.dng"), dir.join("good-SL-HDR.dng"));
+        let r = write_beside_then_rename(&bad, |part| {
+            std::fs::write(part, b"half").unwrap();
+            Err("disk full".into())
+        });
+        assert!(r.is_err());
+        assert!(!bad.exists(), "no DNG under its name");
+        assert!(!dir.join("bad-SL-HDR.dng.part").exists(), "no part left behind");
+        write_beside_then_rename(&good, |part| std::fs::write(part, b"whole").map_err(|e| e.to_string())).unwrap();
+        assert_eq!(std::fs::read(&good).unwrap(), b"whole");
+        assert!(!dir.join("good-SL-HDR.dng.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A Base that is in no stack leaves nothing to record: the step is quiet, not an error.
