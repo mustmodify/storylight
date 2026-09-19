@@ -25,6 +25,42 @@ fn drain(cat: &Catalog, media: &std::path::Path) {
     cat.sidecar_mark_clean(&key, &stamps).unwrap();
 }
 
+/// XMP-22: a seed says which flags it really changed, so the app can publish them like any other
+/// flag change; one id for the whole seed, the id its history guard carries.
+#[test]
+fn a_seed_reports_the_flags_it_really_changed() {
+    use storylight_catalog::FlagChange;
+    let dir = scratch("report");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let (a, b) = (shoot.join("IMG_0010.CR3"), shoot.join("IMG_0011.CR3"));
+    for m in [&a, &b] {
+        std::fs::write(m, b"raw").unwrap();
+    }
+    let sidecar = |m: &std::path::Path, flag: i8| {
+        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1 }).unwrap()
+    };
+    sidecar(&a, 1);
+    sidecar(&b, 0); // a sidecar that says "no flag" for a photo the catalog has never flagged: no change
+    let key_a = storylight_catalog::canon(&a.to_string_lossy());
+
+    let seeded = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(seeded.flag_changes, vec![FlagChange { path: key_a.clone(), before: 0, after: 1 }]);
+    assert!(seeded.by.starts_with("sidecar-"), "{}", seeded.by);
+    assert_eq!(last_change(&cat, &a.to_string_lossy()), Some(seeded.by.clone()), "the guard carries the same id");
+
+    let again = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!(again.flag_changes.is_empty(), "the same sidecars are not news the second time");
+
+    // Flipped in another program.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    sidecar(&a, -1);
+    let flipped = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(flipped.flag_changes, vec![FlagChange { path: key_a, before: 1, after: -1 }]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     let dir = scratch("own");
@@ -42,7 +78,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
 
     let edited = cat.photo_edited_at(&key).unwrap();
     let change = last_change(&cat, &key);
-    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (0, 0), "its own sidecar seeds nothing");
     assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
     assert_eq!(last_change(&cat, &key), change, "the history's guard for the flag is left alone");
@@ -55,7 +91,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
         &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1 },
     )
     .unwrap();
-    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (1, 0), "the changed flag is seeded, the unchanged edit is not");
     assert_eq!(cat.flags_under(&shoot.to_string_lossy()).unwrap().values().next(), Some(&-1));
     assert_ne!(last_change(&cat, &key), change, "...and it does guard the history against a stale undo");
@@ -67,7 +103,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
         &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":1.5}"#.into()), params_version: 1 },
     )
     .unwrap();
-    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (0, 1));
     assert!(cat.develop_get(&key).unwrap().unwrap().0.contains("1.5"));
 
