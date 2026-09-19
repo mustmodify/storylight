@@ -1,0 +1,155 @@
+// The command palette's word table and its matching (docs/design/command-palette.md
+// sections 5 and 6). Plain data and pure functions: nothing here touches the page, so
+// ui-smoke can call every one of them. ui/palette.js is the component that uses them.
+//
+// A word is the palette's own alias for a registry command, with the value baked in
+// (`pick` is `photo.flag.set` with flag "pick"). The commands know nothing of the
+// words. A view word (`search`, `winnow`, `show`) has no registry command: it changes
+// what the screen shows, which stays in the UI (commands-and-ops.md 3.3a).
+//
+//   takes: what the second token names. "photos" = `.` or a photo token and the command
+//   may act on several; "photo" = exactly one photo; "stack" = `.` only (the open stack,
+//   else the one selected stack); "none" = no target, the rest of the line is the value.
+//   value: "flag" (pick | reject | clear, matched by prefix), "text" (the rest of the
+//   line, verbatim, no quotes), or absent.
+//   generic: the entry a command-id match should land on first (`poflse`).
+
+const PALETTE_WORDS = [
+  { words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick", takes: "photos" },
+  { words: ["reject"], command: "photo.flag.set", params: { flag: "reject" }, label: "Reject", takes: "photos" },
+  { words: ["unflag", "clear"], command: "photo.flag.set", params: { flag: null }, label: "Clear the flag", takes: "photos" },
+  { words: ["flag"], command: "photo.flag.set", params: {}, label: "Flag", takes: "photos", value: "flag", generic: true },
+  { words: ["name"], command: "pile.name.set", params: {}, label: "Name the stack", takes: "stack", value: "text", generic: true },
+  { words: ["cover"], command: "pile.cover.set", params: {}, label: "Set the collection's cover", takes: "photo", generic: true },
+  { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
+  { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
+  { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },
+  { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" },
+  { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },
+];
+
+// -------------------------------------------------------------- matching (section 6)
+
+/// How well `query` matches `text`, 0 = not at all: exact 4 > prefix 3 > the start of a
+/// word or dotted segment 2 > letters in order 1. For an id "word" means a dotted
+/// segment, so `fs` finds `photo.flag.set` (f starts flag, s starts set). Both lowercased.
+function paletteScore(query, text) {
+  const q = String(query || "").toLowerCase();
+  const t = String(text || "").toLowerCase();
+  if (!q || !t) return 0;
+  if (t === q) return 4;
+  if (t.startsWith(q)) return 3;
+  const segs = t.split(/[.\s_-]+/).filter(Boolean);
+  // q is the start of a segment, or is built from the starts of successive segments
+  // (each taking one or more of q's letters from its own front).
+  const built = (qi, si) => {
+    if (qi === q.length) return true;
+    for (let s = si; s < segs.length; s++) {
+      const seg = segs[s];
+      for (let k = 1; k <= seg.length && qi + k <= q.length; k++) {
+        if (seg.slice(0, k) !== q.slice(qi, qi + k)) break;
+        if (built(qi + k, s + 1)) return true;
+      }
+    }
+    return false;
+  };
+  if (built(0, 0)) return 2;
+  let qi = 0;
+  for (const c of t) if (c === q[qi]) qi++;
+  return qi === q.length ? 1 : 0;
+}
+
+/// The words that match the first token, best first. Each entry is matched on its words
+/// and on its registry id; `recent` (word -> last-run rank, 0 = latest) breaks ties,
+/// then the generic entry of a command, then the label.
+function paletteRankCommands(token, entries = PALETTE_WORDS, recent = {}) {
+  const out = [];
+  for (const e of entries) {
+    const names = e.command ? [...e.words, e.command] : e.words;
+    let best = 0;
+    for (const n of names) best = Math.max(best, paletteScore(token, n));
+    if (best > 0) out.push({ entry: e, score: best });
+  }
+  const rec = (e) => Math.min(...e.words.map((w) => (w in recent ? recent[w] : 1e9)));
+  out.sort(
+    (a, b) =>
+      b.score - a.score ||
+      rec(a.entry) - rec(b.entry) ||
+      (b.entry.generic ? 1 : 0) - (a.entry.generic ? 1 : 0) ||
+      a.entry.label.localeCompare(b.entry.label)
+  );
+  return out.map((o) => o.entry);
+}
+
+/// Photos whose filename (or stem) matches a typed token, best first. A token is matched
+/// as typed, in a row, never as scattered letters: a photo is the target of a command, so
+/// the match has to be one you can check by eye. exact 4 > prefix 3 > inside 2.
+function paletteMatchPhotos(token, frames) {
+  const t = String(token || "").toLowerCase();
+  if (!t) return [];
+  const out = [];
+  for (const f of frames) {
+    const name = String(f.filename || "").toLowerCase();
+    const stem = name.replace(/\.[^.]*$/, "");
+    const score = name === t || stem === t ? 4 : name.startsWith(t) || stem.startsWith(t) ? 3 : name.includes(t) ? 2 : 0;
+    if (score) out.push({ frame: f, score });
+  }
+  out.sort((a, b) => b.score - a.score || String(a.frame.filename).localeCompare(String(b.frame.filename)));
+  return out.map((o) => o.frame);
+}
+
+/// The one photo a token names, or why it does not: an exact filename or stem wins over
+/// longer names that merely contain it.
+function paletteOnePhoto(token, frames) {
+  const hits = paletteMatchPhotos(token, frames);
+  if (!hits.length) return { error: `no photo here matches "${token}"` };
+  const name = (f) => String(f.filename || "").toLowerCase();
+  const t = String(token).toLowerCase();
+  const exact = hits.filter((f) => name(f) === t || name(f).replace(/\.[^.]*$/, "") === t);
+  if (exact.length === 1) return { frame: exact[0] };
+  if (hits.length === 1) return { frame: hits[0] };
+  const names = hits.slice(0, 3).map((f) => f.filename).join(", ");
+  return { error: `${hits.length} photos match: ${names}${hits.length > 3 ? ", …" : ""}` };
+}
+
+// ------------------------------------------------------------------ the values
+
+/// `pick`, `reject`, `clear` by prefix: `pi` is pick. null = no such value.
+function paletteFlagValue(text) {
+  const t = String(text || "").trim().toLowerCase();
+  if (!t) return null;
+  const words = [["pick", "pick"], ["reject", "reject"], ["clear", null], ["unflag", null], ["none", null]];
+  const hit = words.find(([w]) => w.startsWith(t));
+  return hit ? { flag: hit[1] } : null;
+}
+
+const PALETTE_SHOW_HELP = "words: pick, normal, reject, all; letters: p, n, r (or x), e.g. pn";
+
+/// `/show` arguments: any of pick/picked, normal, reject/rejected, all, or letters p n r x
+/// (x is the reject key), in any order, several letters in one token. A whole word is read
+/// first, so a word is never taken for letters. Returns { letters } = the canonical
+/// string of the flags to show ("pnr" = everything), or { error }.
+function paletteParseShow(text) {
+  const tokens = String(text || "").toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const words = { pick: "p", picked: "p", normal: "n", reject: "r", rejected: "r" };
+  const got = new Set();
+  for (const tok of tokens) {
+    if (tok === "all") return { letters: "pnr" };
+    if (tok in words) got.add(words[tok]);
+    else if (/^[pnrx]+$/.test(tok)) for (const c of tok) got.add(c === "x" ? "r" : c);
+    else return { error: `"${tok}" is not a flag (${PALETTE_SHOW_HELP})` };
+  }
+  if (!got.size) return { letters: "pnr" };
+  return { letters: ["p", "n", "r"].filter((c) => got.has(c)).join("") };
+}
+
+/// Do these word-table params fit the command's schema (the `params` of command_list's
+/// reply)? Every key must be a property, and an enumerated one must hold the value.
+function paletteParamsFit(params, schema) {
+  const props = (schema && schema.properties) || {};
+  for (const [k, v] of Object.entries(params || {})) {
+    if (!(k in props)) return false;
+    if (Array.isArray(props[k].enum) && !props[k].enum.includes(v)) return false;
+  }
+  return true;
+}

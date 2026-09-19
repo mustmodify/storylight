@@ -1516,6 +1516,297 @@
     }
   });
 
+  // --- the command palette (#528, #592) ------------------------------------------------------
+  // `/` opens a strip; `command target value` runs a registry command through the bus, like the
+  // keyboard does. The word table and the matching are pure (ui/palette-words.js); the line is
+  // read by palette.js. See docs/design/command-palette.md.
+  const paletteRig = () => {
+    const body = document.getElementById("library-body");
+    const saved = {
+      html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, filter: flagFilter,
+      active: Object.fromEntries(Object.entries(views).map(([k, el]) => [k, el.classList.contains("active")])),
+      recent: (() => { try { return localStorage.getItem(PALETTE_RECENT_KEY); } catch (e) { return null; } })(),
+    };
+    for (const el of Object.values(views)) el.classList.remove("active");
+    views.library.classList.add("active");
+    const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.CR3`, path: `E:/x/${n}.CR3` })) });
+    openCollection = { path: "E:/x", name: "x" };
+    flagMap = {};
+    qualityScores = {};
+    groupings = [mk("k1", ["_T1A5811", "_T1A5812", "_T1A5813"]), mk("k2", ["_T1A7001", "_T1A7002"]), mk("k3", ["_T1A9001"])];
+    body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+    tagGroupingFrames();
+    selectedGroupings.clear();
+    try { localStorage.removeItem(PALETTE_RECENT_KEY); } catch (e) {}
+    const input = document.getElementById("palette-input");
+    const rig = {
+      input,
+      status: () => document.getElementById("palette-status").textContent,
+      rows: () => [...document.querySelectorAll("#palette-list .palette-row")],
+      isOpen: () => !document.getElementById("palette").hidden,
+      slash: (target = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true })),
+      type: (text) => { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); },
+      key: (k, shift = false) => input.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: shift, bubbles: true, cancelable: true })),
+      open: (text = "") => { if (!rig.isOpen()) rig.slash(); rig.type(text); },
+      done() {
+        paletteClose();
+        selectedGroupings.clear();
+        closeLoupe();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        flagFilter = saved.filter;
+        for (const [k, on] of Object.entries(saved.active)) views[k].classList.toggle("active", on);
+        try { saved.recent === null ? localStorage.removeItem(PALETTE_RECENT_KEY) : localStorage.setItem(PALETTE_RECENT_KEY, saved.recent); } catch (e) {}
+        document.querySelectorAll(".palette-target").forEach((n) => n.classList.remove("palette-target"));
+      },
+    };
+    return rig;
+  };
+
+  section("the palette opens on slash, outside text fields only", () => {
+    const r = paletteRig();
+    try {
+      ok("ui/palette.js and palette-words.js are loaded (index.html lists them)", typeof paletteCompute === "function" && typeof paletteScore === "function");
+      ok("closed to begin with", !r.isOpen());
+      const field = document.createElement("input");
+      document.body.appendChild(field);
+      r.slash(field);
+      ok("slash typed in a text field does not open it", !r.isOpen());
+      field.remove();
+      r.slash();
+      ok("slash on the page opens it", r.isOpen());
+      ok("...and the line has the focus", document.activeElement === r.input);
+      r.key("Escape");
+      ok("Esc closes it", !r.isOpen());
+      views.library.classList.remove("active");
+      views.home.classList.add("active");
+      r.slash();
+      ok("it does not open on Home", !r.isOpen());
+      views.home.classList.remove("active");
+      views.library.classList.add("active");
+      const dlg = document.createElement("dialog");
+      document.body.appendChild(dlg);
+      dlg.setAttribute("open", "");
+      r.slash();
+      ok("it does not open over a dialog", !r.isOpen());
+      dlg.remove();
+    } finally { r.done(); }
+  });
+
+  section("commands are found by id, word and initials", () => {
+    const first = (tok) => (paletteRankCommands(tok)[0] || {}).words;
+    const cmdOf = (tok) => (paletteRankCommands(tok)[0] || {}).command;
+    ok("poflse ranks photo.flag.set first", cmdOf("poflse") === "photo.flag.set", String(cmdOf("poflse")));
+    ok("pick ranks the pick word first", (first("pick") || [])[0] === "pick", String(first("pick")));
+    ok("fs matches flag.set by segment start", paletteRankCommands("fs").some((e) => e.command === "photo.flag.set"));
+    ok("s is the search word, exactly", (first("s") || [])[0] === "search", String(first("s")));
+    ok("an exact match beats a prefix beats initials beats letters in order",
+      paletteScore("pick", "pick") === 4 && paletteScore("pi", "pick") === 3 && paletteScore("fs", "flag.set") === 2 && paletteScore("pck", "pick") === 1 && paletteScore("zz", "pick") === 0);
+    ok("more recently run wins a tie", (paletteRankCommands("re", PALETTE_WORDS, { redo: 0 })[0] || {}).words[0] === "redo");
+  });
+
+  section("the target is the second token, never implied", () => {
+    const r = paletteRig();
+    try {
+      r.open("pick");
+      r.key("Enter");
+      ok("pick alone is refused in the strip", sent("photo.flag.set").length === 0 && /photo|\./.test(r.status()) && r.isOpen(), `${sent("photo.flag.set").length} ${r.status()}`);
+      r.type("pick .");
+      r.key("Enter");
+      ok("pick . with nothing selected is refused", sent("photo.flag.set").length === 0 && /nothing is selected/.test(r.status()), r.status());
+      r.type("pick misty morning");
+      r.key("Enter");
+      ok("a value where the target belongs is refused, not read as a photo", sent("photo.flag.set").length === 0 && /no photo here matches "misty"/.test(r.status()), r.status());
+      const n0 = sent("photo.flag.set").length;
+      r.type("pick 5811");
+      r.key("Enter");
+      const sends = sent("photo.flag.set").slice(n0);
+      ok("pick 5811 sends that photo's path", sends.length === 1 && JSON.stringify(sends[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "pick" }), JSON.stringify(sends.map((s) => s.args.payload)));
+      ok("...and the strip closes without waiting for the reply", !r.isOpen());
+    } finally { r.done(); }
+  });
+
+  section("a value is the rest of the line, with no quotes", () => {
+    const r = paletteRig();
+    try {
+      r.open("name . golden hour");
+      r.key("Enter");
+      ok("name . with no stack open or selected is refused", sent("pile.name.set").length === 0 && /stack/.test(r.status()), r.status());
+      selectedGroupings.add("k1");
+      r.type("name . golden hour");
+      r.key("Enter");
+      const got = sent("pile.name.set").slice(-1)[0];
+      ok("name . golden hour names the selected stack with the whole rest of the line", !!got && got.args.payload.key === "k1" && got.args.payload.name === "golden hour", got && JSON.stringify(got.args.payload));
+      r.open("flag _T1A5812 rej");
+      r.key("Enter");
+      const f = sent("photo.flag.set").slice(-1)[0];
+      ok("flag <photo> rej reads the value by prefix", !!f && f.args.payload.flag === "reject" && f.args.payload.paths[0] === "E:/x/_T1A5812.CR3", f && JSON.stringify(f.args.payload));
+      r.open("flag _T1A5812 zzz");
+      r.key("Enter");
+      ok("an unknown flag value is refused", /pick, reject or clear/.test(r.status()), r.status());
+      const c0 = sent("pile.cover.set").length;
+      r.open("cover . 5813");
+      r.key("Enter");
+      const cv = sent("pile.cover.set").slice(c0);
+      ok("cover . 5813 pins that photo as the collection's cover", cv.length === 1 && cv[0].args.payload.cover === "E:/x/_T1A5813.CR3" && cv[0].args.payload.collection === "E:/x", JSON.stringify(cv.map((c) => c.args.payload)));
+    } finally { r.done(); }
+  });
+
+  section("a photo token reaches only the open stack, else the open collection", () => {
+    const r = paletteRig();
+    try {
+      r.open("pick 7001");
+      const rowsClosed = r.rows().filter((x) => x.classList.contains("photo"));
+      ok("with no stack open the whole collection is searched", rowsClosed.length === 1 && /7001/.test(rowsClosed[0].textContent), rowsClosed.map((x) => x.textContent).join("|"));
+      paletteClose();
+      expandStack(groupings[0], null);
+      r.open("pick 7001");
+      ok("with a stack open, a photo in another stack is not matched", r.rows().filter((x) => x.classList.contains("photo")).length === 0 && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      r.type("pick 5812");
+      ok("...but a photo of the open stack is", r.rows().filter((x) => x.classList.contains("photo")).length === 1);
+      const n0 = sent("photo.flag.set").length;
+      r.type("pick _T1A");
+      r.key("Enter");
+      ok("Enter is refused while more than one photo matches", sent("photo.flag.set").length === n0 && /3 photos match/.test(r.status()), r.status());
+    } finally { r.done(); }
+  });
+
+  section("a narrowed photo shows its thumbnail and borders its tile", () => {
+    const r = paletteRig();
+    try {
+      r.open("pick 9001");
+      const row = r.rows().find((x) => x.classList.contains("photo"));
+      ok("the row shows the photo's thumbnail", !!row && !!row.querySelector("img.palette-thumb") && /9001/.test(decodeURIComponent(row.querySelector("img").src)), row && row.innerHTML);
+      ok("the single's tile gets the border", document.querySelector('.grouping[data-key="k3"]').classList.contains("palette-target"));
+      r.type("pick 5812");
+      ok("a photo inside a collapsed stack borders the stack's tile", document.querySelector('.grouping[data-key="k1"]').classList.contains("palette-target") && !document.querySelector('.grouping[data-key="k3"]').classList.contains("palette-target"));
+      ok("...and the stack is not opened by typing", openGrouping === null);
+      r.key("Tab");
+      ok("Tab takes the photo and opens its stack", !!document.querySelector(".stack-loupe") && openGrouping === "k1" && /^pick _T1A5812 /.test(r.input.value), `${openGrouping} ${r.input.value}`);
+    } finally { r.done(); }
+  });
+
+  section("the selection goes out as the keyboard would send it", () => {
+    const r = paletteRig();
+    try {
+      selectedGroupings.add("k1");
+      selectedGroupings.add("k3");
+      r.open("reject .");
+      ok("the row says what the selection is", /2 stacks/.test(r.rows().map((x) => x.textContent).join()), r.rows().map((x) => x.textContent).join());
+      r.key("Enter");
+      const s = sent("photo.flag.set").slice(-1)[0];
+      ok("selected stacks send exactly their frames, once each, like the grid's P/X/U", !!s && s.args.payload.flag === "reject" && JSON.stringify(s.args.payload.paths) === JSON.stringify(["E:/x/_T1A5811.CR3", "E:/x/_T1A5812.CR3", "E:/x/_T1A5813.CR3", "E:/x/_T1A9001.CR3"]), s && JSON.stringify(s.args.payload.paths));
+      ok("...and nothing beyond them (the other stack is untouched)", !!s && !s.args.payload.paths.some((p) => /700/.test(p)));
+    } finally { r.done(); }
+  });
+
+  section("Shift+Enter runs and keeps the strip open with the line cleared", () => {
+    const r = paletteRig();
+    try {
+      r.open("pick 5811");
+      const n0 = sent("photo.flag.set").length;
+      r.key("Enter", true);
+      ok("Shift+Enter sent it", sent("photo.flag.set").length === n0 + 1);
+      ok("...the strip is still open and the line is empty", r.isOpen() && r.input.value === "" && document.activeElement === r.input);
+      r.type("reject 5812");
+      r.key("Enter", true);
+      ok("...so the next command goes straight in", sent("photo.flag.set").length === n0 + 2);
+    } finally { r.done(); }
+  });
+
+  section("every word names a registry id and its values fit that command", () => {
+    const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
+    const history = JSON.parse('{"type":"object","properties":{"scope":{"type":"string"}}}');
+    const none = JSON.parse('{"type":"object","properties":{}}');
+    const schemas = { "photo.flag.set": flag, "history.undo": history, "history.redo": history, "pile.name.set": none, "pile.cover.set": none };
+    const registered = new Set(window.__SL_RECEIVERS);
+    for (const e of PALETTE_WORDS) {
+      if (!e.command) { ok(`"${e.words[0]}" is a view word and sends nothing`, !!e.view); continue; }
+      ok(`"${e.words[0]}" names a registry id (${e.command})`, registered.has(e.command), e.command);
+      ok(`"${e.words[0]}": its values fit ${e.command}'s schema`, paletteParamsFit(e.params, schemas[e.command]), JSON.stringify(e.params));
+    }
+    ok("a value the schema does not allow is caught", !paletteParamsFit({ flag: "bogus" }, flag) && !paletteParamsFit({ nope: 1 }, flag));
+  });
+
+  section("/search lists the photos here and Enter goes to one", () => {
+    const r = paletteRig();
+    try {
+      r.open("s 581");
+      const rows = r.rows().filter((x) => x.classList.contains("photo"));
+      ok("it lists the matching photos with thumbnails", rows.length === 3 && rows.every((x) => x.querySelector("img.palette-thumb")), rows.length);
+      ok("...and borders their stacks' tiles as you type", document.querySelector('.grouping[data-key="k1"]').classList.contains("palette-target"));
+      const sent0 = sent("photo.flag.set").length + sent("pile.name.set").length + sent("pile.cover.set").length;
+      r.type("search 5812");
+      r.key("Enter");
+      ok("Enter opens the stack, selects the frame and closes", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5812.CR3") && focusFile === "_T1A5812.CR3", `${openGrouping} ${[...frameSelection]} ${focusFile}`);
+      ok("search sent nothing to the backend", sent("photo.flag.set").length + sent("pile.name.set").length + sent("pile.cover.set").length === sent0);
+      closeLoupe();
+      r.open("s 9001");
+      r.key("Enter");
+      ok("a single in the grid is selected and nothing opens", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null);
+    } finally { r.done(); }
+  });
+
+  section("/show sets the flag filter (#592)", () => {
+    const r = paletteRig();
+    try {
+      const letters = (t) => paletteParseShow(t).letters;
+      ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
+      ok("picked normal == pn == np == Hide rejects", letters("picked normal") === "pn" && letters("pn") === "pn" && letters("np") === "pn" && filterForLetters("pn") === "keep");
+      ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
+      ok("alone or all clears", letters("") === "pnr" && letters("all") === "pnr" && filterForLetters("pnr") === "all");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, normal, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      r.open("show r");
+      r.key("Enter");
+      ok("/show r shows rejects only", flagFilter === "r", flagFilter);
+      ok("a filter with no button says what is shown", flagFilterNote("r") === "Showing: rejected" && flagFilterNote("nr") === "Showing: normal, rejected" && flagFilterNote("keep") === "");
+      r.open("show picked normal");
+      r.key("Enter");
+      ok("/show picked normal is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      flagMap["e:/x/_t1a5811.cr3"] = -1;
+      flagMap["e:/x/_t1a5812.cr3"] = 1;
+      ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("n", "E:/x/_T1A5813.CR3") && !framePassesFilter("n", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
+      r.open("show pz");
+      r.key("Enter");
+      ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
+      r.open("show");
+      r.key("Enter");
+      ok("/show alone clears it", flagFilter === "all", flagFilter);
+    } finally { r.done(); }
+  });
+
+  section("/winnow needs an open stack", () => {
+    const r = paletteRig();
+    try {
+      r.open("winnow");
+      r.key("Enter");
+      ok("with no stack open it says so", /open a stack first/.test(r.status()) && r.isOpen(), r.status());
+      paletteClose();
+      expandStack(groupings[0], null);
+      const was = winnowOn();
+      r.open("survey");
+      r.key("Enter");
+      ok("with a stack open /survey (the alias) toggles Winnow", winnowOn() !== was, `${was} -> ${winnowOn()}`);
+      if (winnowOn()) winnowToggle(false);
+    } finally { r.done(); }
+  });
+
+  section("the palette takes the keys while it is open", () => {
+    const r = paletteRig();
+    try {
+      selectedGroupings.add("k3");
+      r.open("");
+      const n0 = sent("photo.flag.set").length;
+      r.input.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true }));
+      ok("typing P in the strip does not pick the selection", sent("photo.flag.set").length === n0);
+      r.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the strip and nothing else", !r.isOpen() && views.library.classList.contains("active"));
+    } finally { r.done(); }
+  });
+
   // --- a filter and the open drawer, and the shown cover (#591 follow-up) ---------------
   section("a filter redraws the open drawer and chooses a shown cover", () => {
     const body = document.getElementById("library-body");
@@ -5465,6 +5756,60 @@
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
     } catch (e) {
       results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- the palette sends without waiting; a refusal comes back as a note (#528) ----
+    try {
+      const r = paletteRig();
+      try {
+        window.__SL_BUS_FAIL_NEXT = { ...(window.__SL_BUS_FAIL_NEXT || {}), "photo.flag.set": "catalog is read only" };
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        r.open("pick 5811");
+        r.key("Enter");
+        ok("palette: the strip closes at once, before any reply", !r.isOpen());
+        await wait(100);
+        const hint = (document.querySelector(".key-hint") || {}).textContent || "";
+        ok("palette: a failed outcome shows as a note", /Pick 1 photo failed.*read only/.test(hint), hint);
+      } finally {
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette outcome (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
+    try {
+      const r = paletteRig();
+      const savedPath = currentDevelopPath;
+      try {
+        for (const el of Object.values(views)) el.classList.remove("active");
+        views.develop.classList.add("active");
+        currentDevelopPath = "E:/x/_T1A5811.CR3";
+        viewportOverlays.clear(); // an earlier check's overlay would hold the photo hidden (all zeros)
+        await wait(50);
+        const h0 = viewportEl.getBoundingClientRect().height;
+        const calls0 = window.__SL_CALLS.length;
+        r.slash();
+        await wait(100);
+        const h1 = viewportEl.getBoundingClientRect().height;
+        ok("develop: opening the strip shrinks the viewport placeholder", r.isOpen() && h1 < h0, `${h0} -> ${h1}`);
+        const rects = window.__SL_CALLS.slice(calls0).filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
+        ok("develop: ...and the native photo is told its new rectangle", rects.some((x) => Math.abs(x.h - h1) < 1), `${h0} -> ${h1}; ${JSON.stringify(rects)}`);
+        r.type("pick 5812");
+        ok("develop: only the open photo can be named", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+        const n0 = sent("photo.flag.set").length;
+        r.type("reject .");
+        r.key("Enter");
+        const s = sent("photo.flag.set").slice(n0);
+        ok("develop: . is the open photo", s.length === 1 && JSON.stringify(s[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "reject" }), JSON.stringify(s.map((x) => x.args.payload)));
+        await wait(100);
+        ok("develop: closing the strip gives the page back", !r.isOpen() && Math.abs(viewportEl.getBoundingClientRect().height - h0) < 1, `${viewportEl.getBoundingClientRect().height} vs ${h0}`);
+      } finally {
+        currentDevelopPath = savedPath;
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;

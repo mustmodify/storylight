@@ -809,6 +809,26 @@
     .grouping-cap small .pk { color: var(--good); }
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .nm { color: var(--dim); }
+
+    /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
+       down and the Develop viewport follows by its ResizeObserver. */
+    .palette { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette[hidden] { display: none; }
+    .palette-line { display: flex; align-items: center; gap: 6px; }
+    .palette-slash { color: var(--accent); font-weight: 600; }
+    .palette-line input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
+    .palette-line input:focus { outline: none; border-color: var(--accent); }
+    .palette-status { min-height: 0; font-size: 12px; color: var(--dim); }
+    .palette-status:empty { display: none; }
+    .palette-status.error { color: var(--bad); }
+    .palette-list { margin-top: 4px; }
+    .palette-row { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-radius: 5px; cursor: default; color: var(--dim); }
+    .palette-row.command, .palette-row.photo { cursor: pointer; color: var(--text); }
+    .palette-row.sel { background: rgba(255,255,255,.09); }
+    .palette-hint { margin-left: auto; color: var(--faint); font-size: 12px; }
+    .palette-thumb { width: 40px; height: 28px; object-fit: cover; border-radius: 3px; background: var(--raised); }
+    .palette-target { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .flag-filter-note { margin-left: 8px; color: var(--accent); font-size: 12px; }
     /* Winnow (ui/winnow.js): one page of the stack's frames, large, in the grid JS chose. */
     .stack-loupe .frame-grid.winnow {
       display: grid; grid-template-columns: repeat(var(--winnow-cols, 2), minmax(0, 1fr));
@@ -1355,6 +1375,11 @@
   </header>
   <div id="health-dropdown" hidden></div>
   <div id="banners">
+  <div id="palette" class="palette" hidden>
+    <div class="palette-line"><span class="palette-slash">/</span><input id="palette-input" type="text" autocomplete="off" spellcheck="false" aria-label="Command palette"></div>
+    <div id="palette-status" class="palette-status" role="status"></div>
+    <div id="palette-list" class="palette-list"></div>
+  </div>
   <div id="lr-warning" class="lr-warning" hidden>
     <span><b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom
       and Storylight. It's not clear what would happen, and we don't feel like handling that in the code
@@ -1551,6 +1576,8 @@
   <script src="./main.js"></script>
   <script src="./library.js"></script>
   <script src="./winnow.js"></script>
+  <script src="./palette-words.js"></script>
+  <script src="./palette.js"></script>
   <script src="./develop.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>
