@@ -46,7 +46,14 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     name.push(format!(".tmp.{}.{seq}", std::process::id()));
     let tmp = path.with_file_name(name);
 
-    if let Err(e) = std::fs::write(&tmp, bytes) {
+    // Flushed to disk before the rename: after a power cut the target is the old file or the
+    // whole new one, not a zero-filled file that replaced a sidecar of Lightroom's.
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

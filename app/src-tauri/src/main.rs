@@ -208,8 +208,8 @@ static STARTUP_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
 
 /// Serializes sidecar drains: the periodic writer thread and the exit-flush
-/// both call `drain_sidecars`, and without this they can race on the same
-/// pid-based tmp filename and tear a sidecar mid-rename.
+/// both call `drain_sidecars`, and two drains at once would write the same
+/// sidecars twice over each other.
 struct DrainLock(std::sync::Arc<Mutex<()>>);
 
 // ------------------------------------------------------------- xmp sidecars
@@ -1749,23 +1749,17 @@ fn main() {
                 let _ = CATALOG.set(catalog.clone());
                 let drain_lock = std::sync::Arc::new(Mutex::new(()));
                 // XMP sidecar writer. **Woken by the message bus**, not by a
-                // poll (JW 2026-08-23: "read and write crop to sidecar using
-                // messaging"; also TODO #98/#26).
+                // poll: the events that dirty a sidecar announce themselves on
+                // the bus (`photo.flag.`, `develop.`), so the drain subscribes
+                // and sleeps until one arrives (an idle app runs no queries). A
+                // flag or a crop reaches its sidecar once the debounce allows.
                 //
-                // It used to run a `sleep(2s)` loop and issue a `sidecar_dirty`
-                // SELECT every two seconds forever, whether or not anything had
-                // changed — 30 queries a minute on a completely idle app, which
-                // is principle 2's problem exactly. The events that dirty a
-                // sidecar already announce themselves on the bus (`photo.flag.`,
-                // `develop.`), so the drain subscribes and sleeps until one
-                // arrives. A flag or a crop now reaches its sidecar as soon as
-                // the debounce allows rather than up to two seconds later.
-                //
-                // The long timeout is a backstop, not the mechanism: sidecar
-                // *seeding* marks rows dirty without publishing anything, so
-                // the loop must still come round on its own eventually. Missing
-                // a wake therefore costs a late write, never a lost one — and
-                // the Exit handler flushes once more regardless.
+                // The long timeout is a backstop, not the mechanism: a row stays
+                // dirty when its write could not happen (media missing, a failed
+                // write) and nothing announces its retry, so the loop must still
+                // come round on its own eventually. Missing a wake therefore
+                // costs a late write, never a lost one, and the Exit handler
+                // flushes once more regardless.
                 {
                     let cat = catalog.clone();
                     let drain_lock = drain_lock.clone();

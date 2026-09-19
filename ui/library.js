@@ -399,6 +399,9 @@ document.addEventListener(
 );
 
 function keyAction(e) {
+  // The bindings are bare keys: Ctrl+C, Ctrl+P, Alt+X and the like are the browser's and the
+  // system's, not the cover, pick and reject keys.
+  if (e.ctrlKey || e.altKey || e.metaKey) return null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   for (const [act, keys] of Object.entries(KEYMAP)) {
     if (keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)) return act;

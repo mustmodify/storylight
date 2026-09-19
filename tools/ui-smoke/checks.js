@@ -2310,6 +2310,15 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- XMP-18: a key combination is not the bare key's binding ---------------------
+    try {
+      ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
+      ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
+      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+    } catch (e) {
+      results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Library nits (#462: LIB-123/135/142/170) ---------------------------------
     try {
       // LIB-123: a footprint wider than the column count used to loop for ever.
