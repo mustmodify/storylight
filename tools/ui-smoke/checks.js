@@ -2310,6 +2310,21 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the message panel shows the UI's own requests (MSG-33) --------------
+    try {
+      const req = window.Bus.request("test.panel.set", { n: 1 });
+      req.catch(() => {});
+      window.Bus.showMessages();
+      const rows = [...document.querySelectorAll("#bus-log .bus-row")];
+      const mine = rows.find((r) => r.textContent.includes("test.panel.set"));
+      ok("a request the UI sends shows in the message panel", !!mine, rows.length + " rows");
+      ok("...as a frontend row, with the request's id", !!mine && mine.querySelector(".bus-origin-frontend") && mine.querySelector(".bus-id") && mine.querySelector(".bus-id").title === req.id);
+      ok("...and its payload", !!mine && mine.textContent.includes('"n":1'));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch (e) {
+      results.push({ name: "message panel requests (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel is an overlay like the others (MSG-35) ------------
     try {
       const prev = activeViewName();
@@ -2346,22 +2361,21 @@
       let closeSeen = false;
       dialog.addEventListener("close", () => { closeSeen = true; }, { once: true });
       dialog.close();
-      // The close event is queued, not synchronous, and how long it waits
-      // varies (a fixed 30 ms was flaky). Wait for it, up to half a second.
+      // The close event is queued, not synchronous, and how long it waits varies (a fixed 30 ms
+      // was flaky). Wait for it, up to half a second.
       for (let i = 0; i < 50 && !closeSeen; i++) await wait(10);
-      if (!closeSeen) {
-        // Seen 2026-08-23 (load-fix's run, page not in front): the dialog shut
-        // but its close event never arrived, so whether the app restores the
-        // photo cannot be observed here. CONTRIBUTING §5: SKIP, not FAIL.
-        skip("closing Settings (any way) brings it back",
-          "the dialog's close event was not delivered (page probably not in front). Bring it to the front and reload.");
-      } else {
-        // The restored rect may itself be 0×0 here (the harness's Develop view
-        // has no laid-out size), so check the state that decides it and that a
-        // restore was actually sent.
-        ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
-          JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n }));
-      }
+      // Whether the browser delivers that event at all is not the app's doing: a page that is not in front
+      // may never get it (seen 2026-08-23, and again in headless runs, where one run in several had it and the
+      // rest did not, so the check came out PASS one time and SKIP the next and the total moved by one: #596).
+      // What the app owns is what it does WHEN the dialog closes, so if the browser has not delivered the
+      // event, deliver it: the same Event the browser would send, to the same listeners. The check then
+      // always runs, and PASSes or FAILs on the app's handler, never on the browser's scheduling.
+      const delivered = closeSeen;
+      if (!closeSeen) dialog.dispatchEvent(new Event("close"));
+      // The restored rect may itself be 0x0 here (the harness's Develop view has no laid-out size), so
+      // check the state that decides it and that a restore was actually sent.
+      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
+        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, eventFrom: delivered ? "the browser" : "the harness" }));
       // Leave nothing behind for later checks either way.
       suspendViewportForOverlay(false, "settings");
       if (prev && prev !== "develop") showView(prev);

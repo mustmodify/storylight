@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use storylight_bus::{Bus, Message};
 use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileKinds, PileSnap};
 
-use super::{flag, history};
+use super::history;
 
 pub const TOPIC: &str = "pile.set";
 /// The facts, one per kind of change to a collection's piles, each
@@ -42,7 +42,7 @@ pub fn handle(
         None | Some(Value::Null) => None,
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| "images must be a list of filenames")?),
     };
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     storylight_bus::timing::size(images.as_ref().map_or(0, |i| i.len()) as u64);
     let (new_uuid, kinds) =
         update_with_kinds(cat, &msg.id, path, uuid, images.as_deref(), actor).map_err(|e| e.to_string())?;
@@ -80,7 +80,7 @@ pub fn handle_reset(
     scan: &dyn Fn(&Catalog, &str, Option<&Value>) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let begun = bus.call(Message::backend(RESET_BEGIN, json!({ "path": path })), LANE_TURN)?;
     let scanned = scan(cat, path, msg.payload.get("params"));
     // Recorded even if the scan failed: the kept piles are gone either way, and
@@ -113,7 +113,7 @@ pub fn reset_finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by (the reset's request id) is required")?;
     let before: Vec<PileSnap> =
         serde_json::from_value(msg.payload.get("before").cloned().unwrap_or(Value::Null)).map_err(|e| format!("before: {e}"))?;
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let collection = pathkey::canon_keep_case(path);
     let kinds = cat
         .transaction(|tx| {
