@@ -48,6 +48,10 @@ pub fn run(msg: &Message) -> Result<Run, String> {
         .get("paths")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .ok_or("paths is required (a list of photo paths)")?;
+    // The sidecar drain writes an .xmp beside whatever path a flag names, so only photos are flagged.
+    if let Some(p) = paths.iter().find(|p| !storylight_ingest::is_media_path(std::path::Path::new(p))) {
+        return Err(format!("not a photo, so it cannot be flagged: {p}"));
+    }
     let flag = flag_of_word(msg.payload.get("flag"))?;
     let actor = super::actor_of(&msg.payload);
     let seq = SeqId::or_new(msg.payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
@@ -70,9 +74,10 @@ pub fn changes_of(facts: &[Fact]) -> Vec<Change> {
 /// alone, so pressing P on a pick records nothing to undo.
 pub fn change(paths: &[String], flag: i8, actor: Actor, seq: SeqId) -> crate::commands::Change {
     let mut ops: Vec<Op> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for p in paths {
         let key = pathkey::canon(p);
-        if !ops.iter().any(|o| matches!(o, Op::SetFlag { path, .. } if *path == key)) {
+        if seen.insert(key.clone()) {
             ops.push(Op::SetFlag { path: key, flag });
         }
     }
@@ -131,6 +136,21 @@ fn label(flag: i8, n: usize, actor: Actor) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// XMP-21: a flag on a path that is not a photo is refused, so the sidecar drain never
+    /// writes an .xmp beside a text file or a document.
+    #[test]
+    fn a_path_that_is_not_a_photo_is_refused() {
+        let msg = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/notes.txt"], "flag": "pick" }));
+        match run(&msg) {
+            Err(e) => assert!(e.contains("notes.txt"), "{e}"),
+            Ok(_) => panic!("a flag on a text file must be refused"),
+        }
+        let mixed = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/a.CR3", "E:/Photos/readme.md"], "flag": "pick" }));
+        assert!(run(&mixed).is_err(), "one bad path refuses the whole request");
+        let photos = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/a.CR3", "E:/Photos/b.jpg", "E:/Photos/c.dng"], "flag": "pick" }));
+        assert!(run(&photos).is_ok());
+    }
 
     /// The request names the flag in words, with null for none; a number or a
     /// missing flag is refused rather than read as a clear.

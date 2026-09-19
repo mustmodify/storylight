@@ -1,14 +1,10 @@
 //! `images_of` is a collection's OWN photos: a folder's direct children, not its
 //! subfolders' (#213).
 
-use storylight_catalog::{Catalog, LoadedImage};
+mod common;
+use common::{tmp};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-imagesof-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.join("catalog.slcat")
-}
+use storylight_catalog::{Catalog, LoadedImage};
 
 fn load(cat: &Catalog, paths: &[&str]) {
     let imgs: Vec<LoadedImage> =

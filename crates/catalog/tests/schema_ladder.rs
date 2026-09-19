@@ -4,25 +4,11 @@
 //! version that is actually read, stamped only on success, never lowered, and
 //! never applied twice.
 
+mod common;
+use common::{tmpdir, version_of};
+
 use rusqlite::Connection;
 use storylight_catalog::{schema, Catalog};
-
-fn tmpdir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-schema-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn version_of(db: &std::path::Path) -> i64 {
-    let conn = Connection::open(db).unwrap();
-    conn.query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| {
-        r.get::<_, String>(0)
-    })
-    .unwrap()
-    .parse()
-    .unwrap()
-}
 
 /// The v1 schema the pre-ladder code left behind.
 const V1_SCHEMA: &str = r#"

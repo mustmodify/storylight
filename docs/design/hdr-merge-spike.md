@@ -543,3 +543,109 @@ residual misalignment that the ghost test does not already contain (its masks, 0
 send those pixels to the Base). Ask JW for those two merges (through the Code Reviewer).
 Memory: the merge stays on the Bayer plane (3 frames of 45 MP, 4.6 s of merge stages here),
 unlike LightCraft's after-demosaic ~4 GB.
+
+## 11. WP4 4c, the segmentation measured first (#588; probe: `crates/pipeline/examples/hdr_seg.rs`)
+
+Question: can the Eligibility tab's mosaic (hdr-merge-plan.md 4c: one segmentation shared by all
+exposures, tiles grouped into 5-20 regions by equal eligibility) be made from a superpixel
+segmentation, at what cost, and is it stable enough to keep? The probe runs the engine on a
+bracket, takes the merged picture at a working size of about 1/16 of the frame (512 x 341 for a
+45 MP raw; a working pixel is 8 half-resolution pixels), segments it with SLIC superpixels on
+(log luminance, log R/G, log B/G, position), gives every tile an eligibility per exposure (usable
+where under 20% of it is clipped, under 20% crushed and, for a wing, under 25% moved by the engine's ghost
+mask; these three numbers are the probe's own picks), groups touching tiles of equal eligibility into
+regions and absorbs regions under 0.25% of the picture into the neighbour they share the longest border
+with. Edge recall is the share of the picture's strongest edges (top 6% of gradient) that lie within one
+working pixel of a tile border, against a plain grid of the same number of tiles.
+
+| set (frames) | tiles | edge recall: tiles / grid | distinct eligibility patterns | regions raw to absorbed | regions over 1% | largest region |
+|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 (tripod, sun, foliage) | 1176 | 0.60 / 0.53 | 7 | 36 to 16 | 8 | 41% |
+| Estatoe 9034 (still) | 1177 | 0.76 / 0.53 | 5 | 26 to 6 | 1 | 98% |
+| Estatoe 9042 (water, hand-held) | 1178 | 0.74 / 0.53 | 6 | 67 to 19 | 9 | 66% |
+| Estatoe 9046 (water, foreground) | 1177 | 0.73 / 0.53 | 6 | 103 to 26 | 13 | 35% |
+| Estatoe 9058 (rock close to the lens) | 1176 | 0.72 / 0.54 | 5 | 54 to 15 | 7 | 68% |
+
+(compactness 3 for all five rows.) **Compactness matters more than the tile count**: on set 2 and 9046, at
+about 1200 tiles, compactness 0.5 / 1 / 3 gives edge recall 0.81 / 0.77 / 0.60 (set 2) and 0.80 / 0.85 / 0.73
+(9046); at 600 tiles 0.70 / 0.66 / 0.50 and 0.68 / 0.75 / 0.63; at 2400 tiles 0.92 / 0.89 / 0.76 and 0.92 / 0.95 / 0.87,
+against a grid at 0.40 / 0.53 / 0.71 for those counts: tiles follow the picture's edges clearly better than a grid
+(about +0.25 at 1200 tiles with compactness 1) but not perfectly. Regions after absorbing stay at 13-29
+whatever the tile count (more tiles make more raw regions, which absorbing folds back), so the plan's
+5-20 on a typical frame holds with an absorbing threshold of 0.25-1% of the picture; the hand-held brackets
+with water and a near foreground (9046) are the top of the range. Time, in seconds, at the working size:
+the working picture 0.1, the segmentation 0.02-0.2 (4.6 s in the one case of compactness 0.5 with 600 tiles
+and a busy picture, from the probe's naive small-piece absorption, which scans the picture once per
+piece; a union-find with border counts would not), eligibility and regions 0.08; for scale the merge
+itself (load 1.8 + engine 2.7 on this machine) is the cost, and the segmentation is under a tenth of it.
+Pictures: `_pictures\hdr-wp4\seg\<set>	iles-and-regions.png`.
+
+**What this does not settle** (to decide before the UI): the three eligibility thresholds and the reasons
+shown to the user ("Bright: 12% clipped" needs the per-tile numbers kept); whether the Draft re-render
+(weights times the user's overrides) is under 300 ms at 1/4 resolution (not measured; the engine's
+weighting and merge stage takes 0.2-0.5 s at full size, so 1/16 of the pixels should be tens of
+milliseconds, but it has to be measured on the real code path); and the persisted mosaic (tile
+ids, regions, algorithm version, shifts, source identities).
+
+### 11.1 With the Tech Lead's rulings, the Draft measured, the persisted mosaic defined (2026-09-13)
+
+Rulings applied to the probe: SLIC at about 1200 tiles, compactness 1; pieces under 0.5% of the picture
+absorbed by union-find with border counts (nothing rescanned); the three eligibility thresholds are the
+named constants `CLIPPED_MAX` 0.20, `CRUSHED_MAX` 0.20 and `MOVED_MAX` 0.25 side by side (starting values,
+tunable), and the per-tile, per-exposure percentages are kept (the reasons shown to the user are made from them).
+
+| set | tiles | edge recall (grid ~0.53) | regions | over 1% | largest regions | segmentation | **Draft render, 1/4 size** |
+|---|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 | 1174 | 0.77 | 11 | 8 | 41 / 30 / 17% | 0.02 s + 0.07 s | **25 ms** |
+| Estatoe 9034 (still) | 1233 | 0.87 | 1 | 1 | 100% | 0.03 s + 0.08 s | **25 ms** |
+| Estatoe 9042 (water, hand-held) | 1229 | 0.87 | 10 | 7 | 68 / 9 / 7% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9046 (water, foreground) | 1205 | 0.86 | 17 | 10 | 40 / 28 / 10% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9058 (rock close to the lens) | 1207 | 0.87 | 11 | 6 | 67 / 19 / 6% | 0.03 s + 0.07 s | **25 ms** |
+
+The union-find absorption takes the segmentation's slow case (4.6 s) to 0.03 s; regions land at 1-17 (the
+still bracket is one region, as it should be: nothing in it is a problem), against the plan's 5-20 for a
+typical frame. **The Draft re-render is 22-28 ms per edit against the 300 ms target**, at 2048 x 1366 (1/4 of an
+8192-wide frame), on the code the probe has for it: the exposures binned once to RGB at that size (one-off 0.06-0.11 s,
+read where the engine's alignment puts them: without the alignment shifts a hand-held bracket shows
+doubled edges, which the first version of the probe did, and the render below is made with them), then per
+edit the engine's weights (the hat on each exposure's own value, by exposure time, zero where unusable, scaled by
+(1 - moved)) times the user's choice per region (Exclude: zero; Include: at least 15% of the weight there, D3's
+floor; Auto: unchanged), summed and tone-mapped, across all cores. An edit that changes one region's choice for
+one exposure re-renders the whole Draft: 10x under the target before any caching. What it leaves out and the
+real path must add: the alignment's sub-pixel handling (whole-pixel shifts here), the engine's neighbour rule
+(E2) on binned data, and the display transform of the real preview.
+
+**The persisted mosaic** (Tech Lead's review, 2026-09-13: it lives in the catalog; undo, reopen and the Draft need it, and it is
+never re-made silently). One catalog row per merge, beside the merge's recipe and history entry, so undo, relink, backup and
+delete cover it; a catalog table means a schema number, claimed when it is built and coordinated with #590's v16. The JSON below
+is the row's text column and the label map is its blob (about 350 KB); if a file is ever needed it goes under the app's data
+folder keyed by the merge's uuid, never next to the photos. (The 4b recipe, still loose `hdr-recipes\<entry id>.json` files in
+local data, moves into the same row when the table is built: the request, the file it made, the Problems picture's shares.)
+
+```text
+merge:     <merge uuid>                                          // the row's key; the history entry names it
+version:   { "algorithm": "slic-1", "engine": <hdr::ENGINE_ID>, "constants": { clipped_max, crushed_max, moved_max,
+             min_region, tiles, compact }, "format": 1 }
+sources:   [ { "photo": <the photo's catalog uuid>, "size", "mtime", "ev", "role" } ]   // identity: the uuid, with size and
+                                                                 // mtime as the content check; never the path (relinks and
+                                                                 // moves change paths); listed in the order of every list below
+alignment: [ { "kind": "shift", "half_px": [dx, dy] } ]          // per source, a tagged value (a later alignment kind adds
+                                                                 // its own `kind`, e.g. a homography, without a new format)
+working:   { "w", "h", "half_px_per_pixel": 8 }                  // the label map's size and what a pixel of it is
+tiles:     N, label map (the blob): tile id per working pixel, u16 little-endian (about 350 KB at 512 x 341)
+tile_stats: per tile, per source: { clipped, crushed, moved } as shares 0..1 (u8 percent is enough); `usable`
+            is derived from them and the constants, never stored, so a changed constant needs no re-segmentation
+regions:   [ { "id", "tiles": [tile ids], "parent": null | region id, "choice": [ "auto"|"include"|"exclude" per source ] } ]
+next_region_id
+```
+
+Rules: tile ids are the segmentation's output and stay as they are for the mosaic's life; region ids are never
+reused (Refine gives its children new ids and records the `parent`; Recombine of siblings removes them and
+restores the parent); the choices are stored by region id and the regions by tile ids, so they survive the
+preview-to-full-resolution scale (a full-size pixel finds its tile through the label map, nearest). Opening a merge
+whose sources, alignment, engine id or algorithm version differ from the stored mosaic's does not use it: the
+screen says the mosaic is out of date and offers to make a new one (the choices are then re-asked, not guessed).
+Every edit (a choice, a Refine, a Recombine) is a library history entry on the mosaic like any other; its command ids
+(working id `hdr.region.set`) are named together with JW's item 157 (the verb `cancel`, `task.cancel`, `hdr.merge.run`, the merge
+id): the working ids stay until then. A merge's undo removes its mosaic row with its file (the row is deleted in the same step).
+

@@ -4,15 +4,11 @@
 //! the happy path: an import record is history and a pile is a user decision,
 //! and neither is junk however scratch-looking the folder name.
 
+mod common;
+use common::{tmpdir};
+
 use rusqlite::Connection;
 use storylight_catalog::Catalog;
-
-fn tmpdir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-prune-test-{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn names(db: &std::path::Path) -> Vec<String> {
     let conn = Connection::open(db).unwrap();

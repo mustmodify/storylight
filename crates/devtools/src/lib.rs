@@ -67,7 +67,7 @@ pub const LEASE_CAP_EXIT: i32 = 124;
 pub struct DevSettings {
     pub dev_mode: bool,
     /// The Storylight git checkout (any worktree of it will do). Empty: the
-    /// checkout this exe was built in.
+    /// checkout the exe runs from.
     pub repo: String,
     /// Where worktrees must live. Empty: `<main checkout>-wt` beside it, which
     /// on JW's machine is `C:\Users\jw\storylight-wt`.
@@ -167,7 +167,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The checkout this exe was built in: the nearest ancestor of the exe holding
+/// The checkout this exe runs from: the nearest ancestor of the exe holding
 /// a `.git` (a directory in the main checkout, a file in a worktree).
 fn exe_checkout() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -1021,8 +1021,9 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
 
     if markdown {
         // The export: the whole text, grouped by section, in id order within it.
+        let shown = if page.len() == total { String::new() } else { format!(", showing {} from offset {offset}", page.len()) };
         let mut out = format!(
-            "# Todos\n\nExported from Storylight's dev store {} ({total} item(s), status: {want}). \
+            "# Todos\n\nExported from Storylight's dev store {} ({total} item(s), status: {want}{shown}). \
              The live list is the dev store (todo_list); this is a copy.\n",
             hhmm(now())
         );
@@ -1138,6 +1139,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     }
     let t = now();
     let mut did = Vec::new();
+    // One transaction: the changes land together or not at all (DVT-19).
+    let tx = immediate(conn)?;
+    let conn = &*tx;
     if let Some(x) = text {
         conn.execute("UPDATE todos SET text=?2, updated_at=?3 WHERE id=?1", params![id, x, t])
             .map_err(|e| e.to_string())?;
@@ -1166,7 +1170,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         }
         None => {}
     }
-    Ok(reply(format!("Todo #{id}: {}. Status now: {}.", did.join(", "), todo_status(conn, id, drop == Some(true) || is_dropped(conn, id)?)?)))
+    let status = todo_status(conn, id, drop == Some(true) || is_dropped(conn, id)?)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!("Todo #{id}: {}. Status now: {}.", did.join(", "), status)))
 }
 
 fn is_dropped(conn: &Connection, id: i64) -> Result<bool, String> {
@@ -1382,7 +1388,8 @@ fn add_status(conn: &Connection, args: &Args) -> Result<Value, String> {
 }
 
 fn list_status(conn: &Connection, args: &Args) -> Result<Value, String> {
-    let minutes = args.int("minutes").unwrap_or(60).max(1);
+    // A year at most: a bigger number multiplied into seconds would overflow.
+    let minutes = args.int("minutes").unwrap_or(60).clamp(1, 525_600);
     let limit = args.int("limit").unwrap_or(10).max(1);
     let agent = args.text("agent");
     let since = now() - minutes * 60;
@@ -2059,7 +2066,12 @@ fn create_schema_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<
         "INSERT INTO schema_claims(number, agent, todo_id, state, claimed_at) VALUES (?1, ?2, ?3, 'claimed', ?4)",
         params![number, agent, todo_id, now()],
     )
-    .map_err(|e| format!("Refused: schema v{number} was just claimed by someone else ({e}). Use schema_claim_list."))?;
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+            format!("Refused: schema v{number} was just claimed by someone else ({e}). Use schema_claim_list.")
+        }
+        other => format!("Could not claim schema v{number}: {other}"),
+    })?;
     Ok(reply(format!(
         "Schema v{number} claimed by {agent}. When the migration lands on main: schema_claim_set {{number:{number}, agent, state:'landed'}}; if you give it up: 'released'."
     )))
@@ -3504,6 +3516,44 @@ mod tests {
         let t = w.ok("status_list", json!({"minutes": 600, "limit": 100}));
         assert!(t.starts_with("13 status update(s)"), "widened: {t}");
         assert!(w.ok("status_list", json!({"agent": "nobody"})).starts_with("No status"));
+    }
+
+    /// DVT-19: an edit that fails part-way leaves the todo as it was, not half edited.
+    #[test]
+    fn a_todo_edit_that_fails_part_way_changes_nothing() {
+        let w = World::new("todo-atomic");
+        let id = w.new_todo("Original text");
+        // The store refuses the last of the three updates a text + priority + drop makes.
+        store(&w)
+            .execute_batch("CREATE TRIGGER no_drops BEFORE UPDATE OF dropped_at ON todos BEGIN SELECT RAISE(ABORT, 'no drops today'); END;")
+            .unwrap();
+        let (t, e) = w.call("todo_set", json!({"id": id, "text": "Changed text", "priority": "high", "drop": true}));
+        assert!(e && t.contains("no drops today"), "{t}");
+        let shown = w.ok("todo_list", json!({"id": id}));
+        assert!(shown.contains("Original text") && !shown.contains("Changed text"), "the text edit was rolled back: {shown}");
+        assert!(!shown.contains("priority: high"), "so was the priority: {shown}");
+    }
+
+    /// DVT-20: a `minutes` too big to turn into seconds is a year, not an overflow panic.
+    #[test]
+    fn a_huge_status_window_is_a_year_not_a_panic() {
+        let w = World::new("status-huge");
+        w.ok("status_add", json!({"agent": "s", "text": "one"}));
+        let t = w.ok("status_list", json!({"minutes": i64::MAX}));
+        assert!(t.contains("one"), "{t}");
+    }
+
+    /// DVT-49: the markdown export says when it wrote a page, not everything.
+    #[test]
+    fn the_markdown_export_header_says_when_it_shows_a_page() {
+        let w = World::new("md-page");
+        for i in 0..3 {
+            w.ok("todo_add", json!({"text": format!("Item {i}")}));
+        }
+        let all = w.ok("todo_list", json!({"status": "all", "format": "markdown"}));
+        assert!(!all.contains(", showing"), "everything shown, so nothing to say: {all}");
+        let page = w.ok("todo_list", json!({"status": "all", "format": "markdown", "limit": 1}));
+        assert!(page.contains("item(s), status: all, showing 1 from offset 0)"), "{page}");
     }
 
     #[test]

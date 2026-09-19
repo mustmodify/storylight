@@ -253,6 +253,14 @@
   // subscribes at load (so nothing published after startup is missed) but only
   // builds its DOM the first time you open it.
   const CAP = 500;
+  // Only the newest KEEP_PAYLOADS records keep their payload, and nothing is turned into text
+  // until the panel is open: a pile reply of a 1800-frame collection is 0.4 MB of JSON and
+  // 0.5 ms to stringify, and 500 of them held 198 MB (SHL-28, #376). An older record keeps its
+  // header (time, origin, topic, id) and loses the payload. A kept payload is a reference, so the
+  // panel shows it as it is when it is read, which is what a sender that edits it afterwards left.
+  const KEEP_PAYLOADS = 50;
+  // A payload's text is cut here when it is shown; the panel is for reading, not for diffing.
+  const MAX_TEXT = 20000;
   const buffer = [];
   let panel = null;
   let listEl = null;
@@ -264,7 +272,7 @@
   // not echo back, so the panel records it here (its reply comes back as a backend row
   // whose `reply_to` is this id).
   function recordOutgoing(topic, payload, id) {
-    addRecord({ t: Date.now(), topic, origin: "frontend", payloadStr: payloadText(payload), id });
+    addRecord({ t: Date.now(), topic, origin: "frontend", payload, id });
   }
 
   function payloadText(payload) {
@@ -273,6 +281,19 @@
     } catch (_) {
       return String(payload);
     }
+  }
+
+  /// A record's payload as text, made the first time it is needed and kept; "" for one whose
+  /// payload was let go.
+  function textOf(rec) {
+    if (rec.payloadStr === undefined) {
+      if (!("payload" in rec)) return "";
+      let text = payloadText(rec.payload);
+      if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}… (${text.length - MAX_TEXT} more characters)`;
+      rec.payloadStr = text;
+      delete rec.payload;
+    }
+    return rec.payloadStr;
   }
 
   function fmtTime(ms) {
@@ -284,11 +305,7 @@
   function matches(rec, q) {
     if (!q) return true;
     q = q.toLowerCase();
-    return (
-      rec.topic.toLowerCase().includes(q) ||
-      rec.origin.includes(q) ||
-      (rec.payloadStr && rec.payloadStr.toLowerCase().includes(q))
-    );
+    return rec.topic.toLowerCase().includes(q) || rec.origin.includes(q) || textOf(rec).toLowerCase().includes(q);
   }
 
   // One row element for a record. Built with textContent throughout — a payload
@@ -318,10 +335,11 @@
       head.append(idEl);
     }
     row.append(head);
-    if (rec.payloadStr && rec.payloadStr !== "null") {
+    const text = textOf(rec);
+    if (text && text !== "null") {
       const body = document.createElement("div");
       body.className = "bus-payload";
-      body.textContent = rec.payloadStr;
+      body.textContent = text;
       row.append(body);
     }
     return row;
@@ -341,6 +359,10 @@
   function addRecord(rec) {
     buffer.push(rec);
     if (buffer.length > CAP) buffer.shift();
+    // The record that just fell out of the newest KEEP_PAYLOADS lets its payload go, unless the
+    // panel already made its text.
+    const old = buffer[buffer.length - 1 - KEEP_PAYLOADS];
+    if (old && old.payloadStr === undefined) delete old.payload;
     if (!isOpen || !listEl) return;
     if (countEl) countEl.textContent = `${buffer.length}`;
     const q = filterEl ? filterEl.value.trim() : "";
@@ -447,7 +469,7 @@
 
   // Buffer everything from load; matching the Rust `Filter::All`.
   window.Bus.on("", (payload, msg) => {
-    addRecord({ t: Date.now(), topic: msg.topic, origin: msg.origin, payloadStr: payloadText(payload), replyTo: msg.reply_to || undefined });
+    addRecord({ t: Date.now(), topic: msg.topic, origin: msg.origin, payload, replyTo: msg.reply_to || undefined });
   });
 
   document.addEventListener("keydown", (e) => {

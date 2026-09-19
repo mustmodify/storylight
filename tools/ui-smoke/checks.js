@@ -2310,6 +2310,143 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- XMP-18: a key combination is not the bare key's binding ---------------------
+    try {
+      ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
+      ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
+      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+    } catch (e) {
+      results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Library nits (#462: LIB-123/135/142/170) ---------------------------------
+    try {
+      // LIB-123: a footprint wider than the column count used to loop for ever.
+      ok("a tile wider than the grid still packs", packHeight([[10, 1], [1, 1]], 4) === 2, String(packHeight([[10, 1], [1, 1]], 4)));
+    } catch (e) {
+      results.push({ name: "packHeight (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-142 / LIB-170: the library root's cards.
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      CANNED.library_collections = [
+        { name: "Gone", path: "E:/gone", count: 1, total_bytes: 1000, start: "", end: "", present: false, cover: null },
+        { name: "Here", path: "E:/here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/here/a.cr3" },
+        { name: "Many", path: "E:/many", count: 3, total_bytes: 3000, start: "", end: "", present: true, cover: "E:/many/a.cr3" },
+      ];
+      await renderLibraryRoot();
+      const cards = [...document.querySelectorAll("#library-body .coll-card")];
+      ok("the library root lists a card per collection", cards.length === 3, String(cards.length));
+      ok("a collection of one photo says '1 photo'", / 1 photo(?!s)/.test(cards[0].textContent) && !/1 photos/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+      ok("...and of several, 'photos'", /3 photos/.test(cards[2].textContent));
+      ok("a card with no cover does not shimmer for ever", !cards[0].querySelector("img").classList.contains("ph"), cards[0].querySelector("img").className);
+      ok("...a card with a cover waits for its picture", cards[1].querySelector("img").classList.contains("ph"));
+      CANNED.library_collections = saved.was;
+      collections = saved.collections;
+      openCollection = saved.openCollection;
+    } catch (e) {
+      results.push({ name: "library root cards (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-131: the root says so when the library cannot be read, and a late answer does not
+      // draw over a collection the user opened meanwhile.
+      const savedOpen = openCollection;
+      window.__SL_INVOKE_FAIL = { library_collections: "disk gone" };
+      await renderLibraryRoot();
+      window.__SL_INVOKE_FAIL = null;
+      ok("a library that cannot be read says so", /couldn.t read the library/i.test($("library-body").textContent), $("library-body").textContent);
+      const pending = renderLibraryRoot();
+      openCollection = { name: "Opened", path: "E:/opened" };
+      $("library-body").innerHTML = "<p id=marker>the open collection</p>"; // what opening it drew
+      await pending;
+      ok("a library listing that arrives after a collection was opened does not draw over it", !!document.getElementById("marker"), $("library-body").textContent);
+      openCollection = savedOpen;
+    } catch (e) {
+      window.__SL_INVOKE_FAIL = null;
+      results.push({ name: "library root errors (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-129: the saved location does not pull you away from where you went meanwhile.
+      const savedR = { restored: restoredLocation, open: openCollection, loc: CANNED.ui_location_get, desc: CANNED.library_describe };
+      const describe = { name: "Saved", path: "E:/saved", count: 1, total_bytes: 1, start: "", end: "", present: true, cover: null };
+      const reached = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_exif").length;
+      CANNED.ui_location_get = JSON.stringify({ path: "E:/saved" });
+      CANNED.library_describe = describe;
+      showView("library");
+      restoredLocation = false;
+      let n0 = window.__SL_CALLS.length;
+      let p = restoreLocationOnce();
+      openCollection = { name: "Elsewhere", path: "E:/elsewhere", count: 1 };
+      const a = await p;
+      ok("a collection opened while the saved location was read is not replaced by it", reached(n0) === 0 && a === true, `reached ${reached(n0)}, returned ${a}`);
+      openCollection = null;
+      restoredLocation = false;
+      n0 = window.__SL_CALLS.length;
+      p = restoreLocationOnce();
+      showView("develop");
+      const b = await p;
+      ok("...nor does it pull you out of another screen", reached(n0) === 0 && b === true, `reached ${reached(n0)}, returned ${b}`);
+      restoredLocation = savedR.restored;
+      openCollection = savedR.open;
+      CANNED.ui_location_get = savedR.loc;
+      CANNED.library_describe = savedR.desc;
+    } catch (e) {
+      results.push({ name: "location restore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-148: an empty collection says so, and shows no frame-only controls.
+      const savedE = { open: openCollection, groupings, scan: scanActive, children: childCollections };
+      showView("library");
+      openCollection = { name: "Empty", path: "E:/empty", count: 0, total_bytes: 0, start: "", end: "", present: true };
+      groupings = []; scanActive = false; childCollections = [];
+      renderCollection();
+      const text = $("library-body").textContent;
+      ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("reset-groupings"), $("similarity").closest("label"), $("auto-advance")].every((el) => getComputedStyle(el).display === "none"), $("library-body").querySelector(".collection-head").className);
+      childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
+      renderCollection();
+      ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
+      openCollection = { ...openCollection, count: 3 };
+      groupings = []; scanActive = true; childCollections = [];
+      renderCollection();
+      ok("a collection still being grouped does not claim to be empty", !$("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.noPhotos));
+      openCollection = savedE.open; groupings = savedE.groupings; scanActive = savedE.scan; childCollections = savedE.children;
+    } catch (e) {
+      results.push({ name: "empty collection (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-135: a render in the background does not take the title from the screen you are on.
+      const was = openCollection;
+      showView("develop");
+      openCollection = { name: "BackgroundShoot", path: "E:/bg" };
+      const n0 = window.__SL_CALLS.length;
+      try { renderCollection(); } catch (_) { /* only the title is under test */ }
+      const titled = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "set_window_title" && /BackgroundShoot/.test(c.args.title));
+      ok("rendering the open collection while in Develop leaves the window title alone", titled.length === 0, JSON.stringify(titled));
+      openCollection = was;
+    } catch (e) {
+      results.push({ name: "background title (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the message log costs nothing until the panel is opened (SHL-28, #376) ---
+    // It used to JSON.stringify every payload on arrival and keep 500 of them: 0.4 MB and 0.5 ms
+    // for each pile reply of a big collection, 198 MB held in the worst case.
+    try {
+      let early = 0, late = 0;
+      window.Bus.publish("test.log.early", { toJSON() { early++; return { big: "early" }; } });
+      for (let i = 0; i < 150; i++) window.Bus.publish("test.log.filler", { i });
+      window.Bus.publish("test.log.late", { toJSON() { late++; return { big: "late" }; } });
+      ok("a payload is not stringified while the panel is closed", early === 0 && late === 0, `early ${early}, late ${late}`);
+      window.Bus.showMessages();
+      const rows = [...document.querySelectorAll("#bus-log .bus-row")];
+      const rowOf = (topic) => rows.find((r) => r.textContent.includes(topic));
+      ok("opening it shows a recent message's payload", !!rowOf("test.log.late") && rowOf("test.log.late").textContent.includes('"big":"late"'), String(rowOf("test.log.late") && rowOf("test.log.late").textContent));
+      ok("...and an old message is still listed, its payload not kept", !!rowOf("test.log.early") && !rowOf("test.log.early").textContent.includes('"big":"early"') && early === 0, `early ${early}`);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch (e) {
+      results.push({ name: "message log is lazy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel shows the UI's own requests (MSG-33) --------------
     try {
       const req = window.Bus.request("test.panel.set", { n: 1 });
@@ -2361,22 +2498,21 @@
       let closeSeen = false;
       dialog.addEventListener("close", () => { closeSeen = true; }, { once: true });
       dialog.close();
-      // The close event is queued, not synchronous, and how long it waits
-      // varies (a fixed 30 ms was flaky). Wait for it, up to half a second.
+      // The close event is queued, not synchronous, and how long it waits varies (a fixed 30 ms
+      // was flaky). Wait for it, up to half a second.
       for (let i = 0; i < 50 && !closeSeen; i++) await wait(10);
-      if (!closeSeen) {
-        // Seen 2026-08-23 (load-fix's run, page not in front): the dialog shut
-        // but its close event never arrived, so whether the app restores the
-        // photo cannot be observed here. CONTRIBUTING §5: SKIP, not FAIL.
-        skip("closing Settings (any way) brings it back",
-          "the dialog's close event was not delivered (page probably not in front). Bring it to the front and reload.");
-      } else {
-        // The restored rect may itself be 0×0 here (the harness's Develop view
-        // has no laid-out size), so check the state that decides it and that a
-        // restore was actually sent.
-        ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
-          JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n }));
-      }
+      // Whether the browser delivers that event at all is not the app's doing: a page that is not in front
+      // may never get it (seen 2026-08-23, and again in headless runs, where one run in several had it and the
+      // rest did not, so the check came out PASS one time and SKIP the next and the total moved by one: #596).
+      // What the app owns is what it does WHEN the dialog closes, so if the browser has not delivered the
+      // event, deliver it: the same Event the browser would send, to the same listeners. The check then
+      // always runs, and PASSes or FAILs on the app's handler, never on the browser's scheduling.
+      const delivered = closeSeen;
+      if (!closeSeen) dialog.dispatchEvent(new Event("close"));
+      // The restored rect may itself be 0x0 here (the harness's Develop view has no laid-out size), so
+      // check the state that decides it and that a restore was actually sent.
+      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
+        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, eventFrom: delivered ? "the browser" : "the harness" }));
       // Leave nothing behind for later checks either way.
       suspendViewportForOverlay(false, "settings");
       if (prev && prev !== "develop") showView(prev);
@@ -2710,6 +2846,91 @@
     }
   } catch (e) {
       results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #474 shell/UI nits ----------------------------------------------------------------------
+    try {
+      // SHL-35: the Tasks button's spinner is built once; updating it only changes the count's text.
+      const tasksWas = tasksList;
+      try {
+        tasksList = [{ state: "running" }];
+        renderTasksButton();
+        const spin = document.querySelector("#tasks-btn .spin");
+        ok("one running task: the spinner shows and the button says 1 task", !!spin && spin.style.display !== "none" && /1 task$/.test($("tasks-btn").textContent.trim()), $("tasks-btn").innerHTML);
+        tasksList = [{ state: "running" }, { state: "running" }];
+        renderTasksButton();
+        ok("a second task changes the count's text and leaves the spinner element alone (its turn is not restarted)",
+          document.querySelector("#tasks-btn .spin") === spin && /2 tasks$/.test($("tasks-btn").textContent.trim()), $("tasks-btn").innerHTML);
+        tasksList = [];
+        renderTasksButton();
+        ok("with nothing running the button says Tasks and the spinner is hidden", $("tasks-btn").textContent.trim() === "Tasks" && spin.style.display === "none");
+      } finally {
+        tasksList = tasksWas;
+        renderTasksButton();
+      }
+
+      // SHL-60: the health dropdown and tooltip follow a tick whose score is unreadable.
+      const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        $("health-dropdown").hidden = false;
+        updateHealthPill({ score: null, health: null });
+        const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
+        ok("a tick with no readable score blanks the open dropdown, not leaving the last numbers", rows.length === 4 && rows.every((t) => t === "\u2014"), JSON.stringify(rows));
+        ok("...and the tooltip", /CPU \u2014 \u00b7 Memory \u2014/.test($("health-label").title), $("health-label").title);
+      } finally {
+        $("health-dropdown").hidden = ddHiddenWas;
+        lastHealthTick = tickWas;
+      }
+
+      // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
+      const prevSettings = settings, failWas = window.__SL_BUS_FAIL;
+      try {
+        if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+        const before = settings;
+        openSettings();
+        $("lib-root").value = "E:/Changed";
+        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "disk full" };
+        $("settings-save").click();
+        await wait(60);
+        ok("a refused save does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
+        ok("...says so in the dialog, which stays open", !$("settings-error").hidden && /not saved/i.test($("settings-error").textContent) && $("settings").open, `${$("settings-error").textContent} open=${$("settings").open}`);
+        window.__SL_BUS_FAIL = failWas;
+        $("settings-save").click();
+        await wait(60);
+        ok("a save that is accepted takes the new settings and closes the dialog", settings !== before && settings.library_root === "E:/Changed" && !$("settings").open && $("settings-error").hidden, JSON.stringify(settings));
+      } finally {
+        window.__SL_BUS_FAIL = failWas;
+        if ($("settings").open) $("settings").close();
+        settings = prevSettings;
+      }
+
+      // SHL-59: two quick rebinds both persist, written from memory with no read of the stored map.
+      const keymapWas = { keymap: JSON.stringify(KEYMAP), overrides: JSON.stringify(keymapOverrides) };
+      try {
+        const reads = () => window.__SL_CALLS.filter((c) => c.cmd === "keymap_get").length;
+        const r0 = reads();
+        await Promise.all([setKeyBinding("pick", ["q"]), setKeyBinding("reject", ["w"])]);
+        const sets = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "keymap.set").map((c) => JSON.parse(c.args.payload.json));
+        const last = sets[sets.length - 1] || {};
+        ok("two quick rebinds are both in what was last saved", JSON.stringify(last.pick) === '["q"]' && JSON.stringify(last.reject) === '["w"]', JSON.stringify(last));
+        ok("...and nothing was read first", reads() === r0, `${reads() - r0} reads`);
+      } finally {
+        for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+        Object.assign(KEYMAP, JSON.parse(keymapWas.keymap));
+        for (const k of Object.keys(keymapOverrides)) delete keymapOverrides[k];
+        Object.assign(keymapOverrides, JSON.parse(keymapWas.overrides));
+      }
+
+      // SHL-27: subsections nest as deep as the report does.
+      const deep = analysisSectionHtml(
+        { id: "a", title: "A", rows: [], subsections: [{ id: "b", title: "B", rows: [], subsections: [{ id: "c", title: "C", rows: [] }] }] },
+        new Set()
+      );
+      ok("a subsection of a subsection is drawn", /data-sub="b"/.test(deep) && /data-sub="c"/.test(deep), deep);
+    } catch (e) {
+      results.push({ name: "#474 nits (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #325: restoring the last location skips a folder that is gone -------
@@ -3069,6 +3290,70 @@
       developContext = saved;
     } catch (e) {
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the header dropdowns close the same way (SHL-61) ----------------------
+    try {
+      const dd = $("health-dropdown"), panel = $("tasks-panel");
+      $("health-pill").click();
+      ok("the health pill opens its dropdown", !dd.hidden);
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok("a pointerdown outside closes the health dropdown", dd.hidden);
+      $("health-pill").click();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok("Esc closes the health dropdown", dd.hidden);
+      panel.hidden = false;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok("Esc closes the Tasks panel too", panel.hidden);
+      panel.hidden = false;
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok("a pointerdown outside closes the Tasks panel", panel.hidden);
+    } catch (e) {
+      results.push({ name: "header dropdowns (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the pending-thumbnail shimmer runs on the compositor (SHL-51) -------------
+    // Animating background-position repaints every pending tile every frame (100 tiles
+    // cost 149 ms/s of main thread, 300 cost 393; an opacity pulse costs under 1).
+    try {
+      const img = document.createElement("img");
+      img.className = "thumb ph";
+      document.body.appendChild(img);
+      const name = getComputedStyle(img).animationName;
+      img.remove();
+      const props = new Set();
+      let reducedOptOut = false;
+      for (const sheet of document.styleSheets) {
+        for (const rule of sheet.cssRules) {
+          if (rule.type === CSSRule.KEYFRAMES_RULE && rule.name === name) {
+            for (const kf of rule.cssRules) for (const p of kf.style) props.add(p);
+          }
+          if (rule.type === CSSRule.MEDIA_RULE && /prefers-reduced-motion/.test(rule.conditionText)) {
+            for (const r of rule.cssRules) if (r.selectorText === ".thumb.ph" && r.style.animationName === "none") reducedOptOut = true;
+          }
+        }
+      }
+      ok("a pending thumbnail animates opacity", props.has("opacity"), `${name}: ${[...props].join(",")}`);
+      ok("...and no property that repaints it (background-position)", ![...props].some((p) => p.startsWith("background")), [...props].join(","));
+      ok("...and reduced motion turns the animation off", reducedOptOut);
+    } catch (e) {
+      results.push({ name: "thumbnail shimmer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the histogram is asked for again while its shader compiles (#598) ----
+    try {
+      const pathWas = currentDevelopPath;
+      currentDevelopPath = "E:/a.cr3";
+      window.__SL_HISTOGRAM_FAIL = 2;
+      const n0 = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      scheduleHistogram();
+      await wait(1900);
+      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length - n0;
+      ok("a refused histogram is asked for again until it answers, then no more", asked === 3, `${asked} requests`);
+      window.__SL_HISTOGRAM_FAIL = 0;
+      currentDevelopPath = pathWas;
+    } catch (e) {
+      results.push({ name: "histogram retry (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the UI says where it is; the backend decides what to decode (#533) --

@@ -1,9 +1,43 @@
 # The command palette
 
-**Status:** v1.10 (2026-09-05; v1.9 with the dot required again, final), planner, for the Code Reviewer and then a
-builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
+**Status:** v1.11 (2026-09-13: §0 amendments for today's main; v1.10 final otherwise), planner, for the Code Reviewer and then a
+builder. JW 2026-09-13: "we should build the command pallet soon." Read §0 first. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
+
+## 0. Amendments for today's main (2026-09-13, planner)
+
+The plan below was written on 2026-09-05. Five things changed since; where
+they disagree with the text below, this section wins.
+
+1. **Enabled greying waits.** `command_list` on main takes no arguments
+   (main.rs `command_list()`), and every command's `enabled` is `always`
+   (commands/mod.rs). So build §7 without greying: every candidate row is
+   enabled, Enter sends `command_run`, and a refusal comes back through the
+   outcome as today. Show it in the strip (not only a toast) when the strip
+   is still open. Greying rows needs `command_list {selection, screen}`; add
+   that as its own later item only if refusals turn out to happen in normal
+   use. Drop test 9's schema part if the schema is not in `command_list`'s
+   reply; keep "every word names a registry id".
+2. **Pile is stack** (item 150, #590). Use whatever names main has when you
+   start; the word table and every user-visible string say "stack". If #590
+   has not landed, do not rename code outside the palette's own files.
+3. **Session filters.** "Picks only / Hide rejects" are being replaced by the
+   Filter button's flag set (#593, on #591's `visibleStacks`: filter the data,
+   not the UI). The search's "matches …" filter (§3a) is one more filter of
+   that same list of stacks, a separate setting from the flag set (one
+   control, one setting), cleared on its own. If #593 has not landed, apply it
+   to the list the grid is built from, never by hiding tiles.
+4. **More words.** `/winnow` (and `/survey` as its alias, #579) and `/show`
+   (#592: `/show [pick|picked|normal|reject|rejected|p|n|u|r|x]`, any
+   combination, e.g. `/show pn`; it sets #593's flag set) belong in the word
+   table. #592 is built with this.
+5. **No day estimates.** Ignore "2 days" and "½–1 day" in §11; measure and
+   report hours.
+
+The files are mostly new (`ui/palette.js`, `ui/palette-words.js`); keep edits
+to `ui/library.js` to the `/` key and the hooks the palette calls, since
+#593 and #590 are also in that file.
 
 ## 1. In plain English
 

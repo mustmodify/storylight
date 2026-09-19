@@ -232,13 +232,14 @@ reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
 `create_pile`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
-close toggle select undo redo reset list get run search render`**
-(the last two added 2026-09-06 for the query tools, §3.4). No `rename`, `clear`,
+close toggle select undo redo reset list get run search render cancel`**
+(`search` and `render` added 2026-09-06 for the query tools, §3.4; `cancel`
+added 2026-09-13 for `task.cancel`, JW item 157). No `rename`, `clear`,
 `move`, `pin`: those are `.set` on a property. No two-word verbs
 (`holdView` → `view.hold`), no camelCase, no plurals.
 
 Enforced by a test: every `COMMANDS` id matches
-`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render)$`;
+`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render|cancel)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
 
