@@ -1685,6 +1685,65 @@
     }
   });
 
+  // --- the title bar says where you are, app name first (#586) -----------------------
+  section("window title", () => {
+    const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+    const last = () => titles().slice(-1)[0];
+    ok("the title is the app name, then the page from general to specific", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null) === "Storylight \u2014 Witchy Photo Shoot \u2014 _T1A9103.CR3 (3 of 12)", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null));
+    ok("Home is just the app name", windowTitleFor([], false, null) === "Storylight");
+    const info = { branch: "main", hash: "8e96dd1+", epoch: Date.UTC(2026, 9, 26, 5, 53) / 1000 };
+    const local = new Date(info.epoch * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    const when = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ${pad(local.getHours())}:${pad(local.getMinutes())}`;
+    ok("in developer mode the build goes last: branch@hash and when it was built", windowTitleFor(["Library"], true, info) === `Storylight \u2014 Library \u2014 main@8e96dd1+ \u00b7 built ${when}`, windowTitleFor(["Library"], true, info));
+    ok("...and not when developer mode is off", windowTitleFor(["Library"], false, info) === "Storylight \u2014 Library");
+    ok("...nor before the build is known", windowTitleFor(["Library"], true, null) === "Storylight \u2014 Library");
+
+    const savedDev = devModeOn, savedInfo = buildInfo, savedColl = openCollection, savedGroupings = groupings;
+    try {
+      setWindowTitle("Library");
+      ok("the page is sent to the window", last() === "Storylight \u2014 Library", last());
+      devModeOn = true;
+      buildInfo = info;
+      refreshWindowTitle();
+      ok("turning developer mode on adds the build at once", last() === `Storylight \u2014 Library \u2014 main@8e96dd1+ \u00b7 built ${when}`, last());
+      devModeOn = false;
+      refreshWindowTitle();
+      ok("...and off takes it away at once", last() === "Storylight \u2014 Library", last());
+      buildInfo = savedInfo;
+      showView("home");
+      ok("Home: the app name", last() === "Storylight", last());
+      showView("import");
+      ok("Import says so", last() === "Storylight \u2014 Import", last());
+      // An open stack is part of where you are; closing it names the collection again.
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "Shoot" };
+      const sg = { key: "ks", uuid: "u-ks", name: "Golden hour", count: 2, seed: 1, frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+      groupings = [sg];
+      expandStack(sg, null);
+      ok("an open stack adds its name to the title", last() === "Storylight — Shoot — Golden hour", last());
+      closeLoupe();
+      ok("closing it names the collection again", last() === "Storylight — Shoot", last());
+      views.library.classList.remove("active");
+      showView("home");
+      // Settings: a title of its own while open, and back to the page after.
+      const savedSettings = settings;
+      if (!settings) settings = { library_root: "", folder_template: "", gap_secs: 60, verify_after_copy: false, store_lightroom_sidecars: true };
+      openSettings();
+      ok("Settings says so while it is open", last() === "Storylight \u2014 Settings", last());
+      $("settings").close();
+      $("settings").dispatchEvent(new Event("close")); // the real event is queued; the handler is what is checked
+      ok("...and the page's title comes back when it closes", last() === "Storylight", last());
+      settings = savedSettings;
+    } finally {
+      devModeOn = savedDev;
+      buildInfo = savedInfo;
+      openCollection = savedColl;
+      groupings = savedGroupings;
+      refreshWindowTitle();
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.

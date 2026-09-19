@@ -25,10 +25,25 @@ fn main() {
     println!("cargo:rustc-env=SL_BUILD_BRANCH={branch}");
     println!("cargo:rustc-env=SL_BUILD_HASH={hash}{}", if dirty { "+" } else { "" });
     println!("cargo:rustc-env=SL_BUILD_EPOCH={epoch}");
-    // No rerun-if-changed on purpose: cargo's default package scan re-runs this
-    // script whenever a source file changes — i.e. on every build that actually
-    // produces a new exe — keeping branch + timestamp fresh. (A no-op rebuild
-    // with zero changes keeps the old stamp, but the exe is identical anyway.)
+    // The stamp is true when this script reruns on every change that makes a new exe:
+    // a source change, and a commit or checkout (the exe is the same code but it names
+    // another commit). Cargo's default package scan covers only the first, and it is
+    // switched off as soon as any rerun-if-changed is printed (tauri_build prints its
+    // own), so both are listed here (#401).
+    for dir in ["src", "build.rs", "Cargo.toml", "tauri.conf.json", "../../ui", "../../crates"] {
+        println!("cargo:rerun-if-changed={dir}");
+    }
+    // What HEAD is and where it points: a commit moves the branch's ref (loose or packed),
+    // a checkout moves HEAD. In a worktree these live in its git dir, which git names.
+    let mut watch = vec!["HEAD".to_string(), "packed-refs".to_string()];
+    if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch.push(r);
+    }
+    for w in watch {
+        if let Some(path) = git(&["rev-parse", "--git-path", &w]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
 
     tauri_build::build()
 }

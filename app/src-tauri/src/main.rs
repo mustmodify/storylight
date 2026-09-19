@@ -2004,6 +2004,21 @@ mod decode_guard_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #401: the build stamp (System Health, and the title bar in developer mode) names the
+    /// commit the exe was built from. It used to go stale between dependency changes:
+    /// build.rs reran only when cargo rescanned the package, so a commit or checkout
+    /// that changed no file of the package kept the old hash. (A `+` means the tree was
+    /// dirty at the build; the test compares the hash only.) Skips outside a git checkout.
+    #[test]
+    fn the_build_stamp_names_the_commit_the_exe_was_built_from() {
+        let Ok(out) = std::process::Command::new("git").args(["rev-parse", "--short=9", "HEAD"]).output() else { return };
+        if !out.status.success() {
+            return;
+        }
+        let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(env!("SL_BUILD_HASH").trim_end_matches('+'), head, "the stamp is from an older commit than HEAD");
+    }
+
     use super::DevelopEdit;
 
     /// The close is held while photos are being moved, but a second request in
