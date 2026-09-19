@@ -3,7 +3,7 @@
 //
 //   /pick .                      the selection         /caption . misty morning (when #529 lands)
 //   /pick 5811                   a photo by filename   /name . golden hour
-//   /show pn                     view words: /search /s, /winnow, /show
+//   /show pn                     view words: /search /s, /winnow, /show, /back
 //
 // The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
 // and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
@@ -151,6 +151,16 @@ function paletteStageB(entry, rest, p, spaced = false) {
       ? need(`no photo here matches "${q}"`)
       : { run: () => paletteGoTo((rows[palette.sel] && rows[palette.sel].frame ? rows[palette.sel].frame : hits[0]).path), what: "search", word };
     return { p, rows, plan, entry, stage: "target", marks };
+  }
+  if (entry.view === "back") {
+    return {
+      p,
+      rows: [{ kind: "note", label: "one level out, exactly what Esc and the side button do" }],
+      plan: { run: () => goBack(), what: "back", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
   }
   if (entry.view === "winnow") {
     const ok = views.library.classList.contains("active") && !!paletteOpenStack();
