@@ -78,10 +78,24 @@ pub fn publish_changed(path: &str, edit: &Map<String, Value>) {
     crate::bus_bridge::publish(CHANGED, json!({ "path": path, "edit": edit }));
 }
 
+/// An edit from a request, as the catalog stores it. One that does not read is an error:
+/// falling back to the defaults would save a full default edit over the photo's real one
+/// (MSG-41). Only an absent `before` (a photo with no edit yet) is the defaults.
+fn edit_from(payload: &Value, key: &str, may_be_absent: bool) -> Result<Map<String, Value>, String> {
+    match payload.get(key) {
+        None | Some(Value::Null) if may_be_absent => Ok(normalize(&Value::Null)),
+        None | Some(Value::Null) => Err(format!("{key} is required")),
+        Some(v) => {
+            serde_json::from_value::<crate::DevelopEdit>(v.clone()).map_err(|e| format!("{key} is not an edit: {e}"))?;
+            Ok(normalize(v))
+        }
+    }
+}
+
 pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
-    let before = normalize(msg.payload.get("before").unwrap_or(&Value::Null));
-    let after = normalize(msg.payload.get("after").unwrap_or(&Value::Null));
+    let before = edit_from(&msg.payload, "before", true)?;
+    let after = edit_from(&msg.payload, "after", false)?;
     let actor = flag::actor_of(&msg.payload);
     let keys = set(cat, &msg.id, path, &before, &after, actor).map_err(|e| e.to_string())?;
     Ok(json!({ "path": path, "changed": keys }))
@@ -188,6 +202,28 @@ mod tests {
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
         assert!(!is_edited("not json", false), "a row that cannot be read is what Develop shows: the defaults");
+    }
+
+    /// MSG-41: an edit that cannot be read is an error, not a full default edit saved over
+    /// the photo's real one. A missing `before` (a photo with no edit yet) is the defaults.
+    #[test]
+    fn develop_set_refuses_an_edit_it_cannot_read() {
+        let d = std::env::temp_dir().join(format!("sl-develop-set-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let req = |payload: Value| handle(&cat, &Message::backend(TOPIC, payload));
+        let good = json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.5}});
+        assert!(req(good).is_ok(), "no before: the defaults");
+        let stored = cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0;
+        let bad_after = req(json!({"path": "c:/shoot/a.cr3", "before": {"exposure": 0.5}, "after": {"exposure": "loud"}}));
+        assert!(bad_after.is_err(), "an after that does not read is refused");
+        let bad_before = req(json!({"path": "c:/shoot/a.cr3", "before": "nonsense", "after": {"exposure": 1.0}}));
+        assert!(bad_before.is_err(), "so is a before that does not");
+        let no_after = req(json!({"path": "c:/shoot/a.cr3", "before": {"exposure": 0.5}}));
+        assert!(no_after.is_err(), "and a missing after");
+        assert_eq!(cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0, stored, "the stored edit is untouched by the refused ones");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A stored row with grain_amount / grain_size keys (no setting has them)

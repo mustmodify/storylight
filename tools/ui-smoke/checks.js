@@ -2411,6 +2411,26 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the message panel is an overlay like the others (MSG-35) ------------
+    try {
+      const prev = activeViewName();
+      showView("develop");
+      window.Bus.showMessages();
+      ok("the message panel over Develop moves the photo out of its way", viewportOverlays.has("messages"));
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      let reachedMain = false;
+      const probe = () => { reachedMain = true; };
+      document.addEventListener("keydown", probe);
+      document.dispatchEvent(esc);
+      document.removeEventListener("keydown", probe);
+      ok("Escape closes the panel and brings the photo back", !viewportOverlays.has("messages") && document.getElementById("bus-log").hidden);
+      ok("...and is not also heard as an Escape that leaves Develop", esc.defaultPrevented && !reachedMain, `prevented ${esc.defaultPrevented}, reached ${reachedMain}`);
+      ok("...still in Develop", activeViewName() === "develop");
+      if (prev && prev !== "develop") showView(prev);
+    } catch (e) {
+      results.push({ name: "message panel overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Settings over Develop ----------------------------------------------
     // A <dialog>'s top layer beats every DOM element but not the native photo.
     try {

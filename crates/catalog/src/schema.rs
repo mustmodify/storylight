@@ -889,7 +889,7 @@ const NOW_SUBSEC: &str = "unixepoch('subsec')";
 /// A UUIDv4 assembled in SQL, for the insert triggers. `randomblob` draws on
 /// SQLite's own CSPRNG; the literal `4` and the `89ab` pick set the version
 /// and variant nibbles the format requires.
-const UUID_EXPR: &str = "lower(hex(randomblob(4))) || '-' ||      lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' ||      substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||      lower(hex(randomblob(6)))";
+pub(crate) const UUID_EXPR: &str = "lower(hex(randomblob(4))) || '-' ||      lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' ||      substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||      lower(hex(randomblob(6)))";
 
 fn has_column(tx: &Transaction, table: &str, column: &str) -> Result<bool> {
     Ok(tx
