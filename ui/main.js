@@ -196,6 +196,18 @@ function updateHealthPill(h) {
   const num = $("health-num");
   if (!pill || !dot || !num) return;
   const score = h && typeof h.score === "number" ? h.score : null;
+  // The dropdown and the tooltip follow every tick, readable or not (SHL-60: they used to keep the
+  // last readable numbers when the score became unreadable).
+  if (!$("health-dropdown").hidden) renderHealthDropdown();
+  // Tooltip: which subsystem is dragging the score down (the score is the worst).
+  const m = h && h.health;
+  const grade = (sub) => (sub && sub.score && typeof sub.score.points === "number" ? sub.score.points.toFixed(1) : "—");
+  const label = $("health-label");
+  if (label) {
+    label.title =
+      "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.storage)} · GPU ${grade(m && m.gpu)}`;
+  }
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
     num.textContent = "—";
@@ -207,18 +219,6 @@ function updateHealthPill(h) {
   const c = window.SLScore.color(score);
   dot.style.background = c;
   pill.style.borderColor = c;
-  if (!$("health-dropdown").hidden) renderHealthDropdown();
-  // Tooltip: which subsystem is dragging the score down (the score is the worst).
-  const m = h.health;
-  if (m) {
-    const grade = (sub) => (sub && sub.score && typeof sub.score.points === "number" ? sub.score.points.toFixed(1) : "—");
-    const label = $("health-label");
-    if (label) {
-      label.title =
-        "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-        `CPU ${grade(m.processor)} · Memory ${grade(m.memory)} · Storage ${grade(m.storage)} · GPU ${grade(m.gpu)}`;
-    }
-  }
 }
 listen("health://tick", (ev) => updateHealthPill(ev.payload));
 
@@ -1420,14 +1420,28 @@ $("browse-root").onclick = async () => {
 };
 $("settings-save").onclick = async () => {
   const prevGap = settings.gap_secs;
-  settings = {
+  const next = {
     library_root: $("lib-root").value,
     folder_template: $("tmpl").value,
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
   };
-  await Bus.request("ingest.settings.set", { settings });
+  // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused
+  // save left the screens running on settings the backend never took). A refusal is said in the dialog.
+  const problem = $("settings-error");
+  if (problem) problem.hidden = true;
+  try {
+    await Bus.request("ingest.settings.set", { settings: next });
+  } catch (e) {
+    slog(`settings not saved: ${e}`, "error");
+    if (problem) {
+      problem.textContent = `Settings were not saved: ${(e && e.message) || e}`;
+      problem.hidden = false;
+    }
+    return;
+  }
+  settings = next;
   if (devSettings) {
     try {
       paintDevSettings(await invoke("dev_settings_save", { settings: devSettingsFromForm() }));
@@ -1496,7 +1510,17 @@ function renderTasksButton() {
   if (!btn) return;
   const running = tasksList.filter((t) => t.state === "running").length;
   btn.classList.toggle("busy", running > 0);
-  btn.innerHTML = running ? `<span class="spin"></span>${running} task${running === 1 ? "" : "s"}` : "Tasks";
+  // Built once: rebuilding it on every update restarted the spinner's turn (SHL-35). Only the text
+  // changes, and the spinner is shown while anything runs.
+  let spin = btn.querySelector(".spin");
+  let label = btn.querySelector(".tasks-label");
+  if (!spin || !label) {
+    btn.innerHTML = `<span class="spin" style="display:none"></span><span class="tasks-label">Tasks</span>`;
+    spin = btn.querySelector(".spin");
+    label = btn.querySelector(".tasks-label");
+  }
+  spin.style.display = running ? "" : "none";
+  label.textContent = running ? `${running} task${running === 1 ? "" : "s"}` : "Tasks";
   const panel = $("tasks-panel");
   if (panel && !panel.hidden) renderTasksPanel();
 }
@@ -1603,7 +1627,13 @@ function showStartupError(msg) {
   let startupErr = null;
   try { startupErr = await invoke("startup_error"); } catch { /* command missing on older build */ }
   if (startupErr) { showStartupError(startupErr); return; }
-  await loadSettings();
+  try {
+    await loadSettings();
+  } catch (e) {
+    // Without its settings the app cannot start; say so on the splash instead of leaving it up for ever (SHL-36).
+    showStartupError(`Storylight couldn't read its settings: ${(e && e.message) || e}`);
+    return;
+  }
   // Land on Home; scan for cards in the background so the Import tab is ready.
   showHome();
   loadDevices();

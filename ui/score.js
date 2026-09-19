@@ -18,8 +18,8 @@
    * @returns {string}
    */
   function scoreColor(score) {
-    // Clamp to the score domain, then map linearly onto a 0–175° hue window
-    // (0 = red, 175 = cyan) at fixed saturation 0.95 / value 0.85.
+    // Clamp to the score domain, then map onto a hue (0 = red, 172 = teal-green) at fixed
+    // saturation 0.95 / value 0.85, piecewise by the anchors below.
     const clamped = Math.max(0.0, Math.min(4.3, Number(score)));
     // Hue anchored to the README score table (F red, D orange, C yellow, B green,
     // A teal), piecewise-linear so each grade lands on its band's colour — the

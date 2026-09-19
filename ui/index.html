@@ -530,13 +530,13 @@
     /* Crop & rotate: the controls that aren't sliders. */
     .geo-row { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
     .geo-btn { flex: 1; cursor: pointer; padding: 5px 0; font-size: 13px; line-height: 1.2;
-      color: var(--fg); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14);
+      color: var(--text); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14);
       border-radius: 5px; }
     .geo-btn:hover { background: rgba(255,255,255,.14); }
     .geo-btn.wide { flex: 0 0 68px; }
     .geo-btn.on { background: var(--accent, #d8a657); border-color: var(--accent, #d8a657); color: #16130d; font-weight: 600; }
     #crop-aspect, #crop-guide { flex: 1; min-width: 0; padding: 4px 6px; font-size: 12px;
-      color: var(--fg); background: rgba(255,255,255,.07);
+      color: var(--text); background: rgba(255,255,255,.07);
       border: 1px solid rgba(255,255,255,.14); border-radius: 5px; }
     .geo-readout { flex: 1; min-width: 0; text-align: right; color: var(--faint);
       font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -1009,6 +1009,7 @@
       animation: task-spin 0.9s linear infinite; vertical-align: -1px;
     }
     @keyframes task-spin { to { transform: rotate(360deg); } }
+    .settings-error { color: #e07a6b; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
       max-height: 70vh; overflow-y: auto;
@@ -1340,7 +1341,7 @@
     <div id="tasks-panel" class="tasks-panel" hidden></div>
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
-    <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
+    <button class="icon-btn" id="open-settings" title="Settings">&#9881;</button>
     <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
       System Health:
       <span id="health-pill" title="Click for the component scores"><span id="health-dot"></span><span id="health-num">&mdash;</span></span>
@@ -1524,6 +1525,7 @@
       <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
       <div class="dest" id="dev-paths" style="margin-top:6px"></div>
     </div>
+    <p id="settings-error" class="hint settings-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button class="btn" id="settings-cancel">Cancel</button>
       <button class="primary" id="settings-save">Save</button>

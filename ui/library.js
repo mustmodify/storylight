@@ -219,12 +219,10 @@ function loadBrackets(dir, still) {
 let focusFile = null;
 let loupeFrames = []; // frame objects of the open stack, in display order
 
-// Key bindings. A lookup table, not hard-coded keys, so it's genuinely
-// configurable: persisted overrides (catalog meta key "keymap", a JSON
-// {action: [keys]} object of just what differs from these defaults) are
-// merged in at startup below, and setKeyBinding() rebinds + persists one
-// action at runtime — there's no settings panel wired to it yet, but the
-// mechanism is real (callable from devtools today, a future UI tomorrow).
+// Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
+// overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
+// differs from these defaults) are merged in at startup below, and setKeyBinding()
+// rebinds + persists one action at runtime; the Settings dialog's keymap editor calls it.
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
@@ -301,17 +299,12 @@ invoke("command_list")
 async function setKeyBinding(action, keys) {
   KEYMAP[action] = keys;
   keymapOverrides[action] = keys; // survives the registry's defaults arriving later
-  const overrides = {};
-  for (const [act, ks] of Object.entries(KEYMAP)) {
-    // Persist only what's actually been rebound — so a future default-map
-    // change (a new action, a changed default) isn't shadowed forever by a
-    // stale full snapshot.
-    if (act === action) overrides[act] = ks;
-  }
+  // Persist only what has been rebound (keymapOverrides: what was stored at startup, plus this
+  // session's rebinds), so a future change of a default is not shadowed for ever by a snapshot.
+  // Written from memory, with no read first: reading the stored map and merging into it let two quick
+  // rebinds overwrite each other (SHL-59).
   try {
-    const existing = await invoke("keymap_get");
-    const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
-    await Bus.request("keymap.set", { json: JSON.stringify(merged) });
+    await Bus.request("keymap.set", { json: JSON.stringify(keymapOverrides) });
   } catch (e) {
     slog(`keymap save failed: ${e}`, "error");
   }
@@ -1817,7 +1810,7 @@ function renderCollection(keepLoupe = false) {
       <div class="actions">
         ${flagFilterHtml()}
         <button type="button" class="btn toggle${autoAdvance ? " on" : ""}" id="auto-advance"
-                title="After picking or rejecting a frame, move to the next one (#83)">Auto-advance</button>
+                title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
         <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
