@@ -2310,6 +2310,66 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Library nits (#462: LIB-123/135/142/170) ---------------------------------
+    try {
+      // LIB-123: a footprint wider than the column count used to loop for ever.
+      ok("a tile wider than the grid still packs", packHeight([[10, 1], [1, 1]], 4) === 2, String(packHeight([[10, 1], [1, 1]], 4)));
+    } catch (e) {
+      results.push({ name: "packHeight (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-142 / LIB-170: the library root's cards.
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      CANNED.library_collections = [
+        { name: "Gone", path: "E:/gone", count: 1, total_bytes: 1000, start: "", end: "", present: false, cover: null },
+        { name: "Here", path: "E:/here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/here/a.cr3" },
+        { name: "Many", path: "E:/many", count: 3, total_bytes: 3000, start: "", end: "", present: true, cover: "E:/many/a.cr3" },
+      ];
+      await renderLibraryRoot();
+      const cards = [...document.querySelectorAll("#library-body .coll-card")];
+      ok("the library root lists a card per collection", cards.length === 3, String(cards.length));
+      ok("a collection of one photo says '1 photo'", / 1 photo(?!s)/.test(cards[0].textContent) && !/1 photos/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+      ok("...and of several, 'photos'", /3 photos/.test(cards[2].textContent));
+      ok("a card with no cover does not shimmer for ever", !cards[0].querySelector("img").classList.contains("ph"), cards[0].querySelector("img").className);
+      ok("...a card with a cover waits for its picture", cards[1].querySelector("img").classList.contains("ph"));
+      CANNED.library_collections = saved.was;
+      collections = saved.collections;
+      openCollection = saved.openCollection;
+    } catch (e) {
+      results.push({ name: "library root cards (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-131: the root says so when the library cannot be read, and a late answer does not
+      // draw over a collection the user opened meanwhile.
+      const savedOpen = openCollection;
+      window.__SL_INVOKE_FAIL = { library_collections: "disk gone" };
+      await renderLibraryRoot();
+      window.__SL_INVOKE_FAIL = null;
+      ok("a library that cannot be read says so", /couldn.t read the library/i.test($("library-body").textContent), $("library-body").textContent);
+      const pending = renderLibraryRoot();
+      openCollection = { name: "Opened", path: "E:/opened" };
+      $("library-body").innerHTML = "<p id=marker>the open collection</p>"; // what opening it drew
+      await pending;
+      ok("a library listing that arrives after a collection was opened does not draw over it", !!document.getElementById("marker"), $("library-body").textContent);
+      openCollection = savedOpen;
+    } catch (e) {
+      window.__SL_INVOKE_FAIL = null;
+      results.push({ name: "library root errors (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-135: a render in the background does not take the title from the screen you are on.
+      const was = openCollection;
+      showView("develop");
+      openCollection = { name: "BackgroundShoot", path: "E:/bg" };
+      const n0 = window.__SL_CALLS.length;
+      try { renderCollection(); } catch (_) { /* only the title is under test */ }
+      const titled = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "set_window_title" && /BackgroundShoot/.test(c.args.title));
+      ok("rendering the open collection while in Develop leaves the window title alone", titled.length === 0, JSON.stringify(titled));
+      openCollection = was;
+    } catch (e) {
+      results.push({ name: "background title (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message log costs nothing until the panel is opened (SHL-28, #376) ---
     // It used to JSON.stringify every payload on arrival and keep 500 of them: 0.4 MB and 0.5 ms
     // for each pile reply of a big collection, 198 MB held in the worst case.
