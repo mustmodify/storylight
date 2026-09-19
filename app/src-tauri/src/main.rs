@@ -1386,6 +1386,34 @@ const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10
 /// When the window's close was last held for unfinished moves.
 static LAST_CLOSE_HELD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
+/// How long the exit waits for the bus lanes to finish the edits still queued (#378). The
+/// lanes drain 500 edits in well under a second when the writer is free, so this only
+/// matters while a pass holds the catalog's writer; past it the quit goes ahead.
+const EXIT_LANE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Let the lanes catch up before the final drain and backup, and say in the log how long
+/// that took, every time, so a wait that nears the bound shows (JW's log).
+fn wait_for_lanes_at_exit(bus: &storylight_bus::Bus, bound: std::time::Duration) {
+    let t = std::time::Instant::now();
+    let left = bus.wait_idle(bound);
+    let (warn, line) = exit_wait_line(left, t.elapsed(), bound);
+    if warn {
+        applog::warn("sys", &line);
+    } else {
+        applog::sys(&line);
+    }
+}
+
+/// The log line for an exit wait, and whether it is a warning (something was dropped).
+fn exit_wait_line(left: usize, waited: std::time::Duration, bound: std::time::Duration) -> (bool, String) {
+    let ms = waited.as_millis();
+    if left == 0 {
+        (false, format!("exit waited {ms} ms for the edit queues to drain (bound {} ms)", bound.as_millis()))
+    } else {
+        (true, format!("exit gave up after {ms} ms: {left} queued or running edit(s) dropped (bound {} ms)", bound.as_millis()))
+    }
+}
+
 /// Hold the window's close (and let the page ask "Haven't finished moving
 /// photos. Quit anyway?") only while photos are being moved, and only the first
 /// time: a second request within CLOSE_HOLD_WINDOW goes through, so a page that
@@ -1909,6 +1937,9 @@ fn main() {
             // Flush pending sidecars, then rotate the catalog backup, on
             // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {
+                // First, the edits still queued on the bus lanes: nothing after this
+                // may commit one, and the drain and backup below must include them.
+                wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
                 if let Some(cat) = app.try_state::<CatalogState>() {
                     if let Some(lock) = app.try_state::<DrainLock>() {
                         let _guard = lock.0.lock().expect("drain lock poisoned");
@@ -2479,5 +2510,45 @@ mod tests {
                  serde(default) drops it silently, so that control would just stop working"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod exit_wait_tests {
+    use super::*;
+    use std::time::Duration;
+    use storylight_bus::{Bus, Message};
+
+    /// #378: a `pile.reset` in flight at exit (its handler runs the scan, seconds long) is
+    /// either waited for, and the log says how long, or dropped, and the log says so.
+    #[test]
+    fn a_slow_reset_in_flight_is_waited_for_or_logged_as_dropped() {
+        let bus = Bus::new();
+        let _r = bus.receive("pile.reset", |_m| {
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(serde_json::Value::Null)
+        });
+        bus.request(Message::backend("pile.reset", serde_json::Value::Null)).unwrap();
+        let t = std::time::Instant::now();
+        let left = bus.wait_idle(Duration::from_secs(5));
+        let (warn, line) = exit_wait_line(left, t.elapsed(), Duration::from_secs(5));
+        assert!(!warn, "{line}");
+        assert!(line.starts_with("exit waited ") && line.contains("(bound 5000 ms)"), "{line}");
+
+        let _s = bus.receive("pile.reset2", |_m| {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(serde_json::Value::Null)
+        });
+        bus.request(Message::backend("pile.reset2", serde_json::Value::Null)).unwrap();
+        let t = std::time::Instant::now();
+        let left = bus.wait_idle(Duration::from_millis(50));
+        let (warn, line) = exit_wait_line(left, t.elapsed(), Duration::from_millis(50));
+        assert!(warn && line.contains("1 queued or running edit(s) dropped"), "{line}");
+        assert_eq!(bus.wait_idle(Duration::from_secs(5)), 0);
+    }
+
+    #[test]
+    fn the_exit_bound_is_five_seconds() {
+        assert_eq!(EXIT_LANE_WAIT, Duration::from_secs(5));
     }
 }

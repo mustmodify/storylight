@@ -343,6 +343,27 @@ pub struct Bus {
     pending: Arc<Mutex<HashMap<String, SyncSender<Reply>>>>,
     /// Where each finished request's stamps go, if the app installed a sink.
     timed: Arc<Mutex<Option<Arc<dyn Fn(Timed) + Send + Sync>>>>,
+    /// How many requests are queued or running, for [`Bus::wait_idle`].
+    busy: Arc<Busy>,
+}
+
+/// The count of requests sent and not yet answered, and the signal for it reaching zero.
+struct Busy {
+    n: Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+impl Busy {
+    fn add(&self) {
+        *self.n.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    }
+    fn done(&self) {
+        let mut n = self.n.lock().unwrap_or_else(|p| p.into_inner());
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.idle.notify_all();
+        }
+    }
 }
 
 impl Bus {
@@ -415,6 +436,7 @@ impl Bus {
             receivers: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             timed: Arc::new(Mutex::new(None)),
+            busy: Arc::new(Busy { n: Mutex::new(0), idle: std::sync::Condvar::new() }),
         }
     }
 
@@ -480,6 +502,7 @@ impl Bus {
         let pending = self.pending.clone();
         let name = topics.join("+");
         let timed = self.timed.clone();
+        let busy = self.busy.clone();
         std::thread::Builder::new()
             .name(format!("storylight-recv:{name}"))
             .spawn(move || {
@@ -535,6 +558,7 @@ impl Bus {
                             log_events: events,
                         });
                     }
+                    busy.done();
                 }
             })
             .expect("spawn storylight receiver");
@@ -562,8 +586,27 @@ impl Bus {
         let id = msg.id.clone();
         let topic = msg.topic.clone();
         self.publish(msg.clone());
-        inbox.send(msg).map_err(|_| RequestError::NoReceiver(topic))?;
+        self.busy.add();
+        if inbox.send(msg).is_err() {
+            self.busy.done();
+            return Err(RequestError::NoReceiver(topic));
+        }
         Ok(id)
+    }
+
+    /// Wait until every request sent so far has been handled and answered, or `timeout`
+    /// passes. Returns how many are still outstanding: 0 means the receivers have caught
+    /// up. The exit calls this so an edit queued a moment before quitting is committed
+    /// (#378); the bound keeps a stuck handler from holding the quit. Requests sent while
+    /// it waits count too, so it ends only when the lanes are quiet.
+    pub fn wait_idle(&self, timeout: Duration) -> usize {
+        let n = self.busy.n.lock().unwrap_or_else(|p| p.into_inner());
+        let (n, _) = self
+            .busy
+            .idle
+            .wait_timeout_while(n, timeout, |n| *n > 0)
+            .unwrap_or_else(|p| p.into_inner());
+        *n
     }
 
     /// Send a request and get a handle to wait for its reply. The waiter is
@@ -852,6 +895,55 @@ mod tests {
         // Observers see the request itself, then the failed reply naming it.
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do".into(), None));
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do/failed".into(), Some(id)));
+    }
+
+    /// #378: at exit the app waits for the requests still queued or running, so an edit
+    /// the user made a moment before quitting is not lost.
+    #[test]
+    fn wait_idle_waits_for_queued_and_running_requests() {
+        let bus = Bus::new();
+        let done = Arc::new(AtomicUsize::new(0));
+        let d2 = done.clone();
+        let _r = bus.receive("slow/do", move |_m| {
+            std::thread::sleep(Duration::from_millis(30));
+            d2.fetch_add(1, Relaxed);
+            Ok(Value::Null)
+        });
+        assert_eq!(bus.wait_idle(Duration::from_millis(10)), 0, "nothing outstanding is idle at once");
+        for _ in 0..5 {
+            bus.request(Message::backend("slow/do", Value::Null)).unwrap();
+        }
+        assert_eq!(bus.wait_idle(WAIT), 0, "every request was handled when it returns");
+        assert_eq!(done.load(Relaxed), 5);
+    }
+
+    /// A handler that never returns cannot hold the exit: the wait ends at its bound and
+    /// says how many requests were still outstanding.
+    #[test]
+    fn wait_idle_gives_up_at_its_bound_and_counts_what_is_left() {
+        let bus = Bus::new();
+        let release = Arc::new(Mutex::new(()));
+        let held = release.lock().unwrap();
+        let r2 = release.clone();
+        let _r = bus.receive("stuck/do", move |_m| {
+            let _g = r2.lock().unwrap();
+            Ok(Value::Null)
+        });
+        bus.request(Message::backend("stuck/do", Value::Null)).unwrap();
+        bus.request(Message::backend("stuck/do", Value::Null)).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(bus.wait_idle(Duration::from_millis(100)), 2, "one running, one queued behind it");
+        assert!(t.elapsed() < Duration::from_secs(2), "it returned at the bound, not when the handler did");
+        drop(held);
+        assert_eq!(bus.wait_idle(WAIT), 0, "released, the lane drains");
+    }
+
+    /// A request nobody receives is not outstanding.
+    #[test]
+    fn a_refused_request_is_not_counted_as_outstanding() {
+        let bus = Bus::new();
+        assert!(bus.request(Message::backend("nobody/do", Value::Null)).is_err());
+        assert_eq!(bus.wait_idle(Duration::from_millis(10)), 0);
     }
 
     #[test]
