@@ -29,7 +29,7 @@ const ALLOWED: &[(&str, &str)] = &[
 
 /// Every `#[tauri::command]` / `#[tauri::command(...)]` that is a plain `fn`
 /// without `async` among its attribute's arguments, by name.
-fn sync_commands(sources: &[String]) -> Vec<String> {
+fn window_thread_commands(sources: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for text in sources {
         let lines: Vec<&str> = text.lines().collect();
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn no_unlisted_command_runs_on_the_window_thread() {
-        let unlisted: Vec<String> = sync_commands(&sources())
+        let unlisted: Vec<String> = window_thread_commands(&sources())
             .into_iter()
             .filter(|n| !ALLOWED.iter().any(|(a, _)| a == n))
             .collect();
@@ -95,13 +95,13 @@ mod tests {
             unlisted.is_empty(),
             "synchronous commands run on the window thread (CONTRIBUTING 6b): {unlisted:?}. \
              Make them async (`async fn` + spawn_blocking, or #[tauri::command(async)]), \
-             or add them to ALLOWED in sync_commands.rs with a reason a reviewer can check."
+             or add them to ALLOWED in window_thread_commands.rs with a reason a reviewer can check."
         );
     }
 
     #[test]
     fn the_list_has_no_stale_entries() {
-        let sync = sync_commands(&sources());
+        let sync = window_thread_commands(&sources());
         let stale: Vec<&str> = ALLOWED.iter().map(|(a, _)| *a).filter(|a| !sync.iter().any(|n| n == a)).collect();
         assert!(stale.is_empty(), "listed but no longer a synchronous command; remove: {stale:?}");
     }
@@ -111,6 +111,6 @@ mod tests {
         // One line, so this fixture's own text never starts a line with the
         // attribute and the scan of the real sources doesn't count it.
         let src = "#[tauri::command]\n/// doc\nfn a(x: u8) {}\n#[tauri::command]\nasync fn b() {}\n#[tauri::command(async)]\nfn c() {}\n#[tauri::command]\npub fn d() {}\n#[tauri::command(rename_all = \"snake_case\")]\nfn e() {}\n#[tauri::command(rename_all = \"snake_case\", async)]\nfn f() {}\n#[tauri::command] pub fn g() {}\n";
-        assert_eq!(sync_commands(&[src.to_string()]), vec!["a", "d", "e", "g"]);
+        assert_eq!(window_thread_commands(&[src.to_string()]), vec!["a", "d", "e", "g"]);
     }
 }

@@ -21,7 +21,7 @@ mod timing;
 mod ui_writes;
 mod work;
 #[cfg(test)]
-mod sync_commands;
+mod window_thread_commands;
 #[cfg(test)]
 mod ui_dialogs;
 mod uistate;

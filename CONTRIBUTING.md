@@ -608,7 +608,7 @@ So:
 
 - **Every command is async** (`async fn` with `spawn_blocking`, or
   `#[tauri::command(async)]`), unless it is on the reviewed list in
-  `app/src-tauri/src/sync_commands.rs` with its reason. A test fails on any
+  `app/src-tauri/src/window_thread_commands.rs` with its reason. A test fails on any
   other synchronous command, and on a listed one that is no longer
   synchronous. Adding to the list needs a reason a reviewer can check.
 - **The window thread receives requests and passes them on.** It never does
