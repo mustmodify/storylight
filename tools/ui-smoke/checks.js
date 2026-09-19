@@ -204,6 +204,37 @@
     }
   });
 
+  // --- the collection grid: stacks spread apart, up to five columns (#608) ------------
+  // The grid is laid out at a given width in a host of its own, so the columns it makes can be
+  // counted whatever the smoke page's window is: 4 where it was 4, a fifth when there is room,
+  // never a sixth.
+  section("collection grid columns", () => {
+    const host = document.createElement("div");
+    host.style.cssText = "position:absolute;left:0;top:0;visibility:hidden";
+    host.innerHTML = '<div class="groupings">' + Array.from({ length: 14 }, () => '<div class="grouping"><div class="stack"></div><div class="grouping-cap"><span>x</span><small>y</small></div></div>').join("") + "</div>";
+    document.body.appendChild(host);
+    const grid = host.firstChild;
+    const columnsAt = (w) => {
+      host.style.width = `${w}px`;
+      return new Set([...grid.children].map((c) => c.offsetLeft)).size;
+    };
+    const tileAt = (w) => { host.style.width = `${w}px`; return grid.children[0].getBoundingClientRect().width; };
+    try {
+      ok("the old content width (1048) still gives four columns", columnsAt(1048) === 4, String(columnsAt(1048)));
+      ok("a narrow window gives fewer", columnsAt(700) === 2 || columnsAt(700) === 3, String(columnsAt(700)));
+      ok("room for five (1319 and up) gives five", columnsAt(1319) === 5 && columnsAt(1428) === 5, `${columnsAt(1319)} ${columnsAt(1428)}`);
+      ok("just short of five (1318) gives four", columnsAt(1318) === 4, String(columnsAt(1318)));
+      ok("never more than five, however wide", columnsAt(2400) === 5 && columnsAt(4000) === 5, `${columnsAt(2400)} ${columnsAt(4000)}`);
+      ok("a tile keeps about its size: 235 to 260px at the widths the Library gives it", [1048, 1319, 1428].every((w) => tileAt(w) >= 234 && tileAt(w) <= 260), [1048, 1319, 1428].map(tileAt).join(", "));
+      host.style.width = "1428px";
+      const [a, b] = [grid.children[0].getBoundingClientRect(), grid.children[1].getBoundingClientRect()];
+      const below = grid.children[5].getBoundingClientRect();
+      ok("the stacks are spread: 30px or more across (it was 22) and 45px or more from one card to the next row (it was 30)", b.left - a.right >= 30 && below.top - a.bottom >= 45, `${b.left - a.right} ${below.top - a.bottom}`);
+    } finally {
+      host.remove();
+    }
+  });
+
   // --- the drawer's S/M/L sizes and its resize bar (#513 WP0) ------------
   // Review findings on the stack-view work: (a) for a small stack the fit
   // height already exceeded the "large" tile edge, so S, M and L laid out
