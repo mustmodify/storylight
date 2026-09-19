@@ -42,11 +42,32 @@ const esc = (s) =>
 /// Develop panel off the screen. It shows in the taskbar and Alt-Tab too, so the
 /// app can say which frame is open without being focused.
 ///
-/// `parts` are ordered most-specific-first, because that is the end a taskbar
-/// keeps when it truncates. The app name always comes last.
+/// The app name comes first, then the page from general to specific (JW, item 140,
+/// 2026-09-13: "app name should be first"; this replaces the 2026-08-23 order, most
+/// specific first, which kept the end a taskbar keeps when it truncates). In developer
+/// mode the build goes last: `main@a060077+ · built 2026-09-13 11:36` (the git branch and
+/// short hash, `+` when the tree was dirty, and the build time in local time).
+function windowTitleFor(parts, devMode, info) {
+  const title = ["Storylight", ...parts.filter(Boolean)].join(" — ");
+  if (!devMode || !info) return title;
+  const when = info.epoch ? new Date(info.epoch * 1000) : null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const built = when ? ` · built ${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}` : "";
+  return `${title} — ${[info.branch, info.hash].filter(Boolean).join("@")}${built}`;
+}
+
 let lastWindowTitle = "";
+let titleParts = [];
+let devModeOn = false; // set by applyDevMode (ui/devboard.js)
 function setWindowTitle(...parts) {
-  const title = [...parts.filter(Boolean), "Storylight"].join(" — ");
+  titleParts = parts.filter(Boolean);
+  refreshWindowTitle();
+}
+
+/// Send the title again: the page has not changed, but the developer-mode setting or
+/// the build identity has.
+function refreshWindowTitle() {
+  const title = windowTitleFor(titleParts, devModeOn, buildInfo);
   if (title === lastWindowTitle) return; // stepping frames fires this a lot
   lastWindowTitle = title;
   invoke("set_window_title", { title }).catch(() => {});
@@ -250,6 +271,7 @@ const HEALTH_ROWS = [
 let buildInfo = null;
 (async () => {
   try { buildInfo = await invoke("build_info"); } catch { return; }
+  refreshWindowTitle(); // in developer mode the title names the build
   if (!$("health-dropdown").hidden) renderHealthDropdown();
 })();
 function renderHealthDropdown() {
@@ -1212,6 +1234,8 @@ async function loadSettings() {
   settings = await invoke("ingest_settings");
 }
 function openSettings() {
+  titleBeforeSettings = titleParts;
+  setWindowTitle("Settings");
   $("lib-root").value = settings.library_root;
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
@@ -1233,7 +1257,12 @@ function openSettings() {
   // Cancel, Esc alike) brings it back.
   suspendViewportForOverlay(true, "settings");
 }
-$("settings").addEventListener("close", () => suspendViewportForOverlay(false, "settings"));
+// The page the title named before Settings opened; it comes back when the dialog closes.
+let titleBeforeSettings = [];
+$("settings").addEventListener("close", () => {
+  suspendViewportForOverlay(false, "settings");
+  setWindowTitle(...titleBeforeSettings);
+});
 
 // ------------------------------------------------- Advanced: Claude Code
 

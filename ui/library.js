@@ -2371,6 +2371,7 @@ function removeLoupe() {
 
 function closeLoupe() {
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
+  if (openCollection) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
   const gg = document.querySelector(".groupings");
   clearFrameSelection();
@@ -2690,6 +2691,7 @@ function expandStack(g0, stackEl) {
 
   const title = g.name || timeRange(g.start, g.end);
   slog(`open pile: ${title} (${g.count} frames)`);
+  setWindowTitle(openCollection.name, title); // the stack is part of where you are (#586)
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span>` +
     `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
@@ -4328,11 +4330,7 @@ function renderDevelopNav() {
   // truncates from the right), then the position, then the collection.
   const { collection, frames, index } = developContext;
   const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
-  setWindowTitle(
-    fname,
-    frames.length > 1 ? `${index + 1} of ${frames.length}` : "",
-    collection && collection.name
-  );
+  setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
 }
 
 /// Leave Develop for the stack you came from (the ← button, the Stack crumb, and

@@ -827,6 +827,9 @@
     }
     .stack-loupe .frame-grid.winnow figure { width: auto; height: auto; min-width: 0; min-height: 0; background: #0c0c0e; }
     .stack-loupe .frame-grid.winnow figure.winnow-off { display: none; }
+    /* Mixed orientations (#594): rows that share a height, JS sets each figure's size. */
+    .stack-loupe .frame-grid.winnow.winnow-rows { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px; }
+    .stack-loupe .frame-grid.winnow.winnow-rows figure { flex: 0 0 auto; }
     .stack-loupe .frame-grid.winnow img { object-fit: contain; }
     .stack-loupe .frame-grid.winnow figcaption { opacity: 0; }
     .stack-loupe .frame-grid.winnow figure { position: relative; overflow: hidden; }

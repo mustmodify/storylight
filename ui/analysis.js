@@ -166,7 +166,7 @@ function renderAnalysis() {
   const path = frame.path;
   const { collection, frames, index } = developContext;
   const fname = path.split(/[\\/]/).pop() || "";
-  setWindowTitle(fname, frames.length > 1 ? `${index + 1} of ${frames.length}` : "", collection && collection.name);
+  setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
   if (path !== analysisPath) {
     analysisPath = path;
     analysisOverlay = null;

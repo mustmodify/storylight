@@ -1685,6 +1685,125 @@
     }
   });
 
+  // --- the title bar says where you are, app name first (#586) -----------------------
+  section("window title", () => {
+    const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+    const last = () => titles().slice(-1)[0];
+    ok("the title is the app name, then the page from general to specific", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null) === "Storylight \u2014 Witchy Photo Shoot \u2014 _T1A9103.CR3 (3 of 12)", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null));
+    ok("Home is just the app name", windowTitleFor([], false, null) === "Storylight");
+    const info = { branch: "main", hash: "8e96dd1+", epoch: Date.UTC(2026, 9, 26, 5, 53) / 1000 };
+    const local = new Date(info.epoch * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    const when = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ${pad(local.getHours())}:${pad(local.getMinutes())}`;
+    ok("in developer mode the build goes last: branch@hash and when it was built", windowTitleFor(["Library"], true, info) === `Storylight \u2014 Library \u2014 main@8e96dd1+ \u00b7 built ${when}`, windowTitleFor(["Library"], true, info));
+    ok("...and not when developer mode is off", windowTitleFor(["Library"], false, info) === "Storylight \u2014 Library");
+    ok("...nor before the build is known", windowTitleFor(["Library"], true, null) === "Storylight \u2014 Library");
+
+    const savedDev = devModeOn, savedInfo = buildInfo, savedColl = openCollection, savedGroupings = groupings;
+    try {
+      setWindowTitle("Library");
+      ok("the page is sent to the window", last() === "Storylight \u2014 Library", last());
+      devModeOn = true;
+      buildInfo = info;
+      refreshWindowTitle();
+      ok("turning developer mode on adds the build at once", last() === `Storylight \u2014 Library \u2014 main@8e96dd1+ \u00b7 built ${when}`, last());
+      devModeOn = false;
+      refreshWindowTitle();
+      ok("...and off takes it away at once", last() === "Storylight \u2014 Library", last());
+      buildInfo = savedInfo;
+      showView("home");
+      ok("Home: the app name", last() === "Storylight", last());
+      showView("import");
+      ok("Import says so", last() === "Storylight \u2014 Import", last());
+      // An open stack is part of where you are; closing it names the collection again.
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "Shoot" };
+      const sg = { key: "ks", uuid: "u-ks", name: "Golden hour", count: 2, seed: 1, frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+      groupings = [sg];
+      expandStack(sg, null);
+      ok("an open stack adds its name to the title", last() === "Storylight — Shoot — Golden hour", last());
+      closeLoupe();
+      ok("closing it names the collection again", last() === "Storylight — Shoot", last());
+      views.library.classList.remove("active");
+      showView("home");
+      // Settings: a title of its own while open, and back to the page after.
+      const savedSettings = settings;
+      if (!settings) settings = { library_root: "", folder_template: "", gap_secs: 60, verify_after_copy: false, store_lightroom_sidecars: true };
+      openSettings();
+      ok("Settings says so while it is open", last() === "Storylight \u2014 Settings", last());
+      $("settings").close();
+      $("settings").dispatchEvent(new Event("close")); // the real event is queued; the handler is what is checked
+      ok("...and the page's title comes back when it closes", last() === "Storylight", last());
+      settings = savedSettings;
+    } finally {
+      devModeOn = savedDev;
+      buildInfo = savedInfo;
+      openCollection = savedColl;
+      groupings = savedGroupings;
+      refreshWindowTitle();
+    }
+  });
+
+  // --- Winnow: mixed orientations share a row height (#594) and the title names the page ---
+  section("winnow mixed orientations", () => {
+    ok("frames of one orientation are not 'mixed'", !winnowMixed([1.5, 1.5, 1.4]) && !winnowMixed([0.67, 0.7]));
+    ok("landscape and portrait together are", winnowMixed([1.5, 1.5, 0.67]));
+    const ars = [1.5, 1.5, 1.5, 0.67, 0.67];
+    const W = 1400, H = 700, GAP = 6;
+    const rows = winnowRows(ars, W, H, GAP);
+    const flat = rows.flatMap((r) => r.items.map((i) => i.index));
+    ok("every frame is in a row, once, in order", flat.join() === "0,1,2,3,4", flat.join());
+    ok("the frames of a row share its height", rows.every((r) => r.items.every((i) => Math.abs(i.h - r.items[0].h) < 1e-6)));
+    ok("each frame keeps its own aspect", rows.every((r) => r.items.every((i) => Math.abs(i.w / i.h - ars[i.index]) < 1e-6)));
+    ok("the rows fit the room", rows.every((r) => r.items.reduce((s2, i) => s2 + i.w, 0) + GAP * (r.items.length - 1) <= W + 1e-6) && rows.reduce((s2, r) => s2 + r.items[0].h, 0) + GAP * (rows.length - 1) <= H + 1e-6);
+    // The rows cover more picture than equal cells with the frames letterboxed.
+    const area = (arr) => arr.reduce((s2, i) => s2 + i.w * i.h, 0);
+    const rowsArea = area(rows.flatMap((r) => r.items));
+    const g = winnowGrid(ars, W, H, GAP);
+    const gridArea = ars.reduce((s2, a2) => { const fw = Math.min(g.cellW, g.cellH * a2); return s2 + fw * (fw / a2); }, 0);
+    ok("...and cover more picture than equal cells would", rowsArea > gridArea, `${Math.round(rowsArea)} vs ${Math.round(gridArea)}`);
+  });
+
+  section("winnow names its page in the title", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+    const last = () => titles().slice(-1)[0];
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "Shoot" };
+      flagMap = {};
+      qualityScores = {};
+      const names = "abcdefghij".split("");
+      const g = { key: "kt", uuid: "u-kt", name: "Golden hour", count: 10, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+      groupings = [g];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g)}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-kt"); } catch (e) {}
+      expandStack(g, null);
+      ok("the stack's title has no page before Winnow", last() === "Storylight \u2014 Shoot \u2014 Golden hour", last());
+      winnowToggle(true);
+      ok("Winnow on: the title names the page", last() === `Storylight \u2014 Shoot \u2014 Golden hour \u2014 ${WINNOW_WORDS.page(1, 2)}`, last());
+      winnowMovePage(1);
+      ok("...and follows the page", last() === `Storylight \u2014 Shoot \u2014 Golden hour \u2014 ${WINNOW_WORDS.page(2, 2)}`, last());
+      winnowToggle(false);
+      ok("Winnow off: the page leaves the title", last() === "Storylight \u2014 Shoot \u2014 Golden hour", last());
+    } finally {
+      winnowToggle(false);
+      closeLoupe();
+      winnowState = { on: false, page: 0, pass: 1, id: null };
+      try { localStorage.removeItem("storylight.winnow:u-kt"); } catch (e) {}
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      focusFile = saved.focus;
+      if (!saved.wasActive) views.library.classList.remove("active");
+      refreshWindowTitle();
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
