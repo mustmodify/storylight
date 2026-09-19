@@ -153,10 +153,11 @@ function paletteStageB(entry, rest, p, spaced = false) {
     return { p, rows, plan, entry, stage: "target", marks };
   }
   if (entry.view === "back") {
+    const extra = rest.trim();
     return {
       p,
-      rows: [{ kind: "note", label: "one level out, exactly what Esc and the side button do" }],
-      plan: { run: () => goBack(), what: "back", word },
+      rows: [{ kind: "note", label: "go back one level, as Esc and the mouse's side button do" }],
+      plan: extra ? need("back takes nothing after it") : { run: () => goBack(), what: "back", word },
       entry,
       stage: "target",
       marks: [],

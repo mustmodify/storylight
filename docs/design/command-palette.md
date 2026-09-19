@@ -333,3 +333,10 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    drafts` because the registry has no command for them yet.
 6. **Tab** on a photo row opens a collapsed stack (never a keystroke); Enter on `/search` goes to the photo
    (opening its stack); Enter on a command runs it without opening anything.
+7. **By eye, on JW's build (a gap in ui-smoke):** open `/` in Develop and check the photo moves down and back.
+   The native photo follows main.js's existing ResizeObserver on the placeholder; ui-smoke asserts only the
+   placeholder's rect, because the observer needs rendered frames a loaded machine does not always give.
+   The same build is where to check that keys reach JS after a click on the photo (§8).
+8. **A target is only what the filter leaves on screen** (Code Reviewer's nit): `paletteTargets` reads
+   `visibleStacks` (and `framePasses` in an open stack), so a match never names a photo with no tile.
+   `/back` (#613) is a view word: it calls `goBack()`, what Esc and the side button do.
