@@ -638,7 +638,10 @@ fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
         if !looks_like_raw(p) {
             anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
         }
-        rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
+        // The preview, not the thumbnail: for a DNG the thumbnail call returns the IFD0
+        // reduced image (256 px wide), the preview call the SubIFD image (1024 px on
+        // Lightroom's DNGs). On a Canon CR3 both are the full camera JPEG (#344).
+        rawler::analyze::extract_preview_pixels(p, &Default::default())
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
@@ -3367,6 +3370,20 @@ mod cache_carry_tests {
 #[cfg(test)]
 mod crop_tests {
     use super::*;
+
+    /// #344: for a DNG the embedded image rawler calls its thumbnail is the IFD0 reduced
+    /// image (256 px wide), and the loupe, the mask trial and the instant preview cut their
+    /// "100% crop" from that. The preview is the SubIFD image (1024 px on Lightroom's DNGs,
+    /// 4x more). Needs a real DNG: set `STORYLIGHT_TEST_DNG` (SKIP without one).
+    #[test]
+    fn a_dngs_full_preview_is_its_preview_image_not_the_ifd0_thumbnail() {
+        let Some(dng) = std::env::var_os("STORYLIGHT_TEST_DNG") else {
+            eprintln!("skipping: STORYLIGHT_TEST_DNG not set");
+            return;
+        };
+        let rgb = preview_rgb_full(&dng.to_string_lossy()).expect("a DNG's preview");
+        assert!(rgb.width().max(rgb.height()) >= 1000, "the preview is {}x{}: the 256 px IFD0 thumbnail?", rgb.width(), rgb.height());
+    }
 
     /// Winnow's zoom crops a preview it already holds (#579): the crop is a square of
     /// the asked size centred where asked, kept inside the frame, and says where it is.
