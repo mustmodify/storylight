@@ -4424,7 +4424,25 @@
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
         // The end of the import: one last pass, and the header goes back to a count.
+        // A photo that lands under a filter it does not pass is remembered, not drawn (#591).
+        const savedFlag = flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()];
+        flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()] = 1; // one pick, so the grid exists under the filter
+        setFlagFilter("picks");
+        await wait(30);
+        const before = tiles().length;
+        ok("under Picks only the grid shows just the pick", before === 1, String(before));
+        const pilesText = () => document.querySelector(".collection-head .event-meta span:nth-child(3)")?.textContent;
+        const pilesBefore = pilesText();
+        ARRIVE_REGROUP_EVERY_MS = 5000; // no regroup pass redraws the grid under the check
         landed(names(13, 1));
+        await wait(30);
+        ok("a photo.added under Picks only draws no tile for an unflagged photo", tiles().length === before, `${before} -> ${tiles().length}`);
+        ok("...and the header's pile count does not change", pilesText() === pilesBefore, `${pilesBefore} -> ${pilesText()}`);
+        if (savedFlag === undefined) delete flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()]; else flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()] = savedFlag;
+        ARRIVE_REGROUP_EVERY_MS = 200;
+        setFlagFilter("all");
+        await wait(30);
+        ok("...and the photo is there when the filter is lifted", tiles().length === 13, String(tiles().length));
         importEnded(A.path, "k-imp");
         await wait(350);
         ok("the end of the import runs a last pass", calls("library_scan_progress") === 3, String(calls("library_scan_progress")));

@@ -862,13 +862,16 @@ function onPhotoAdded(p) {
   } else {
     // The batch fades in one tile after another: 50 ms apart, or squeezed into a
     // quarter second when it is bigger than five (index.html: --arrive-fade/-step).
-    singles.forEach((g, i) => {
+    // Only the stacks that pass the filter are drawn (#591: the UI stays dumb);
+    // `groupings` above has all of them.
+    const shown = visibleStacks(singles, flagFilter);
+    shown.forEach((g, i) => {
       const el = document.createElement("div");
       el.className = "grouping landing";
       el.dataset.key = g.key;
       el.__frames = frameSetOf(g);
       el.style.setProperty("--n", String(i));
-      if (singles.length > 5) el.style.setProperty("--arrive-step", `${250 / singles.length}ms`);
+      if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
       el.innerHTML = groupingInnerHtml(g);
       container.appendChild(el);
       wireGrouping(g);

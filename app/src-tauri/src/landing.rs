@@ -87,6 +87,8 @@ impl<S: Sink> Batcher<S> {
         self.last = now;
         match self.sink.commit(&rows) {
             Ok(()) => self.sink.announce(&self.collection, &rows),
+            // Only logged: if the final flush fails nothing retries it, and those rows wait
+            // for the next scan of the collection.
             Err(e) => {
                 crate::applog::warn("proc", &format!("import: could not record {} landed photo(s): {e}", rows.len()));
                 // Not announced (nothing was committed): they go out with the next batch.
