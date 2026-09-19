@@ -2312,7 +2312,7 @@
 
     // --- Export... (#84) ------------------------------------------------------
     try {
-      const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "export_photos");
+      const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run");
       try { localStorage.removeItem(EXPORT_FOLDER_KEY); } catch (_) {}
       window.__SL_OPEN_ANSWER = null;
       await exportPhotos(["E:/Shoot/IMG_1.CR3"]);

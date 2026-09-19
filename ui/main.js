@@ -1517,7 +1517,7 @@ async function exportPhotos(paths) {
   if (!dest) return;
   try { localStorage.setItem(EXPORT_FOLDER_KEY, dest); } catch (_) {}
   try {
-    const id = await invoke("export_photos", { paths, dest });
+    const id = await invoke("photo_export_run", { paths, dest });
     exportsRunning.set(id, dest);
     slog(`export started: ${paths.length} photo(s) to ${dest}`);
   } catch (e) {

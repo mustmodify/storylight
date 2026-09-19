@@ -255,7 +255,7 @@ pub fn cancel(task: u64) -> bool {
 /// failed", or why nothing was). `dest` must be an absolute folder outside the photo library.
 /// (A working name: the command.)
 #[tauri::command]
-pub async fn export_photos(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, dest: String) -> Result<u64, String> {
+pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, dest: String) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
