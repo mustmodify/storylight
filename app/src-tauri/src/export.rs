@@ -131,18 +131,30 @@ fn file_stem_as_stored(src: &str) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into())
 }
 
-/// Export `src` with its stored Develop edit into `dest` as `<name>.jpg` (or the next free
-/// `<name>-2.jpg`...). `progress` is asked before each tile with (done, in all) and says
-/// whether to go on; `cancel` stops the raw decode at its next stop point. Nothing is written
-/// unless the whole picture was made.
-pub fn export_photo(
+/// A long edge up to this is drawn in one pass from the working image (Develop's fit view); a
+/// bigger one, or none, goes through the full-resolution tiles. The working image is half the
+/// sensor: 4096 for a 45 MP R5.
+const FIT_MAX: u32 = 4096;
+
+/// A photo developed: its pixels and what goes into the file besides them.
+pub struct Developed {
+    pub image: storylight_pipeline::ExportImage,
+    pub meta: ExportMeta,
+}
+
+/// Develop `src` with its stored edit (the defaults when it has none), as Develop shows it:
+/// at full size through the tiles when `long_edge` is None, else shrunk to fit that many pixels
+/// on its long side (never enlarged). Up to [`FIT_MAX`] the picture is drawn from the working
+/// image in one pass (about a Develop frame); a longer edge takes the tiles and is shrunk
+/// afterwards. `progress` is asked before each tile with (done, in all) and says whether to go
+/// on; `cancel` stops a raw decode at its next stop point.
+pub fn develop_photo(
     cat: &Catalog,
     src: &str,
-    dest: &Path,
-    quality: u8,
+    long_edge: Option<u32>,
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
-) -> Result<Exported, Failure> {
+) -> Result<Developed, Failure> {
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     // A profile only means something to a raw.
     let profile = edit.profile.clone().filter(|_| crate::decodes_as_raw(Path::new(src)));
@@ -157,21 +169,66 @@ pub fn export_photo(
             Decoded::Image(d) => vp.load_decoded_image(d)?,
         };
         crate::apply_edit(&mut vp, &edit);
-        vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
+        match long_edge {
+            Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
+            _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
+        }
     })();
     park(vp);
-    let image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
+    let mut image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
     })?;
+    if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < image.w.max(image.h)) {
+        image = shrink(image, le).map_err(|e| failed(format!("{e:#}")))?;
+    }
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
         flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
     };
+    Ok(Developed { image, meta })
+}
+
+/// `image` scaled down (Lanczos) so its long side is `long_edge`.
+fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Result<storylight_pipeline::ExportImage> {
+    let scale = long_edge as f64 / image.w.max(image.h) as f64;
+    let (w, h) = (((image.w as f64 * scale).round() as u32).max(1), ((image.h as f64 * scale).round() as u32).max(1));
+    let src = image::RgbImage::from_raw(image.w, image.h, image.rgb).ok_or_else(|| anyhow::anyhow!("the picture's size does not match its pixels"))?;
+    let small = image::imageops::resize(&src, w, h, image::imageops::FilterType::Lanczos3);
+    Ok(storylight_pipeline::ExportImage { w, h, rgb: small.into_raw(), times: image.times })
+}
+
+/// Export `src` with its stored Develop edit into `dest` as `<name>.jpg` (or the next free
+/// `<name>-2.jpg`...), at full size. Nothing is written unless the whole picture was made.
+/// See [`develop_photo`] for `cancel` and `progress`.
+pub fn export_photo(
+    cat: &Catalog,
+    src: &str,
+    dest: &Path,
+    quality: u8,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<Exported, Failure> {
+    let Developed { image, meta } = develop_photo(cat, src, None, cancel, progress)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
     let stem = file_stem_as_stored(src);
     let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
     Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
+}
+
+/// Whether an export can run here (a GPU device can be made); for tests that need one.
+#[cfg(test)]
+pub fn gpu_or_skip(what: &str) -> bool {
+    match take_engine() {
+        Ok(vp) => {
+            park(vp);
+            true
+        }
+        Err(e) => {
+            eprintln!("skipping {what}: {e}");
+            false
+        }
+    }
 }
 
 /// The cancel flag of each running export task, by task id, for [`cancel`].
@@ -180,6 +237,7 @@ static RUNNING: Mutex<Vec<(u64, CancelFlag)>> = Mutex::new(Vec::new());
 /// Ask a running export to stop: its raw decode at the next stop point, its drawing before the
 /// next tile. False when no export has that task id. (The generic task cancel is Dev-3's
 /// #588 4b; it calls this for an export until it owns the flag itself.)
+#[allow(dead_code)] // the generic task cancel (#588 4b) is its caller
 pub fn cancel(task: u64) -> bool {
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     match running.iter().find(|(id, _)| *id == task) {
@@ -285,16 +343,7 @@ mod tests {
     }
 
     fn skip_without_gpu() -> bool {
-        match take_engine() {
-            Ok(vp) => {
-                park(vp);
-                false
-            }
-            Err(e) => {
-                eprintln!("skipping: {e}");
-                true
-            }
-        }
+        !gpu_or_skip("the export test")
     }
 
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the

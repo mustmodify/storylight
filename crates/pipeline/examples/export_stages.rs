@@ -75,6 +75,11 @@ fn main() -> anyhow::Result<()> {
         t.elapsed().as_secs_f64() * 1e3
     );
     println!("GPU memory, export viewport: {} (before the raw: {})", mb(export.gpu_memory_bytes()), mb(before));
+    for le in [1600u32, 2048, 4096] {
+        let t = Instant::now();
+        let fit = export.export_fit_rgb8(le)?;
+        println!("fit render at long edge {le}: {:>5.0} ms ({}x{}; render {:.0} ms, readback {:.0} ms)", t.elapsed().as_secs_f64() * 1e3, fit.w, fit.h, fit.times.render_ms, fit.times.readback_ms);
+    }
 
     // A second device in the same process: is the first's cost the shaders, compiled once?
     let t = Instant::now();

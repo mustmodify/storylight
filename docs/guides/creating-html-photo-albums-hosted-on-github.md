@@ -35,25 +35,18 @@ phone JPEGs rotate differently again. Don't rediscover this. If the photos
 aren't in Storylight yet, add the folder (Library → "+ Add collection") and open
 it once — that is what Storylight is for — then:
 
-- **`frame_render`** writes orientation-corrected JPEGs to a folder (the raw's
-  embedded preview). **2048 px on the long edge** (its default) is crisp on
-  screen wherever the source preview is at least that big; a 40–50 photo album
+- **`frame_render`** writes developed JPEGs to a folder: each photo as the
+  person's Develop shows it, with their edits and crop applied.
+  **2048 px on the long edge** (its default) is crisp on
+  screen; a 40–50 photo album
   lands well under 15 MB, which Pages serves happily. A photo is never
   enlarged: a source smaller than `long_edge` is written at its own size, and
   the reply names it with that size.
-- **`frame_render` exports the camera's own rendition, not the person's
-  edits.** It ignores the person's Develop edits (for example exposure, white
-  balance, noise reduction, their own rotation or straightening) and their
-  crop, so an album of picks they edited would show the unedited, uncropped
-  camera versions. **The reply tells you which picks that affects:** when a
-  frame it wrote has a Develop edit stored (a slider, crop, straighten, flip or
-  rotation off its default), the reply ends with "N of these M frames have
-  Develop edits that were not applied: <names>", and says nothing when none do.
-  If you see that line, say which ones and let the person decide before
-  anything is published. It reads each photo's edit as it is now, so a photo
-  whose edits were all undone or reset is not named; `history_list` with
-  `collection_id` and `filename` gives one named photo's Develop history. An
-  export that applies the edits is not built yet (TODO #84).
+- **`frame_render` applies the person's Develop edits and crop** (for example
+  exposure, white balance, noise reduction, their own rotation or
+  straightening), so an album of picks they edited shows them as edited.
+  `history_list` with `collection_id` and `filename` gives one named photo's
+  Develop history.
 - Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album —
   **after** looking at the grade histogram (`frame_metrics_get`): the sharpness
   score reads low-texture scenes (fog, haze, sky) as soft, so if a good-looking
@@ -158,7 +151,6 @@ an Open Graph card. Get this right or the link shows as bare text.
 ## Quick checklist
 
 - [ ] Photos exported with `frame_render` (2048 px, `min_score` set); held-back frames and frames written below 2048 px (a small source is never enlarged) reported
-- [ ] Read the `frame_render` reply for frames with Develop edits that were not applied (it ignores edits and crops) and told the person
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present
 - [ ] Single-weight display fonts set to `font-weight:normal; font-synthesis:none`

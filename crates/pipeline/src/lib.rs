@@ -1963,6 +1963,33 @@ impl Viewport {
         Ok(ExportImage { w: fw, h: fh, rgb, times })
     }
 
+    /// The developed frame at a size that fits `long_edge` pixels on its long side (never
+    /// larger than the frame itself), drawn in one pass from the working image: the Develop view
+    /// zoomed to fit, no full-resolution window and no tiles. What a web album wants: about the
+    /// time of one Develop frame, not of a 45 MP export. For an offscreen 8-bit viewport.
+    pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
+        anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
+        let bpp = self.offscreen.as_ref().map_or(4, |t| t.format().block_copy_size(None).unwrap_or(4));
+        anyhow::ensure!(bpp == 4, "export_fit_rgb8 needs an 8-bit target");
+        let scale = (long_edge.max(1) as f64 / fw.max(fh) as f64).min(1.0);
+        let (w, h) = (((fw as f64 * scale).round() as u32).max(1), ((fh as f64 * scale).round() as u32).max(1));
+        anyhow::ensure!(w <= self.max_texture_side() && h <= self.max_texture_side(), "{w}x{h} is too big for this GPU");
+        if self.config.width != w || self.config.height != h {
+            self.resize(w, h);
+        }
+        self.panes.clear();
+        let t_render = Instant::now();
+        self.render()?;
+        let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        let t_read = Instant::now();
+        let pixels = self.read_offscreen()?;
+        let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
+        let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        Ok(ExportImage { w, h, rgb, times })
+    }
+
     /// Drop the current image so the next render shows only the background.
     /// Also resets edits, since they belong to the image that just left.
     pub fn clear(&mut self) {
@@ -5275,6 +5302,38 @@ mod tests {
         let tiled = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).unwrap();
         let off = (0..(fw * fh) as usize).filter(|i| (0..3).any(|c| whole.rgb[i * 3 + c].abs_diff(tiled.rgb[i * 3 + c]) > 1)).count();
         assert!(off <= 8, "{off} of {} pixels differ by more than a level", fw * fh);
+    }
+
+    /// The fit render (an album's picture: the whole developed frame at a small size, from the
+    /// working image, no tiles) is the same picture as the full-size export shrunk: the same
+    /// frame, the same colours. It never enlarges: a frame smaller than the long edge keeps its size.
+    #[test]
+    fn a_fit_render_is_the_export_shrunk_and_never_enlarged() {
+        let Ok(mut vp) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw_wh(2048, 1024)).expect("load");
+        busy_params(&mut vp);
+        let full = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full size");
+        let fit = vp.export_fit_rgb8(256).expect("fit");
+        // 1536x896 (the crop of 2048x1024) at long edge 256: 256x149.
+        assert_eq!((fit.w, fit.h), (256, ((256.0 * full.h as f64 / full.w as f64).round()) as u32));
+        let mean = |img: &ExportImage| -> [f64; 3] {
+            let mut m = [0f64; 3];
+            for px in img.rgb.chunks_exact(3) {
+                for c in 0..3 {
+                    m[c] += px[c] as f64;
+                }
+            }
+            m.map(|s| s / (img.rgb.len() / 3) as f64)
+        };
+        let (a, b) = (mean(&full), mean(&fit));
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 3.0, "channel {c}: full {:.1} fit {:.1}", a[c], b[c]);
+        }
+        let big = vp.export_fit_rgb8(20_000).expect("a long edge past the frame");
+        assert_eq!((big.w, big.h), (full.w, full.h), "never enlarged: the frame's own size");
     }
 
     /// A straightened photo, or a crop between photosites, samples between texels, so a
