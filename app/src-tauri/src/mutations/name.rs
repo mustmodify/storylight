@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use storylight_bus::Message;
 use storylight_catalog::{ops::PileName, Actor, Catalog, Op, SeqId};
 
-use super::{flag, history};
+use super::history;
 use crate::commands::{apply_change, Change, Run};
 
 pub const TOPIC: &str = "pile.name.set";
@@ -25,7 +25,7 @@ pub fn run(msg: &Message) -> Result<Run, String> {
     let k = storylight_catalog::pathkey::canon_grouping_key(k);
     let name = msg.payload.get("name").and_then(Value::as_str).unwrap_or("").trim();
     let name = (!name.is_empty()).then(|| name.to_string());
-    Ok(Run::Ops(change(k, name, flag::actor_of(&msg.payload))))
+    Ok(Run::Ops(change(k, name, super::actor_of(&msg.payload))))
 }
 
 /// The change: the grouping's stored name, and the name of the pile its anchor

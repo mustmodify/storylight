@@ -55,6 +55,22 @@ const invoked = [
   ...new Set([...uiSource.matchAll(/invoke\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
 ].sort();
 
+// --- the arguments too (DVT-36) and the stub's canned replies (DVT-38) ------
+// Each readable `invoke("name", { ... })` must pass only keys the Rust function takes and every
+// one it requires (tools/ui-smoke/contract.js); each canned reply must be for a registered command.
+const contract = require("./contract.js");
+const checked = contract.check(root, registered);
+const canned = contract.cannedKeys(fs.readFileSync(path.join(__dirname, "stub.js"), "utf8"));
+const contractProblems = [
+  ...checked.unreadable.map((n) => `the signature of registered command ${n} was not found under app/src-tauri/src (the scrape needs updating)`),
+  ...checked.problems,
+  ...canned.filter((k) => !registered.includes(k)).map((k) => `tools/ui-smoke/stub.js has a canned reply for "${k}", which is not a registered command`),
+];
+if (contractProblems.length) {
+  console.error("the UI/backend contract does not hold:\n  " + contractProblems.join("\n  "));
+  process.exit(1);
+}
+
 // --- the same check for bus REQUESTS -------------------------------------
 // Changes to the user's data are request messages now (photo.flag.set, pile.set,
 // history.undo, …), each handled by exactly one receiver registered from the

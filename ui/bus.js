@@ -160,7 +160,9 @@
     /// over in call order like `request`, but no promise, no timers and no
     /// answer to hear. Nothing is surfaced if the hand-over fails.
     send(topic, payload = null) {
-      invoke("bus_request", { topic: String(topic), payload, id: newId() }).catch(() => {});
+      const id = newId();
+      recordOutgoing(String(topic), payload, id);
+      invoke("bus_request", { topic: String(topic), payload, id }).catch(() => {});
     },
 
     /// Send a request — work that must happen, done by the one receiver for
@@ -175,6 +177,7 @@
       const t = String(topic);
       const id = newId();
       const sent = Date.now();
+      recordOutgoing(t, payload, id);
       // `opts.initiated`: when the command was decided, if the caller knows. Else
       // the key press or drop that just happened (never a drag's start), else now.
       const initiatedAt = timingOn ? (opts && opts.initiated) || recentInput() || stampNow() : undefined;
@@ -250,12 +253,48 @@
   // subscribes at load (so nothing published after startup is missed) but only
   // builds its DOM the first time you open it.
   const CAP = 500;
+  // Only the newest KEEP_PAYLOADS records keep their payload, and nothing is turned into text
+  // until the panel is open: a pile reply of a 1800-frame collection is 0.4 MB of JSON and
+  // 0.5 ms to stringify, and 500 of them held 198 MB (SHL-28, #376). An older record keeps its
+  // header (time, origin, topic, id) and loses the payload. A kept payload is a reference, so the
+  // panel shows it as it is when it is read, which is what a sender that edits it afterwards left.
+  const KEEP_PAYLOADS = 50;
+  // A payload's text is cut here when it is shown; the panel is for reading, not for diffing.
+  const MAX_TEXT = 20000;
   const buffer = [];
   let panel = null;
   let listEl = null;
   let countEl = null;
   let filterEl = null;
   let isOpen = false;
+
+  // A request the UI sends goes to its receiver over `bus_request`, which the bridge does
+  // not echo back, so the panel records it here (its reply comes back as a backend row
+  // whose `reply_to` is this id).
+  function recordOutgoing(topic, payload, id) {
+    addRecord({ t: Date.now(), topic, origin: "frontend", payload, id });
+  }
+
+  function payloadText(payload) {
+    try {
+      return payload == null ? "null" : JSON.stringify(payload);
+    } catch (_) {
+      return String(payload);
+    }
+  }
+
+  /// A record's payload as text, made the first time it is needed and kept; "" for one whose
+  /// payload was let go.
+  function textOf(rec) {
+    if (rec.payloadStr === undefined) {
+      if (!("payload" in rec)) return "";
+      let text = payloadText(rec.payload);
+      if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}… (${text.length - MAX_TEXT} more characters)`;
+      rec.payloadStr = text;
+      delete rec.payload;
+    }
+    return rec.payloadStr;
+  }
 
   function fmtTime(ms) {
     const d = new Date(ms);
@@ -266,11 +305,7 @@
   function matches(rec, q) {
     if (!q) return true;
     q = q.toLowerCase();
-    return (
-      rec.topic.toLowerCase().includes(q) ||
-      rec.origin.includes(q) ||
-      (rec.payloadStr && rec.payloadStr.toLowerCase().includes(q))
-    );
+    return rec.topic.toLowerCase().includes(q) || rec.origin.includes(q) || textOf(rec).toLowerCase().includes(q);
   }
 
   // One row element for a record. Built with textContent throughout — a payload
@@ -290,11 +325,21 @@
     const head = document.createElement("div");
     head.className = "bus-head";
     head.append(time, origin, topic);
+    // A request's id, or the id of the request a reply answers.
+    const ref = rec.id ? rec.id : rec.replyTo ? `↩ ${rec.replyTo}` : "";
+    if (ref) {
+      const idEl = document.createElement("span");
+      idEl.className = "bus-id";
+      idEl.textContent = String(ref).slice(0, rec.id ? 8 : 10);
+      idEl.title = String(ref);
+      head.append(idEl);
+    }
     row.append(head);
-    if (rec.payloadStr && rec.payloadStr !== "null") {
+    const text = textOf(rec);
+    if (text && text !== "null") {
       const body = document.createElement("div");
       body.className = "bus-payload";
-      body.textContent = rec.payloadStr;
+      body.textContent = text;
       row.append(body);
     }
     return row;
@@ -314,6 +359,10 @@
   function addRecord(rec) {
     buffer.push(rec);
     if (buffer.length > CAP) buffer.shift();
+    // The record that just fell out of the newest KEEP_PAYLOADS lets its payload go, unless the
+    // panel already made its text.
+    const old = buffer[buffer.length - 1 - KEEP_PAYLOADS];
+    if (old && old.payloadStr === undefined) delete old.payload;
     if (!isOpen || !listEl) return;
     if (countEl) countEl.textContent = `${buffer.length}`;
     const q = filterEl ? filterEl.value.trim() : "";
@@ -420,13 +469,7 @@
 
   // Buffer everything from load; matching the Rust `Filter::All`.
   window.Bus.on("", (payload, msg) => {
-    let payloadStr;
-    try {
-      payloadStr = payload == null ? "null" : JSON.stringify(payload);
-    } catch (_) {
-      payloadStr = String(payload);
-    }
-    addRecord({ t: Date.now(), topic: msg.topic, origin: msg.origin, payloadStr });
+    addRecord({ t: Date.now(), topic: msg.topic, origin: msg.origin, payload, replyTo: msg.reply_to || undefined });
   });
 
   document.addEventListener("keydown", (e) => {

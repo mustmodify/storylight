@@ -108,7 +108,8 @@ function analysisRowHtml(r) {
 function analysisSubHtml(s) {
   return (
     `<div class="an-sub" data-sub="${esc(s.id)}">${esc(s.title)}</div>` +
-    s.rows.map(analysisRowHtml).join("")
+    s.rows.map(analysisRowHtml).join("") +
+    (s.subsections || []).map(analysisSubHtml).join("")
   );
 }
 
@@ -207,12 +208,6 @@ function syncDevelopToContext() {
   renderDevelopNav();
   loadDevelopPhoto(frame.path);
 }
-
-tabs.develop.onclick = () => {
-  showView("develop");
-  syncDevelopToContext(); // a different photo opens itself (and clears the debt below)
-  if (viewportReopenOwed && currentDevelopPath) reopenForRebuiltViewport();
-};
 
 window.addEventListener("keydown", (e) => {
   if (!views.analysis.classList.contains("active")) return;

@@ -8,7 +8,7 @@
 // random dark theme. The design source of truth is the intro prototype; this is
 // its port into the app, with the reveal done by fading the overlay rather than
 // crossfading to a gel background (the app chrome is still the charcoal theme —
-// see TODO: adopt the light-field as the app background).
+// see TODO #137: adopt the light-field as the app background).
 // ---------------------------------------------------------------------------
 (function () {
   "use strict";
@@ -58,13 +58,16 @@
     canvas.width = W * DPR; canvas.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     buildMote();
     LW = 200; LH = Math.max(60, Math.min(400, Math.round(LW * H / W) || 120)); lo.width = LW; lo.height = LH; loData = loctx.createImageData(LW, LH);
+    // Setting the canvas size cleared it. A splash that is animating redraws on its next frame; one that
+    // is still (stood down, reduced motion) has none, so draw it again now or it stays black (SHL-34).
+    if (!raf && !done) drawMode();
   }
   addEventListener("resize", resize);
 
   // ---- envelope / phases ----------------------------------------------
-  const REST = { motion: 0.32, presence: 0.55 };
+  const REST = { motion: 0.32 };
   const env = { motion: 0, presence: 0, target: { motion: 0, presence: 0 } };
-  let phase = "idle", reveal = 0, warp = 0, gather = 0;
+  let phase = "idle", warp = 0;
   function setPhase(p) {
     phase = p;
     if (p === "intro" || p === "sustain" || p === "warp") { env.target.motion = 1; env.target.presence = 1; }
@@ -189,7 +192,6 @@
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now; const k = 1 - Math.pow(0.0015, dt);
     env.motion += (env.target.motion - env.motion) * k; env.presence += (env.target.presence - env.presence) * k;
-    if (phase !== "idle") reveal += (1 - reveal) * k;
     if (phase === "intro" && env.motion > 0.98) setPhase("sustain");
     if (phase === "warp") { warp = Math.min(1, warp + dt / 0.85); if (warp >= 1) setPhase("done"); }
     const boost = (phase === "warp") ? (mode === "aurora" ? 6 : mode === "prism" ? 3 : mode === "waves" ? 2 : 0) : 0;
@@ -248,7 +250,15 @@
     const ev = window.__TAURI__ && window.__TAURI__.event;
     if (ev && ev.listen) {
       ev.listen("health://tick", (e) => {
-        const s = e && e.payload && typeof e.payload.score === "number" ? e.payload.score : null;
+        const p = e && e.payload;
+        let s = p && typeof p.score === "number" ? p.score : null;
+        // The score is the worst of four subsystems, storage among them; the animation uses the processor,
+        // the memory and the GPU, so a nearly full disk is no reason to stop it (SHL-33).
+        const h = p && p.health;
+        if (h) {
+          const pts = ["processor", "memory", "gpu"].map((k) => h[k] && h[k].score && h[k].score.points).filter((v) => typeof v === "number");
+          if (pts.length) s = Math.min(...pts);
+        }
         stopAnimationIfBusy(s);
       })
         .then((un) => { if (done) { try { un(); } catch (_) {} } else { unlistenHealth = un; } })
@@ -286,6 +296,9 @@
     finishing = true;              // block finish() AND the safety-net outro below
     clearTimeout(safetyTimer);
     clearInterval(statusTimer);    // stop the "Preparing… / Ready" cycling
+    cancelAnimationFrame(raf);     // nothing to animate while the message waits for OK (SHL-46)
+    raf = 0;
+    drawMode();
     if (statusEl) {
       statusEl.textContent = msg || "Storylight couldn't start.";
       statusEl.classList.add("sl-error");
@@ -297,19 +310,20 @@
       btn.textContent = "OK";
       btn.addEventListener("click", onAck);
       (host.querySelector(".sl-splash") || host).appendChild(btn);
+      btn.focus();
     }
   }
 
-  window.SLLoading = { finish: finish, fail: finish, error: showError };
+  window.SLLoading = { finish: finish, error: showError };
 
   // ---- boot ------------------------------------------------------------
   resize();
-  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; reveal = 1; drawMode(); }
+  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); }
   else {
     // Alive and fully visible from frame one — no motion ramp, no fade-in. The
     // field just drifts (its own slow motion) while the words sit there to be
     // read; MIN_MS guarantees that reading beat before the warp.
-    setPhase("intro"); env.motion = 1; env.presence = 1; reveal = 1;
+    setPhase("intro"); env.motion = 1; env.presence = 1;
     last = performance.now(); raf = requestAnimationFrame(frame);
   }
   statusTimer = setInterval(cycleStatus, 900);

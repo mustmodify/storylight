@@ -1,4 +1,6 @@
 /target
+# Written by tauri's build script on every build.
+app/src-tauri/gen/schemas/
 node_modules/
 dist/
 *.slcat

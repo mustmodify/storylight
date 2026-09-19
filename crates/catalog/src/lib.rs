@@ -235,6 +235,27 @@ pub struct StatsRow {
     pub stats_json: String,
 }
 
+/// What a seed from sidecars changed ([`Catalog::seed_dir_from_sidecars`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Seeded {
+    /// Rows whose flag or label a sidecar changed.
+    pub rows: usize,
+    /// Develop edits a sidecar replaced.
+    pub edits: usize,
+    /// The flags among those rows that really changed value, for the `photo.flag.changed` fact.
+    pub flag_changes: Vec<FlagChange>,
+    /// The id the seed put in the history guard of each of those flags (`sidecar-<uuid>`), the
+    /// `by` of that fact.
+    pub by: String,
+}
+
+impl Seeded {
+    /// (rows, edits).
+    pub fn counts(&self) -> (usize, usize) {
+        (self.rows, self.edits)
+    }
+}
+
 /// Who is behind a change — part of the context most mutations carry (alongside
 /// the collection and a [`SeqId`]). Its oldest job is the polarity behind the
 /// `draft` flag: only the `Algorithm` makes drafts (disposable on re-cluster);
@@ -3183,9 +3204,9 @@ impl Catalog {
     /// files in `dir` — only where the catalog has no fresher row (fresher =
     /// the DB row changed after the sidecar file did). Seeded rows are marked
     /// clean, since their content CAME from the sidecar. Returns
-    /// (flags seeded, edits seeded).
-    pub fn seed_dir_from_sidecars(&self, dir: &Path) -> Result<(usize, usize)> {
-        let Ok(rd) = std::fs::read_dir(dir) else { return Ok((0, 0)) };
+    /// what it changed, [`Seeded`].
+    pub fn seed_dir_from_sidecars(&self, dir: &Path) -> Result<Seeded> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(Seeded::default()) };
         // Phase 1, with NO lock held (#215): list, stat and XML-parse every
         // sidecar. The window's own commands (the recents, the saved location, a
         // develop save) wait on the single writer lock, so holding it across
@@ -3219,7 +3240,7 @@ impl Catalog {
             found.push(Found { media, key, side_ms, read });
         }
         if found.is_empty() {
-            return Ok((0, 0));
+            return Ok(Seeded::default());
         }
         // Phase 2: one transaction for the whole directory (findings #21/#86),
         // holding the lock only for the freshness checks and the writes. The first
@@ -3231,6 +3252,10 @@ impl Catalog {
         // earlier content; the window is the length of this transaction.)
         let mut flags = 0usize;
         let mut edits = 0usize;
+        let mut flag_changes: Vec<FlagChange> = Vec::new();
+        // One id for the whole seed: the history guard of every flag it changes, and the `by` of the
+        // fact the app publishes for them.
+        let by = format!("sidecar-{}", uuid::Uuid::new_v4());
         let mut conn = self.writer();
         let tx = conn.transaction()?;
         for Found { media, key, side_ms, read } in found {
@@ -3278,15 +3303,20 @@ impl Catalog {
                             params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                         )?;
                         // The sidecar just changed this flag behind the history's
-                        // back, so no undo or redo may overwrite it. A fresh id, not
-                        // a delete: a redo expecting "no earlier message" must not
-                        // match a photo the sidecar just changed.
+                        // back, so no undo or redo may overwrite it. A fresh id (one
+                        // for the whole seed), not a delete: a redo expecting "no
+                        // earlier message" must not match a photo the sidecar just
+                        // changed.
                         if read.flag.is_some() {
                             tx.execute(
                                 "INSERT INTO last_change(path, field, msg_id) VALUES(?1, 'flag', ?2)
                                  ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
-                                params![key, format!("sidecar-{}", uuid::Uuid::new_v4())],
+                                params![key, by],
                             )?;
+                            let before = row.as_ref().map_or(0, |(_, f, _)| *f as i8);
+                            if before != flag {
+                                flag_changes.push(FlagChange { path: key.clone(), before, after: flag });
+                            }
                         }
                         flags += 1;
                     }
@@ -3322,7 +3352,7 @@ impl Catalog {
             }
         }
         tx.commit()?;
-        Ok((flags, edits))
+        Ok(Seeded { rows: flags, edits, flag_changes, by })
     }
 
     // ---------------------------------------------------------------- backup
@@ -3788,7 +3818,7 @@ mod tests {
         });
         let seeded = cat.seed_dir_from_sidecars(&shoot);
         *super::seed_hook::AT_READ.lock().unwrap() = None;
-        let (flags, _) = seeded.unwrap();
+        let (flags, _) = seeded.unwrap().counts();
         assert_eq!(flags, 3, "the three picks are still seeded");
         assert_eq!(LOCK_HELD_AT_READ.load(Ordering::SeqCst), 0, "a sidecar was read while the writer lock was held");
         assert_eq!(LOCK_FREE_AT_READ.load(Ordering::SeqCst), 3, "every sidecar was read with the lock free");
