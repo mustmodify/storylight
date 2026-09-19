@@ -112,6 +112,7 @@ available, and rename that one, which is not always the newest.
 | `screen.changed` | the fact that the UI moved to another screen | item 157 |
 | `histogram.ready` | the fact that a photo's histogram has been computed | item 157 |
 | **full-view** | one photo at full screen from a stored rendered preview, apart from Develop (#605) | item 168, 2026-09-13: "an image in full-screen is called --- full-view". Its ids in code follow §4 and item 155. Not "loupe" (the stack drawer's word in the code) |
+| `/full` | the palette word that opens full-view (#605; joins the word table when full-view is built) | JW, 2026-09-13, right after item 168: "/full" |
 | noun-first MCP tool names | `frame_list`, `photo_flag_set`, ... (the old `list_frames`, `update_frame` retired) | commands-and-ops.md §3.3a, 2026-09-05 |
 
 Answers not repeated here live in todo #537 (and the question store,
