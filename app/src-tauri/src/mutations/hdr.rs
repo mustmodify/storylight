@@ -220,7 +220,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
 
     let run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| step(1))?;
     cancel.check()?;
-    let hdr::Run { frames, scales, gains, merged, ghosts, .. } = run;
+    let hdr::Run { frames, scales, gains, merged, ghosts, noise_match, .. } = run;
     let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
     let size = (frames[base].raw.width, frames[base].raw.height);
     let mut merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
@@ -251,7 +251,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
 
     // What undo and redo need, kept apart from the catalog: the request, and the file it made; and the
     // Problems picture the screen shows.
-    write_recipe(by, req, &path, Some(&problems));
+    write_recipe(by, req, &path, Some(&problems), Some(&noise_match));
 
     // Register the new file like any other in the collection, then put it in the Base's stack.
     let cat = CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
@@ -294,13 +294,25 @@ fn problems_path(by: &str) -> PathBuf {
     recipe_path(by).with_extension("problems.jpg")
 }
 
-/// Remember the merge of history entry `by`: its request, the file it made and (when there is one)
-/// how much of the picture the Problems view marks; the Problems picture itself goes beside it.
-fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, hdr::ProblemStats)>) {
+/// Remember the merge of history entry `by`: its request, the file it made, the engine that made it
+/// and what its noise matching did (#629), and (when there is one) how much of the picture the Problems
+/// view marks; the Problems picture itself goes beside it.
+fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, hdr::ProblemStats)>, noise: Option<&hdr::NoiseMatch>) {
     let mut json = json!({
         "collection": req.collection, "bracket": req.bracket, "base": req.base, "files": req.files,
         "file": file, "actor": super::actor_name(req.actor),
+        "engine": format!("{:016x}", hdr::ENGINE_ID),
     });
+    if let Some(m) = noise {
+        json["noise_match"] = json!({
+            "base_only_quads": m.quads,
+            "edge_crispness": m.crispness(),
+            "levels": m.bins.iter().map(|b| json!({
+                "stop": b.stop, "band": b.band, "samples": b.samples,
+                "ratio_before": b.ratio_before, "ratio_after": b.ratio_after, "alpha": b.alpha,
+            })).collect::<Vec<_>>(),
+        });
+    }
     let path = recipe_path(by);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -622,10 +634,37 @@ mod tests {
             base: dir.join("b.cr3"),
             actor: Actor::User,
         };
-        write_recipe("m-hdr-d1", &req, &dng, None);
+        write_recipe("m-hdr-d1", &req, &dng, None, None);
         let msg = Message::backend(FINISH, json!({ "collection": coll, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-d1" }));
         finish(&c, &msg).unwrap();
         Merged { c, dng, _cache, root }
+    }
+
+    /// #629: the recipe names the engine that made the merge and what its noise matching did, so a merge
+    /// made by another engine can be told from one made by this.
+    #[test]
+    fn the_recipe_records_the_engine_and_the_noise_matching() {
+        let root = std::env::temp_dir().join(format!("storylight-hdr-recipe-noise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let req = Request { collection: "C:/shoot".into(), bracket: "a.cr3".into(), files: vec!["a.cr3".into(), "b.cr3".into()], base: "b.cr3".into(), actor: Actor::User };
+        let noise = hdr::NoiseMatch {
+            quads: 1234,
+            bins: vec![hdr::BinMatch { stop: -8, band: 0, samples: 500, ratio_before: 2.8, ratio_after: 1.2, alpha: 0.6 }],
+            edge_before: 1.0,
+            edge_after: 0.99,
+        };
+        write_recipe("m-recipe-noise", &req, Path::new("C:/shoot/b-SL-HDR.dng"), None, Some(&noise));
+        let v: Value = serde_json::from_slice(&std::fs::read(recipe_path("m-recipe-noise")).unwrap()).unwrap();
+        assert_eq!(v["engine"], json!(format!("{:016x}", hdr::ENGINE_ID)));
+        assert_eq!(v["noise_match"]["base_only_quads"], json!(1234));
+        assert_eq!(v["noise_match"]["levels"][0]["stop"], json!(-8));
+        assert!((v["noise_match"]["edge_crispness"].as_f64().unwrap() - 0.99).abs() < 1e-6);
+        // a merge with nothing to say about it still names its engine
+        write_recipe("m-recipe-plain", &req, Path::new("C:/shoot/b-SL-HDR.dng"), None, None);
+        let v: Value = serde_json::from_slice(&std::fs::read(recipe_path("m-recipe-plain")).unwrap()).unwrap();
+        assert!(v.get("engine").is_some() && v.get("noise_match").is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The files of the stack the merge's Base is in.
