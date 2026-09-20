@@ -166,7 +166,8 @@ pub fn develop_photo(
 ) -> Result<Developed, Failure> {
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     // A profile only means something to a raw.
-    let profile = edit.profile.clone().filter(|_| crate::decodes_as_raw(Path::new(src)));
+    let raw_photo = crate::decodes_as_raw(Path::new(src));
+    let profile = edit.profile.clone().filter(|_| raw_photo);
     let decoded = crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
@@ -177,6 +178,8 @@ pub fn develop_photo(
             Decoded::Raw(d) => vp.load_decoded(d)?,
             Decoded::Image(d) => vp.load_decoded_image(d)?,
         };
+        // As Develop shows it: a raw's lens correction goes on too.
+        vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
         crate::apply_edit(&mut vp, &edit);
         match long_edge {
             Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),

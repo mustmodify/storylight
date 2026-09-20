@@ -3098,6 +3098,15 @@ impl Viewport {
         self.lens = lens;
     }
 
+    /// [`Viewport::set_lens_correction`] from a matched profile, for the open
+    /// photo's own shape (the texture's width over its height, as stored).
+    pub fn set_lens_profile(&mut self, profile: Option<lensfun::LensProfile>) {
+        self.lens = profile.zip(self.image.as_ref()).and_then(|(p, img)| {
+            let aspect = img.width as f32 / (img.height as f32).max(1.0);
+            lens::LensCorrection::new(&p.correction, p.lens_crop, p.camera_crop, aspect)
+        });
+    }
+
     /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
     /// `sx`/`sy` (letterbox scale) and the zoom rows only matter to the
     /// display shader, but writing them here too costs nothing and keeps one
