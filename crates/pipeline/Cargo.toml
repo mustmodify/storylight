@@ -13,6 +13,8 @@ rawler = "0.8"
 # The HDR merge engine (src/hdr.rs) works its rows in parallel.
 rayon = "1"
 raw-window-handle = "0.6"
+# The lensfun lens-profile reader (src/lensfun.rs, #604); the version the catalog crate pins.
+quick-xml = "0.41"
 # JPEG/PNG/TIFF decode for the non-raw develop path.
 image = "0.25"
 # Only for examples/decode_contention.rs, to compare the allocators (#575).

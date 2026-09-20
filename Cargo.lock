@@ -5342,6 +5342,7 @@ dependencies = [
  "jxl-oxide",
  "mimalloc",
  "pollster",
+ "quick-xml",
  "raw-window-handle",
  "rawler",
  "rayon",
