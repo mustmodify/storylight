@@ -69,6 +69,35 @@ mod tests {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
     }
 
+    /// Measurement, not a check (#605): `SL_MEASURE_RAW=<a raw> cargo test -p storylight --bin
+    /// storylight measure_rendered -- --ignored --nocapture`. Draws the photo at 800 and 2560 px,
+    /// twice each, and prints the time of each stage and the size of the file.
+    #[test]
+    #[ignore]
+    fn measure_rendered() {
+        let _own = crate::export::engine_test_lock();
+        let Ok(raw) = std::env::var("SL_MEASURE_RAW") else { return };
+        let (root, cat, _coll) = fixture("measure");
+        for le in [800u32, 2560, 800, 2560] {
+            let t0 = std::time::Instant::now();
+            let d = crate::export::develop_photo(&cat, &raw, Some(le), &CancelFlag::default(), &mut |_, _| true)
+                .map_err(|f| f.message())
+                .unwrap();
+            let t1 = std::time::Instant::now();
+            let img = d.image;
+            let bytes = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).unwrap();
+            let t2 = std::time::Instant::now();
+            let path = root.join(format!("m{le}.jpg"));
+            std::fs::write(&path, &bytes).unwrap();
+            let t3 = std::time::Instant::now();
+            eprintln!(
+                "MEASURE {le}px -> {}x{}: develop (decode + render) {} ms, encode {} ms, write {} ms, {} KB",
+                img.w, img.h, (t1 - t0).as_millis(), (t2 - t1).as_millis(), (t3 - t2).as_millis(), bytes.len() / 1024
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A picture is drawn once; the second ask reads the file. An edit draws a new one and
     /// leaves the old; nothing is enlarged; an unreadable photo is an error and keeps nothing.
     #[test]

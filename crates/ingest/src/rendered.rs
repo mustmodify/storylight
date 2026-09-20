@@ -20,8 +20,8 @@ use crate::{pathkey, write_atomic};
 /// What a picture was drawn by. Bump it when the pipeline changes a photo's look.
 pub const RENDER_VERSION: u32 = 1;
 
-/// How large the folder may grow before a sweep trims it: about 1,000 photos at 2560 px is ~600 MB,
-/// so this holds a few thousand.
+/// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
+/// about 780 KB (measured, #605), so 1,000 photos are ~780 MB and this holds about 5,000.
 pub const RENDERED_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The cache folder.
