@@ -83,7 +83,9 @@ fn histogram_cs(
         let suv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
         if (inside_crop(suv)) {
             let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
-            var c = graded_color(raw, suv);
+            // The lens's falloff lifted, as on screen: the corners are not a darker tone.
+            let lens_gain = select(1.0, lens_vignette_gain(suv), (i32(params.lens_geom.w) & 2) != 0);
+            var c = graded_color(raw * lens_gain, suv);
             c = display_encode(c);
 
             let r = min(u32(c.r * 256.0), 255u);

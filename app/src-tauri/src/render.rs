@@ -38,6 +38,7 @@ use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use storylight_pipeline::lensfun::LensProfile;
 use storylight_pipeline::{Decoded, HistogramData, LoadStats, Pane, Viewport};
 use tokio::sync::oneshot;
 
@@ -74,6 +75,8 @@ pub trait Target {
     fn showing_preview(&self) -> bool;
     fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32);
     fn load(&mut self, decoded: &Self::Decoded, path: &str) -> anyhow::Result<Self::Stats>;
+    /// The lens correction for the photo just loaded (a load clears the last one).
+    fn set_lens(&mut self, lens: Option<LensProfile>);
     fn apply(&mut self, edit: &DevelopEdit);
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// A new photo opens with the crop tool closed and zoomed out: both are
@@ -109,6 +112,9 @@ impl Target for Viewport {
             Decoded::Raw(d) => self.load_decoded(d),
             Decoded::Image(d) => self.load_decoded_image(d),
         }
+    }
+    fn set_lens(&mut self, lens: Option<LensProfile>) {
+        self.set_lens_profile(lens)
     }
     fn apply(&mut self, edit: &DevelopEdit) {
         apply_edit(self, edit)
@@ -170,6 +176,8 @@ pub enum Msg<T: Target> {
         gen: u64,
         path: String,
         decoded: T::Decoded,
+        /// What the photo's lens does, from the lensfun database, if it has a profile there.
+        lens: Option<LensProfile>,
         edit: DevelopEdit,
         sent: Instant,
         reply: Reply<Loaded<T::Stats>>,
@@ -625,7 +633,7 @@ fn apply_batch<T, P>(
                     p.dirty = true;
                 }
             }
-            Msg::Load { gen, path, decoded, edit, sent, reply } => {
+            Msg::Load { gen, path, decoded, lens, edit, sent, reply } => {
                 if OPEN_GEN.load(SeqCst) != gen {
                     let _ = reply.send(Err(SUPERSEDED.into()));
                     continue;
@@ -650,6 +658,7 @@ fn apply_batch<T, P>(
                         // The stored edit before the first visible paint, so
                         // the photo opens looking the way it was left. The UI
                         // mirrors the crop tool and zoom reset on the reply.
+                        t.set_lens(lens);
                         t.apply(&edit);
                         t.open_reset();
                         CROP_TOOL_ACTIVE.store(false, Relaxed);
@@ -770,6 +779,7 @@ mod tests {
         fn load_preview(&mut self, _: &[u8], w: u32, h: u32) {
             self.log.push(format!("preview {w}x{h}"));
         }
+        fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
             if path == "panic" {
                 panic!("load panicked");
@@ -955,7 +965,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         let _ = load.blocking_recv();
         assert!(wait(params(&r, 1.0)).is_err(), "the rebuild failed");
         assert!(!log.take().contains(&"reset".to_string()), "nothing to reopen into yet");
@@ -975,7 +985,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "overtaken".into(), decoded: (), edit: edit(5.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "overtaken".into(), decoded: (), lens: None, edit: edit(5.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(load).err().as_deref(), Some(SUPERSEDED), "review of d3cb479 #1");
         let l = log.take();
         let i = l.iter().position(|s| s == "load overtaken").unwrap();
@@ -1064,7 +1074,7 @@ mod tests {
         let h = histogram(&r);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, _load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(busy).is_ok());
         assert!(h.blocking_recv().is_err(), "failed, not zeros from the new viewport");
     }
@@ -1079,14 +1089,14 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "a".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(load).unwrap().blank_ms, None, "no blank, nothing to report");
 
         r.send(Msg::Blank);
         std::thread::sleep(Duration::from_millis(80)); // the blank frame is presented, alone
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         let ms = wait(load).unwrap().blank_ms.expect("a blank frame was on screen before the load");
         assert!((60..1000).contains(&ms), "about the 80 ms it waited, got {ms}");
     }
@@ -1101,7 +1111,7 @@ mod tests {
         let before = OPEN_GEN.load(SeqCst);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(load).is_ok());
         r.send(Msg::Preview { gen: before, rgba: vec![], w: 4, h: 3 });
         let _ = wait(params(&r, 1.0));
@@ -1161,7 +1171,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(5.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), lens: None, edit: edit(5.0), sent: Instant::now(), reply: tx });
         let p = params(&r, 6.0);
         let loaded = wait(load).expect("loaded");
         assert_eq!(loaded.stats, 7);
@@ -1171,7 +1181,7 @@ mod tests {
         assert!(l[i..].iter().position(|s| s == "apply 6") > l[i..].iter().position(|s| s == "apply 5"));
 
         let (tx, stale) = oneshot::channel();
-        r.send(Msg::Load { gen: gen.wrapping_sub(1), path: "a".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen: gen.wrapping_sub(1), path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(stale).err().as_deref(), Some(SUPERSEDED));
         assert!(!log.take().iter().any(|s| s == "load a"));
     }
@@ -1206,7 +1216,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         let after = params(&r, 2.0);
         assert!(wait(busy).is_ok());
         let failed = load.blocking_recv();

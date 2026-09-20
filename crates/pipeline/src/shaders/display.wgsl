@@ -266,11 +266,6 @@ fn label_band(pos: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
 // Lens correction (#604; lens.rs is the same maths on the CPU). Everything is in
 // the texture's own coordinates, with radii in half-shorter-side units (1 at half
 // the shorter side) times `lens_geom.x`.
-fn lens_units() -> vec2<f32> {
-    let aspect = max(params.lens_geom.z, 1e-3);
-    return select(vec2<f32>(1.0, 1.0 / aspect), vec2<f32>(aspect, 1.0), aspect >= 1.0) * 2.0;
-}
-
 // `g(r)` of `Rd = r * g(r)`: the distortion model in `lens_dist`.
 fn lens_distortion_gain(r: f32) -> f32 {
     let kind = i32(params.lens_dist.x);
@@ -295,17 +290,6 @@ fn lens_read(suv: vec2<f32>, tca: bool, scale: vec3<f32>) -> vec2<f32> {
         n = n * lens_distortion_gain(length(n));
     }
     return vec2<f32>(0.5) + n / u;
-}
-
-// What the source pixel at `src` is multiplied by to undo the lens's falloff:
-// radius 1 at the frame's corner.
-fn lens_vignette_gain(src: vec2<f32>) -> f32 {
-    let u = lens_units();
-    let d = (src - vec2<f32>(0.5)) * u;
-    let r2 = dot(d, d) / max(dot(u, u) * 0.25, 1e-6);
-    let k = params.lens_vig.xyz;
-    let falloff = 1.0 + k.x * r2 + k.y * r2 * r2 + k.z * r2 * r2 * r2;
-    return 1.0 / max(falloff, 0.05);
 }
 
 @fragment

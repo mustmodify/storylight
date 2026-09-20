@@ -1295,6 +1295,7 @@ function openSettings() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("export-folder").value = settings.export_folder || "";
+  $("lensfun-folder").value = settings.lensfun_folder || "";
   updateTmplPreview();
   refreshClaudeStatus();
   loadDevSettings();
@@ -1475,6 +1476,14 @@ $("browse-export").onclick = async () => {
   const d = await open({ directory: true, title: "Choose the folder exports go to", defaultPath: $("export-folder").value || undefined });
   if (d) $("export-folder").value = d;
 };
+$("browse-lensfun").onclick = async () => {
+  const d = await open({ directory: true, title: "Choose the lensfun database folder (its data/db)", defaultPath: $("lensfun-folder").value || undefined });
+  if (d) $("lensfun-folder").value = d;
+};
+// No link opener is wired into the app, so the address is shown and copied.
+$("copy-lensfun-url").onclick = async () => {
+  try { await navigator.clipboard.writeText($("lensfun-url").textContent.trim()); } catch (e) { slog(`lensfun link not copied: ${e}`, "warn"); }
+};
 $("settings-save").onclick = async () => {
   const prevGap = settings.gap_secs;
   const next = {
@@ -1485,6 +1494,7 @@ $("settings-save").onclick = async () => {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     export_folder: $("export-folder").value.trim(),
+    lensfun_folder: $("lensfun-folder").value.trim(),
   };
   // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused
   // save left the screens running on settings the backend never took). A refusal is said in the dialog.

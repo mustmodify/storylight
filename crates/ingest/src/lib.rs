@@ -1900,6 +1900,10 @@ pub struct Settings {
     /// both set this one value.
     #[serde(default)]
     pub export_folder: String,
+    /// Where the user keeps the lensfun lens database (its `data/db` folder), read for the
+    /// lens corrections (#604). Empty until chosen; none of the database is bundled.
+    #[serde(default)]
+    pub lensfun_folder: String,
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -1918,6 +1922,7 @@ impl Default for Settings {
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
             export_folder: String::new(),
+            lensfun_folder: String::new(),
         }
     }
 }

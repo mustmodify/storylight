@@ -137,10 +137,9 @@ fn level(img: &ExportImage, x: u32, y: u32) -> f32 {
     (img.rgb[i] as f32 + img.rgb[i + 1] as f32 + img.rgb[i + 2] as f32) / 3.0
 }
 
-/// A flat grey wall shot through a lens that darkens the corners comes out flat:
-/// corner to centre within 3 display levels.
-#[test]
-fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
+/// A flat grey wall as a lens that darkens the corners shoots it, and the
+/// correction for that lens.
+fn vignetted_wall() -> (DecodedImage, LensCorrection) {
     use crate::lensfun::Vignetting;
     let v = Vignetting { focal: 24.0, aperture: 2.8, distance: 1000.0, k: [-0.5, 0.1, 0.0] };
     let profile = Correction { vignetting: Some(v), ..Correction::default() };
@@ -155,7 +154,14 @@ fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
             px[i..i + 3].fill(srgb8(linear));
         }
     }
-    let img = DecodedImage { samples: Samples::Rgba8(px), w: W, h: H, full_w: W, full_h: H, orientation: 1, decode_ms: 0.0 };
+    (DecodedImage { samples: Samples::Rgba8(px), w: W, h: H, full_w: W, full_h: H, orientation: 1, decode_ms: 0.0 }, lens)
+}
+
+/// A flat grey wall shot through a lens that darkens the corners comes out flat:
+/// corner to centre within 3 display levels.
+#[test]
+fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
+    let (img, lens) = vignetted_wall();
     let render = |lens: Option<LensCorrection>| {
         let mut vp = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm).ok()?;
         vp.load_decoded_image(&img).expect("load");
@@ -170,6 +176,41 @@ fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
     assert!(gap(&plain) > 15.0, "without the profile the corner is {} levels darker; the measure is blind", gap(&plain));
     let fixed = render(Some(lens)).expect("same GPU");
     assert!(gap(&fixed).abs() <= 3.0, "with the profile on the corner is {} levels off the centre", gap(&fixed));
+}
+
+/// The histogram counts the lifted corners as the wall's own tone: with the
+/// profile on nearly every pixel sits in the wall's luma bucket (or its
+/// neighbour), where without it the dark corners spread the histogram.
+#[test]
+fn the_histogram_reads_the_corrected_tones() {
+    let (img, lens) = vignetted_wall();
+    let Some(mut vp) = test_viewport(64, 64) else {
+        eprintln!("skipping: no GPU window");
+        return;
+    };
+    vp.load_decoded_image(&img).expect("load");
+    let mut near_modal = |lens: Option<LensCorrection>| {
+        vp.set_lens_correction(lens);
+        let mut tries = 0;
+        let h = loop {
+            match vp.histogram() {
+                Ok(h) => break h,
+                Err(e) => {
+                    tries += 1;
+                    assert!(tries < 200, "the histogram never came ready: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        };
+        let total: u32 = h.luma.iter().sum();
+        let modal = (0..256).max_by_key(|i| h.luma[*i]).unwrap();
+        let near: u32 = (modal.saturating_sub(1)..=(modal + 1).min(255)).map(|i| h.luma[i]).sum();
+        near as f32 / total.max(1) as f32
+    };
+    let plain = near_modal(None);
+    assert!(plain < 0.7, "without the profile {plain:.2} of the pixels sit in the modal bucket; the measure is blind");
+    let fixed = near_modal(Some(lens));
+    assert!(fixed > 0.97, "with the profile on only {fixed:.2} of the pixels sit in the wall's bucket");
 }
 
 /// The red and blue edges of a white band, which a lens with lateral CA draws
