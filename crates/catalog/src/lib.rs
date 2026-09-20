@@ -165,6 +165,8 @@ pub struct SearchHit {
     pub name: String,
     pub path: String,
     pub collection: String,
+    /// For a stack: the filename of its first frame, which opens it. None otherwise.
+    pub member: Option<String>,
 }
 
 /// One stack, resolved for display: members as both bare filenames and
@@ -1655,7 +1657,7 @@ impl Catalog {
             }
             let mut st = conn.prepare_cached(sql)?;
             let rows = st.query_map(params![pat, room as i64], |r| {
-                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)? })
+                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)? })
             })?;
             for hit in rows {
                 out.push(hit?);
@@ -1663,18 +1665,22 @@ impl Catalog {
             Ok(())
         };
         run(
-            "SELECT name, path, path FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
+            "SELECT name, path, path, NULL FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
             SearchKind::Collection,
             &mut out,
         )?;
         run(
-            "SELECT p.name, c.path, c.path FROM stacks p JOIN collections c ON c.id = p.collection_id \
+            "SELECT p.name, c.path, c.path, \
+                    (SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id \
+                     WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo' \
+                     ORDER BY e.position, e.rowid LIMIT 1) \
+             FROM stacks p JOIN collections c ON c.id = p.collection_id \
              WHERE p.name LIKE ?1 ESCAPE '\\' ORDER BY p.id LIMIT ?2",
             SearchKind::Stack,
             &mut out,
         )?;
         run(
-            "SELECT ph.filename, ph.path, c.path FROM photos ph JOIN collections c ON c.id = ph.collection_id \
+            "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
              WHERE ph.filename LIKE ?1 ESCAPE '\\' ORDER BY ph.id LIMIT ?2",
             SearchKind::Photo,
             &mut out,

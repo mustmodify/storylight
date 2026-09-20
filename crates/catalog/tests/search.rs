@@ -32,6 +32,11 @@ fn it_matches_filenames_collection_names_and_stack_names() {
     assert!(kinds.contains(&(SearchKind::Collection, "Zoo day")), "{kinds:?}");
     assert!(kinds.contains(&(SearchKind::Stack, "Zoo trip ferry")), "{kinds:?}");
 
+    let stack = hits.iter().find(|h| h.kind == SearchKind::Stack).unwrap();
+    assert_eq!(stack.collection, "e:/photography/2026/harbour");
+    assert_eq!(stack.member.as_deref(), Some("img_0001.cr3"), "a stack hit names a frame of the stack, so the UI can open it");
+    assert!(hits.iter().filter(|h| h.kind != SearchKind::Stack).all(|h| h.member.is_none()));
+
     let hits = cat.search("5811", 20).unwrap();
     assert_eq!(hits.len(), 1, "the stem finds the photo: {hits:?}");
     assert_eq!(hits[0].kind, SearchKind::Photo);
