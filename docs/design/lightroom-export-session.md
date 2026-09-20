@@ -175,9 +175,10 @@ One file: `E:\Photography6\Juniper Picnic 91, 2026\_T1A5939-HDR.dng`,
 Lightroom's own merge of that bracket. The JPEG exported earlier has Photo
 Merge's Auto Tone baked in, so it can't be compared with Storylight's merge.
 
-Set it to zeroed, with **Auto Tone off** (in Photo Merge's settings, and no
-Auto pressed in Basic): profile Adobe Standard, every Basic slider 0, no
-crop. Export with the same preset, to folder `F-hdr`, as
+Set it to zeroed, which turns **Auto Tone off**: Photo Merge's Auto Tone only
+set the DNG's Basic sliders, so setting them all to 0 removes it (no need to
+merge again, and don't press Auto). Profile Adobe Standard, every Basic
+slider 0, no crop. Export with the same preset, to folder `F-hdr`, as
 `_T1A5939-HDR zeroed.jpg`.
 
 One file.
