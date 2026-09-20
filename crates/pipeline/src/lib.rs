@@ -10,6 +10,7 @@ pub mod base_tone;
 pub mod color;
 pub mod dcp;
 pub mod hdr;
+pub mod hdr_regions;
 pub mod lens;
 pub mod lensfun;
 mod cancel;
