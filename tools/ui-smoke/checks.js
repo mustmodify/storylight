@@ -235,6 +235,41 @@
     }
   });
 
+  // --- sorting (#593): pure functions of ui/sort.js ---------------------------------------
+  section("sort: stacks and frames", () => {
+    const frame = (name, captured, flag) => ({ path: "/s/" + name, filename: name, captured, epoch: 0, flag });
+    const flags = {};
+    const stack = (key, frames) => {
+      frames.forEach((f) => (flags[f.path] = f.flag));
+      return { key, frames };
+    };
+    const flagOf = (p) => flags[p] || 0;
+    const keys = (list) => list.map((s) => s.key).join(" ");
+    // A starts at 10:05 (one normal), B at 10:00 (one pick, one reject), C at 10:20 (two normals),
+    // D at 10:10 (one reject), E at 09:00 (a pick and a normal; scores 4 like C's... 3+1)
+    const A = stack("A", [frame("a1", "2026:10:01 10:05:00", 0)]);
+    const B = stack("B", [frame("b1", "2026:10:01 10:09:00", 1), frame("b2", "2026:10:01 10:00:00", -1)]);
+    const C = stack("C", [frame("c1", "2026:10:01 10:20:00", 0), frame("c2", "2026:10:01 10:21:00", 0)]);
+    const D = stack("D", [frame("d1", "2026:10:01 10:10:00", -1)]);
+    const E = stack("E", [frame("e1", "2026:10:01 09:00:00", 1), frame("e2", "2026:10:01 09:30:00", 0)]);
+    const list = [A, B, C, D, E];
+    ok("sort functions exist", typeof sortStacks === "function" && typeof sortFrames === "function");
+    ok("shoot time: a stack sits at its earliest frame (B at 10:00, not its pick at 10:09)", keys(sortStacks(list, "time", flagOf)) === "E B A D C", keys(sortStacks(list, "time", flagOf)));
+    // scores: A 1, B 3-1=2, C 2, D -1, E 4. B and C tie at 2: B is earlier.
+    ok("rating: +3 pick, +1 normal, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
+    ok("flag: stacks with a pick, then normal, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
+    ok("hand: the stored order, unchanged", keys(sortStacks(list, "hand", flagOf)) === "A B C D E");
+    ok("sorting does not touch its input", keys(list) === "A B C D E");
+    const fr = [frame("f1", "10:03", 0), frame("f2", "10:01", -1), frame("f3", "10:02", 1), frame("f4", "10:00", 0), frame("f5", "10:04", 1)];
+    fr.forEach((f) => (flags[f.path] = f.flag));
+    const names = (l) => l.map((f) => f.filename).join(" ");
+    ok("frames by flag: picked, normal, rejected; time inside each", names(sortFrames(fr, "flag", flagOf)) === "f3 f5 f4 f1 f2", names(sortFrames(fr, "flag", flagOf)));
+    ok("frames by shoot time", names(sortFrames(fr, "time", flagOf)) === "f4 f2 f3 f1 f5", names(sortFrames(fr, "time", flagOf)));
+    ok("frames by hand: as given", names(sortFrames(fr, "hand", flagOf)) === "f1 f2 f3 f4 f5");
+    ok("frames by rating: the ranking the caller passes in", names(sortFrames(fr, "rating", flagOf, (l) => ({ frames: [...l].reverse() }))) === "f5 f4 f3 f2 f1");
+    ok("the defaults: the collection by shoot time, a stack picks first", SORT_DEFAULTS.collection === "time" && SORT_DEFAULTS.stack === "flag");
+  });
+
   // --- flag borders in the drawer and in Winnow (#610) -------------------------------
   // A picked photo has a 1px green border, a rejected one 1px red, 2px on hover; a photo with
   // no flag has none. Hover cannot be forced here, so the hover rule is read from the sheet.
@@ -1225,24 +1260,24 @@
     );
   };
 
-  // --- the open stack's "Flag" sort (#561) --------------------------------
+  // --- the open stack's "Flag" sort (#561, picks first since #593) --------------------
   section("drawer flag sort", () => {
     const savedFlags = { ...flagMap };
-    const savedSort = loupeSort;
+    const savedSort = sortKeys.stack;
     try {
       // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest normal.
-      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` }));
+      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3`, captured: `10:0${i}` }));
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       flagMap["e:/x/f1.cr3"] = 1;
       flagMap["e:/x/f4.cr3"] = 1;
       flagMap["e:/x/f2.cr3"] = -1;
-      loupeSort = "flag";
+      sortKeys.stack = "flag";
       const names = (fs) => fs.map((f) => f.filename).join(" ");
-      ok("Flag sort: normal photos first, then picks, then rejects, capture order inside each", names(drawerFrames(frames)) === "f0.cr3 f3.cr3 f5.cr3 f1.cr3 f4.cr3 f2.cr3", names(drawerFrames(frames)));
-      loupeSort = "time";
-      ok("...and Time is still capture order", names(drawerFrames(frames)) === names(frames));
+      ok("Flag sort: picks first, then normal, then rejects, shoot time inside each", names(drawerFrames(frames)) === "f1.cr3 f4.cr3 f0.cr3 f3.cr3 f5.cr3 f2.cr3", names(drawerFrames(frames)));
+      sortKeys.stack = "time";
+      ok("...and Shoot time is capture order", names(drawerFrames(frames)) === names(frames));
     } finally {
-      loupeSort = savedSort;
+      sortKeys.stack = savedSort;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, savedFlags);
     }
@@ -1339,11 +1374,12 @@
     }
   });
 
-  section("picks first", () => {
+  section("the collection's sort (#593)", () => {
     const savedFlags = { ...flagMap };
-    const mk = (n, key) => ({
-      key, uuid: `u-${key}`, count: n, start: 0, end: 0,
-      frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/x/${key}${i}.cr3` })),
+    const saved = { groupings, key: sortKeys.collection, filter: flagFilter };
+    const mk = (n, key, at) => ({
+      key, uuid: `u-${key}`, count: n, start: at, end: at,
+      frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/x/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })),
     });
     const flag = (g, picks, rejs) =>
       g.frames.forEach((f, i) => {
@@ -1352,35 +1388,168 @@
         if (i < picks) flagMap[k] = 1;
         else if (i < picks + rejs) flagMap[k] = -1;
       });
-    const holder = document.getElementById("library-body");
-    const saved = { html: holder.innerHTML, groupings, picksFirst };
+    const keys = (l) => l.map((g) => g.key).join();
+    const calls = () => window.__SL_CALLS.length;
+    const body = document.getElementById("library-body");
+    saved.html = body.innerHTML;
+    saved.coll = openCollection;
+    openCollection = { path: "E:/x", name: "x", count: 10, total_bytes: 0, start: "", end: "", present: true };
     try {
-      // In capture order: A has only normal photos, B has a pick, C is all rejected, D has a pick.
-      const A = mk(3, "a"), B = mk(3, "b"), C = mk(2, "c"), D = mk(2, "d");
+      // Shot in the order a, b, c, d: A has only normal photos, B a pick, C is all rejected, D two picks.
+      const A = mk(3, "a", "10:00"), B = mk(3, "b", "10:10"), C = mk(2, "c", "10:20"), D = mk(2, "d", "10:30");
       flag(A, 0, 0); flag(B, 1, 0); flag(C, 0, 2); flag(D, 2, 0);
-      groupings = [A, B, C, D];
-      holder.innerHTML = groupings.map(groupingCardHtml).join("");
-      const order = () => [...holder.querySelectorAll(".grouping")].sort((x, y) => Number(x.style.order || 0) - Number(y.style.order || 0)).map((n) => n.dataset.key).join();
-      picksFirst = false;
-      applyPicksFirst();
-      ok("off: no card is moved or dimmed", order() === "a,b,c,d" && !holder.querySelector(".all-rejected") && [...holder.querySelectorAll(".grouping")].every((n) => n.style.order === ""));
-      picksFirst = true;
-      applyPicksFirst();
-      ok("on: stacks with a pick first, then normal ones, then all-rejected; capture order inside each", order() === "b,d,a,c", order());
-      const cardC = holder.querySelector('.grouping[data-key="c"]');
-      ok("on: an all-rejected stack is dimmed to about 40%", cardC.classList.contains("all-rejected") && Math.abs(parseFloat(getComputedStyle(cardC).opacity) - 0.4) < 0.05, getComputedStyle(cardC).opacity);
-      ok("...and no other stack is", holder.querySelectorAll(".all-rejected").length === 1);
-      // A flag change moves a stack: pick one of C's photos and it leaves the bottom group.
-      flag(C, 1, 1);
-      applyPicksFirst();
-      ok("flagging a pick moves the stack up and lifts the dimming", order() === "b,c,d,a" && !cardC.classList.contains("all-rejected"), order());
-      ok("the toggle is in the filter row and says Picks first", /Picks first/.test(flagFilterHtml()));
+      groupings = [D, C, B, A]; // the stored (hand) order is not the shoot order
+      flagFilter = "all";
+
+      ok("the defaults: a collection opens by shoot time, a stack picks first", SORT_DEFAULTS.collection === "time" && SORT_DEFAULTS.stack === "flag");
+      sortKeys.collection = SORT_DEFAULTS.collection;
+      ok("a freshly opened collection is in shoot-time order, whatever the stored order", keys(visibleStacks(groupings)) === "a,b,c,d", keys(visibleStacks(groupings)));
+
+      const n0 = calls();
+      for (const k of ["flag", "rating", "hand", "time"]) setSortKey("collection", k);
+      const made = window.__SL_CALLS.slice(n0).map((c) => c.cmd + ":" + (c.args && c.args.topic));
+      ok("switching sort keys sends nothing to the catalog and leaves the stored order alone", keys(groupings) === "d,c,b,a" && made.every((m) => /ui\.log\.add|set_window_title/.test(m)), `${keys(groupings)} ${made.join(" ")}`);
+
+      sortKeys.collection = "flag";
+      ok("flag: stacks with a pick first (shoot time inside), then normal, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
+      sortKeys.collection = "hand";
+      ok("hand-sorted is the stored order", keys(visibleStacks(groupings)) === "d,c,b,a", keys(visibleStacks(groupings)));
+
+      // One setting per control: the filter and the sort do not move each other.
+      sortKeys.collection = "time";
+      flagFilter = "keep"; // hides C's rejects
+      const filtered = visibleStacks(groupings);
+      ok("filter and sort are separate: Hide rejects drops C and the time order stays", keys(filtered) === "a,b,d", keys(filtered));
+      setSortKey("collection", "flag");
+      ok("...changing the sort did not change the filter", flagFilter === "keep" && keys(visibleStacks(groupings)) === "b,d,a", `${flagFilter} ${keys(visibleStacks(groupings))}`);
+      setFlagFilter("all");
+      ok("...nor the filter the sort", sortKeys.collection === "flag");
+
+      // The list the renderer gets is the list the header counts.
+      for (const f of ["all", "picks", "keep", "r", "pr", "nr"]) {
+        flagFilter = f;
+        const list = visibleStacks(groupings);
+        const want = groupings.filter((g) => g.frames.some((fr) => framePassesFilter(f, fr.path))).length;
+        ok(`filter ${f}: the stacks handed to the grid are exactly the matching ones`, list.length === want, `${list.length} ${want}`);
+      }
     } finally {
-      holder.innerHTML = saved.html;
       groupings = saved.groupings;
-      picksFirst = saved.picksFirst;
+      sortKeys.collection = saved.key;
+      flagFilter = saved.filter;
+      openCollection = saved.coll;
+      body.innerHTML = saved.html;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, savedFlags);
+    }
+  });
+
+  section("the header's four buttons (#593)", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, key: sortKeys.collection, scan: scanActive, children: childCollections, active: views.library.classList.contains("active") };
+    const mk = (n, key, at, kept) => ({
+      key, uuid: `u-${key}`, count: n, seed: 1, start: at, end: at, is_stack: !!kept,
+      frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/h/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })),
+    });
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const open = (id) => !$(`card-${id}`).hidden;
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/h", name: "h", count: 7, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+      groupings = [mk(3, "a", "10:00", true), mk(2, "b", "10:10"), mk(2, "c", "10:20")];
+      scanActive = false; childCollections = []; flagFilter = "all"; sortKeys.collection = "time";
+      renderCollection();
+      const ids = ["filter", "sort", "stack", "utilities"];
+      ok("Filter, Sort, Stack and Utilities are buttons with an icon and a label", ids.every((id) => $(`menu-${id}`).querySelector("svg.hicon") && $(`menu-${id}`).textContent.trim().toLowerCase() === id), ids.map((id) => $(`menu-${id}`).textContent.trim()).join());
+      ok("they start closed", ids.every((id) => !open(id)) && !headerMenuOpen());
+      ids.forEach((id) => {
+        $(`menu-${id}`).click();
+        ok(`${id}: a click opens its card, and only that one`, open(id) && ids.filter((o) => o !== id).every((o) => !open(o)) && $(`menu-${id}`).getAttribute("aria-expanded") === "true");
+        press("Escape");
+        ok(`${id}: Escape closes it`, !open(id) && !headerMenuOpen());
+      });
+      $("menu-sort").click();
+      document.body.click();
+      ok("a click outside closes a card", !open("sort"));
+
+      // Filter: checkboxes, several at once, one setting each.
+      $("menu-filter").click();
+      const box = (c) => $("card-filter").querySelector(`[data-flag="${c}"]`);
+      ok("Filter has Pick, Normal and Rejected, all checked", ["p", "n", "r"].every((c) => box(c) && box(c).checked));
+      box("r").checked = false;
+      box("r").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("unchecking Rejected hides rejects", flagFilter === "keep", flagFilter);
+      ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("n").checked);
+      box("n").checked = false;
+      box("n").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("two boxes off leaves Pick only, and the last box cannot be cleared", flagFilter === "picks" && box("p").disabled, `${flagFilter} ${box("p").disabled}`);
+      press("Escape");
+
+      // Sort: one radio per order, and choosing one does not touch the filter.
+      $("menu-sort").click();
+      const radio = (k) => $("card-sort").querySelector(`[data-sort="${k}"]`);
+      ok("Sort lists shoot time, hand-sorted, rating and flag, with the collection's sort chosen", ["time", "hand", "rating", "flag"].every((k) => radio(k)) && radio("time").checked);
+      radio("flag").checked = true;
+      radio("flag").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("choosing Flag sorts the grid and leaves the filter alone", sortKeys.collection === "flag" && flagFilter === "picks" && radio("flag").checked, `${sortKeys.collection} ${flagFilter}`);
+      press("Escape");
+
+      // Stack: the slider, Reset to drafts and the count of drafts and kept stacks.
+      $("menu-stack").click();
+      ok("Stack holds the Similarity slider and Reset to drafts", !!$("card-stack").querySelector("#similarity") && !!$("card-stack").querySelector("#reset-groupings"));
+      ok("...and says how many stacks there are, drafts (automatic) and kept (yours)", $("stack-status").textContent === "3 stacks: 2 drafts (automatic), 1 kept (yours)", $("stack-status").textContent);
+      press("Escape");
+
+      // Utilities: Show in Explorer, which is there even when the folder has no photos.
+      $("menu-utilities").click();
+      ok("Utilities holds Show in Explorer", !!$("card-utilities").querySelector("#reveal-collection"));
+      press("Escape");
+
+      // Dragging a stack makes the view hand-sorted.
+      sortKeys.collection = "time";
+      reorderTo([groupings[2], groupings[0], groupings[1]]);
+      ok("dragging a stack switches the collection to hand-sorted", sortKeys.collection === "hand", sortKeys.collection);
+      ok("...and the Sort card shows it", $("card-sort").querySelector('[data-sort="hand"]').checked);
+    } finally {
+      closeHeaderMenus();
+      openCollection = saved.coll; groupings = saved.groupings; flagFilter = saved.filter; sortKeys.collection = saved.key;
+      scanActive = saved.scan; childCollections = saved.children;
+      body.innerHTML = saved.html;
+      if (!saved.active) views.library.classList.remove("active");
+    }
+  });
+
+  section("the open stack's Sort button (#593)", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, key: sortKeys.stack, active: views.library.classList.contains("active") };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const shown = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.file.replace(".cr3", "")).join("");
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/s", name: "s" };
+      flagMap = {};
+      const frames = ["a", "b", "c", "d"].map((n, i) => ({ filename: `${n}.cr3`, path: `E:/s/${n}.cr3`, captured: `2026:10:01 10:0${i}:00`, epoch: 0 }));
+      groupings = [{ key: "k", uuid: "u-k", count: 4, seed: 1, frames }];
+      flagMap["e:/s/c.cr3"] = 1; // c is picked, d rejected
+      flagMap["e:/s/d.cr3"] = -1;
+      sortKeys.stack = "time"; // something else, to see a stack open on its default
+      const coll0 = sortKeys.collection;
+      expandStack(groupings[0], null);
+      ok("a stack opens picks first, whatever the last one was sorted by", sortKeys.stack === "flag" && shown() === "cabd", `${sortKeys.stack} ${shown()}`);
+      ok("the drawer has a Sort button with the same icon and a card with the same four orders", !!document.querySelector(".stack-loupe #menu-sort-stack svg.hicon") && document.querySelectorAll(".stack-loupe #card-sort-stack [data-sort]").length === 4 && document.querySelector('.stack-loupe #card-sort-stack [data-sort="flag"]').checked);
+      document.querySelector(".stack-loupe #menu-sort-stack").click();
+      const r = document.querySelector('.stack-loupe #card-sort-stack [data-sort="time"]');
+      r.checked = true;
+      r.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("choosing Shoot time puts the frames in shoot order", sortKeys.stack === "time" && shown() === "abcd", `${sortKeys.stack} ${shown()}`);
+      ok("...without touching the collection's sort", sortKeys.collection === coll0, `${sortKeys.collection} ${coll0}`);
+      press("Escape");
+      ok("Escape closes the card and keeps the stack open", !headerMenuOpen() && !!document.querySelector(".stack-loupe:not(.leaving)"));
+    } finally {
+      closeHeaderMenus();
+      closeLoupe();
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; sortKeys.stack = saved.key;
+      body.innerHTML = saved.html;
+      if (!saved.active) views.library.classList.remove("active");
     }
   });
 
@@ -1584,7 +1753,7 @@
       b.frames.forEach((f) => { flagMap[f.path.toLowerCase()] = -1; }); // all rejected
       // c: no flags at all
       const list = [a, b, c];
-      ok("filter off: the stacks come back unchanged", visibleStacks(list, "all") === list);
+      ok("filter off: every stack comes back, whole", visibleStacks(list, "all").length === 3 && list.every((g) => visibleStacks(list, "all").includes(g)));
       const picks = visibleStacks(list, "picks");
       ok("Picks only: a stack with no pick is left out", picks.length === 1 && picks[0].key === "a", JSON.stringify(picks.map((g) => g.key)));
       ok("...the stack keeps its frames that pass, a count and the hidden number", picks[0].frames.length === 3 && picks[0].count === 3 && picks[0].hidden === 9, JSON.stringify([picks[0].frames.length, picks[0].count, picks[0].hidden]));
@@ -1974,7 +2143,7 @@
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
-      ok("a filter with no button says what is shown", flagFilterNote("r") === "Showing: rejected" && flagFilterNote("nr") === "Showing: normal, rejected" && flagFilterNote("keep") === "");
+      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="n" checked>/.test(filterCardHtml("nr")) && !/disabled/.test(filterCardHtml("nr")));
       r.open("show picked normal");
       r.key("Enter");
       ok("/show picked normal is the Hide rejects preset", flagFilter === "keep", flagFilter);
@@ -2212,7 +2381,7 @@
       let remembered = true;
       try { localStorage.setItem("storylight.winnow:probe", "1"); localStorage.removeItem("storylight.winnow:probe"); } catch (e) { remembered = false; }
       if (remembered) {
-        ok("the same stack opens in Winnow again", winnowOn() && live() === "abcde", `${winnowOn()} ${live()}`);
+        ok("the same stack opens in Winnow again (picks first since #593: g and h are picked)", winnowOn() && live() === "ghabc", `${winnowOn()} ${live()}`);
         closeLoupe();
         expandStack(groupings[1], null);
         ok("another stack opens as the grid", !winnowOn() && live() === "pq", `${winnowOn()} ${live()}`);
@@ -3009,7 +3178,7 @@
       renderCollection();
       const text = $("library-body").textContent;
       ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
-      ok("...and hides the controls that need frames", [$("check-sharpness"), $("reset-groupings"), $("similarity").closest("label"), $("auto-advance")].every((el) => getComputedStyle(el).display === "none"), $("library-body").querySelector(".collection-head").className);
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement, $("auto-advance")].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
       childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
       renderCollection();
       ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
