@@ -1,0 +1,79 @@
+//! HDR WP6: a float raw (a merged DNG) in the GPU Develop path, at fit (the
+//! half-size working image) and at 1:1 (the full-resolution window).
+
+use super::*;
+use rawler::decoders::Camera;
+use rawler::RawImageData;
+use rawler::pixarray::PixU16;
+use rawler::rawimage::{RawPhotometricInterpretation, WhiteLevel};
+
+const SIDE: usize = 256;
+/// What an integer raw of the same scene calls white.
+const INT_WHITE: u32 = 16383;
+
+/// A `SIDE` x `SIDE` RGGB raw with the given plane and white level, black 0.
+fn mosaic(data: RawImageData, white: u32) -> rawler::RawImage {
+    let mut raw = rawler::RawImage::new(
+        Camera::default(),
+        PixU16::new_with(vec![0; SIDE * SIDE], SIDE, SIDE),
+        1,
+        [2.0, 1.0, 1.5, f32::NAN],
+        RawPhotometricInterpretation::BlackIsZero,
+        None,
+        Some(WhiteLevel::new(vec![white])),
+        false,
+    );
+    raw.camera.cfa = rawler::CFA::new("RGGB");
+    raw.data = data;
+    raw
+}
+
+/// A smooth scene in units of white: dark at the left, 0.6 at the right, a little
+/// lighter towards the bottom.
+fn scene(x: usize, y: usize) -> f32 {
+    0.02 + 0.5 * x as f32 / SIDE as f32 + 0.08 * y as f32 / SIDE as f32
+}
+
+fn decoded(raw: rawler::RawImage) -> DecodedRaw {
+    Viewport::finish_raw(raw, 1, None, 0.0, &CancelFlag::default()).expect("decode")
+}
+
+/// The scene as an integer raw and as a float raw (white 1), both through the
+/// real decode and the GPU, at fit and at 1:1.
+fn renders(raw: rawler::RawImage) -> Option<(ExportImage, ExportImage)> {
+    let Ok(mut vp) = Viewport::new_offscreen(SIDE as u32 / 2, SIDE as u32 / 2, wgpu::TextureFormat::Rgba8Unorm) else {
+        eprintln!("skipping: no GPU adapter");
+        return None;
+    };
+    vp.load_decoded(&decoded(raw)).expect("load");
+    let fit = vp.export_fit_rgb8(SIDE as u32 / 2).expect("fit");
+    // 1:1: the whole frame at the sensor's own size, from the full-resolution window.
+    let full = vp.export_rgb8(SIDE as u32, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("1:1");
+    Some((fit, full))
+}
+
+fn worst(a: &ExportImage, b: &ExportImage) -> u8 {
+    assert_eq!((a.w, a.h), (b.w, b.h));
+    a.rgb.iter().zip(&b.rgb).map(|(x, y)| x.abs_diff(*y)).max().unwrap()
+}
+
+fn mean(a: &ExportImage) -> f32 {
+    a.rgb.iter().map(|v| *v as f32).sum::<f32>() / a.rgb.len() as f32
+}
+
+/// A merged DNG is a float raw. Read as the integer raw of the same scene it must give the
+/// same picture, at fit and at 1:1: today the GPU upload truncates every float to a whole
+/// number, so a plane of 0..1 reaches the GPU as zeros and Develop shows black.
+#[test]
+fn a_float_raw_develops_like_the_integer_raw_it_was_made_from_at_fit_and_at_one_to_one() {
+    let ints: Vec<u16> = (0..SIDE * SIDE).map(|i| (scene(i % SIDE, i / SIDE) * INT_WHITE as f32).round() as u16).collect();
+    let floats: Vec<f32> = ints.iter().map(|v| *v as f32 / INT_WHITE as f32).collect();
+    let Some((int_fit, int_full)) = renders(mosaic(RawImageData::Integer(ints), INT_WHITE)) else { return };
+    assert!(mean(&int_fit) > 40.0 && mean(&int_full) > 40.0, "the integer scene is not black: {} / {}", mean(&int_fit), mean(&int_full));
+    let (float_fit, float_full) = renders(mosaic(RawImageData::Float(floats), 1)).expect("same GPU");
+    assert!(mean(&float_fit) > 40.0, "the float raw at fit is black: mean {}", mean(&float_fit));
+    assert!(mean(&float_full) > 40.0, "the float raw at 1:1 is black: mean {}", mean(&float_full));
+    let (f, o) = (worst(&int_fit, &float_fit), worst(&int_full, &float_full));
+    assert!(f <= 2, "at fit the float raw differs from the integer one by {f} levels");
+    assert!(o <= 2, "at 1:1 the float raw differs from the integer one by {o} levels");
+}
