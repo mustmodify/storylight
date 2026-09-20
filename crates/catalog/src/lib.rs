@@ -147,6 +147,26 @@ CREATE TABLE IF NOT EXISTS develop_edits (
   xmp_dirty INTEGER NOT NULL DEFAULT 1);
 "#;
 
+/// What a [`Catalog::search`] hit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchKind {
+    Collection,
+    Stack,
+    Photo,
+}
+
+/// One hit of [`Catalog::search`]: `name` is what matched (a collection or stack
+/// name, or a filename); `path` is the photo's path, or the collection's for the
+/// other two; `collection` is always the collection to open.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SearchHit {
+    pub kind: SearchKind,
+    pub name: String,
+    pub path: String,
+    pub collection: String,
+}
+
 /// One stack, resolved for display: members as both bare filenames and
 /// absolute paths.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1606,6 +1626,60 @@ impl Catalog {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
+    /// over catalog columns only — collection names, stack names, photo filenames
+    /// — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
+    /// and `\` in `text` are literal. Never reads an analysis record (the
+    /// auto-tags are not in the catalog). Blank text matches nothing.
+    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let text = text.trim();
+        if text.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut pat = String::from("%");
+        for c in text.chars() {
+            if matches!(c, '%' | '_' | '\\') {
+                pat.push('\\');
+            }
+            pat.push(c);
+        }
+        pat.push('%');
+        let conn = self.reader();
+        let mut out = Vec::new();
+        let run = |sql: &str, kind: SearchKind, out: &mut Vec<SearchHit>| -> Result<()> {
+            let room = limit - out.len();
+            if room == 0 {
+                return Ok(());
+            }
+            let mut st = conn.prepare_cached(sql)?;
+            let rows = st.query_map(params![pat, room as i64], |r| {
+                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)? })
+            })?;
+            for hit in rows {
+                out.push(hit?);
+            }
+            Ok(())
+        };
+        run(
+            "SELECT name, path, path FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
+            SearchKind::Collection,
+            &mut out,
+        )?;
+        run(
+            "SELECT p.name, c.path, c.path FROM stacks p JOIN collections c ON c.id = p.collection_id \
+             WHERE p.name LIKE ?1 ESCAPE '\\' ORDER BY p.id LIMIT ?2",
+            SearchKind::Stack,
+            &mut out,
+        )?;
+        run(
+            "SELECT ph.filename, ph.path, c.path FROM photos ph JOIN collections c ON c.id = ph.collection_id \
+             WHERE ph.filename LIKE ?1 ESCAPE '\\' ORDER BY ph.id LIMIT ?2",
+            SearchKind::Photo,
+            &mut out,
+        )?;
+        Ok(out)
     }
 
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
