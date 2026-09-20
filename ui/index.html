@@ -579,14 +579,14 @@
     }
     .home-import .art .big { font-size: 52px; line-height: 1; font-weight: 300; }
     .home-import .cap { color: var(--accent); }
-    /* Pile: loose prints, no outer frame — the stack IS the tile. */
-    .home-pile .art { background: none; border: 0; overflow: visible; }
-    .home-pile .sheet {
+    /* Stack: loose prints, no outer frame — the stack IS the tile. */
+    .home-stack .art { background: none; border: 0; overflow: visible; }
+    .home-stack .sheet {
       position: absolute; inset: 8%; border-radius: 6px; overflow: hidden;
       border: 1px solid #45454c; box-shadow: 0 5px 14px rgba(0,0,0,.55);
     }
-    .home-pile .sheet img { width: 100%; height: 100%; object-fit: cover; }
-    .home-pile .cnt {
+    .home-stack .sheet img { width: 100%; height: 100%; object-fit: cover; }
+    .home-stack .cnt {
       position: absolute; right: 4px; top: 4px; z-index: 20; background: var(--accent);
       color: #1a1408; font-weight: 700; font-size: 12px; border-radius: 12px; padding: 2px 9px;
       box-shadow: 0 2px 6px rgba(0,0,0,.5);
@@ -598,7 +598,7 @@
       background: #15151a; overflow: hidden; border-color: #26262b;
       display: flex; flex-direction: column;
       /* A single frame of film reads a touch smaller than the collection and
-         pile tiles, but sits HIGH in its cell rather than dead-centre:
+         stack tiles, but sits HIGH in its cell rather than dead-centre:
          90% of the cell and nudged up so its top comes ~half way to the cell
          edge, springing to full size in place on hover. */
       transform: translateY(-4%) scale(.9);
@@ -671,7 +671,7 @@
       width: auto; grid-column: span 1; grid-row: span 1; /* default: 1x1 filler */
       display: flex; flex-direction: column; min-width: 0;
     }
-    .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
+    .home-grid .home-import, .home-grid .home-stack { grid-column: span 2; grid-row: span 2; }
     .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
     .home-grid .home-tile .cap { flex: 0 0 auto; }
     /* A collection with no photos of its own: the head keeps only what works without frames. */
@@ -702,7 +702,7 @@
     .crumbs button:hover { text-decoration: underline; }
 
     /* Collections that live inside the open collection, shown above its own
-       piles. */
+       stacks. */
     /* Aiming at ~1.5x a plain tile rather than the 2x Welcome uses: a 2:1
        cover crops hard, and these are folders in a folder, not the shop
        window. The track is a *minimum* so a row always fills the width, and
@@ -712,7 +712,7 @@
        which is the 2x look again. */
     .child-colls {
       display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px;
-      /* A rule and real space below it: without them the piles read as more
+      /* A rule and real space below it: without them the stacks read as more
          of the same grid, and nothing says you have crossed from "folders in
          here" to "this folder's own photos". */
       padding-bottom: 34px; margin-bottom: 40px; border-bottom: 1px solid var(--line);
@@ -735,7 +735,7 @@
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
 
-    /* a grouping drawn as a pile of prints */
+    /* a grouping drawn as a stack of prints */
     /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
        least, as many as fit, never more than five: the track's minimum is also a fifth of the
        width less the four gaps, so a sixth never fits however wide the window is (the 1px
@@ -799,7 +799,7 @@
       border-radius: 20px; padding: 2px 8px; box-shadow: 0 2px 6px rgba(0,0,0,.5);
     }
     /* Aggregate pick/reject flags on a grid card (#130). Top-left, opposite the
-       count badge. A single shows one glyph; a pile shows nonzero counts. */
+       count badge. A single shows one glyph; a stack shows nonzero counts. */
     .stack .stack-flags {
       position: absolute; left: -6px; top: -8px; z-index: 20; display: flex; gap: 4px;
     }
@@ -810,8 +810,8 @@
     }
     .stack .stack-flags b.pick { color: var(--good); }
     .stack .stack-flags b.rej { color: var(--bad); }
-    /* The pile tile's flag bar (#557): picks green, rejects red, normal photos
-       grey, as wide as their share of the pile. */
+    /* The stack tile's flag bar (#557): picks green, rejects red, normal photos
+       grey, as wide as their share of the stack. */
     .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
     .flag-bar i.pk { background: var(--good); }
     .flag-bar i.rj { background: var(--bad); }
@@ -1006,7 +1006,7 @@
     /* A stack absorbed into another mid-scan flies a ghost to its new home —
        an arc-and-tumble (Windows Solitaire style) rather than a straight
        slide: rises and rotates through the midpoint, then rotates further and
-       shrinks away into the destination pile. --dx/--dy/--rot are set inline
+       shrinks away into the destination stack. --dx/--dy/--rot are set inline
        per-ghost (see renderCollectionLive in library.js), so a burst of
        several flying at once doesn't all move identically. */
     .fly-ghost {
@@ -1058,7 +1058,7 @@
     .task-detail { color: var(--dim); font-size: 12px; margin-top: 3px; }
     .task-empty { color: var(--dim); padding: 16px; text-align: center; }
 
-    /* ---- collection: stack drawer (an opened pile) ----
+    /* ---- collection: stack drawer (an opened stack) ----
        A bottom drawer, not a full-screen swap, so the collection grid stays
        visible (dimmed, but NOT blurred or inert) above it. The grid must stay
        scrollable and a real drop target the whole time, since dragging frames
@@ -1070,8 +1070,8 @@
     .groupings { transition: opacity .22s ease; }
     .groupings.receding { opacity: .55; }
 
-    /* Live streaming feel (see applyPartialLive in library.js). A pile updates
-       in place; new piles arrive at the edge; a pile being stacked glows, then
+    /* Live streaming feel (see applyPartialLive in library.js). A stack updates
+       in place; new stacks arrive at the edge; a stack being stacked glows, then
        collapses into its neighbour. */
     .grouping { transition: opacity .32s ease, transform .32s cubic-bezier(.2,.75,.25,1); }
     /* Arrival: rise and fade in from just below the growing edge. */
@@ -1084,9 +1084,9 @@
     :root { --arrive-fade: 200ms; --arrive-step: 50ms; }
     .grouping.landing { opacity: 0; animation: landing-in var(--arrive-fade) ease-out forwards; animation-delay: calc(var(--arrive-step) * var(--n, 0)); }
     @keyframes landing-in { to { opacity: 1; } }
-    /* A pile whose count just grew (a frame arrived into it): one soft pulse. */
-    .grouping.grew .stack { animation: pile-grew .5s ease; }
-    @keyframes pile-grew {
+    /* A stack whose count just grew (a frame arrived into it): one soft pulse. */
+    .grouping.grew .stack { animation: stack-grew .5s ease; }
+    @keyframes stack-grew {
       0% { transform: scale(1); }
       35% { transform: scale(1.05); }
       100% { transform: scale(1); }
@@ -1233,7 +1233,7 @@
     /* Aspect-aware, space-filling drawer (justified rows). Each frame keeps its
        true aspect — a portrait frame reads as portrait, not a cropped landscape
        box — and JS (layoutDrawer) scales each row to fill the width while the tile
-       size tracks the drawer's area / frame count, so a small pile shows large
+       size tracks the drawer's area / frame count, so a small stack shows large
        frames instead of a strip of tiny ones in a sea of empty space. Rows are
        DOM-ordered (flex-wrap, never reordered) so shift-range + marquee selection
        stay intuitive. Filenames overlay each tile on hover / selection / focus. */
@@ -1266,7 +1266,7 @@
     .stack-loupe .frame-grid figure.selected { outline: 3px solid var(--accent); outline-offset: -3px; }
     .stack-loupe .frame-grid figure.focus { box-shadow: inset 0 0 0 3px rgba(217,164,65,.55); }
 
-    /* drag handle on the drawer's top edge — resize taller/shorter; size persists per pile */
+    /* drag handle on the drawer's top edge — resize taller/shorter; size persists per stack */
     .loupe-resize {
       position: absolute; top: 0; left: 0; right: 0; height: 12px; cursor: ns-resize;
       z-index: 42; display: flex; align-items: center; justify-content: center; touch-action: none;

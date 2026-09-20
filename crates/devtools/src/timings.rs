@@ -222,7 +222,7 @@ mod tests {
     fn request(id: &str, at: f64, gaps: &[(&str, f64)]) -> CommandRow {
         CommandRow {
             id: id.into(),
-            command: "pile.set".into(),
+            command: "stack.set".into(),
             origin: "frontend".into(),
             initiated_at: at,
             ok: true,
@@ -280,7 +280,7 @@ mod tests {
         rows.push(request("neg", 2001.0, &[("initiated", 0.0), ("sent", 0.010), ("received", 0.004)]));
         write_timings(&db, &rows).unwrap();
 
-        let v = report(&db, "pile.set", 0.0, 100).unwrap();
+        let v = report(&db, "stack.set", 0.0, 100).unwrap();
         assert_eq!(v["count"], 22);
         let row = |name: &str| v["rows"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap().clone();
         let near = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-6;
@@ -307,7 +307,7 @@ mod tests {
         let v = report(&db, "", 0.0, 5).unwrap();
         assert_eq!(v["requests"].as_array().unwrap().len(), 5);
         assert_eq!(v["requests"][4]["id"], "neg");
-        assert_eq!(v["commands"], json!(["pile.set"]));
+        assert_eq!(v["commands"], json!(["stack.set"]));
         // The window: nothing before `since`.
         assert_eq!(report(&db, "", 1500.0, 100).unwrap()["count"], 2);
         assert_eq!(report(&db, "photo.flag.set", 0.0, 100).unwrap()["count"], 0);

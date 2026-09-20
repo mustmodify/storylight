@@ -42,14 +42,14 @@ pub struct Position {
     pub screen: Screen,
     /// The Develop photo, or the drawer's focus.
     pub current: Option<PathKey>,
-    /// The pile in Develop; the open stack's frames; the Library's visible frames.
+    /// The stack in Develop; the open stack's frames; the Library's visible frames.
     pub sequence: Vec<PathKey>,
     /// Where `current` sits in `sequence`.
     pub index: Option<usize>,
 }
 
 impl Position {
-    /// The position an open of `key` makes: Develop, on `key`, in the pile the
+    /// The position an open of `key` makes: Develop, on `key`, in the stack the
     /// position already holds when that has it, else alone.
     fn opened(&self, key: &PathKey) -> Position {
         match self.sequence.iter().position(|k| k == key) {
@@ -71,7 +71,7 @@ impl Position {
 
 impl Position {
     /// `key` may decode while the current photo is being decoded: it is the
-    /// current photo, or one of the `beside` photos after it in the pile.
+    /// current photo, or one of the `beside` photos after it in the stack.
     fn decodes_beside_current(&self, key: &PathKey, beside: usize) -> bool {
         if self.current.as_ref() == Some(key) {
             return true;
@@ -97,7 +97,7 @@ impl Deref for DecodeQueue {
 /// The indexes around `i` in a sequence of `len`, in the order they are wanted:
 /// `+1, -1, +2, -2`, then two forward for one back (`+3, +4, -3, +5, +6, -4, ...`;
 /// the user steps forward more than back). A side that has run out of photos is
-/// skipped, not padded: at the end of a pile the rest is all behind.
+/// skipped, not padded: at the end of a stack the rest is all behind.
 fn around(i: usize, len: usize) -> Vec<usize> {
     let (ahead, behind) = (len.saturating_sub(i + 1), i.min(len));
     let (mut forward, mut back) = (1, 1);
@@ -272,7 +272,7 @@ const GUESS_BYTES: usize = 100 << 20;
 const UNSAMPLED_AVAILABLE: usize = 1 << 30;
 
 /// A photo a decoder takes: a raw or an image by its extension. A video in a
-/// pile is not one.
+/// stack is not one.
 fn is_photo(key: &PathKey) -> bool {
     storylight_ingest::is_media_path(std::path::Path::new(key))
 }
@@ -338,7 +338,7 @@ struct State {
     /// The newest open's generation; an older one is already overtaken.
     open_gen: u64,
     /// Photos whose decode failed: not queued again until the user opens them or
-    /// they leave the pile.
+    /// they leave the stack.
     failed: HashSet<PathKey>,
     /// Photos decoded without being kept (provisional, evicted at once, or made
     /// for an open with a profile): not queued again until the user moves.
@@ -350,7 +350,7 @@ struct State {
     /// At most the pool's count, plus one for a job an open waits for.
     running: usize,
     shutdown: bool,
-    /// How many photos after the current one in the pile may decode beside it
+    /// How many photos after the current one in the stack may decode beside it
     /// while it is pending (`DecodePool::set_beside`; 0 is alone).
     beside: usize,
 }
@@ -495,7 +495,7 @@ impl State {
         let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
         let is_current = self.pos.current.as_ref() == Some(&key);
         let mapped = is_current;
-        // More than one photo from the current one in the pile.
+        // More than one photo from the current one in the stack.
         let near = match (self.pos.index, self.pos.sequence.iter().position(|k| *k == key)) {
             (Some(at), Some(of)) => at.abs_diff(of) <= 1,
             _ => false,
@@ -744,7 +744,7 @@ impl DecodePool {
     }
 
     /// Open `key` (with `profile`, a profile switch, or `None` for the default):
-    /// the position becomes Develop on this photo, in the pile it already holds
+    /// the position becomes Develop on this photo, in the stack it already holds
     /// when that has it (an open where the user already is does not move them);
     /// the list is recomputed; and the returned receiver gets the photo's decode,
     /// at once when the store has it. An open overtaken by a newer one (`gen` is
@@ -905,12 +905,12 @@ mod tests {
     const NOTHING_DECODED: &dyn Fn(&PathKey) -> Option<usize> = &|_| None;
     const EACH_100: &dyn Fn(&PathKey) -> usize = &|_| 100;
 
-    /// Plan test 1. A pile of 20 at index 8: the first ten are [8, 9, 7, 10, 6, 11,
+    /// Plan test 1. A stack of 20 at index 8: the first ten are [8, 9, 7, 10, 6, 11,
     /// 12, 5, 13, 14], i.e. after six beyond the current one the set is {-2..+4}
     /// and after nine it is {-3..+6}, JW's two examples. The budget stops the list
     /// (room for three entries: [8, 9, 7]), the current one stays on it even with
     /// no room at all, a side that runs out is skipped and not padded, and a stack
-    /// is ordered the same way as a pile.
+    /// is ordered the same way as a stack.
     #[test]
     fn next_to_decode_orders_current_then_two_forward_for_one_back_and_stops_at_the_budget() {
         for screen in [Screen::Develop, Screen::Stack] {
@@ -1108,7 +1108,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::time::{Duration, Instant};
 
-    /// The key of photo `i` in a test pile: a media extension, or the list leaves
+    /// The key of photo `i` in a test stack: a media extension, or the list leaves
     /// it off (it is not a photo).
     fn photo(i: usize) -> PathKey {
         format!("p{i:02}.jpg")
@@ -1119,7 +1119,7 @@ mod tests {
         key[1..3].parse().unwrap()
     }
 
-    /// A Develop position on photo `index` of a pile of `n`.
+    /// A Develop position on photo `index` of a stack of `n`.
     fn develop(n: usize, index: usize) -> Position {
         let sequence: Vec<PathKey> = (0..n).map(photo).collect();
         Position { screen: Screen::Develop, current: Some(sequence[index].clone()), sequence, index: Some(index) }
@@ -1333,7 +1333,7 @@ mod tests {
 
     /// Plan test 11. A photo that moved or was removed is no longer in the sequence:
     /// its decode is cancelled like any other that fell off the list, while the
-    /// photos that are still in the pile go on.
+    /// photos that are still in the stack go on.
     #[test]
     fn a_moved_photo_leaves_the_list_and_its_decode_is_cancelled() {
         let h = harness(3, 20);
@@ -1348,8 +1348,8 @@ mod tests {
         h.pool.set_position(without_5);
         wait_for("the moved photo's decode to be told to stop", || f5.is_set());
         settle();
-        assert!(!f3.is_set() && !f6.is_set(), "the photos still in the pile are not cancelled");
-        wait_for("the freed worker to take the next photo of the pile", || h.fake.started().contains(&7));
+        assert!(!f3.is_set() && !f6.is_set(), "the photos still in the stack are not cancelled");
+        wait_for("the freed worker to take the next photo of the stack", || h.fake.started().contains(&7));
     }
 
     /// Plan test 13, the worker's half. The worker fixes how the file is read when
@@ -1406,7 +1406,7 @@ mod tests {
         wait_for("the neighbours to start once it is made", || h.fake.started() == [3, 4, 5, 6]);
     }
 
-    /// #575. As the app starts the pool, the next photo of the pile decodes beside
+    /// #575. As the app starts the pool, the next photo of the stack decodes beside
     /// the one being opened and the rest wait: with the opened photo alone the
     /// first arrow waited 500 to 600 ms for its neighbour (measured, SSD), with the
     /// next beside it the first arrow is instant for 150 ms more on the open.
@@ -1691,14 +1691,14 @@ mod tests {
     }
 
     /// A decode that fails fails its open and is not tried again while it stays in
-    /// the pile; opening it is asking for it, and tries it again.
+    /// the stack; opening it is asking for it, and tries it again.
     #[test]
     fn a_file_that_fails_is_not_tried_again_until_it_is_opened() {
         let h = harness(1, 20);
         h.fake.fails.lock().unwrap().insert(photo(5));
         h.fake.release_all();
         h.pool.set_position(develop(10, 4));
-        wait_for("the pile to be decoded", || h.pool.stored().len() == 9);
+        wait_for("the stack to be decoded", || h.pool.stored().len() == 9);
         settle();
         assert_eq!(h.fake.starts_of(5).len(), 1, "5 failed: it is not decoded again");
 
@@ -1819,7 +1819,7 @@ mod tests {
         h.fake.release_all();
         let plenty = h.memory.load(SeqCst);
         h.pool.set_position(develop(3, 1));
-        wait_for("the pile to be decoded", || h.pool.stored().len() == 3);
+        wait_for("the stack to be decoded", || h.pool.stored().len() == 3);
 
         h.memory.store(0, SeqCst);
         assert!(answer(h.pool.open(&photo(1), None, 1)).ok().expect("a store hit").hit);
@@ -1838,7 +1838,7 @@ mod tests {
         let h = harness(3, 20);
         h.fake.release_all();
         h.pool.set_position(develop(10, 4));
-        wait_for("the pile to be decoded", || h.pool.stored().len() == 10);
+        wait_for("the stack to be decoded", || h.pool.stored().len() == 10);
         h.pool.set_position(Position { screen: Screen::Home, current: Some(photo(4)), sequence: vec![], index: None });
         assert_eq!(h.pool.stored(), [photo(4)]);
         settle();
@@ -1870,9 +1870,9 @@ mod tests {
         assert_eq!(queued(&st), [0, 1, 2, 3, 6, 7, 8, 9], "once the user moves they are candidates again");
     }
 
-    /// A video in the pile has nothing to decode ahead: the list leaves it off.
+    /// A video in the stack has nothing to decode ahead: the list leaves it off.
     #[test]
-    fn a_video_in_the_pile_is_left_off_the_list() {
+    fn a_video_in_the_stack_is_left_off_the_list() {
         let h = harness(3, 20);
         h.fake.release_all();
         let sequence: Vec<PathKey> = [photo(0), photo(1), "clip.mp4".to_string(), photo(3)].into();
@@ -1929,7 +1929,7 @@ mod tests {
 
 /// A measurement, not a check (#575): the process's memory and each open's time
 /// over a Develop session on real raws, through the real pool and decoder. Open
-/// the first photo of a pile of 11, arrow through the other 10 (each a move and
+/// the first photo of a stack of 11, arrow through the other 10 (each a move and
 /// an open, as the UI sends them, waiting for each picture), leave for the
 /// Library, then come back to the first photo. Prints the working set and the
 /// committed private bytes as it goes, their peaks, and what is left 1 s and 5 s
@@ -1965,9 +1965,9 @@ mod session_memory {
             .filter(|p| storylight_ingest::is_raw_path(p))
             .collect();
         raws.sort();
-        let pile: Vec<PathKey> =
+        let stack: Vec<PathKey> =
             raws.iter().skip(skip).take(11).map(|p| storylight_ingest::pathkey::canon(&p.to_string_lossy())).collect();
-        assert_eq!(pile.len(), 11, "11 raws after the skip");
+        assert_eq!(stack.len(), 11, "11 raws after the skip");
 
         // Peaks, sampled every 10 ms on a thread of their own.
         let (peak_ws, peak_private, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
@@ -1993,18 +1993,18 @@ mod session_memory {
         if let Ok(b) = std::env::var("STORYLIGHT_SESSION_BESIDE") {
             pool.set_beside(b.parse().expect("a number"));
         }
-        let at = |i: usize| Position { screen: Screen::Develop, current: Some(pile[i].clone()), sequence: pile.clone(), index: Some(i) };
+        let at = |i: usize| Position { screen: Screen::Develop, current: Some(stack[i].clone()), sequence: stack.clone(), index: Some(i) };
         let mut gen = 0u64;
         let mut open = |i: usize, what: &str| {
             gen += 1;
             let t = Instant::now();
             pool.set_position(at(i));
-            let rx = pool.open(&pile[i], None, gen);
+            let rx = pool.open(&stack[i], None, gen);
             let opened = rx.blocking_recv().expect("an answer").expect("the photo opens");
             let (ws, private) = memory();
             println!(
                 "{what:<12} {} {:>5.0} ms ({}), working set {ws} MB, private {private} MB",
-                applog::base(&pile[i]),
+                applog::base(&stack[i]),
                 t.elapsed().as_secs_f64() * 1000.0,
                 if opened.hit { "held or in flight" } else { "decoded for the open" }
             );
@@ -2020,7 +2020,7 @@ mod session_memory {
         }
         std::thread::sleep(gap);
         let in_develop = (peak_ws.load(SeqCst), peak_private.load(SeqCst));
-        pool.set_position(Position { screen: Screen::Library, current: Some(pile[10].clone()), sequence: vec![], index: None });
+        pool.set_position(Position { screen: Screen::Library, current: Some(stack[10].clone()), sequence: vec![], index: None });
         std::thread::sleep(Duration::from_secs(1));
         let after_1s = memory();
         std::thread::sleep(Duration::from_secs(4));

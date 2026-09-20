@@ -92,7 +92,7 @@ available, and rename that one, which is not always the newest.
 
 | Name | For | JW's ruling |
 |---|---|---|
-| **stack** (pile retired) | a run of near-duplicate frames grouped in a collection | item 150, 2026-09-13: "stack it is" / "stack everywhere". The reason to remember: P is Pick, so the key is S for stack (#589). The rename everywhere is #590 |
+| **stack** (stack retired) | a run of near-duplicate frames grouped in a collection | item 150, 2026-09-13: "stack it is" / "stack everywhere". The reason to remember: P is Pick, so the key is S for stack (#589). The rename everywhere is #590 |
 | **debug build** | the unoptimised build (Cargo profile `dev`) | item 137, 2026-09-13 (§3) |
 | **Developer mode** | the setting that shows the `<dev>` tab (and, with #586, the build in the title bar) | kept, item 137 |
 | **Winnow**, `/winnow` | the view of a stack's frames side by side, in pages, with hold-to-zoom (#579) | item 128, 2026-09-12: "ok go for it". "Survey is actually a terrible name for this... that's Lightroom's word"; "pick" and "cull" ruled out (they clash with the flag and the culling workflow) |

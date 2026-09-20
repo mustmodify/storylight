@@ -1,7 +1,7 @@
 //! What may and may not be unregistered by the excluded-collections cleanup.
 //!
 //! This deletes rows from the user's catalog, so the guards matter more than
-//! the happy path: an import record is history and a pile is a user decision,
+//! the happy path: an import record is history and a stack is a user decision,
 //! and neither is junk however scratch-looking the folder name.
 
 mod common;
@@ -59,18 +59,18 @@ fn an_import_is_never_unregistered() {
     assert_eq!(names(&db), vec!["_odd name".to_string()]);
 }
 
-/// A kept pile means someone worked in that folder, whatever it is called.
+/// A kept stack means someone worked in that folder, whatever it is called.
 #[test]
-fn a_folder_with_a_kept_pile_is_never_unregistered() {
-    let db = tmpdir("piles").join("catalog.slcat");
+fn a_folder_with_a_kept_stack_is_never_unregistered() {
+    let db = tmpdir("stacks").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
     cat.collection_add("e:/photos/_scratch", "_scratch", "registered").unwrap();
 
-    // Give it one kept pile, the way naming a draft does.
+    // Give it one kept stack, the way naming a draft does.
     {
         let conn = Connection::open(&db).unwrap();
         conn.execute(
-            "INSERT INTO piles(collection_id, name)
+            "INSERT INTO stacks(collection_id, name)
              SELECT id, 'Keepers' FROM collections WHERE name='_scratch'",
             [],
         )
@@ -82,23 +82,23 @@ fn a_folder_with_a_kept_pile_is_never_unregistered() {
     drop(cat);
     drop(cat2);
 
-    assert!(removed.is_empty(), "a folder with a pile must survive: {removed:?}");
+    assert!(removed.is_empty(), "a folder with a stack must survive: {removed:?}");
     assert_eq!(names(&db), vec!["_scratch".to_string()]);
 }
 
-/// Draft piles are the grouping pass's disposable suggestion, written the first
+/// Draft stacks are the grouping pass's disposable suggestion, written the first
 /// time a folder is opened. They aren't a user decision, so they don't save a
 /// scratch folder: the 'Temporary Folder' left over from 2026-09 had been opened
 /// once and so survived every prune.
 #[test]
-fn draft_piles_alone_do_not_keep_a_scratch_folder() {
+fn draft_stacks_alone_do_not_keep_a_scratch_folder() {
     let db = tmpdir("drafts").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
     let scratch = "e:/photos/shoot/tempparent/temporary folder b39d9bc2";
     cat.collection_add(scratch, "temporary folder b39d9bc2", "registered").unwrap();
-    cat.replace_draft_piles(
+    cat.replace_draft_stacks(
         scratch,
-        &[storylight_catalog::NewDraftPile { name: None, files: vec!["a.cr3".into()] }],
+        &[storylight_catalog::NewDraftStack { name: None, files: vec!["a.cr3".into()] }],
     )
     .unwrap();
 

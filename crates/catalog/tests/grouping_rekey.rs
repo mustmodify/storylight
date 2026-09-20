@@ -104,7 +104,7 @@ fn a_straggler_writing_an_old_spelling_is_moved_on_the_next_open() {
     let dir = scratch("straggler");
     seeded_with_old_spellings(&dir);
     drop(Catalog::open_at(&db(&dir), None, None).unwrap());
-    // An older exe, still running, names another pile under the old spelling.
+    // An older exe, still running, names another stack under the old spelling.
     let c = rusqlite::Connection::open(db(&dir)).unwrap();
     c.execute("INSERT INTO names(scope,key,name) VALUES('grouping', 'e:\\photography\\late|IMG_7.CR3', 'Late')", []).unwrap();
     drop(c);

@@ -5,7 +5,7 @@
 //!   cargo run -p storylight-catalog --release --example wal_probe -- [photos=4000]
 //!
 //! The "first open" is the writers of a first open in order (capture times, mtimes, EXIF,
-//! stats, loose placement, draft piles; chunked as in #387) on one thread while this one
+//! stats, loose placement, draft stacks; chunked as in #387) on one thread while this one
 //! presses a flag every ~1 ms. Per setup: the longest and 95th-percentile press wait, the
 //! presses over 20 ms, the largest the -wal file got, and (for a background checkpointer)
 //! how many checkpoints ran, the longest one, and whether the last one finished the log.
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use storylight_catalog::{Actor, Catalog, ExifRow, LoadedImage, NewDraftPile, SeqId, StatsRow};
+use storylight_catalog::{Actor, Catalog, ExifRow, LoadedImage, NewDraftStack, SeqId, StatsRow};
 
 const DIR: &str = "c:/bench/shoot";
 
@@ -69,9 +69,9 @@ fn first_open(cat: &Arc<Catalog>, n: usize) -> (f64, f64, f64, usize, usize) {
             cat.set_exif_rows(&ex).unwrap();
             let st: Vec<StatsRow> = (0..n).map(|i| StatsRow { path: path(i), stats_json: json.clone() }).collect();
             cat.set_stats_rows(&st).unwrap();
-            let piles: Vec<NewDraftPile> =
-                (0..n / 5).map(|k| NewDraftPile { name: None, files: (0..5).map(|j| name(k * 5 + j)).collect() }).collect();
-            cat.replace_draft_piles(DIR, &piles).unwrap();
+            let stacks: Vec<NewDraftStack> =
+                (0..n / 5).map(|k| NewDraftStack { name: None, files: (0..5).map(|j| name(k * 5 + j)).collect() }).collect();
+            cat.replace_draft_stacks(DIR, &stacks).unwrap();
             done.store(true, SeqCst);
             t.elapsed().as_secs_f64() * 1000.0
         })

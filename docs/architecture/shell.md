@@ -66,7 +66,7 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   split/merge, relink, delete-from-card, reveal, settings. (Thumbnails are not
   a command — see the `thumb://` scheme below.)
 - **library_** and **home_** (@app/src-tauri/src/library_cmds.rs) — collections,
-  grouping scan, piles, new/add collection, flags, quality, EXIF, home data,
+  grouping scan, stacks, new/add collection, flags, quality, EXIF, home data,
   recents, background pause.
 - **viewport / develop** (@app/src-tauri/src/main.rs, drawing in
   @app/src-tauri/src/render.rs) — `set_viewport_rect`,
@@ -105,5 +105,5 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`); 
   `-webkit-user-drag:none` or a native image drag preempts ours (this was a real
   bug). See @ui/library.js `wireStackDrag` / `wireFrameDrag`.
 - **View state is in memory.** Reopening the app returns to Home; the open
-  collection and selection are not restored. Grouping/pile edits are not lost —
+  collection and selection are not restored. Grouping/stack edits are not lost —
   they persist to the catalog as made (since #62).

@@ -10,7 +10,7 @@ think appropriate with your three-numbers idea: the datetime (or unix
 timestamp with fractional seconds) when the command was initiated, either in
 the UI or elsewhere. A post-operation process should store op times for
 analysis in dev mode. Dev mode shows graphs of this data and median, 95% and
-100% ranges." The three numbers (Code Reviewer, for `pile.set`): how long the
+100% ranges." The three numbers (Code Reviewer, for `stack.set`): how long the
 receiver waited for the catalog's writer, how long the change itself took, how
 long reading the result back took. JW's follow-ups (relayed verbatim,
 2026-09-12): "Instead of a time for each stage, I would think we wanted the
@@ -33,10 +33,10 @@ is the next span's start minus this span's end: the hop. In dev mode a small
 background thread writes the stamps into the dev store (not the photo
 catalog). The `<dev>` tab shows, per command, the spans and
 the hops side by side with median, 95th percentile and worst case, and
-graphs over time, so a slow `pile.set` during an import says *where* it was
+graphs over time, so a slow `stack.set` during an import says *where* it was
 slow: waiting for the writer, doing the change, in transit, or painting.
 
-The first use is JW importing a big folder and dragging piles. The
+The first use is JW importing a big folder and dragging stacks. The
 writer-wait span decides how urgent #45 (batched background catalog writes)
 is.
 
@@ -106,7 +106,7 @@ log event later is a new name, nothing else changes.
 | `writer_acquired` | the lock held; the change starts | the catalog |
 | `applied` | the transaction committed (`execute`'s `apply_change`, #526 B6, landed 306baf3) | `execute` |
 | `readback_started` | `reply()` entered | `execute` |
-| `readback_done` | the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
+| `readback_done` | the reply and facts are built (the stack snaps a `stack.set` returns) | `execute` |
 | `handled` | the handler returned to the bus | the bus |
 | `replied` | the `<topic>/done` or `/failed` reply delivered | the bus |
 | `ui_received` | `settle()` saw the request's own reply | `ui/bus.js` |
@@ -128,7 +128,7 @@ spans writer wait, apply and readback. An log event that did not happen is
 simply absent.
 
 Plus per request: `ok` (`done` or `failed`) and `size`, an integer the
-handler may report (`timing::size(n)`: photos flagged, pile members moved) so a
+handler may report (`timing::size(n)`: photos flagged, stack members moved) so a
 graph can tell 3 photos from 300.
 
 The thread-local slot in the catalog crate keeps `catalog` free of any
@@ -165,7 +165,7 @@ two new tables (N5):
 ```sql
 CREATE TABLE commands (
   id TEXT PRIMARY KEY,         -- the message id
-  command TEXT NOT NULL,       -- photo.flag.set, pile.set, ...
+  command TEXT NOT NULL,       -- photo.flag.set, stack.set, ...
   origin TEXT NOT NULL,        -- frontend | mcp | test | backend
   initiated_at REAL NOT NULL,  -- unix seconds, f64 (repeated here for the index)
   ok INTEGER NOT NULL,
@@ -246,7 +246,7 @@ shown; the dev checks in ui-smoke get one row for the section.
 | `crates/devtools/src/lib.rs` | the `commands` and `stamps` tables in the store's schema (the standalone server creates them too, so one schema) |
 | `app/src-tauri/src/devtools.rs`, `main.rs` | dev-mode flag into the collector's `AtomicBool`; register commands; start the thread |
 | `ui/bus.js` | `request(topic, payload, { initiated })` stamps `initiated_at`/`sent_at`; `settle()` stamps the ui_sync span's start and, after the pending handler returns, its end; `Bus.timing.painted(id)` stamps the ui_paint span's start and end over two frames and sends the UI's stamps with `invoke("timing_report", …)` |
-| `ui/library.js`, `ui/develop.js` | call `Bus.timing.painted(id)` after the repaint that answers a request they sent (pile drag, flag, develop.set) |
+| `ui/library.js`, `ui/develop.js` | call `Bus.timing.painted(id)` after the repaint that answers a request they sent (stack drag, flag, develop.set) |
 | `ui/devboard.js`, `ui/index.html` | the section (N6): table, timeline, distribution, stacked view, controls |
 | `tools/ui-smoke/checks.js` | the dev-tab row for the section; `request` carries `initiated_at` |
 | `docs/app.md`, `docs/async.md` | "Developer mode" gains the timings section and the store's path; the messaging doc gains `initiated_at` and the span/hop vocabulary |
@@ -272,14 +272,14 @@ collector thread and store; tests 1–6, 8. Verify with the app: press P, rows
 appear in the file (`sqlite3 timings.sqlite 'select * from stamps'`).
 
 **T2 (½ day): the UI half.** `initiated_at`/`sent_at` from `request()`,
-`settle()` stamps, `painted(id)` from the pile drag and the flag paint; test
+`settle()` stamps, `painted(id)` from the stack drag and the flag paint; test
 9's second check.
 
 **T3 (1 day): the `<dev>` tab.** `dev_timings`, the section, canvas graphs,
 clear and export; tests 7, 9.
 
-Then JW's measurement: import a big folder, drag piles, open the tab on
-`pile.set`. If the **writer wait** span dominates, #45's batching
+Then JW's measurement: import a big folder, drag stacks, open the tab on
+`stack.set`. If the **writer wait** span dominates, #45's batching
 (per-photo-scheduling.md Phase B, `CatalogSink`, ≤ 200 rows / 500 ms) is
 next; if **apply**, a hop, or **ui paint** does, the fix is elsewhere and #45
 can wait.

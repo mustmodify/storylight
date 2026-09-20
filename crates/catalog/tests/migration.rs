@@ -46,13 +46,13 @@ fn fixture_ledger() -> ing::Ledger {
     l.grouping_merges.push(vec!["g1".into(), "g2".into(), "g3".into()]);
     l.splits.push(("k3".into(), "IMG_0100.CR3".into()));
     l.grouping_splits.push(("g4".into(), "IMG_0200.CR3".into()));
-    l.grouping_piles.push(ing::GroupingPile {
+    l.grouping_stacks.push(ing::GroupingStack {
         collection: r"e:/photography/2026/concert".into(),
         files: vec!["IMG_0042.CR3".into(), "IMG_0043.CR3".into()],
         name: Some("Finale".into()),
     });
-    // Orphan pile: collection not in imports or registered.
-    l.grouping_piles.push(ing::GroupingPile {
+    // Orphan stack: collection not in imports or registered.
+    l.grouping_stacks.push(ing::GroupingStack {
         collection: r"e:/photography/2026/gone".into(),
         files: vec!["IMG_9999.CR3".into()],
         name: None,
@@ -123,12 +123,12 @@ fn migrates_every_concern() {
     assert_eq!(cat.splits("event").unwrap(), vec![("k3".into(), "IMG_0100.CR3".into())]);
     assert_eq!(cat.splits("grouping").unwrap().len(), 1);
 
-    // Piles: the orphan was skipped, the real one kept files + name.
-    let piles = cat.piles_all().unwrap();
-    assert_eq!(piles.len(), 1);
-    assert_eq!(piles[0].name.as_deref(), Some("Finale"));
-    assert_eq!(piles[0].files.len(), 2);
-    assert_eq!(piles[0].collection, r"e:/photography/2026/concert");
+    // Stacks: the orphan was skipped, the real one kept files + name.
+    let stacks = cat.stacks_all().unwrap();
+    assert_eq!(stacks.len(), 1);
+    assert_eq!(stacks[0].name.as_deref(), Some("Finale"));
+    assert_eq!(stacks[0].files.len(), 2);
+    assert_eq!(stacks[0].collection, r"e:/photography/2026/concert");
 
     // Flags: prefix query, lowercased keys; the loose flag is outside.
     let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
@@ -185,27 +185,27 @@ fn accessors_round_trip() {
         .unwrap()
         .contains_key(r"e:/photography/2026/concert/img_0060.cr3"));
 
-    // Pile create detaches from existing piles; rename-by-member writes through.
-    cat.pile_create(
+    // Stack create detaches from existing stacks; rename-by-member writes through.
+    cat.stack_create(
         r"E:\Photography\2026\Concert",
         &["IMG_0043.CR3".into(), "IMG_0070.CR3".into()],
         None,
     )
     .unwrap();
-    let piles = cat.piles_for(r"e:/photography/2026/concert").unwrap();
-    assert_eq!(piles.len(), 2);
-    assert_eq!(piles[0].files, vec!["IMG_0042.CR3".to_string()], "0043 detached from Finale");
-    cat.pile_set_name_by_member(r"E:\Photography\2026\Concert", "IMG_0070.CR3", Some("Encore"))
+    let stacks = cat.stacks_for(r"e:/photography/2026/concert").unwrap();
+    assert_eq!(stacks.len(), 2);
+    assert_eq!(stacks[0].files, vec!["IMG_0042.CR3".to_string()], "0043 detached from Finale");
+    cat.stack_set_name_by_member(r"E:\Photography\2026\Concert", "IMG_0070.CR3", Some("Encore"))
         .unwrap();
     assert_eq!(
-        cat.piles_for(r"e:/photography/2026/concert").unwrap()[1].name.as_deref(),
+        cat.stacks_for(r"e:/photography/2026/concert").unwrap()[1].name.as_deref(),
         Some("Encore")
     );
 
     // Dissolve by member.
-    cat.pile_dissolve_containing(r"E:\Photography\2026\Concert", &["IMG_0070.CR3".into()])
+    cat.stack_dissolve_containing(r"E:\Photography\2026\Concert", &["IMG_0070.CR3".into()])
         .unwrap();
-    assert_eq!(cat.piles_for(r"e:/photography/2026/concert").unwrap().len(), 1);
+    assert_eq!(cat.stacks_for(r"e:/photography/2026/concert").unwrap().len(), 1);
 
     // Recents cap + ordering.
     for i in 0..25 {

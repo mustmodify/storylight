@@ -118,9 +118,9 @@ section 9).
 | Bracket detection | [brackets.rs](../../crates/library/src/brackets.rs) | Pure: `detect(shots, window, min_span)` returns a map from filename to `BracketTag { id, role, size }`. Roles `Base`, `Wing`, `Result`, `Ignored`. Rules from slcli: frames at most 2 s apart, a run of 2 to 9, at least two raws spanning at least 1 stop of metered EV (at ISO 100, `rawcheck::ev100`). A derived name (`-hdr`, `-pano`, `-edit`) with a `.dng` extension is `Ignored` (unreadable); with a readable extension it is a `Result`. 8 tests, using the real R5 pattern. |
 | Bracket command | `library_brackets` in [library_cmds.rs](../../app/src-tauri/src/library_cmds.rs) | Reads the catalog's stored EXIF (`analysis_under`), direct children of the folder only, returns tags keyed by canonical path like `library_dims`. A photo the EXIF pass has not reached is in no bracket yet. |
 | Stack drawer | [library.js](../../ui/library.js): `bracketMap`, `loadBrackets`, `drawerFrames`, `bracketBadge` | A bracket shows as its base frame with an `HDR 3+1` badge (top centre). The badge toggles the other frames. Flagging a bracket flags all its frames (`withBracketMates`). |
-| Stack cover | `pileSheets` in library.js | The cover is the bracket's base, never a wing. |
-| Display-time fusion | `fuseBrackets` in library.js | Draft stacks that share a bracket are merged for display. **A stopgap, and a harmful one**: nothing is saved, hand-made piles are skipped, and stored piles still hold the split underneath. Measured 2026-09-05 on "Juniper Picnic 91, 2026" (a scan with the current clustering, brackets approximated by filename sets of four): clustering alone gives 41 stacks of at most 12, but every one of the 40 sets is spread across 3 or 4 stacks, because the dark, normal and bright exposures look different and cluster with their own kind. Fusing stacks that share a set then chains them into **3 stacks of 4, 20 and 137 frames**, which defeats the cap. Phase 1 replaces it; until then consider turning it off. |
-| Cluster cap | `MAX_STACK = 8`, `IDENTICAL = 4.0` in [lib.rs](../../crates/library/src/lib.rs) | A ceiling on a stack, in pictures (a bracket is one): a run that outgrows it is cut where the look changes most (`split_run`), a pile of true duplicates (all within `IDENTICAL` of its centroid) may exceed it. Was 12 and cut runs at the cap before #580 (2026-09-13). |
+| Stack cover | `stackSheets` in library.js | The cover is the bracket's base, never a wing. |
+| Display-time fusion | `fuseBrackets` in library.js | Draft stacks that share a bracket are merged for display. **A stopgap, and a harmful one**: nothing is saved, hand-made stacks are skipped, and stored stacks still hold the split underneath. Measured 2026-09-05 on "Juniper Picnic 91, 2026" (a scan with the current clustering, brackets approximated by filename sets of four): clustering alone gives 41 stacks of at most 12, but every one of the 40 sets is spread across 3 or 4 stacks, because the dark, normal and bright exposures look different and cluster with their own kind. Fusing stacks that share a set then chains them into **3 stacks of 4, 20 and 137 frames**, which defeats the cap. Phase 1 replaces it; until then consider turning it off. |
+| Cluster cap | `MAX_STACK = 8`, `IDENTICAL = 4.0` in [lib.rs](../../crates/library/src/lib.rs) | A ceiling on a stack, in pictures (a bracket is one): a run that outgrows it is cut where the look changes most (`split_run`), a stack of true duplicates (all within `IDENTICAL` of its centroid) may exceed it. Was 12 and cut runs at the cap before #580 (2026-09-13). |
 | Prototype | `C:\Users\jw\Downloads\hdr_merge_layout_demo.html` | Single-file demo with real photos embedded. Copy it into the repo if you want it versioned; it is not there yet. Also `hdr_merge_simulator.html` (the original, top layout, not height-fitted). |
 
 ## 4. The merge screen
@@ -259,7 +259,7 @@ Each phase ends in something JW can see. Do them in order unless noted.
 
 **Phase 1: bracket-aware grouping.** Replaces the display-time stopgap.
 - Detect brackets **before** stacking, so a bracket can never split across
-  stacks, including stored piles and the live partial snapshots during a scan.
+  stacks, including stored stacks and the live partial snapshots during a scan.
   Detection needs the EXIF capture time (not the file mtime: the camera's JPG is
   written seconds after its raws) and the metered EV, which a fresh scan does not
   have yet. Decide where that comes from (read it during fingerprinting, or have
@@ -268,7 +268,7 @@ Each phase ends in something JW can see. Do them in order unless noted.
   the 12-photo cap (`MAX_STACK`) counts brackets, not files.
 - Show the bracket on the collection's **stack tile** too (the badge exists only
   in the open stack today).
-- Remove `fuseBrackets` once the data is right. Existing saved piles that split a
+- Remove `fuseBrackets` once the data is right. Existing saved stacks that split a
   bracket need a one-time, explained repair or a clear decision to leave them.
 - Accept: on "Juniper Picnic 91, 2026" no bracket spans two stacks, covers are
   mid-exposure frames, the first-ever open (before any EXIF pass) still groups
@@ -306,7 +306,7 @@ saved DNG opens in Develop and in a second raw tool.
   stacks.
 - Fusion chains stacks together (see the measurement in section 3): on a fully
   bracketed shoot it can produce one very large stack.
-- Fusion skips hand-made piles, so a bracket split between a hand-made pile and a
+- Fusion skips hand-made stacks, so a bracket split between a hand-made stack and a
   draft stays split.
 - The stack-view code review (a separate list of findings: M/L sizes equal S for
   small stacks, resize bar while full-height saves a hidden height) is still

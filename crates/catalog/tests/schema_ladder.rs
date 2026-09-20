@@ -27,9 +27,9 @@ const V1_SCHEMA: &str = r#"
             CREATE TABLE merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
             CREATE TABLE splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
               PRIMARY KEY (scope, key, filename));
-            CREATE TABLE piles (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
+            CREATE TABLE stacks (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
               created_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE pile_members (pile_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
+            CREATE TABLE stack_members (stack_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (stack_id, filename));
             CREATE TABLE recents (kind TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
               viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
             CREATE TABLE develop_edits (path TEXT PRIMARY KEY COLLATE NOCASE, params TEXT NOT NULL,
@@ -109,8 +109,8 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
             INSERT INTO recents(kind,path,viewed_at) VALUES('photo','e:\photos\shoot\a.cr3',1);
             INSERT INTO develop_edits(path,params,updated_at) VALUES('e:\photos\shoot\a.cr3','{}',1);
             INSERT INTO names(scope,key,name) VALUES('grouping','e:\photos\shoot\a.cr3','Set A');
-            INSERT INTO piles(id,collection_id,name) VALUES(1,1,'Set A');
-            INSERT INTO pile_members(pile_id,filename) VALUES(1,'a.cr3');
+            INSERT INTO stacks(id,collection_id,name) VALUES(1,1,'Set A');
+            INSERT INTO stack_members(stack_id,filename) VALUES(1,'a.cr3');
             INSERT INTO imports(key,destination,imported_at,file_count,verified,content_hash)
               VALUES('k','E:\Photos\Shoot','2026-01-01',2,1,'h');
             "#,
@@ -151,9 +151,9 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
     let photos: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
     assert_eq!(photos, 2);
 
-    // v14: the pile's member is an entry under it; the photo in no pile has no
-    // entry (not grouped yet, so the next scan groups it); the pile itself sits
-    // under its collection; pile_members is gone.
+    // v14: the stack's member is an entry under it; the photo in no stack has no
+    // entry (not grouped yet, so the next scan groups it); the stack itself sits
+    // under its collection; stack_members is gone.
     let entries: Vec<(String, i64, String, i64, Option<i64>)> = {
         let mut st = conn
             .prepare("SELECT parent_kind, parent_id, child_kind, child_id, position FROM entries ORDER BY child_kind, child_id")
@@ -164,14 +164,14 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
     assert_eq!(
         entries,
         [
-            ("pile".to_string(), 1, "photo".to_string(), 1, Some(0)),
-            ("collection".to_string(), 1, "pile".to_string(), 1, None),
+            ("stack".to_string(), 1, "photo".to_string(), 1, Some(0)),
+            ("collection".to_string(), 1, "stack".to_string(), 1, None),
         ]
     );
     let gone: i64 = conn
-        .query_row("SELECT count(*) FROM sqlite_master WHERE name='pile_members'", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name='stack_members'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(gone, 0, "pile_members is replaced by entries");
+    assert_eq!(gone, 0, "stack_members is replaced by entries");
 
     // Keys are lowercased; a location keeps its case.
     let p: String =
@@ -182,7 +182,7 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
     assert_eq!(c, "E:/Photos/Shoot");
 
     // And v4 gave everything an id.
-    for table in ["collections", "piles", "photos"] {
+    for table in ["collections", "stacks", "photos"] {
         let missing: i64 = conn
             .query_row(&format!("SELECT count(*) FROM {table} WHERE uuid IS NULL"), [], |r| r.get(0))
             .unwrap();
@@ -240,10 +240,10 @@ fn relink_moves_photos_and_edits_with_the_collection() {
     assert_eq!(neighbour.len(), 1, "the sibling collection is untouched");
 }
 
-/// v14 moves pile membership into `entries` (JW's tree). The awkward rows the
-/// old table allowed: a photo in two piles (one spelling differing in case),
+/// v14 moves stack membership into `entries` (JW's tree). The awkward rows the
+/// old table allowed: a photo in two stacks (one spelling differing in case),
 /// a member with no photos row, and a photo with no collection_id. The newest
-/// pile wins a tie (kept piles first), the loser is counted and, emptied,
+/// stack wins a tie (kept stacks first), the loser is counted and, emptied,
 /// removed; and none of it bumps `edited_at`, which sidecar seeding compares
 /// with a sidecar's mtime (review of 921155d #1).
 #[test]
@@ -260,8 +260,8 @@ fn v14_moves_memberships_into_entries_without_touching_edited_at() {
             INSERT INTO photos(id,path,collection_id,filename,updated_at) VALUES
               (1,'e:/photos/shoot/a.cr3',1,'a.cr3',100),
               (3,'e:/photos/shoot/c.cr3',NULL,'c.cr3',300);
-            INSERT INTO piles(id,collection_id,name) VALUES(1,1,'Old'),(2,1,'New');
-            INSERT INTO pile_members(pile_id,filename) VALUES
+            INSERT INTO stacks(id,collection_id,name) VALUES(1,1,'Old'),(2,1,'New');
+            INSERT INTO stack_members(stack_id,filename) VALUES
               (1,'a.cr3'),
               (2,'A.CR3'),(2,'c.cr3'),(2,'gone.cr3');
             "#,
@@ -284,19 +284,19 @@ fn v14_moves_memberships_into_entries_without_touching_edited_at() {
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
         v.collect::<rusqlite::Result<_>>().unwrap()
     };
-    let photo = |path: &str, pos: i64| ("pile".to_string(), 2, "photo".to_string(), path.to_string(), Some(pos));
+    let photo = |path: &str, pos: i64| ("stack".to_string(), 2, "photo".to_string(), path.to_string(), Some(pos));
     assert_eq!(
         entries,
         [
             photo("e:/photos/shoot/a.cr3", 0),
             photo("e:/photos/shoot/c.cr3", 1),
             photo("e:/photos/shoot/gone.cr3", 2),
-            ("collection".to_string(), 1, "pile".to_string(), "2".to_string(), None),
+            ("collection".to_string(), 1, "stack".to_string(), "2".to_string(), None),
         ],
-        "the newer pile keeps a.cr3; the old one, emptied, is gone"
+        "the newer stack keeps a.cr3; the old one, emptied, is gone"
     );
-    let piles: i64 = conn.query_row("SELECT count(*) FROM piles", [], |r| r.get(0)).unwrap();
-    assert_eq!(piles, 1);
+    let stacks: i64 = conn.query_row("SELECT count(*) FROM stacks", [], |r| r.get(0)).unwrap();
+    assert_eq!(stacks, 1);
     let dropped: String = conn
         .query_row("SELECT value FROM meta WHERE key='v14_dropped_memberships'", [], |r| r.get(0))
         .unwrap();

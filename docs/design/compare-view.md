@@ -25,7 +25,7 @@ go and they all zoom back out.
 - **The stack drawer** (`ui/library.js`, `openLoupe` ~:2380, `.stack-loupe`):
   a resizable drawer over the grid with the frames as a `.frame-grid`, sort
   (Time / Rating / Flag), three tile sizes, P / X / U flags, arrow keys over a
-  "current image" cursor (`loupeFrames`), multi-select, drag to make a pile
+  "current image" cursor (`loupeFrames`), multi-select, drag to make a stack
   (`pointerdown` on each figure ~:3147). Compare lives here, as a mode of the
   drawer, not as a new screen.
 - **Pixels:** grid tiles come from `thumb://…?px=` (cached JPEGs, at most
@@ -69,7 +69,7 @@ setting. As with other local settings, that is forgotten after whatever time
 period I previously specified."). That period is SPEC §1 item 1's remembered
 UI state, "at least two months", whose open details are #524 (JW items 49-52).
 Until #524 is built: localStorage keyed by the stack's stable id (as the
-drawer height is today, `LOUPE_H_KEY:<pileId>`, ui/library.js ~:1858), each
+drawer height is today, `LOUPE_H_KEY:<stackId>`, ui/library.js ~:1858), each
 entry with its last-used time, entries unused for 60 days dropped when the
 drawer opens; a missing or unreadable entry means "grid". When #524 lands,
 the view moves onto its store and rules.
@@ -120,7 +120,7 @@ ones, to get best-of-the-best."
 ### 3.3 Press and hold to zoom all
 
 - Hold the pointer on a frame for ~300 ms without moving (a move first is
-  still the drag that makes a pile; a quick click still selects). Every frame
+  still the drag that makes a stack; a quick click still selects). Every frame
   shows a 100% crop centred on its matching point; moving while holding pans
   all of them together; releasing returns to the overview.
 - **The matching point.** In the frame held, the point is where the pointer

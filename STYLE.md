@@ -37,7 +37,7 @@ gaps, pick the tier by *role*, not by "bigger than the thing it covers":
 | tier | z | members |
 |---|--:|---|
 | sticky chrome | 100 | condensed collection header (`.coll-compact`, now 30) |
-| drawers / bottom sheets | 200 | pile drawer (`.stack-loupe`, now 40), pile-merge action bar (`#gmerge-bar`, now 50) |
+| drawers / bottom sheets | 200 | stack drawer (`.stack-loupe`, now 40), stack-merge action bar (`#gmerge-bar`, now 50) |
 | popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
 | context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
 | transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
@@ -94,11 +94,11 @@ to get the native window out of the way while the overlay is up:
   the menu's own clicks don't self-dismiss.
 - **Settings** is a real `<dialog>` — use `.showModal()`/`.close()` and the
   browser's top layer + `::backdrop`; don't hand-roll a modal for form dialogs.
-- **The pile drawer** (`.stack-loupe`) is a *bottom sheet*, deliberately **not** a
+- **The stack drawer** (`.stack-loupe`) is a *bottom sheet*, deliberately **not** a
   full-screen swap: the collection grid stays visible, scrollable, and a live
   drop target above it (dragging a frame out onto a stack is the point). It
   animates in/out via an `.entering`/`.leaving` opacity+translate class, and its
-  height is drag-resizable + remembered per pile in `localStorage`.
+  height is drag-resizable + remembered per stack in `localStorage`.
 
 ---
 
@@ -107,7 +107,7 @@ to get the native window out of the way while the overlay is up:
 Two places lay tiles out by hand. Both keep **DOM order === visual order** so
 shift-range and marquee selection stay intuitive — never reorder the DOM to
 position things; size/pack them in place. (The collection grid's own order is
-data: the user's drag reorders the `groupings` array, `pile.order.set` persists it,
+data: the user's drag reorders the `groupings` array, `stack.order.set` persists it,
 and the grid renders in array order.)
 
 ### Welcome — dense-flow packed grid (`renderHome`, library.js)
@@ -123,7 +123,7 @@ many fillers** to add so the block ends in a flush rectangle:
   library (so it generalizes: a right-skewed library of many small folders + a
   few giant shoots doesn't dump everything in bin 0), `tierForBin` maps a bin to
   a `TILE_TIERS` entry (landscape `wL`×`hL` span + a portrait `wP`×`hP` span +
-  nominee-thumb count). Import and piles are fixed 2×2; a filler photo is 1×1.
+  nominee-thumb count). Import and stacks are fixed 2×2; a filler photo is 1×1.
 - **`probeOrientation(tile, samplePaths, …)`** loads up to six of the
   collection's *own* cached thumbnails off-DOM (already rotated to EXIF
   orientation) and, if most are portrait, swaps the tile to its portrait span —
@@ -136,13 +136,13 @@ many fillers** to add so the block ends in a flush rectangle:
   their thumbnail is validated (`fillerStatus`/`homeFrames`), so a broken
   thumbnail is never a hole.
 
-### The pile drawer — justified rows (`layoutDrawer`, library.js)
+### The stack drawer — justified rows (`layoutDrawer`, library.js)
 
 Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
 frame reads portrait, not a cropped box) while every row fills the width:
 
 - Target tile height `≈ sqrt((W·availH)/(N·avgAr))`, clamped, so the frames
-  roughly fill the visible drawer area (a small pile shows big frames).
+  roughly fill the visible drawer area (a small stack shows big frames).
 - Grow each row (`figs[i..=j]`) adding aspect ratios until the fill-width height
   (`(W − gaps)/Σar`) drops to the target, then set every tile in the row to that
   height and `height·ar` width. Last partial row is left at target height.

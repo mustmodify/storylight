@@ -25,7 +25,7 @@ const ALL_TABLES: &[&str] = &[
     "names",
     "merges",
     "splits",
-    "piles",
+    "stacks",
     "entries",
     "recents",
     "develop_edits",
@@ -50,9 +50,9 @@ CREATE TABLE names (scope TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, 
 CREATE TABLE merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
 CREATE TABLE splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
   PRIMARY KEY (scope, key, filename));
-CREATE TABLE piles (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
+CREATE TABLE stacks (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
   created_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE pile_members (pile_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
+CREATE TABLE stack_members (stack_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (stack_id, filename));
 CREATE TABLE recents (kind TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
   viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
 CREATE TABLE develop_edits (path TEXT PRIMARY KEY COLLATE NOCASE, params TEXT NOT NULL,
@@ -298,7 +298,7 @@ fn placing_a_photo_never_counts_as_editing_it() {
         .unwrap();
     cat.place_loose("E:/Photos/Shoot", &["a.cr3".to_string()]).unwrap();
     cat.transaction(|tx| {
-        tx.update_pile(None, Some(&["A.CR3".to_string()]), storylight_catalog::Actor::User, Some("E:/Photos/Shoot"))
+        tx.update_stack(None, Some(&["A.CR3".to_string()]), storylight_catalog::Actor::User, Some("E:/Photos/Shoot"))
             .map(|_| ())
     })
     .unwrap();

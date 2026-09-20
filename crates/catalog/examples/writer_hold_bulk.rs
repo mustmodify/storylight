@@ -9,8 +9,8 @@
 //! 95th-percentile press wait, and how many presses waited past 20 ms. A fresh throwaway
 //! catalog; JW's is never opened.
 //! Measured 2026-09-13 (4000 photos, this machine, two rounds, ms): load_images 272-426,
-//! set_mtimes 64-151, set_exif_rows 395-417, set_stats_rows 323-340, replace_draft_piles
-//! 412-509, add_draft_piles 516-520, place_loose (1000 files) 79-93, restore_exif_capture_times
+//! set_mtimes 64-151, set_exif_rows 395-417, set_stats_rows 323-340, replace_draft_stacks
+//! 412-509, add_draft_stacks 516-520, place_loose (1000 files) 79-93, restore_exif_capture_times
 //! 16-17; each one transaction, so a press behind it waited that long. The app's 200-row stats
 //! batches with a 5 ms gap: longest press 29-30 ms, 4 of ~73 over 20 ms.
 //! After chunking (this file, fresh catalog a round): p95 press 2.5-8 ms for every writer; the
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Instant;
 
-use storylight_catalog::{Actor, Catalog, ExifRow, LoadedImage, NewDraftPile, SeqId, StatsRow};
+use storylight_catalog::{Actor, Catalog, ExifRow, LoadedImage, NewDraftStack, SeqId, StatsRow};
 
 const DIR: &str = "c:/bench/shoot";
 
@@ -71,7 +71,7 @@ fn main() {
         (0..n).map(|i| StatsRow { path: path(i), stats_json: json.clone() }).collect()
     };
     // A fresh catalog for each round (the photos exist, as in a library already opened once,
-    // and none is placed yet: a placed photo is not taken by a draft pile).
+    // and none is placed yet: a placed photo is not taken by a draft stack).
     let fresh = |round: usize| -> Arc<Catalog> {
         let cat = Arc::new(Catalog::open_at(&dir.join(format!("t{round}.slcat")), None, None).unwrap().0);
         cat.collection_add(DIR, "shoot", "registered").unwrap();
@@ -91,8 +91,8 @@ fn main() {
             })
             .collect()
     };
-    let piles = |per: usize| -> Vec<NewDraftPile> {
-        (0..n / per).map(|k| NewDraftPile { name: None, files: (0..per).map(|j| name(k * per + j)).collect() }).collect()
+    let stacks = |per: usize| -> Vec<NewDraftStack> {
+        (0..n / per).map(|k| NewDraftStack { name: None, files: (0..per).map(|j| name(k * per + j)).collect() }).collect()
     };
 
     println!("{n} photos in one collection; a flag press every ~1 ms meanwhile\n");
@@ -123,15 +123,15 @@ fn main() {
         }));
         let loose: Vec<String> = (n - n / 4..n).map(name).collect();
         row(&format!("place_loose ({} files)", loose.len()), measure(&cat, move |c| c.place_loose(DIR, &loose).unwrap()));
-        let p = piles(5);
-        row(&format!("replace_draft_piles ({} piles of 5)", n / 5), measure(&cat, move |c| c.replace_draft_piles(DIR, &p).unwrap()));
-        cat.replace_draft_piles(DIR, &[]).unwrap();
-        let p = piles(5);
-        row(&format!("add_draft_piles ({} piles of 5)", n / 5), measure(&cat, move |c| c.add_draft_piles(DIR, &p).unwrap()));
+        let p = stacks(5);
+        row(&format!("replace_draft_stacks ({} stacks of 5)", n / 5), measure(&cat, move |c| c.replace_draft_stacks(DIR, &p).unwrap()));
+        cat.replace_draft_stacks(DIR, &[]).unwrap();
+        let p = stacks(5);
+        row(&format!("add_draft_stacks ({} stacks of 5)", n / 5), measure(&cat, move |c| c.add_draft_stacks(DIR, &p).unwrap()));
         row("restore_exif_capture_times", measure(&cat, move |c| {
             c.restore_exif_capture_times(DIR).unwrap();
         }));
-        cat.replace_draft_piles(DIR, &[]).unwrap();
+        cat.replace_draft_stacks(DIR, &[]).unwrap();
         println!();
     }
     let _ = std::fs::remove_dir_all(&dir);

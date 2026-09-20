@@ -1,8 +1,8 @@
 //! "New collection from N photos" moves files between folders, so everything
 //! the catalog keyed by their path has to move with them, in one transaction;
-//! and the source's stored draft piles must survive being read back for a scan.
+//! and the source's stored draft stacks must survive being read back for a scan.
 
-use storylight_catalog::{Actor, Catalog, NewDraftPile, NewHistory, SeqId};
+use storylight_catalog::{Actor, Catalog, NewDraftStack, NewHistory, SeqId};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("storylight-newcoll-test-{name}-{}", std::process::id()));
@@ -21,7 +21,7 @@ const DST: &str = "e:/photography/2026/moved";
 fn seeded(name: &str) -> Catalog {
     let (cat, _) = Catalog::open_at(&tmp(name), None, None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
-    cat.replace_draft_piles(SRC, &[NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) }]).unwrap();
+    cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) }]).unwrap();
     cat.set_flag(&format!("{SRC}/a.cr3"), 1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(&format!("{SRC}/a.cr3"), r#"{"exposure":0.5}"#).unwrap();
     cat.record_recent("photo", &format!("{SRC}/a.cr3"), 20).unwrap();
@@ -48,9 +48,9 @@ fn adopting_files_leaves_the_rest_of_the_source_and_groups_the_new_folder_fresh(
     let cat = seeded("rest");
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3", "b.cr3"])).unwrap();
 
-    let piles = cat.piles_of(SRC).unwrap();
-    assert_eq!(piles.len(), 1);
-    assert_eq!(piles[0].files, files(&["c.cr3"]), "the moved frames left the source's stack");
+    let stacks = cat.stacks_of(SRC).unwrap();
+    assert_eq!(stacks.len(), 1);
+    assert_eq!(stacks[0].files, files(&["c.cr3"]), "the moved frames left the source's stack");
     assert!(cat.entered_files(DST).unwrap().is_empty(), "the new folder is ungrouped, so it is clustered on open");
     assert!(cat.entered_files(SRC).unwrap().contains("c.cr3"));
 }
@@ -63,17 +63,17 @@ fn adopting_is_all_or_nothing() {
     let r = cat.collection_adopt_files(SRC, DST, "Moved", &files(&["b.cr3", "a.cr3"]));
     assert!(r.is_err(), "a clash must fail the whole move");
     assert_eq!(cat.photo_flag_label(&format!("{SRC}/a.cr3")).unwrap().0, 1, "the source is untouched");
-    assert_eq!(cat.piles_of(SRC).unwrap()[0].files, files(&["a.cr3", "b.cr3", "c.cr3"]));
+    assert_eq!(cat.stacks_of(SRC).unwrap()[0].files, files(&["a.cr3", "b.cr3", "c.cr3"]));
 }
 
 #[test]
-fn a_scan_reads_only_kept_piles_as_authoritative() {
+fn a_scan_reads_only_kept_stacks_as_authoritative() {
     let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
-    cat.replace_draft_piles(SRC, &[NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3"]) }]).unwrap();
-    cat.pile_create(SRC, &files(&["c.cr3", "d.cr3"]), Some("Kept")).unwrap();
+    cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3"]) }]).unwrap();
+    cat.stack_create(SRC, &files(&["c.cr3", "d.cr3"]), Some("Kept")).unwrap();
 
-    let kept = cat.kept_piles_for(SRC).unwrap();
+    let kept = cat.kept_stacks_for(SRC).unwrap();
     assert_eq!(kept.len(), 1, "drafts are the clustering's suggestion, not stored state to re-apply");
     assert_eq!(kept[0].files, files(&["c.cr3", "d.cr3"]));
 }

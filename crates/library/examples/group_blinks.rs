@@ -17,7 +17,7 @@
 //!                                                 old and new rank, the winner, contact sheets
 //! ```
 //!
-//! The ranks are recomputed here from the same public pieces (`rank_pile` for the
+//! The ranks are recomputed here from the same public pieces (`rank_stack` for the
 //! rank as it is; the weights below are `RANK_W_*` in lib.rs, checked by the old rank
 //! coming out equal). Each frame is judged in its burst as today, and the frame's
 //! burst (decided by its largest face) is used for every face: a limit of the plan
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use storylight_library::rubric::face::{self, EyesCall, MIN_FACE_HEIGHT, MIN_FACE_SCORE};
 use storylight_library::rubric::{sharpness::SharpnessRamp, Rubric};
 use storylight_library::subjects::{Face, Subjects};
-use storylight_library::{rank_pile, stack_stats_probe, stored_record_probe};
+use storylight_library::{rank_stack, stack_stats_probe, stored_record_probe};
 
 const W_SHARP: f32 = 0.60;
 const W_EXPOSURE: f32 = 0.20;
@@ -57,7 +57,7 @@ struct Row {
     readings: usize,
     old_rank: f32,
     new_rank: f32,
-    /// The library's own rank (`rank_pile`), which must equal `new_rank`.
+    /// The library's own rank (`rank_stack`), which must equal `new_rank`.
     lib_rank: f32,
     /// (penalised, held or looking down, open) among the faces that count
     calls: (usize, usize, usize),
@@ -72,7 +72,7 @@ fn epoch_of(p: &str) -> Option<i64> {
 fn rows_of(paths: &[String]) -> Vec<Row> {
     let mut frames: Vec<(String, Option<i64>)> = paths.iter().map(|p| (p.clone(), epoch_of(p))).collect();
     frames.sort_by_key(|f| f.1);
-    let old = rank_pile(&frames);
+    let old = rank_stack(&frames);
     // The burst of each frame, as `bursts_of` makes it (largest face's lids).
     let lids: Vec<Option<bool>> = frames
         .iter()
@@ -84,7 +84,7 @@ fn rows_of(paths: &[String]) -> Vec<Row> {
         let burst = face::burst_at(&seq, i);
         let rec = stored_record_probe(p);
         let mut row = Row { name: Path::new(p).file_name().unwrap().to_string_lossy().into_owned(), path: p.clone(), ..Row::default() };
-        // `rank_pile` is the library's rank, which now weighs the group (#174): its
+        // `rank_stack` is the library's rank, which now weighs the group (#174): its
         // exposure, contrast and colour are used here, and its rank checks this tool's.
         let (exposure, contrast, color, lib_rank) = (old[i].0 .1, old[i].0 .2, old[i].0 .3, old[i].0 .4);
         // The sharpness before any eyes cap, as rank_parts_in makes it.
@@ -309,7 +309,7 @@ fn stacks(out: &Path, folders: &[String]) -> anyhow::Result<()> {
         half_rule.0, half_rule.1, half_rule.2
     );
     println!(
-        "check: this tool's new rank equals the library's (rank_pile) on {} of {} frames{}",
+        "check: this tool's new rank equals the library's (rank_stack) on {} of {} frames{}",
         checked - mismatched.len(),
         checked,
         if mismatched.is_empty() { String::new() } else { format!("; differs: {}", mismatched.iter().take(5).cloned().collect::<Vec<_>>().join(", ")) }

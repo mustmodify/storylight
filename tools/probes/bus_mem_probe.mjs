@@ -27,7 +27,7 @@ const code = `(async () => {
     captured: "2026-10-12 14:03:" + String(i % 60).padStart(2, "0"),
     epoch: 1760000000 + i * 3, mtime: 1760000000 + i * 3, size: 28000000 + i, phash: (i * 2654435761 >>> 0).toString(16).padStart(8, "0") + "deadbeef", raw: true,
   });
-  const groupings = (c, n) => { const g = []; for (let i = 0; i < n; i += 6) g.push({ key: "k" + c + "-" + i, anchor_file: "BH1A" + i + ".CR3", start: "2026-10-12 14:03", end: "2026-10-12 14:05", count: 6, name: null, seed: i, is_pile: false, uuid: null, frames: Array.from({ length: Math.min(6, n - i) }, (_, j) => frame(c, i + j)) }); return g; };
+  const groupings = (c, n) => { const g = []; for (let i = 0; i < n; i += 6) g.push({ key: "k" + c + "-" + i, anchor_file: "BH1A" + i + ".CR3", start: "2026-10-12 14:03", end: "2026-10-12 14:05", count: 6, name: null, seed: i, is_stack: false, uuid: null, frames: Array.from({ length: Math.min(6, n - i) }, (_, j) => frame(c, i + j)) }); return g; };
   const out = {};
   let h0, h1;
   // thumbVersions: one entry per frame seen.

@@ -63,13 +63,13 @@ circuit breaker per record, and each record saves as it finishes.
 | Task registry + throttle | `app/src-tauri/src/tasks.rs` (`Spec`, `Resource`, `Class`, `run_job`, `throttle_for_job`, `pace`) | `throttle_for_job` runs **once** per `run_job` call, before the closure. Actions skip it. `pace()` exists for import only. |
 | Pools | `crates/library/src/lib.rs` `index_pool` (below-normal, cores/2−1), `chore_pool` (lowest), `raw_check_pool` (1 thread, lowest) | Rayon `par_iter` over a whole folder; workers take slices of the folder, so the first screen fills from several places at once (item 5). |
 | Grouping scan | `scan_collection_into` (lib.rs:516) + `library_scan_progress` (library_cmds.rs:594) | `par_iter` over all files on `index_pool`; ticker clusters snapshots every ~1.2 s; a `control/pause` bus message parks workers, but only for the collection it names; a left collection runs at full speed (#224). |
-| Quality pass | `library_quality` (library_cmds.rs:1230) → `collection_quality_in_piles` (lib.rs:1663) | Whole folder in walkdir order on `chore_pool`; `Spec.total = 0`; one `quality/ranked` publish at the end (#223). 617 s measured for 1,797 frames. |
+| Quality pass | `library_quality` (library_cmds.rs:1230) → `collection_quality_in_stacks` (lib.rs:1663) | Whole folder in walkdir order on `chore_pool`; `Spec.total = 0`; one `quality/ranked` publish at the end (#223). 617 s measured for 1,797 frames. |
 | Stats pass | `library_image_stats` (library_cmds.rs:1488) → `image_stats_under` (lib.rs:~1160) | Same shape; starts together with the quality pass when grouping replies (`afterGrouping`, ui/library.js:919). |
 | EXIF pass | library_cmds.rs:1416 → `read_exif_under` | Same shape; one `set_exif_rows` commit for the whole folder (#387). |
 | Post-import analysis | `analyse_folder` (lib.rs:1197) | Whole folder after the import finishes (#186 IMP-7). |
 | Per-frame measurement | `analysis::measure(path, Want)` (analysis.rs:280) | Reads the record, decodes once for everything missing, stores. Takes the per-frame `Claim` **before** reading the record, so an action waits behind a chore's decode even when the record already answers (#270). |
 | Detectors | `subjects::Detectors::with` | One session pair, lowest-priority threads, Condvar with no queue order (#270, #232). |
-| Catalog writes | `set_exif_rows`, `set_stats_rows`, `load_images`, `replace_draft_piles` | One transaction per collection on the single writer; a `photo.flag.set` waits for it (#387, 300–780 ms measured synthetically). |
+| Catalog writes | `set_exif_rows`, `set_stats_rows`, `load_images`, `replace_draft_stacks` | One transaction per collection on the single writer; a `photo.flag.set` waits for it (#387, 300–780 ms measured synthetically). |
 | UI | `afterGrouping`, `ensureQuality`, `refreshRanking` (ui/library.js:2000), `quality/ranked` subscriber (:2045) | `ensureQuality` awaits the **whole** map, then `qualityScores = scored`. No "what is visible" signal exists; `compactObserver` (:3064) is the only IntersectionObserver and watches the header sentinel. |
 
 ## 3. Design
@@ -83,14 +83,14 @@ next supersedes it), published by `ui/library.js` whenever any of these change
 ```
 attention/set {
   collection: <path key> | null,
-  open: [<filename>...],        // the open stack's frames (drawer), or the Develop photo first then its pile
+  open: [<filename>...],        // the open stack's frames (drawer), or the Develop photo first then its stack
   visible: [<filename>...],     // frames of the stack tiles intersecting the grid viewport (an IntersectionObserver over .grouping tiles, root = the library view)
 }
 ```
 
 The message exists already, built for the wanted list's decodes (#533,
 @docs/design/wanted-list-decodes.md): `attention/set { screen, current,
-sequence, index }` is the Develop position (the open photo, its pile, where it
+sequence, index }` is the Develop position (the open photo, its stack, where it
 sits in it), sent by `ui/library.js` when Develop opens a photo and when the
 view enters or leaves Develop, and `app/src-tauri/src/decodes.rs` follows it. The
 fields above join that message when this plan lands; one message, two
@@ -193,15 +193,15 @@ one place work is admitted.
    (`ExifRow`, `StatsRow`, capture times) and commits when it holds 200 rows
    **or** 500 ms have passed, whichever first — one short transaction (#387's
    15–40 ms estimate), so a `photo.flag.set` waits at most one small batch.
-3. **Per-pile publish**: the sink knows the collection's piles (fetched once
-   per collection from the catalog, refreshed on `pile/*` messages). When
-   every frame of a pile has what the quality pass wants, publish
-   `quality/ranked { collection, pile: <key>, frames: {<file>: FrameQuality} }`.
-   A frame in no pile publishes alone when done. When the collection's last
-   job finishes, publish `quality/ranked { collection }` with no `pile`
+3. **Per-stack publish**: the sink knows the collection's stacks (fetched once
+   per collection from the catalog, refreshed on `stack/*` messages). When
+   every frame of a stack has what the quality pass wants, publish
+   `quality/ranked { collection, stack: <key>, frames: {<file>: FrameQuality} }`.
+   A frame in no stack publishes alone when done. When the collection's last
+   job finishes, publish `quality/ranked { collection }` with no `stack`
    (today's message) so existing subscribers keep working. Same shape for
    `stats/ready` and `exif/ready` (new; today nothing announces them).
-4. UI: `refreshRanking` merges `p.frames` into `qualityScores` when `p.pile`
+4. UI: `refreshRanking` merges `p.frames` into `qualityScores` when `p.stack`
    is present (repaint that tile / the open drawer only), and repaints all on
    the final message as today. `ensureQuality` stops awaiting the map: it
    sends the request and the messages do the rest.
@@ -227,7 +227,7 @@ normal priority (≈0.8 s cold, 0 warm), never "behind the chore". Recommended
 work is sent is (a) send and forget, (b) direct message and forget, (c)
 anything that waits (docs/DECISIONS-TO-REVIEW.md; CONTRIBUTING §6b). `push` is
 (b): an in-process, non-blocking call that drops a job on a queue and returns;
-no thread waits on it, and the result arrives later as the per-pile broadcast,
+no thread waits on it, and the result arrives later as the per-stack broadcast,
 which is (a). It is not a bus `request` because the queue is a single in-process
 owner with no second subscriber possible, and a bus hop would add a copy of the
 job and a topic for no decoupling gain. `push_and_wait` is the one place with a
@@ -268,7 +268,7 @@ duplicates another's piece.
 | wanted list, #533 (landed to Phase 2) | **decodes the user is about to look at**: `DecodeQueue`, `DecodeStore`, `DecodePool`, `CancelFlag` in `app/src-tauri/src/decodes.rs`; normal priority; awaited by `open_image` | nothing; it is built | `attention/set` (§3.1 fields join its message), and `DecodeStore` as a warm source (below) |
 | import flow, #559 | the collection row before the copy, `photo.added` per 250 ms batch, the staggered arrival, the throttled rescan (its Phase A version) | **Phase D is #559 I2**: when the queue exists, the import pushes each committed file at `Background` with the full `Want`, and the rescan goes | the per-file hook (`import_group`'s callback carries path and mtime) that Phase D pushes from |
 | HDR WP2, #513 | bracket detection, brackets as units, **`Frame.epoch` = camera capture time** | nothing | the epoch Phase C sorts `Collection`/`Background` lanes by; so **Phase C waits for WP2**, and WP2's builder reads §3.1 so the epoch they set is the one the lanes read |
-| this plan, #45 | the **chores**: `WorkQueue`, lanes, `Workers`, `throttle_for_item`, `CatalogSink`, per-pile publish | | |
+| this plan, #45 | the **chores**: `WorkQueue`, lanes, `Workers`, `throttle_for_item`, `CatalogSink`, per-stack publish | | |
 
 Rules that keep them apart:
 
@@ -291,7 +291,7 @@ Rules that keep them apart:
 4. **One writer batch rule.** `CatalogSink` (this plan) and the import's
    250 ms `photo.added` batch (#559 §3.2) are two batchers on one writer.
    They stay two (the import's is a user action and publishes a fact; the
-   sink is background and publishes per pile) but share the size rule: a
+   sink is background and publishes per stack) but share the size rule: a
    batch is one transaction, the fact or publish after the commit. Whether
    the sink's 500 ms becomes 250 ms is JW's open question (import-flow.md).
 5. **Chores wait for grouping on a fresh import** (#186's ask): with the
@@ -312,11 +312,11 @@ landed and Phase B exists, as #559 I2.
 |---|---|
 | `crates/library/src/work.rs` (new) | `Lane`, `Want`, `Job`, `WorkQueue` (push/pop/reprioritise/cancel/len_by_lane, Condvar wake), `Workers` (pool loop), `Sink` trait (completed/batch). Pure, testable without the app. |
 | `crates/library/src/analysis.rs` | `measure`: record read before `Claim::take`; `Want` gains `signature`, `exif`, `raw_blown` (signature/exif delegate to `cached_record`/`read_exif`; raw_blown to `rawcheck`). |
-| `crates/library/src/lib.rs` | `image_stats_under`, `collection_quality_in_piles`, `analyse_folder`, the raw check: become "list files → push jobs"; `quality_in_piles` is called by the sink per pile. `chore_pool`/`raw_check_pool` → owned by `Workers`. `wait_for_scans`/`ChoreRunning` stay until Phase C, then go. |
+| `crates/library/src/lib.rs` | `image_stats_under`, `collection_quality_in_stacks`, `analyse_folder`, the raw check: become "list files → push jobs"; `quality_in_stacks` is called by the sink per stack. `chore_pool`/`raw_check_pool` → owned by `Workers`. `wait_for_scans`/`ChoreRunning` stay until Phase C, then go. |
 | `app/src-tauri/src/tasks.rs` | `throttle_for_item`; `attention` module (`set`, `rank_of`); `CatalogSink` (batch 200 rows / 500 ms); `Workers` started at app init with the catalog handle; panel shows `len_by_lane`. |
 | `app/src-tauri/src/library_cmds.rs` | `library_quality`, `library_image_stats`, the EXIF pass: enqueue + return the task id; `photo_analysis`, `rank_stack` paths use `push_and_wait`. `ingest_cmds::analyse_folder` call: enqueue per committed file during import (#186 IMP-7), at `Lane::Background`. |
 | `app/src-tauri/src/mcp.rs` | `rank_stack`, `get_frame_metrics`, `get_frame_analysis` → `push_and_wait`. |
-| `ui/library.js` | `attention/set` publisher (IntersectionObserver over `.grouping` tiles + drawer/Develop hooks, 150 ms debounce); `refreshRanking` merges per-pile payloads; `ensureQuality` no longer awaits. |
+| `ui/library.js` | `attention/set` publisher (IntersectionObserver over `.grouping` tiles + drawer/Develop hooks, 150 ms debounce); `refreshRanking` merges per-stack payloads; `ensureQuality` no longer awaits. |
 | `docs/async.md` | The table in §8 below, and "The concurrency model" updated: one queue, lanes, per-item throttle. |
 | `docs/design/task-system.md` | §7 "as built" note: queues + lanes landed; AIMD still open. |
 
@@ -329,12 +329,12 @@ landed and Phase B exists, as #559 I2.
 4. (only if the reserved worker stays, see §3.3) `one_worker_is_reserved_for_open_and_action_lanes` — with N ≥ 2 workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch); with 2 workers the Collection lane still gets one; the pool is never built with fewer than 2.
 5. `throttle_for_item_parks_between_items_at_red_and_resumes` — a fake band source flips to red after job 3: job 4 does not start until it clears; a `Lane::Action` job does start.
 6. `push_and_wait_returns_at_once_when_the_record_already_answers`.
-7. `sink_publishes_a_pile_when_its_last_frame_finishes_and_the_collection_at_the_end`.
+7. `sink_publishes_a_stack_when_its_last_frame_finishes_and_the_collection_at_the_end`.
 8. `catalog_sink_commits_at_200_rows_or_500_ms` (clock injected).
 
 `analysis.rs`: `measure_reads_the_record_before_taking_the_claim` — hold a Claim on a frame whose record satisfies the want; `measure` returns without waiting.
 
-ui-smoke: `attention/set is published on drawer open with the open stack's frames first`; `a per-pile quality/ranked repaints only that tile and merges into qualityScores`.
+ui-smoke: `attention/set is published on drawer open with the open stack's frames first`; `a per-stack quality/ranked repaints only that tile and merges into qualityScores`.
 
 ## 6. Phases (each lands alone)
 
@@ -345,7 +345,7 @@ ui-smoke: `attention/set is published on drawer open with the open stack's frame
 against a fake band source, and `measure_reads_the_record_before_taking_the_claim`.
 
 **Phase B — the queue for the three chores (3–4 days).** `work.rs`, workers,
-attention, sink with per-pile publish and batched catalog writes, the UI
+attention, sink with per-stack publish and batched catalog writes, the UI
 publisher and merge. Quality, stats, EXIF, raw check and post-import analysis
 through it; `push_and_wait` for the action paths. Accept (§7).
 
@@ -373,7 +373,7 @@ records first; name the folder):
 - Open a 10–12-frame stack within 2 s of the grid appearing: its trophy and
   cover appear in **≤ 6 s** (estimate 3–4 s; QLT-1), while the pass is still
   running.
-- Leave for a second cold collection: its first partial piles in **≤ 2 s**
+- Leave for a second cold collection: its first partial stacks in **≤ 2 s**
   (Phase C; today 30–130 s, #224).
 - Start a heavy external load (a build) mid-pass: workers park within **one
   job** (~1 s) of the band going red; the Tasks panel shows them waiting; they
@@ -398,10 +398,10 @@ measured before changing it.
 | Work | Lane | Resource | Pool | Throttle | Publishes |
 |---|---|---|---|---|---|
 | user request for one frame (rank, Analysis, MCP) | Action | IndexCpu | workers, thread raised to normal | none | reply |
-| open stack / Develop photo | Open | IndexCpu | workers (1 reserved) | per item | `quality/ranked {pile}` |
-| visible stacks | Visible | IndexCpu | workers | per item | per pile |
-| rest of open collection (quality, stats, EXIF, signature in Phase C) | Collection | IndexCpu | workers | per item | per pile; collection at end |
-| collections you left; post-import analysis; raw check | Background | IndexCpu / Io | workers | per item | per pile |
+| open stack / Develop photo | Open | IndexCpu | workers (1 reserved) | per item | `quality/ranked {stack}` |
+| visible stacks | Visible | IndexCpu | workers | per item | per stack |
+| rest of open collection (quality, stats, EXIF, signature in Phase C) | Collection | IndexCpu | workers | per item | per stack; collection at end |
+| collections you left; post-import analysis; raw check | Background | IndexCpu / Io | workers | per item | per stack |
 | grid thumbnails | — | GpuDecode | `acquire` cap 4 | — | — |
 | import | action (paced) | Io | blocking thread | `pace()` | `import/*` |
 | catalog rows from background work | — | CatalogWrite | `CatalogSink` thread | — | batch ≤ 200 rows / 500 ms |
@@ -434,10 +434,10 @@ measured before changing it.
 the queue, and where it differs from the plan above:
 
 - `library_quality` queues and returns the task id; the scores arrive as
-  `quality/ranked {collection, frames}` per pile (no `pile` key: the UI finds the
+  `quality/ranked {collection, frames}` per stack (no `stack` key: the UI finds the
   card from the file names) and `{collection, done: true}` last. `QualityPass`
-  (library) hands a pile out when its last frame is recorded and agrees with
-  `collection_quality_in_piles`; a frame recorded twice is ignored.
+  (library) hands a stack out when its last frame is recorded and agrees with
+  `collection_quality_in_stacks`; a frame recorded twice is ignored.
 - **No `decodes::peek`** (§3.9 rule 3 as first written): `DecodeStore` holds the
   Develop raw's Bayer plane while `measure` works from the embedded preview JPEG,
   so the stored numbers would change. An `Open` job costs one preview decode.
@@ -514,7 +514,7 @@ the queue, and where it differs from the plan above:
   13.2 s (9.2-15.4). The gain is the parallelism; the queue's workers are lowest
   priority and starve under load. So `lib::measure_many` (crate-private) runs an
   action's frames on scoped threads at the caller's priority, each still through
-  `measure` (record before claim, the poison guards); `rank_pile` uses it. Peak
+  `measure` (record before claim, the poison guards); `rank_stack` uses it. Peak
   memory of the bench process while the chore pass ran: chores alone 1,508 MB
   working set; with the action inline 2,701 MB (commit 2,860); with
   `measure_many` 2,657 MB (commit 2,860), so the extra threads added nothing
@@ -548,7 +548,7 @@ the queue, and where it differs from the plan above:
   on the chores: a limit holding `Collection` would hold the scan's own jobs, so
   `hold_while_scanning` is gone; the property it gave (a collection's quality chore does
   not start before the grouping reply) is kept by the UI (`afterGrouping`, ui-smoke "the
-  chores wait for the piles") and by lane order: a scan's jobs sort ahead of a
+  chores wait for the stacks") and by lane order: a scan's jobs sort ahead of a
   chore's (`CHORE_ORDER`), a frame both want is one job at the scan's place, and a scan
   starting names its collection as the one being looked at (a scan opened before the
   screen's own message arrives is not demoted behind the collection just left);

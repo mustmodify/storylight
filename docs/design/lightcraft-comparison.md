@@ -407,7 +407,7 @@ What they do (`merge_hdr` in `hdr.rs`; `stitch` in `pano/`; output via
 |---|---|---|
 | Where the merge happens | **after demosaic**, f32 RGB in camera space, WB not applied; AHD demosaic (bilinear under 1200 px for previews) | on the Bayer plane, demosaic once at the end |
 | Exposure ratio | EXIF `log2(t·ISO/N²)` only for ordering and fallback; the **real ratio is measured**: median of `ln(G_b/G_a)` over ≤400k mutually well-exposed pixels (max channel < 0.8·clip, G > 1% clip, ≥500 samples), chained to the reference | `2^(ev_i − ev_base)` from EXIF, checked to 0.1 EV, with an open question about ISO |
-| Clip level | detected per frame: 1.0, or 0.995·max when values pile up | 2% margin below the per-channel white level |
+| Clip level | detected per frame: 1.0, or 0.995·max when values stack up | 2% margin below the per-channel white level |
 | Alignment | MOPS-Harris features (≤1500 on a ≤1200 px luma), ratio-test matching, RANSAC for translation / similarity / homography, plausibility check (corners move < 12% of the diagonal, area change < 20%), sub-pixel via bilinear warp of the RGB frame | MTB translation on half-res luma, even full-res shifts to keep CFA phase |
 | Weights | `k_i · (1 − smoothstep(0.80·clip, 0.96·clip, max over 3×3))`, k = exposure ratio; no noise model; darkest frame +1e-6, reference +1e-9 as tie-breakers; f64 accumulators | hat(lin) × exposure, usable test, ghost mask |
 | Deghost | reference never masked; per-frame `abs(ln((obs+e)/(pred·k+e)))` in all channels on ≤2048 px, `smoothstep(0.7·thr, thr)`, dilate, Gaussian feather, upsample; levels (1.0, 2) / (0.6, 3) / (0.35, 5) | reference wins; `abs(log2(Y_w/Y_b)) > τ` on half-res, dilate 2, blur 5×5 |
@@ -647,7 +647,7 @@ the same idea one level down: `develop.set {control: "light.exposure",
 value}` against a `CONTROLS` table that also answers `develop.controls`
 (range, default, step, current) to the MCP client.
 
-For Storylight: we have the bus requests (`photo.flag.set`, `pile.name.set`…) and the
+For Storylight: we have the bus requests (`photo.flag.set`, `stack.name.set`…) and the
 MCP tools, but they are separate lists kept in step by hand, and there is no
 "why is this disabled" or "where is it in the menu" on either. Porting the
 shape means one Rust table of specs, with the Tauri commands, the MCP tool

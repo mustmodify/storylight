@@ -1,6 +1,6 @@
 ---
 name: storylight
-description: How to use the Storylight photo app's MCP tools (mcp__storylight__*) to look at, cull, rank and export the user's photos - the tool menu, what each returns, and the look over -> cull -> rank -> render workflow. Use whenever a task involves the user's photo shoots, collections, stacks/piles, picks and rejects, contact sheets, or exporting JPEGs from their raws.
+description: How to use the Storylight photo app's MCP tools (mcp__storylight__*) to look at, cull, rank and export the user's photos - the tool menu, what each returns, and the look over -> cull -> rank -> render workflow. Use whenever a task involves the user's photo shoots, collections, stacks/stacks, picks and rejects, contact sheets, or exporting JPEGs from their raws.
 ---
 
 # Using Storylight
@@ -16,9 +16,9 @@ the Storylight repo.
 
 ## Words
 
-- **catalog** -> **collection** (one shoot = one folder) -> **pile** (a *stack*:
+- **catalog** -> **collection** (one shoot = one folder) -> **stack** (a *stack*:
   a run of similar frames the app grouped) -> **image** (one file).
-- A pile is a *draft* (the algorithm's suggestion) or *kept* (the user shaped
+- A stack is a *draft* (the algorithm's suggestion) or *kept* (the user shaped
   or named it). Both have a `stack_id`.
 - Everything is addressed by uuid (`collection_id`, `stack_id`) plus filename
   within a collection. Never guess ids - list first.
@@ -32,7 +32,7 @@ the Storylight repo.
     channel clipped on the sensor), otherwise on the camera's JPEG preview, which
     clips first: a preview-blown frame can still have a stop left in the raw. Raw
     checks run in the background for frames the preview flags (the worst frame of
-    each pile and exposure first; its siblings get an inference that names its
+    each stack and exposure first; its siblings get an inference that names its
     source frame), and for any frame opened in Develop. `frame_analysis_get` says
     which one a frame is judged on; until its raw is checked, a blown grade may be
     too harsh.
@@ -51,16 +51,16 @@ the Storylight repo.
 | `collection_list` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready (start here) | instant |
 | `frame_list` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
 | `sheet_list` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
-| `sheet_get` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
+| `sheet_get` | **see** frames as a numbered contact sheet (image + key) - a stack (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
 | `crop_get` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
-| `stack_rank_get` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
+| `stack_rank_get` | order a stack by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `frame_metrics_get` | quality of named frames + a grade histogram of them | decodes (cached) |
 | `frame_analysis_get` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `photo_search` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
 | `photo_search` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
 | `capture_time_list` | diagnose a wrong date (EXIF vs file time) | fast |
 | `frame_render` | export web-sized JPEGs, developed: the user's Develop edits and crops are applied; `min_score` skips soft frames. (`sheet_get` is the fast preview.) | decodes and draws on the GPU; about a second a frame up to 4096 px |
 | `photo_flag_set` | set/clear pick/reject flags (`collection_id`, `filenames`, `flag`: `pick`, `reject` or null) | **writes the user's catalog** (one undoable step) |
-| `pile_set` | make a stack from frames (`collection_id`, `filenames`); with `stack_id`: add, remove, merge stacks, rename, or `dissolve: true` (photos untouched) | **writes** (each call one undoable step) |
+| `stack_set` | make a stack from frames (`collection_id`, `filenames`); with `stack_id`: add, remove, merge stacks, rename, or `dissolve: true` (photos untouched) | **writes** (each call one undoable step) |
 | `command_list` / `command_run` | every command the app runs, with its raw request schema; run one by id (only those with an agent tool) | `command_run` **writes** the way the command does |
 | `history_list` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
 | `history_undo` / `history_redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes the newest change whoever made it, the user's included |
@@ -71,22 +71,22 @@ Tags only exist after the collection has been opened in the app once.
 
 1. **Look over the shoot without opening files.** `sheet_get {collection_id, stride}` shows
    every Nth frame of the shoot; `sheet_list` (stacks in shoot order,
-   first-last frame each) + `sheet_get {stack_id}` walks it pile by pile. A
+   first-last frame each) + `sheet_get {stack_id}` walks it stack by stack. A
    collection nobody has opened in the app has **no stacks**: look it over by
    stride and skip step 2's `stack_rank_get`. ~20-tile sheets map the shoot and
    show obvious rejects; they do **not** show eyes or expressions reliably (a
    20-tile sheet hid closed eyes). A vision model downscales each image to
    ~1.15 MP, so for detail use few tiles and a big tile: **4-8 tiles at
    `tile` 700-1100**.
-2. **Cull bursts.** `stack_rank_get` per pile orders frames by sharpness and tone
+2. **Cull bursts.** `stack_rank_get` per stack orders frames by sharpness and tone
    and marks near-ties (within 0.05 - noise) as `[tied for top]`. For
    landscapes and still subjects its winner is a good default. **For people
    and events, expression and gesture decide** - the score sees the main
    face's sharpness and whether its eyes look closed (issue `eyes-closed`),
    not expression or the moment; before faces counted, its winner disagreed
-   with a photographer's eye in 4 of 5 piles. Use it to break ties between
-   moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
-   take a minute), so rank the piles you care about, not all of them.
+   with a photographer's eye in 4 of 5 stacks. Use it to break ties between
+   moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame stack can
+   take a minute), so rank the stacks you care about, not all of them.
 3. **Check finalists.** `frame_metrics_get` on the chosen filenames. Its
    acceptability grade is sharpness-only and **misreads two kinds of photo**:
    low-texture scenes (fog, haze, sky) and **shallow depth of field or shots
@@ -109,8 +109,8 @@ and listed by `frame_list`; the user's judgement outranks a score. Only call
 library history (shown as "Claude: ..."), so it can be undone, but it is their
 catalog. Before `history_undo`, check `history_list`: the newest step may be the
 user's, not yours. The same goes for stacks: reorganise them
-(`pile_set`) only when asked, and prefer
-one `pile_set` call per intended change (e.g. `merge_stacks` plus a rename)
+(`stack_set`) only when asked, and prefer
+one `stack_set` call per intended change (e.g. `merge_stacks` plus a rename)
 so the user can undo it as a unit. A frame lives in one stack at most, so adding
 it to a stack takes it out of its old one.
 

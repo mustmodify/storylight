@@ -4167,8 +4167,8 @@ mod tests {
         let db = resolve(&w.stored()).unwrap().db;
         let day = 86_400.0;
         let now = 1_800_000_000.0;
-        write_timings(&db, &[timing_row("old", "pile.set", now - 31.0 * day), timing_row("new", "pile.set", now - day)]).unwrap();
-        write_timings(&db, &[timing_row("new", "pile.set", now - day)]).unwrap(); // the same id again replaces
+        write_timings(&db, &[timing_row("old", "stack.set", now - 31.0 * day), timing_row("new", "stack.set", now - day)]).unwrap();
+        write_timings(&db, &[timing_row("new", "stack.set", now - day)]).unwrap(); // the same id again replaces
         let conn = open(&db).unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM commands"), 2);

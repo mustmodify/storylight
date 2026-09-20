@@ -12,7 +12,7 @@
 //! pools until then.
 //!
 //! Send and forget, as the rules ask (CONTRIBUTING 6b): a `start_*` call queues
-//! one job per photo and returns; the quality pass publishes each finished pile as
+//! one job per photo and returns; the quality pass publishes each finished stack as
 //! a `quality/ranked` message with its frames, and `done` says the pass is over.
 
 use std::collections::{HashMap, HashSet};
@@ -373,15 +373,15 @@ impl Run for QualityRun {
 /// Queue the quality pass for `collection` and return its task id. A pass already
 /// running for it is the answer (its id), not a second pass. When it ends the raw
 /// check starts, as the old pass did.
-pub fn start_quality(catalog: Arc<Catalog>, collection: &str, piles: Vec<Vec<lib::PileFrame>>) -> u64 {
+pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<lib::StackFrame>>) -> u64 {
     let path = collection.to_string();
     let after = Box::new(move || crate::library_cmds::spawn_raw_check(catalog.clone(), path.clone()));
-    begin_quality(&runtime().queue, collection, piles, after)
+    begin_quality(&runtime().queue, collection, stacks, after)
 }
 
 /// [`start_quality`] on a given queue, with what follows the pass given too.
-fn begin_quality(queue: &WorkQueue, collection: &str, piles: Vec<Vec<lib::PileFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
-    let (pass, files) = lib::QualityPass::new(collection, &piles);
+fn begin_quality(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
+    let (pass, files) = lib::QualityPass::new(collection, &stacks);
     let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after });
     launch(queue, run, &files)
 }
@@ -698,7 +698,7 @@ fn step(job: &Job, env: &Env) {
 
 /// One grouping scan of a collection: a fingerprint job per file, each result
 /// pushed into the scan's buffer as it arrives (the ticker clusters that for the
-/// partial piles); `done` fires when the last file is in, and the command clusters
+/// partial stacks); `done` fires when the last file is in, and the command clusters
 /// the lot with its own parameters. Each call of the command is its own scan, so
 /// two for one collection run beside each other, and the queue joins their jobs,
 /// one fingerprint a photo.
@@ -805,7 +805,7 @@ fn begin_scan(
 /// `files` in the order the user shot them (#225): by the capture time the catalog
 /// already holds for a photo (`stored`, by canonical path), else the file's own
 /// time, then by name. The scan queues them in this order, so the first partial
-/// piles hold the first frames, not whichever finished first.
+/// stacks hold the first frames, not whichever finished first.
 pub fn capture_order(mut files: Vec<PathBuf>, stored: &std::collections::HashMap<String, i64>) -> Vec<PathBuf> {
     let key = |p: &PathBuf| -> (i64, String) {
         let epoch = stored.get(&canon(&p.to_string_lossy())).copied().or_else(|| {
@@ -927,14 +927,14 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    /// #45 B2: two piles and a lone frame through the real queue and workers (a stub
-    /// measures): each pile arrives whole in one message, the lone frame alone, then
+    /// #45 B2: two stacks and a lone frame through the real queue and workers (a stub
+    /// measures): each stack arrives whole in one message, the lone frame alone, then
     /// `done` exactly once, last; and what follows the pass runs once.
     #[test]
-    fn a_pass_through_the_real_queue_publishes_each_pile_then_done() {
+    fn a_pass_through_the_real_queue_publishes_each_stack_then_done() {
         let dir = folder("pass", &["p1a.jpg", "p1b.jpg", "p2a.jpg", "p2b.jpg", "lone.jpg"]);
-        let pile = |a: &str, b: &str| vec![(a.to_string(), Some(1)), (b.to_string(), Some(2))];
-        let piles = vec![pile("p1a.jpg", "p1b.jpg"), pile("p2a.jpg", "p2b.jpg")];
+        let stack = |a: &str, b: &str| vec![(a.to_string(), Some(1)), (b.to_string(), Some(2))];
+        let stacks = vec![stack("p1a.jpg", "p1b.jpg"), stack("p2a.jpg", "p2b.jpg")];
         let (published, measured, after) = (Published::default(), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let workers = Workers::start(&q, 2, {
@@ -942,7 +942,7 @@ mod tests {
             move |j| step(&j, &env)
         });
         let a = after.clone();
-        begin_quality(&q, &dir, piles, Box::new(move || { a.fetch_add(1, SeqCst); }));
+        begin_quality(&q, &dir, stacks, Box::new(move || { a.fetch_add(1, SeqCst); }));
         eventually("the pass to be done", || published.lock().unwrap().iter().any(|m| m["done"] == true));
         workers.stop();
 

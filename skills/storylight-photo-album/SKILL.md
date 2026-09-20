@@ -33,10 +33,10 @@ Workflow:
 1. `collection_list` -> the `collection_id`.
 2. **Look over the shoot** without opening files: `sheet_get` with `collection_id` and a
    `stride` (every Nth frame) - or `sheet_list` then `sheet_get` per
-   `stack_id` to see the shoot pile by pile. `frame_list` enumerates
+   `stack_id` to see the shoot stack by stack. `frame_list` enumerates
    filenames, flags and tags cheaply; `flag:"pick"` shows what the user already
    chose.
-3. **Cull.** One frame per burst: `stack_rank_get` orders a pile best-first and
+3. **Cull.** One frame per burst: `stack_rank_get` orders a stack best-first and
    marks a winner. `frame_metrics_get` checks a specific frame before you keep
    it. Respect the user's own picks and rejects over your ranking.
 4. **Confirm the selection** with the user (show it as a `sheet_get` of the
@@ -64,9 +64,9 @@ Workflow:
    gives one named photo's Develop history (its slider and crop gestures). An export
    that applies the edits is not built yet.
 
-**Groupings.** Storylight's piles are real sub-scenes of the shoot. They are a
-natural source of album sections (one section per pile, or "the best of each
-pile"). A suggestion, not a rule - decide with the user.
+**Groupings.** Storylight's stacks are real sub-scenes of the shoot. They are a
+natural source of album sections (one section per stack, or "the best of each
+stack"). A suggestion, not a rule - decide with the user.
 
 ## 2. The page
 

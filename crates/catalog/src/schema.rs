@@ -101,7 +101,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         4 => v4_stable_ids(tx),
         5 => v5_timestamps(tx),
         6 => v6_edited_at(tx),
-        7 => v7_draft_piles(tx),
+        7 => v7_draft_stacks(tx),
         8 => v8_captured_at(tx),
         9 => v9_develop_edits_default(tx),
         10 => v10_exif(tx),
@@ -199,7 +199,7 @@ fn v3_portable_paths(tx: &Transaction) -> Result<()> {
 /// and the uuid is what leaves the process: MCP arguments, exports, anything
 /// web-facing.
 fn v4_stable_ids(tx: &Transaction) -> Result<()> {
-    for table in ["collections", "piles", "photos"] {
+    for table in ["collections", "stacks", "photos"] {
         if !has_column(tx, table, "uuid")? {
             tx.execute(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT"), [])?;
         }
@@ -270,8 +270,8 @@ const STAMPED: &[Stamped] = &[
     Stamped { table: "names", now: NOW_SECS, seed: None, content: None },
     Stamped { table: "merges", now: NOW_SECS, seed: None, content: None },
     Stamped { table: "splits", now: NOW_SECS, seed: None, content: None },
-    Stamped { table: "piles", now: NOW_SECS, seed: None, content: None },
-    Stamped { table: "pile_members", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "stacks", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "stack_members", now: NOW_SECS, seed: None, content: None },
     // Both of these already carry a timestamp of their own, and it is a
     // better answer for a backfilled `created_at` than "now" is.
     // `imported_at` is a datetime string; `unixepoch()` returns NULL rather
@@ -318,7 +318,7 @@ const STAMPED: &[Stamped] = &[
 /// v5 — `created_at` and `updated_at` on every table, maintained by the
 /// database rather than by whoever happens to be writing.
 ///
-/// Before this, timestamps were ad hoc: `collections` and `piles` had
+/// Before this, timestamps were ad hoc: `collections` and `stacks` had
 /// `created_at`, `photos` and `develop_edits` had `updated_at`, `imports` had
 /// `imported_at`, `recents` had `viewed_at`, and seven tables had nothing at
 /// all — so "when did this row appear?" was answerable for some rows and not
@@ -504,20 +504,20 @@ fn v6_edited_at(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-/// v7 — draft piles become persisted rows.
+/// v7 — draft stacks become persisted rows.
 ///
-/// Until now the `piles` table held only *kept* piles (user-curated: named,
-/// merged, split, carved). The clustering algorithm's suggestions — draft piles
+/// Until now the `stacks` table held only *kept* stacks (user-curated: named,
+/// merged, split, carved). The clustering algorithm's suggestions — draft stacks
 /// — were ephemeral, recomputed on every collection open. That made opening a
-/// collection re-cluster every frame, and gave a draft pile no id to address.
+/// collection re-cluster every frame, and gave a draft stack no id to address.
 ///
 /// The `draft` flag lets both live in one table: `1` = a draft (disposable, a
 /// re-cluster may replace it), `0` = kept (never overwritten by clustering).
-/// Existing rows are all kept piles, so the `NOT NULL DEFAULT 0` is already
+/// Existing rows are all kept stacks, so the `NOT NULL DEFAULT 0` is already
 /// correct for them and no backfill is needed.
-fn v7_draft_piles(tx: &Transaction) -> Result<()> {
-    if !has_column(tx, "piles", "draft")? {
-        tx.execute("ALTER TABLE piles ADD COLUMN draft INTEGER NOT NULL DEFAULT 0", [])?;
+fn v7_draft_stacks(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "stacks", "draft")? {
+        tx.execute("ALTER TABLE stacks ADD COLUMN draft INTEGER NOT NULL DEFAULT 0", [])?;
     }
     Ok(())
 }
@@ -685,21 +685,21 @@ fn v15_ops_history(tx: &Transaction) -> Result<()> {
 /// v14 — the catalog as a tree of positioned elements (TODO #131/#140; JW
 /// 2026-08-29 chose a polymorphic tree over the existing tables).
 ///
-/// `entries` holds one row per pile and per photo: its parent (a collection
-/// or a pile) and its `position` among that parent's children. It replaces
-/// `pile_members` as the one record of pile membership, so "which pile" and
+/// `entries` holds one row per stack and per photo: its parent (a collection
+/// or a stack) and its `position` among that parent's children. It replaces
+/// `stack_members` as the one record of stack membership, so "which stack" and
 /// "where" can't disagree. `position` NULL means never placed: shown by
 /// capture time. A photo with **no** entry hasn't been grouped yet: the
 /// incremental scan clusters only those, and until then it shows at the end
 /// of its collection (`photos.collection_id`, JW's fallback against limbo).
 ///
-/// Triggers keep the tree whole: a new pile gets an entry under its
-/// collection; a deleted pile's photos stay as loose entries under the
+/// Triggers keep the tree whole: a new stack gets an entry under its
+/// collection; a deleted stack's photos stay as loose entries under the
 /// collection; a deleted photo or collection takes its entries with it.
 ///
 /// First, `photos_edited` stops firing on `collection_id` and `filename`.
 /// They are where a photo is, not what its sidecar says, and this migration
-/// and every pile write now set them. `edited_at` is what sidecar seeding
+/// and every stack write now set them. `edited_at` is what sidecar seeding
 /// compares with a sidecar's mtime, so bumping it would make the catalog
 /// ignore Lightroom's flags and labels from then on.
 fn v14_entries(tx: &Transaction) -> Result<()> {
@@ -715,9 +715,9 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS entries (
-          parent_kind TEXT NOT NULL CHECK (parent_kind IN ('collection','pile')),
+          parent_kind TEXT NOT NULL CHECK (parent_kind IN ('collection','stack')),
           parent_id INTEGER NOT NULL,
-          child_kind TEXT NOT NULL CHECK (child_kind IN ('pile','photo')),
+          child_kind TEXT NOT NULL CHECK (child_kind IN ('stack','photo')),
           child_id INTEGER NOT NULL,
           position INTEGER,
           created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -729,15 +729,15 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
           WHEN NEW.updated_at IS OLD.updated_at
           BEGIN UPDATE entries SET updated_at = unixepoch() WHERE rowid = NEW.rowid; END;
 
-        CREATE TRIGGER IF NOT EXISTS piles_entry_insert AFTER INSERT ON piles
+        CREATE TRIGGER IF NOT EXISTS stacks_entry_insert AFTER INSERT ON stacks
           BEGIN INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
-                VALUES('collection', NEW.collection_id, 'pile', NEW.id); END;
+                VALUES('collection', NEW.collection_id, 'stack', NEW.id); END;
 
-        CREATE TRIGGER IF NOT EXISTS piles_entry_delete AFTER DELETE ON piles
+        CREATE TRIGGER IF NOT EXISTS stacks_entry_delete AFTER DELETE ON stacks
           BEGIN
-            DELETE FROM entries WHERE child_kind='pile' AND child_id=OLD.id;
+            DELETE FROM entries WHERE child_kind='stack' AND child_id=OLD.id;
             UPDATE entries SET parent_kind='collection', parent_id=OLD.collection_id, position=NULL
-              WHERE parent_kind='pile' AND parent_id=OLD.id;
+              WHERE parent_kind='stack' AND parent_id=OLD.id;
           END;
 
         CREATE TRIGGER IF NOT EXISTS photos_entry_delete AFTER DELETE ON photos
@@ -766,35 +766,35 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
         )?;
     }
 
-    // Piles: one entry each under their collection, unplaced.
+    // Stacks: one entry each under their collection, unplaced.
     tx.execute(
         "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
-         SELECT 'collection', collection_id, 'pile', id FROM piles",
+         SELECT 'collection', collection_id, 'stack', id FROM stacks",
         [],
     )?;
 
     // Members: each becomes a photo row (if it had none) with an entry under
-    // its pile, positioned in the old member order. The old table let a photo
-    // sit in two piles; a photo has one entry now, so kept piles go first and
-    // win over drafts, then the newest pile. The dropped duplicates are counted
+    // its stack, positioned in the old member order. The old table let a photo
+    // sit in two stacks; a photo has one entry now, so kept stacks go first and
+    // win over drafts, then the newest stack. The dropped duplicates are counted
     // in `meta` (`v14_dropped_memberships`).
     let members: Vec<(i64, i64, String, String)> = {
         let mut st = tx.prepare(
-            "SELECT m.pile_id, p.collection_id, c.path, m.filename FROM pile_members m
-             JOIN piles p ON p.id = m.pile_id JOIN collections c ON c.id = p.collection_id
-             ORDER BY p.draft, m.pile_id DESC, m.rowid",
+            "SELECT m.stack_id, p.collection_id, c.path, m.filename FROM stack_members m
+             JOIN stacks p ON p.id = m.stack_id JOIN collections c ON c.id = p.collection_id
+             ORDER BY p.draft, m.stack_id DESC, m.rowid",
         )?;
         let v = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
-    let mut last_pile = None;
+    let mut last_stack = None;
     let mut pos = 0i64;
     let mut dropped = 0i64;
-    for (pile, coll, coll_path, filename) in members {
-        if last_pile != Some(pile) {
-            last_pile = Some(pile);
+    for (stack, coll, coll_path, filename) in members {
+        if last_stack != Some(stack) {
+            last_stack = Some(stack);
             pos = 0;
         }
         tx.execute(
@@ -811,9 +811,9 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
         )?;
         let added = tx.execute(
             "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
-             VALUES('pile', ?1, 'photo', ?2, ?3)
+             VALUES('stack', ?1, 'photo', ?2, ?3)
              ON CONFLICT(child_kind, child_id) DO NOTHING",
-            rusqlite::params![pile, photo, pos],
+            rusqlite::params![stack, photo, pos],
         )?;
         if added == 0 {
             dropped += 1;
@@ -828,12 +828,12 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
             [dropped.to_string()],
         )?;
     }
-    // A pile that lost every member to another goes (its entry with it).
+    // A stack that lost every member to another goes (its entry with it).
     tx.execute(
-        "DELETE FROM piles WHERE id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='pile')",
+        "DELETE FROM stacks WHERE id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='stack')",
         [],
     )?;
-    tx.execute_batch("DROP TABLE IF EXISTS pile_members;")?;
+    tx.execute_batch("DROP TABLE IF EXISTS stack_members;")?;
     Ok(())
 }
 

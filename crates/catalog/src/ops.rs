@@ -7,7 +7,7 @@
 //!
 //! An Op reads and writes the catalog and nothing else: no bus, no UI, no files.
 //!
-//! The state check older code did by hand for each kind (a pile must still look
+//! The state check older code did by hand for each kind (a stack must still look
 //! as the step left it) is generic here: applying an Op returns the inverse of
 //! what it did, and that must have the same effect as the Op the history holds
 //! for the other direction ([`Op::same_effect`]); if it does not, something
@@ -19,19 +19,19 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{pathkey, Actor, CatalogTx, Element, PileSnap, SeqId};
+use crate::{pathkey, Actor, CatalogTx, Element, StackSnap, SeqId};
 
 /// The `last_change` fields the undo conflict check runs under.
 pub const FLAG: &str = "flag";
-pub const PILE: &str = "pile";
+pub const STACK: &str = "stack";
 pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
 pub const DEVELOP: &str = "develop";
 
-/// The `last_change` key of a pile (`pile:<uuid>`).
-pub fn pile_key(uuid: &str) -> String {
-    format!("pile:{uuid}")
+/// The `last_change` key of a stack (`stack:<uuid>`).
+pub fn stack_key(uuid: &str) -> String {
+    format!("stack:{uuid}")
 }
 
 /// The `last_change` key of a collection's order.
@@ -49,9 +49,9 @@ pub fn cover_key(collection: &str) -> String {
     format!("cover:{}", pathkey::canon(collection))
 }
 
-/// A pile's own name, set alongside the grouping's name.
+/// A stack's own name, set alongside the grouping's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PileName {
+pub struct StackName {
     pub uuid: String,
     pub name: Option<String>,
 }
@@ -62,15 +62,15 @@ pub struct PileName {
 pub enum Op {
     /// A photo's pick/reject flag (1, -1, 0).
     SetFlag { path: String, flag: i8 },
-    /// A grouping's stored name, and the name of the pile it sits in.
-    SetName { scope: String, key: String, name: Option<String>, pile: Option<PileName> },
+    /// A grouping's stored name, and the name of the stack it sits in.
+    SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's pinned cover frame.
     SetCover { collection: String, cover: Option<String> },
-    /// Put these piles back exactly as recorded, delete the piles in `remove`
+    /// Put these stacks back exactly as recorded, delete the stacks in `remove`
     /// (uuids), and return the files in `ungroup` to "grouping has not handled
     /// this yet". `ungroup` is an instruction, not state: applying never
     /// reports one, so [`Op::same_effect`] leaves it out.
-    SetPiles { collection: String, piles: Vec<PileSnap>, remove: Vec<String>, ungroup: Vec<String> },
+    SetStacks { collection: String, stacks: Vec<StackSnap>, remove: Vec<String>, ungroup: Vec<String> },
     /// The positions of a collection's top-level elements, exactly as given.
     SetOrder { collection: String, positions: Vec<(Element, Option<i64>)> },
     /// Some of a photo's develop settings (only the keys listed). A `null`
@@ -88,7 +88,7 @@ pub struct By {
 }
 
 /// An Op that cannot be applied because something it names has gone (a photo
-/// moved away, a pile member left the collection). The history drops the entry.
+/// moved away, a stack member left the collection). The history drops the entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub paths: Vec<String>,
@@ -110,17 +110,17 @@ pub struct FlagChange {
     pub after: i8,
 }
 
-/// Which piles an Op added, changed or removed (uuids). A rename or a reorder
-/// names none: the collection's piles changed, but not which.
+/// Which stacks an Op added, changed or removed (uuids). A rename or a reorder
+/// names none: the collection's stacks changed, but not which.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PileKinds {
+pub struct StackKinds {
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
 }
 
-impl PileKinds {
-    fn merge(&mut self, other: PileKinds) {
+impl StackKinds {
+    fn merge(&mut self, other: StackKinds) {
         for (mine, theirs) in [
             (&mut self.added, other.added),
             (&mut self.changed, other.changed),
@@ -140,9 +140,9 @@ impl PileKinds {
 pub enum Fact {
     /// Flags, before → after.
     Flags(Vec<FlagChange>),
-    /// The piles (or their order or names) of this collection, and which of
+    /// The stacks (or their order or names) of this collection, and which of
     /// them were added, changed or removed.
-    Piles { collection: String, kinds: PileKinds },
+    Stacks { collection: String, kinds: StackKinds },
     /// This collection's pinned cover, now `cover`.
     Cover { collection: String, cover: Option<String> },
     /// This photo's whole develop edit, now `edit`.
@@ -158,11 +158,11 @@ pub struct PrevMsg {
 }
 
 /// The current state of each uuid that still exists, sorted by uuid so two
-/// snapshots of the same piles compare equal.
-pub fn snaps(tx: &CatalogTx, uuids: &[String]) -> Result<Vec<PileSnap>> {
+/// snapshots of the same stacks compare equal.
+pub fn snaps(tx: &CatalogTx, uuids: &[String]) -> Result<Vec<StackSnap>> {
     let mut out = Vec::new();
     for u in uuids {
-        if let Some(s) = tx.pile_snap(u)? {
+        if let Some(s) = tx.stack_snap(u)? {
             out.push(s);
         }
     }
@@ -206,24 +206,24 @@ impl Op {
                 tx.set_flag(path, *flag, by.actor, by.seq)?;
                 Ok(Op::SetFlag { path: path.clone(), flag: before })
             }
-            Op::SetName { scope, key, name, pile } => {
+            Op::SetName { scope, key, name, stack } => {
                 let before = tx.name_of(scope, key)?;
-                let pile_before = match pile {
-                    Some(p) => tx.pile_snap(&p.uuid)?.map(|s| PileName { uuid: p.uuid.clone(), name: s.name }),
+                let stack_before = match stack {
+                    Some(p) => tx.stack_snap(&p.uuid)?.map(|s| StackName { uuid: p.uuid.clone(), name: s.name }),
                     None => None,
                 };
-                let pile_same = match (pile, &pile_before) {
+                let stack_same = match (stack, &stack_before) {
                     (Some(want), Some(now)) => want.name == now.name,
                     _ => true,
                 };
-                if before == *name && pile_same {
+                if before == *name && stack_same {
                     return Ok(Op::none());
                 }
                 tx.set_name(scope, key, name.as_deref())?;
-                if let (Some(want), Some(_)) = (pile, &pile_before) {
-                    tx.pile_set_name(&want.uuid, want.name.as_deref())?;
+                if let (Some(want), Some(_)) = (stack, &stack_before) {
+                    tx.stack_set_name(&want.uuid, want.name.as_deref())?;
                 }
-                Ok(Op::SetName { scope: scope.clone(), key: key.clone(), name: before, pile: pile_before })
+                Ok(Op::SetName { scope: scope.clone(), key: key.clone(), name: before, stack: stack_before })
             }
             Op::SetCover { collection, cover } => {
                 let before = tx.cover_of(collection)?;
@@ -233,25 +233,25 @@ impl Op {
                 tx.set_cover(collection, cover.as_deref())?;
                 Ok(Op::SetCover { collection: collection.clone(), cover: before })
             }
-            Op::SetPiles { collection, piles, remove, ungroup } => {
+            Op::SetStacks { collection, stacks, remove, ungroup } => {
                 let coll = tx.collection_row(collection)?;
                 // A member that is no longer in the collection cannot be put
                 // back: that would create a row for a file that is gone.
-                let gone = tx.members_missing(coll, piles.iter().flat_map(|p| p.files.iter()))?;
+                let gone = tx.members_missing(coll, stacks.iter().flat_map(|p| p.files.iter()))?;
                 if !gone.is_empty() {
                     return Err(Conflict { paths: gone }.into());
                 }
-                let mut touched: Vec<String> = piles.iter().map(|p| p.uuid.clone()).collect();
+                let mut touched: Vec<String> = stacks.iter().map(|p| p.uuid.clone()).collect();
                 touched.extend(remove.iter().cloned());
                 touched.sort();
                 touched.dedup();
                 let prior = snaps(tx, &touched)?;
-                tx.restore_piles(coll, piles, remove)?;
+                tx.restore_stacks(coll, stacks, remove)?;
                 tx.clear_entries(coll, ungroup)?;
                 let mut created: Vec<String> =
-                    piles.iter().filter(|p| !prior.iter().any(|q| q.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
+                    stacks.iter().filter(|p| !prior.iter().any(|q| q.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
                 created.sort();
-                Ok(Op::SetPiles { collection: collection.clone(), piles: prior, remove: created, ungroup: Vec::new() })
+                Ok(Op::SetStacks { collection: collection.clone(), stacks: prior, remove: created, ungroup: Vec::new() })
             }
             Op::SetOrder { collection, positions } => {
                 let coll = tx.collection_row(collection)?;
@@ -329,7 +329,7 @@ impl Op {
     }
 
     /// The `(key, field)` pairs JW's `last_change` check runs on: the photo
-    /// path for flags and develop, `pile:<uuid>`, `name:<key>`, `order:<coll>`,
+    /// path for flags and develop, `stack:<uuid>`, `name:<key>`, `order:<coll>`,
     /// `cover:<coll>`. A Batch is the union.
     pub fn targets(&self) -> Vec<(String, &'static str)> {
         let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -343,11 +343,11 @@ impl Op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
-                Op::SetPiles { piles, remove, .. } => {
-                    let mut uuids: Vec<&String> = piles.iter().map(|p| &p.uuid).chain(remove).collect();
+                Op::SetStacks { stacks, remove, .. } => {
+                    let mut uuids: Vec<&String> = stacks.iter().map(|p| &p.uuid).chain(remove).collect();
                     uuids.sort();
                     for u in uuids {
-                        add((pile_key(u), PILE));
+                        add((stack_key(u), STACK));
                     }
                 }
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
@@ -370,8 +370,8 @@ impl Op {
             .collect()
     }
 
-    /// Do two Ops have the same effect? Not `==`: a pile list in another order,
-    /// or snapshots taken at another moment, are the same piles.
+    /// Do two Ops have the same effect? Not `==`: a stack list in another order,
+    /// or snapshots taken at another moment, are the same stacks.
     pub fn same_effect(&self, other: &Op) -> bool {
         let (mut a, mut b) = (self.flat(), other.flat());
         a.retain(|o| !o.is_empty());
@@ -393,8 +393,8 @@ impl Op {
             (Op::SetFlag { path: p, flag: f }, Op::SetFlag { path: q, flag: g }) => {
                 pathkey::canon(p) == pathkey::canon(q) && f == g
             }
-            // The pile's own name follows the grouping's name; it is not a
-            // separate state check (a regroup replaces the pile, not the name).
+            // The stack's own name follows the grouping's name; it is not a
+            // separate state check (a regroup replaces the stack, not the name).
             (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
                 s == t && k == l && n == m
             }
@@ -402,9 +402,9 @@ impl Op {
                 pathkey::canon(c) == pathkey::canon(d) && v == w
             }
             (
-                Op::SetPiles { collection: c, piles: p, remove: r, .. },
-                Op::SetPiles { collection: d, piles: q, remove: s, .. },
-            ) => pathkey::canon(c) == pathkey::canon(d) && pile_set(p) == pile_set(q) && as_set(r) == as_set(s),
+                Op::SetStacks { collection: c, stacks: p, remove: r, .. },
+                Op::SetStacks { collection: d, stacks: q, remove: s, .. },
+            ) => pathkey::canon(c) == pathkey::canon(d) && stack_set(p) == stack_set(q) && as_set(r) == as_set(s),
             (Op::SetOrder { collection: c, positions: p }, Op::SetOrder { collection: d, positions: q }) => {
                 pathkey::canon(c) == pathkey::canon(d) && positions_map(p) == positions_map(q)
             }
@@ -428,16 +428,16 @@ impl Op {
             .collect();
         let mut flags: Vec<FlagChange> = Vec::new();
         let mut out: Vec<Fact> = Vec::new();
-        let piles_of = |out: &mut Vec<Fact>, c: &str, k: PileKinds| {
+        let stacks_of = |out: &mut Vec<Fact>, c: &str, k: StackKinds| {
             for f in out.iter_mut() {
-                if let Fact::Piles { collection, kinds } = f {
+                if let Fact::Stacks { collection, kinds } = f {
                     if collection == c {
                         kinds.merge(k);
                         return;
                     }
                 }
             }
-            out.push(Fact::Piles { collection: c.to_string(), kinds: k });
+            out.push(Fact::Stacks { collection: c.to_string(), kinds: k });
         };
         let mut flags_at: Option<usize> = None;
         for op in self.flat() {
@@ -451,32 +451,32 @@ impl Op {
                 }
                 Op::SetName { key, .. } => {
                     let dir = key.rsplit_once('|').map(|(d, _)| d).unwrap_or("");
-                    piles_of(&mut out, dir, PileKinds::default());
+                    stacks_of(&mut out, dir, StackKinds::default());
                 }
-                Op::SetOrder { collection, .. } => piles_of(&mut out, collection, PileKinds::default()),
-                Op::SetPiles { collection, piles, remove, .. } => {
+                Op::SetOrder { collection, .. } => stacks_of(&mut out, collection, StackKinds::default()),
+                Op::SetStacks { collection, stacks, remove, .. } => {
                     // `back` is the inverse of what this applied: its `remove`
-                    // lists the piles that did not exist before, and its
-                    // `piles` the ones that did.
+                    // lists the stacks that did not exist before, and its
+                    // `stacks` the ones that did.
                     let (existed, created): (Vec<&str>, Vec<&str>) = match back.flat().into_iter().find_map(|o| match o {
-                        Op::SetPiles { collection: c, piles, remove, .. } if pathkey::canon(c) == pathkey::canon(collection) => {
-                            Some((piles.iter().map(|p| p.uuid.as_str()).collect(), remove.iter().map(String::as_str).collect()))
+                        Op::SetStacks { collection: c, stacks, remove, .. } if pathkey::canon(c) == pathkey::canon(collection) => {
+                            Some((stacks.iter().map(|p| p.uuid.as_str()).collect(), remove.iter().map(String::as_str).collect()))
                         }
                         _ => None,
                     }) {
                         Some(x) => x,
                         None => (Vec::new(), Vec::new()),
                     };
-                    let kinds = PileKinds {
+                    let kinds = StackKinds {
                         added: created.iter().map(|u| u.to_string()).collect(),
-                        changed: piles
+                        changed: stacks
                             .iter()
                             .filter(|p| !created.contains(&p.uuid.as_str()))
                             .map(|p| p.uuid.clone())
                             .collect(),
                         removed: remove.iter().filter(|u| existed.contains(&u.as_str())).cloned().collect(),
                     };
-                    piles_of(&mut out, collection, kinds);
+                    stacks_of(&mut out, collection, kinds);
                 }
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
@@ -509,8 +509,8 @@ fn as_set(v: &[String]) -> BTreeSet<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-/// Piles by `(uuid, name, draft, files as a set)` — never a timestamp.
-fn pile_set(p: &[PileSnap]) -> BTreeSet<(&str, Option<&str>, bool, BTreeSet<&str>)> {
+/// Stacks by `(uuid, name, draft, files as a set)` — never a timestamp.
+fn stack_set(p: &[StackSnap]) -> BTreeSet<(&str, Option<&str>, bool, BTreeSet<&str>)> {
     p.iter().map(|s| (s.uuid.as_str(), s.name.as_deref(), s.draft, as_set(&s.files))).collect()
 }
 
@@ -535,8 +535,8 @@ mod tests {
     const B: &str = "c:/shoot/b.cr3";
     const C: &str = "c:/shoot/c.cr3";
 
-    /// A collection of three photos with two kept piles ("p1" holds a and b).
-    fn with_piles(tag: &str) -> Catalog {
+    /// A collection of three photos with two kept stacks ("p1" holds a and b).
+    fn with_stacks(tag: &str) -> Catalog {
         let c = cat(tag);
         c.collection_add(COLL, "Shoot", "registered").unwrap();
         c.transaction(|tx| {
@@ -548,9 +548,9 @@ mod tests {
         .unwrap();
         let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
         c.transaction(|tx| {
-            tx.restore_piles(
+            tx.restore_stacks(
                 coll,
-                &[PileSnap { uuid: "p1".into(), name: Some("One".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
+                &[StackSnap { uuid: "p1".into(), name: Some("One".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
                 &[],
             )
         })
@@ -558,7 +558,7 @@ mod tests {
         c
     }
 
-    /// One Op of every kind, built against `with_piles`, with the state it will change.
+    /// One Op of every kind, built against `with_stacks`, with the state it will change.
     fn every_kind() -> Vec<Op> {
         let mut develop = Map::new();
         develop.insert("exposure".into(), serde_json::json!(0.5));
@@ -568,18 +568,18 @@ mod tests {
                 scope: "grouping".into(),
                 key: "c:/shoot|a.cr3".into(),
                 name: Some("Sunset".into()),
-                pile: Some(PileName { uuid: "p1".into(), name: Some("Sunset".into()) }),
+                stack: Some(StackName { uuid: "p1".into(), name: Some("Sunset".into()) }),
             },
             Op::SetCover { collection: COLL.into(), cover: Some(B.into()) },
-            Op::SetPiles {
+            Op::SetStacks {
                 collection: COLL.into(),
-                piles: vec![PileSnap { uuid: "p2".into(), name: None, draft: false, files: vec!["c.cr3".into()] }],
+                stacks: vec![StackSnap { uuid: "p2".into(), name: None, draft: false, files: vec!["c.cr3".into()] }],
                 remove: vec![],
                 ungroup: vec![],
             },
             Op::SetOrder {
                 collection: COLL.into(),
-                positions: vec![(Element::Pile("p1".into()), Some(5000))],
+                positions: vec![(Element::Stack("p1".into()), Some(5000))],
             },
             Op::SetDevelop { path: A.into(), keys: develop },
         ]
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn every_op_kind_round_trips() {
         for op in every_kind() {
-            let c = with_piles("roundtrip");
+            let c = with_stacks("roundtrip");
             let (inv, back, third) = c
                 .transaction(|tx| {
                     let inv = op.apply(tx, &by())?;
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn applying_an_op_and_then_its_inverse_leaves_the_state_as_it_was() {
-        let c = with_piles("restores");
+        let c = with_stacks("restores");
         let read = |c: &Catalog| {
             c.transaction(|tx| {
                 let coll = tx.collection_row(COLL)?;
@@ -615,10 +615,10 @@ mod tests {
                     tx.flag_of(A)?,
                     tx.name_of("grouping", "c:/shoot|a.cr3")?,
                     tx.cover_of(COLL)?,
-                    snaps(tx, &tx.pile_uuids(coll)?)?,
-                    // Piles only: removing a pile makes its photos loose entries, which
-                    // the pile edit's `ungroup` (not the Op's own inverse) undoes.
-                    tx.positions(coll)?.into_iter().filter(|(e, _)| matches!(e, Element::Pile(_))).collect::<Vec<_>>(),
+                    snaps(tx, &tx.stack_uuids(coll)?)?,
+                    // Stacks only: removing a stack makes its photos loose entries, which
+                    // the stack edit's `ungroup` (not the Op's own inverse) undoes.
+                    tx.positions(coll)?.into_iter().filter(|(e, _)| matches!(e, Element::Stack(_))).collect::<Vec<_>>(),
                     tx.develop_params(A)?.unwrap_or_else(|| "{}".into()),
                 ))
             })
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_no_op_returns_an_empty_batch() {
-        let c = with_piles("noop");
+        let c = with_stacks("noop");
         c.transaction(|tx| {
             tx.set_flag(A, 1, Actor::User, SeqId::next())?;
             let inv = Op::SetFlag { path: A.into(), flag: 1 }.apply(tx, &by())?;
@@ -651,7 +651,7 @@ mod tests {
     /// part of the step, so undoing it does not touch (or stamp) that photo.
     #[test]
     fn apply_recorded_keeps_only_what_changed() {
-        let c = with_piles("recorded");
+        let c = with_stacks("recorded");
         c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
         let op = Op::batch(vec![
             Op::SetFlag { path: A.into(), flag: 1 }, // already a pick
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn batch_inverse_is_reversed_order() {
-        let c = with_piles("batch");
+        let c = with_stacks("batch");
         let op = Op::batch(vec![
             Op::SetFlag { path: A.into(), flag: 1 },
             Op::SetFlag { path: B.into(), flag: -1 },
@@ -692,7 +692,7 @@ mod tests {
     fn targets_cover_every_key_the_old_arms_checked() {
         assert_eq!(Op::SetFlag { path: A.into(), flag: 1 }.targets(), vec![(A.to_string(), "flag")]);
         assert_eq!(
-            Op::SetName { scope: "grouping".into(), key: "c:/shoot|a.cr3".into(), name: None, pile: None }.targets(),
+            Op::SetName { scope: "grouping".into(), key: "c:/shoot|a.cr3".into(), name: None, stack: None }.targets(),
             vec![("name:c:/shoot|a.cr3".to_string(), "name")]
         );
         assert_eq!(
@@ -704,11 +704,11 @@ mod tests {
             vec![("order:c:/shoot".to_string(), "order")]
         );
         assert_eq!(Op::SetDevelop { path: A.into(), keys: Map::new() }.targets(), vec![(A.to_string(), "develop")]);
-        let snap = |u: &str| PileSnap { uuid: u.into(), name: None, draft: false, files: vec![] };
+        let snap = |u: &str| StackSnap { uuid: u.into(), name: None, draft: false, files: vec![] };
         assert_eq!(
-            Op::SetPiles { collection: COLL.into(), piles: vec![snap("b"), snap("a")], remove: vec!["c".into(), "a".into()], ungroup: vec![] }
+            Op::SetStacks { collection: COLL.into(), stacks: vec![snap("b"), snap("a")], remove: vec!["c".into(), "a".into()], ungroup: vec![] }
                 .targets(),
-            vec![("pile:a".to_string(), "pile"), ("pile:b".to_string(), "pile"), ("pile:c".to_string(), "pile")]
+            vec![("stack:a".to_string(), "stack"), ("stack:b".to_string(), "stack"), ("stack:c".to_string(), "stack")]
         );
         let batch = Op::batch(vec![Op::SetFlag { path: A.into(), flag: 1 }, Op::SetFlag { path: A.into(), flag: 0 }, Op::SetFlag { path: B.into(), flag: 1 }]);
         assert_eq!(batch.targets().len(), 2, "a Batch is the union, each target once");
@@ -716,26 +716,26 @@ mod tests {
 
     #[test]
     fn same_effect_ignores_order_and_nothing_else() {
-        let snap = |files: &[&str]| PileSnap {
+        let snap = |files: &[&str]| StackSnap {
             uuid: "p".into(),
             name: Some("n".into()),
             draft: false,
             files: files.iter().map(|s| s.to_string()).collect(),
         };
-        let piles = |files: &[&str]| Op::SetPiles { collection: COLL.into(), piles: vec![snap(files)], remove: vec![], ungroup: vec![] };
-        assert!(piles(&["a", "b"]).same_effect(&piles(&["b", "a"])), "member order is not state");
-        assert!(!piles(&["a", "b"]).same_effect(&piles(&["a"])));
+        let stacks = |files: &[&str]| Op::SetStacks { collection: COLL.into(), stacks: vec![snap(files)], remove: vec![], ungroup: vec![] };
+        assert!(stacks(&["a", "b"]).same_effect(&stacks(&["b", "a"])), "member order is not state");
+        assert!(!stacks(&["a", "b"]).same_effect(&stacks(&["a"])));
         let flags = |ps: &[(&str, i8)]| Op::batch(ps.iter().map(|(p, f)| Op::SetFlag { path: p.to_string(), flag: *f }).collect());
         assert!(flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(B, 1), (A, 1)])), "a batch compares by target");
         assert!(!flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(A, 1), (B, -1)])));
         assert!(!flags(&[(A, 1)]).same_effect(&Op::SetCover { collection: COLL.into(), cover: None }));
     }
 
-    /// A pile fact says which piles came, changed and went, not only that
+    /// A stack fact says which stacks came, changed and went, not only that
     /// something did, so a screen can tell a rename from a dissolve.
     #[test]
-    fn a_pile_op_says_which_piles_were_added_changed_and_removed() {
-        let c = with_piles("pile-kinds");
+    fn a_stack_op_says_which_stacks_were_added_changed_and_removed() {
+        let c = with_stacks("stack-kinds");
         let facts = |op: &Op| {
             c.transaction(|tx| {
                 let back = op.apply(tx, &by())?;
@@ -744,52 +744,52 @@ mod tests {
             .unwrap()
         };
         let kinds_of = |f: Vec<Fact>| match f.into_iter().next() {
-            Some(Fact::Piles { kinds, .. }) => kinds,
-            other => panic!("expected a pile fact, got {other:?}"),
+            Some(Fact::Stacks { kinds, .. }) => kinds,
+            other => panic!("expected a stack fact, got {other:?}"),
         };
-        let snap = |u: &str, files: &[&str]| PileSnap {
+        let snap = |u: &str, files: &[&str]| StackSnap {
             uuid: u.into(),
             name: None,
             draft: false,
             files: files.iter().map(|s| s.to_string()).collect(),
         };
         // p1 shrinks to {a}, a new p2 takes {b, c}.
-        let k = kinds_of(facts(&Op::SetPiles {
+        let k = kinds_of(facts(&Op::SetStacks {
             collection: COLL.into(),
-            piles: vec![snap("p1", &["a.cr3"]), snap("p2", &["b.cr3", "c.cr3"])],
+            stacks: vec![snap("p1", &["a.cr3"]), snap("p2", &["b.cr3", "c.cr3"])],
             remove: vec![],
             ungroup: vec![],
         }));
         assert_eq!((k.added, k.changed, k.removed), (vec!["p2".to_string()], vec!["p1".to_string()], vec![]));
         // p1 goes; "p9" never existed, so it is not reported as removed.
-        let k = kinds_of(facts(&Op::SetPiles {
+        let k = kinds_of(facts(&Op::SetStacks {
             collection: COLL.into(),
-            piles: vec![],
+            stacks: vec![],
             remove: vec!["p1".into(), "p9".into()],
             ungroup: vec![],
         }));
         assert_eq!((k.added, k.changed, k.removed), (vec![], vec![], vec!["p1".to_string()]));
-        // A rename names no pile: the collection's piles changed, not which.
+        // A rename names no stack: the collection's stacks changed, not which.
         let k = kinds_of(facts(&Op::SetName {
             scope: "grouping".into(),
             key: "c:/shoot|b.cr3".into(),
             name: Some("x".into()),
-            pile: None,
+            stack: None,
         }));
-        assert_eq!(k, PileKinds::default());
+        assert_eq!(k, StackKinds::default());
     }
 
-    /// A pile edit made, the catalog closed and reopened, the pile untouched:
+    /// A stack edit made, the catalog closed and reopened, the stack untouched:
     /// undoing it must not report a conflict (timestamps and row order are not state).
     #[test]
-    fn an_untouched_pile_round_trips_after_a_reload_with_no_false_conflict() {
+    fn an_untouched_stack_round_trips_after_a_reload_with_no_false_conflict() {
         let d = std::env::temp_dir().join(format!("storylight-ops-reload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let path = d.join("catalog.slcat");
-        let forward = Op::SetPiles {
+        let forward = Op::SetStacks {
             collection: COLL.into(),
-            piles: vec![PileSnap { uuid: "p9".into(), name: Some("Nine".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
+            stacks: vec![StackSnap { uuid: "p9".into(), name: Some("Nine".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
             remove: vec![],
             ungroup: vec![],
         };

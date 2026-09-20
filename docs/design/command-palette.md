@@ -19,7 +19,7 @@ they disagree with the text below, this section wins.
    that as its own later item only if refusals turn out to happen in normal
    use. Drop test 9's schema part if the schema is not in `command_list`'s
    reply; keep "every word names a registry id".
-2. **Pile is stack** (item 150, #590). Use whatever names main has when you
+2. **Stack is stack** (item 150, #590). Use whatever names main has when you
    start; the word table and every user-visible string say "stack". If #590
    has not landed, do not rename code outside the palette's own files.
 3. **Session filters.** "Picks only / Hide rejects" are being replaced by the
@@ -130,7 +130,7 @@ acts. So the risk the `.` rule guards against does not return through it.
 Two tiers in the one strip (JW, 2026-09-05):
 
 **Here** — instant, every keystroke. Matches in the target space (§4): the
-open stack, else the open collection; in Develop the open photo's pile is
+open stack, else the open collection; in Develop the open photo's stack is
 not searched (Develop targets only the open photo), so `/s` there searches
 the open collection and Enter steps to the result. Rows are photos with
 thumbnails; in Library the matching tiles get the border as you type. Enter
@@ -162,7 +162,7 @@ a tag index exists in the catalog, written when a record is stored — filed
 as #530, not a palette prerequisite. One read-only query,
 `library_search {text, limit}`, an async Tauri command whose body runs in
 `tasks::run_job` (never a sync command, CONTRIBUTING §6b): `LIKE` over
-`photos.filename`, `collections.name`, `piles.name`, the caption columns;
+`photos.filename`, `collections.name`, `stacks.name`, the caption columns;
 indexed, a few milliseconds; debounced to the pause.
 
 **Scrolling the elsewhere rows**: ↑/↓ cross the divider; the strip never
@@ -323,7 +323,7 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    buttons are presets) and a set with no button shows "Showing: rejected".
 2. **`.` sends what the keyboard sends.** `photo.flag.set` takes `paths`, not stacks, so a selected stack is
    expanded to its frames exactly as P/X/U do on the grid; test 10 is "sends the same paths as P".
-3. **`/cover`** is `pile.cover.set {collection, cover}`, which is the *collection's* cover: `/cover 5813` and
+3. **`/cover`** is `stack.cover.set {collection, cover}`, which is the *collection's* cover: `/cover 5813` and
    `/cover . 5813` both pin that photo; `/cover .` alone uses the one selected frame.
 4. **A photo token matches in a row** (exact, prefix, inside), never as scattered letters; a command token
    matches as §6 says. An exact filename or stem beats longer names that contain it.

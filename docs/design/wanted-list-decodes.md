@@ -17,7 +17,7 @@ about the other, a decode that is no longer useful runs to the end anyway
 whatever the machine has.
 
 JW's design replaces both with one idea: **a wanted list**. One function
-looks at where you are (the Develop photo and its pile, or the open stack, or
+looks at where you are (the Develop photo and its stack, or the open stack, or
 the Library position) and what is already decoded, and returns the ordered
 list of photos worth decoding next: the current one, then ±1, ±2, … until
 the memory budget runs out. It is recomputed every time the position changes.
@@ -57,7 +57,7 @@ develop or otherwise.)" — JW.
 pub struct Position {
     pub screen: Screen,                 // Develop | Stack | Library | Home
     pub current: Option<PathKey>,       // the Develop photo / the drawer's focus
-    pub sequence: Vec<PathKey>,         // the pile in Develop; the open stack's frames; the Library's visible frames
+    pub sequence: Vec<PathKey>,         // the stack in Develop; the open stack's frames; the Library's visible frames
     pub index: Option<usize>,           // where `current` sits in `sequence`
 }
 
@@ -71,7 +71,7 @@ once we get past −2, it should probably be 2 forward for every one
 backward, ie −2, −1, 1, 2, 3, 4 / −3, −2, −1, 1, 2, 3, 4, 5, 6"): `current`,
 then `+1, −1, +2, −2`, then two forward for one back: `+3, +4, −3, +5, +6,
 −4, +7, +8, −5, …`. Check: six entries beyond current are {−2…+4}, nine
-are {−3…+6}, his two examples. "Forward" is the pile's order (next = +1).
+are {−3…+6}, his two examples. "Forward" is the stack's order (next = +1).
 Entries already decoded are skipped; stop when the bytes of the kept
 entries (cached ones count, they stay) plus the next candidate would exceed
 `budget_bytes`. On `Screen::Library` with no stack open the list is empty
@@ -141,7 +141,7 @@ started in the same millisecond (examples/decode_contention.rs, with mimalloc;
 745 and 3826 ms on the Windows heap, which parallel decodes contend in). So
 while the current photo has a decode, queued or running, `State::take` hands
 out only its job and the next photo's (`NEXT_BESIDE_THE_CURRENT`, the photo
-after it in the pile), and when that decode has not started yet, the other
+after it in the stack), and when that decode has not started yet, the other
 neighbours already running are stopped and queued again (`State::recompute`);
 they start once the current photo is made or has failed. When the user steps
 onto a neighbour that is already running nothing is stopped (stopping the rest
@@ -154,14 +154,14 @@ beside the opened one, the open took 743 to 798 ms, the first arrow 0 and the
 second 182 to 299 ms; at 1 s between arrows every arrow, the second and third
 included, took 0 to 1 ms. The second was chosen: the first arrow is the step
 most often taken after an open (Planner). The photo beside the opened one is
-always the next after it in the pile: a version that followed the direction of
+always the next after it in the stack: a version that followed the direction of
 the last move (the one before, going back) showed no difference on a walk
-back through a pile and was dropped. Before this change the open took 719 to
+back through a stack and was dropped. Before this change the open took 719 to
 1894 ms with all the neighbours beside it.
 
 ### 3.3 Opening a photo
 
-`open_image` becomes: set the position (current = this photo, the pile as
+`open_image` becomes: set the position (current = this photo, the stack as
 the sequence) → the list is recomputed → **await the current photo's result**
 from the scheduler (a oneshot per path; a cache hit resolves at once) → the
 render thread's `Msg::Load` as today. The current photo is always entry 0, so
@@ -457,7 +457,7 @@ chunked read and the stage checks (free), and no band checks.
 | `app/src-tauri/src/main.rs` | `open_image`/`open_decode` use the scheduler; delete the retired items (§3.7); `decode_guarded` takes a `&CancelFlag` |
 | `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel, mapped)`: the worker sets `mapped` when it starts the entry, true for `Position::current` (rawler's own mapped read, no read stop point, §4), false for every other entry (a chunked read, for a CR3 the ranged one, §4 → `RawSource::new_from_shared_vec`); if every entry moves to the ranged read (Q5, switch-over condition), `mapped` goes; stage checks, `Err(Cancelled)`; `decode_rgb_image` the same, with one check before the decode; the convert/upload loops (the render thread's) get none |
 | `crates/pipeline/examples/decode_stages.rs` | §4 |
-| `ui/library.js`, `ui/main.js` | `prefetch_decode` call removed; `attention/set` carries the Develop position (pile + index) — the same message per-photo-scheduling.md adds; `clear_decode_cache` → part of the position change |
+| `ui/library.js`, `ui/main.js` | `prefetch_decode` call removed; `attention/set` carries the Develop position (stack + index) — the same message per-photo-scheduling.md adds; `clear_decode_cache` → part of the position change |
 | `Cargo.toml` (workspace) | Phase 2: `[patch.crates-io] rawler = { git = …, branch = "cancel" }` |
 | fork `rawler` branch `cancel` | Phase 2: `RawDecodeParams.cancel`, `RawlerError::Cancelled`, the CRX per-line check in `PlaneLineIter::next`; Phase 3: the PR |
 | `docs/async.md`, `docs/app.md` | the decode-ahead paragraphs rewritten around the list |
@@ -564,7 +564,7 @@ chunked read and the stage checks (free), and no band checks.
 `decodes.rs`, `open_image` on it, the retirements, the chunked read (§4:
 ranged for a CR3, every entry but `current`, unless Q5 says every entry) and
 stage stop points in pipeline, the UI's position message. No rawler change.
-Tests 1–9, 11–13. Run the app: arrow through a pile forwards and backwards,
+Tests 1–9, 11–13. Run the app: arrow through a stack forwards and backwards,
 hold the key, A-B-A, a profile switch mid-open, leave and re-enter Develop;
 watch memory in Task Manager stay under the budget.
 
@@ -576,12 +576,12 @@ card too and for a decode on the mapped read (Q5).
 
 ## 8. Acceptance
 
-- Stepping forward through a 12-frame pile of R5 CR3s with the list warm:
+- Stepping forward through a 12-frame stack of R5 CR3s with the list warm:
   every arrow press paints in ≤ 100 ms (today's decode-ahead hit, 30–60 ms,
   plus the upload).
 - Holding →: the decodes of photos skipped over are cancelled within one
   stage (Phase 1) or one plane (Phase 2); the log shows `cancelled` lines and
-  CPU in Task Manager does not pile up as it does today. A decode that started
+  CPU in Task Manager does not stack up as it does today. A decode that started
   on the mapped read (§4, Q5) has no read stop point: in Phase 1 it finishes
   its decompress, on the card 1.4–1.6 s.
 - Memory: with 8 GB available the cache holds ~34 raw decodes' worth of

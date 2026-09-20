@@ -294,7 +294,7 @@ pub fn eyes_call(f: &Face, burst: Burst) -> Option<EyesCall> {
     })
 }
 
-/// Where frame `i` sits in its burst. `frames` are a pile's frames in capture
+/// Where frame `i` sits in its burst. `frames` are a stack's frames in capture
 /// order, each its capture time and whether its judged face's lids read
 /// lowered (`None`: no trusted reading, passed over). From frame `i` outwards
 /// each way, while each frame is within [`BURST_GAP_S`] of the one before, the

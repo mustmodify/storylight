@@ -148,7 +148,7 @@ const DEVELOP_SECTIONS = [
 ];
 
 // Geometry values that are NOT sliders but still belong to the saved edit, the
-// undo stack and the reset paths. Kept in `developState` alongside the slider
+// undo history and the reset paths. Kept in `developState` alongside the slider
 // keys so every one of those mechanisms picks them up without a special case —
 // `DEVELOP_EXTRA_DEFAULTS` is the list `applyDevelop`/`resetDevelop` iterate.
 //

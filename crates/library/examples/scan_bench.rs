@@ -1,5 +1,5 @@
 //! When the user leaves a collection whose grouping scan is running and opens
-//! another, how soon do the new collection's first piles appear? Today (two
+//! another, how soon do the new collection's first stacks appear? Today (two
 //! `scan_collection_into` calls sharing the index pool) against the work queue
 //! (a job per frame, the left collection demoted to Background by attention):
 //! docs/design/per-photo-scheduling.md Phase C, #45.
@@ -167,7 +167,7 @@ fn main() {
         q.push(one(true));
     }
     println!("\n{reps} runs each, seconds from B's start (A's: from the start), median (min-max)");
-    println!("{:<34} {:>20} {:>20} {:>20}", "", "B first piles", "B done", "A done");
+    println!("{:<34} {:>20} {:>20} {:>20}", "", "B first stacks", "B done", "A done");
     for (label, v) in [("today: shared index pool", &t), ("queue: B first, A at Background", &q)] {
         let col = |f: fn(&Run) -> f64| spread(&mut v.iter().map(f).collect::<Vec<_>>());
         println!("{label:<34} {:>20} {:>20} {:>20}", col(|r| r.b_first), col(|r| r.b_done), col(|r| r.a_done));

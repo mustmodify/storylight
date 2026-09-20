@@ -1,14 +1,14 @@
-//! `pile.order.set` — the user reorders a collection's piles and loose photos
+//! `stack.order.set` — the user reorders a collection's stacks and loose photos
 //! (TODO #131/#140; JW, 2026-08-29: the order persists per collection and
 //! overrides capture order).
 //!
-//! Request payload: `{ "path": <collection>, "order": [{"pile": uuid} |
+//! Request payload: `{ "path": <collection>, "order": [{"stack": uuid} |
 //! {"photo": filename}, …], "actor"?: "user" }`: the collection's top-level
 //! elements in their new order, as the grid shows them after the drop. Each
 //! listed element is placed; one grouping hasn't handled yet has no entry and
 //! is left out (JW: the UI holds such a move until grouping is done). Replies
 //! with the collection's groupings in their new order, and publishes
-//! [`super::pile::CHANGED`].
+//! [`super::stack::CHANGED`].
 
 use serde_json::Value;
 use storylight_bus::Message;
@@ -17,7 +17,7 @@ use storylight_catalog::{order_positions, pathkey, Actor, Catalog, Element, Op, 
 use super::history;
 use crate::commands::{apply_change, Change, Done, Run};
 
-pub const TOPIC: &str = "pile.order.set";
+pub const TOPIC: &str = "stack.order.set";
 
 type Reply = Box<dyn FnOnce(&Catalog, &Done) -> Result<Value, String>>;
 
@@ -29,11 +29,11 @@ pub fn run(msg: &Message) -> Result<Run, String> {
         .map_err(|e| format!("order: {e}"))?;
     let actor = super::actor_of(&msg.payload);
     let p = path.clone();
-    Ok(Run::Ops(change(&path, order, actor, Box::new(move |cat, _| super::read_piles(cat, &p)))))
+    Ok(Run::Ops(change(&path, order, actor, Box::new(move |cat, _| super::read_stacks(cat, &p)))))
 }
 
 /// The change: place `order`. The positions are worked out inside the
-/// transaction from the positions that are there then, so a pile edit that
+/// transaction from the positions that are there then, so a stack edit that
 /// lands between the request and the write cannot be overwritten with stale
 /// ones.
 fn change(path: &str, order: Vec<Element>, actor: Actor, reply: Reply) -> Change {

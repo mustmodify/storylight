@@ -1,15 +1,15 @@
 //! What the per-photo work queue buys (docs/design/per-photo-scheduling.md §7,
 //! #45 Phase B, slice B1): how long after the user opens a stack until its
 //! frames are measured, today (a rayon pass over the folder in file order, as
-//! `collection_quality_in_piles` does) against the queue (the opened stack
+//! `collection_quality_in_stacks` does) against the queue (the opened stack
 //! promoted to the `Open` lane),.
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example queue_bench -- \
-//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3] [--load N] [--max-secs 300]
+//!       <folder> [--n 60] [--stack 12] [--open-at 3] [--workers W] [--reps 3] [--load N] [--max-secs 300]
 //!
 //! Reads the first `--n` media files of `<folder>` in name order (read-only; the
-//! folder may be JW's library). The "stack" the user opens is `--pile` frames from
+//! folder may be JW's library). The "stack" the user opens is `--stack` frames from
 //! the middle of that list, opened `--open-at` seconds into the pass. Every run
 //! uses cold caches in a throwaway folder (never the app's), measures each frame
 //! as the quality pass does (sharpness, tone, blown area; no detectors), at the
@@ -30,7 +30,7 @@ use storylight_library::work::{Job, Lane, Want, WorkQueue, Workers};
 struct Run {
     name: &'static str,
     /// Seconds from the start of the pass until the last frame of the stack was measured.
-    pile_done: f64,
+    stack_done: f64,
     total: f64,
 }
 
@@ -39,11 +39,11 @@ fn since(t0: Instant) -> u64 {
 }
 
 /// The latest finish time among the stack's frames, in seconds.
-fn latest(done: &[AtomicU64], pile: &std::ops::Range<usize>) -> f64 {
-    pile.clone().map(|i| done[i].load(Relaxed)).max().unwrap_or(0) as f64 / 1e6
+fn latest(done: &[AtomicU64], stack: &std::ops::Range<usize>) -> f64 {
+    stack.clone().map(|i| done[i].load(Relaxed)).max().unwrap_or(0) as f64 / 1e6
 }
 
-fn today(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize) -> Run {
+fn today(files: &[PathBuf], stack: &std::ops::Range<usize>, workers: usize) -> Run {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .start_handler(|_| lib::lowest_current_thread_priority())
@@ -57,10 +57,10 @@ fn today(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize) -> Ru
             done[i].store(since(t0), Relaxed);
         })
     });
-    Run { name: "today: rayon pass in file order", pile_done: latest(&done, pile), total: t0.elapsed().as_secs_f64() }
+    Run { name: "today: rayon pass in file order", stack_done: latest(&done, stack), total: t0.elapsed().as_secs_f64() }
 }
 
-fn queued(name: &'static str, files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, open_at: f64) -> Run {
+fn queued(name: &'static str, files: &[PathBuf], stack: &std::ops::Range<usize>, workers: usize, open_at: f64) -> Run {
     let q = WorkQueue::new();
     let index: Arc<std::collections::HashMap<String, usize>> =
         Arc::new(files.iter().enumerate().map(|(i, p)| (p.to_string_lossy().into_owned(), i)).collect());
@@ -78,13 +78,13 @@ fn queued(name: &'static str, files: &[PathBuf], pile: &std::ops::Range<usize>, 
         })
     };
     std::thread::sleep(Duration::from_secs_f64(open_at));
-    let open: HashSet<String> = pile.clone().map(|i| files[i].to_string_lossy().into_owned()).collect();
+    let open: HashSet<String> = stack.clone().map(|i| files[i].to_string_lossy().into_owned()).collect();
     q.reprioritise(|j| if open.contains(&j.photo) { (Lane::Open, j.order) } else { (Lane::Collection, j.order) });
     while !q.is_empty() {
         std::thread::sleep(Duration::from_millis(20));
     }
     w.stop(); // a worker finishes the job it holds
-    Run { name, pile_done: latest(&done, pile), total: t0.elapsed().as_secs_f64() }
+    Run { name, stack_done: latest(&done, stack), total: t0.elapsed().as_secs_f64() }
 }
 
 /// Cost of the queue itself: push then pop `n` jobs, in nanoseconds per job.
@@ -100,8 +100,8 @@ fn overhead(n: usize) -> f64 {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let dir = args.next().expect("usage: queue_bench <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W]");
-    let (mut n, mut pile_len, mut open_at, mut workers, mut reps, mut load) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize, 0usize);
+    let dir = args.next().expect("usage: queue_bench <folder> [--n 60] [--stack 12] [--open-at 3] [--workers W]");
+    let (mut n, mut stack_len, mut open_at, mut workers, mut reps, mut load) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize, 0usize);
     let mut max_secs = 300u64;
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
@@ -109,7 +109,7 @@ fn main() {
             "--load" => load = next().parse().unwrap(),
             "--max-secs" => max_secs = next().parse().unwrap(),
             "--n" => n = next().parse().unwrap(),
-            "--pile" => pile_len = next().parse().unwrap(),
+            "--stack" => stack_len = next().parse().unwrap(),
             "--open-at" => open_at = next().parse().unwrap(),
             "--workers" => workers = next().parse().unwrap(),
             "--reps" => reps = next().parse().unwrap(),
@@ -128,12 +128,12 @@ fn main() {
     files.sort();
     files.truncate(n);
     let n = files.len();
-    let start = n.saturating_sub(pile_len) / 2;
-    let pile = start..(start + pile_len).min(n);
+    let start = n.saturating_sub(stack_len) / 2;
+    let stack = start..(start + stack_len).min(n);
     let root = std::env::temp_dir().join(format!("sl-queue-bench-{}", std::process::id()));
     println!(
         "{n} frames from {dir}; stack = frames {}..{} opened {open_at} s in; {workers} workers (+ the pass runs at lowest priority)",
-        pile.start, pile.end
+        stack.start, stack.end
     );
 
     // `--load N`: N busy threads at normal priority beside the lowest-priority
@@ -165,8 +165,8 @@ fn main() {
         std::fs::create_dir_all(&cache).unwrap();
         let _cache = storylight_ingest::localdata::redirect_local_data(&cache); // cold, and never JW's
         match which {
-            "today" => today(&files, &pile, workers),
-            _ => queued("queue: stack promoted to the Open lane", &files, &pile, workers, open_at),
+            "today" => today(&files, &stack, workers),
+            _ => queued("queue: stack promoted to the Open lane", &files, &stack, workers, open_at),
         }
     };
     let _ = one("today");
@@ -182,7 +182,7 @@ fn main() {
     };
     println!("\n{reps} runs each, median (min-max), seconds\n{:<46} {:>22} {:>22}", "variant", "stack, after opening", "whole pass");
     for rs in &runs {
-        let after: Vec<f64> = rs.iter().map(|r| (r.pile_done - open_at).max(0.0)).collect();
+        let after: Vec<f64> = rs.iter().map(|r| (r.stack_done - open_at).max(0.0)).collect();
         let total: Vec<f64> = rs.iter().map(|r| r.total).collect();
         println!("{:<46} {:>22} {:>22}", rs[0].name, spread(&mut after.clone()), spread(&mut total.clone()));
     }

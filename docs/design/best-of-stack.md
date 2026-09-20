@@ -95,7 +95,7 @@ face rank; JW said weights aren't due yet):
   down is capped alike and still ordered by its other terms. No eye reading
   (no eye models, face under 64 px, mesh unsure) changes nothing. Lowered lids
   are weighed in the burst (JW, 2026-08-30: "use burst and head tilt"):
-  lowered on 3 or more frames in a row of the pile, each within a second of
+  lowered on 3 or more frames in a row of the stack, each within a second of
   the last, they are a held pose and cost nothing; a shorter run beside open
   eyes is a blink and is capped. A frame with no burst neighbours is capped
   unless the head is bowed 8 degrees or more (looking down)
@@ -202,13 +202,13 @@ this plan recorded.
 
 ## Winner + ordering behavior
 
-- **Trophy** on `rank_score` #1 within a pile (corner badge, like the quality
+- **Trophy** on `rank_score` #1 within a stack (corner badge, like the quality
   badge). Ties broken by sharpness, then filename (stable).
 - **Default order** = `rank_score` desc, applied at display time in the drawer
-  (and, if cheap, the stack's cover becomes the winner — a nice "the pile shows
+  (and, if cheap, the stack's cover becomes the winner — a nice "the stack shows
   its best frame" touch).
-- **User override wins.** Once the user reorders a pile (drag — ties to **#131**
-  position/`piles.position`), the auto-sort is suppressed for that pile (a
+- **User override wins.** Once the user reorders a stack (drag — ties to **#131**
+  position/`stacks.position`), the auto-sort is suppressed for that stack (a
   `user_ordered` flag). v1 without #131 persistence: auto-sort only, and a manual
   reorder is a follow-up — documented, not silently missing.
 
@@ -216,7 +216,7 @@ this plan recorded.
 
 JW said "by default," i.e. automatic. Ideal end state: the ranking runs as a
 **background chore** (tasks.rs `Spec`, throttled on machine health) when a collection is scanned,
-cached like sharpness, so opening a pile is instant. v1 this session: compute in
+cached like sharpness, so opening a stack is instant. v1 this session: compute in
 the existing quality pass and cache; wire the drawer to use cached scores and
 fall back to computing on open. Making it a first-class background pass is the
 productionization step.
@@ -231,12 +231,12 @@ productionization step.
   "Face model plan"); the #80 body of work.
 - **Auto-order (done):** drawer only; the collection grid keeps its own order
   (capture time, or the user's drag: #131/#140).
-- **Cover = winner — yes; but the rest of the preview is NOT by rank.** A pile's
+- **Cover = winner — yes; but the rest of the preview is NOT by rank.** A stack's
   top card becomes its trophy/winner frame. The **2nd and 3rd** preview cards
-  should show the pile's **diversity** (most-different frames — e.g. by the
+  should show the stack's **diversity** (most-different frames — e.g. by the
   existing signature / colour-grid distance), or, if that's hard, the **middle and
-  final** frame. JW: the stack should preview what's *in* the pile, not three
-  near-duplicates of the winner. **Built:** `pileSheets` puts the winner on top
+  final** frame. JW: the stack should preview what's *in* the stack, not three
+  near-duplicates of the winner. **Built:** `stackSheets` puts the winner on top
   and fills the cards behind it with a time-spread sample (variety); true
   embedding-based diversity is a later refinement.
 - **Auto-reject trash (new):** a frame that is just trash — e.g. `_T1A8206`,
@@ -248,11 +248,11 @@ productionization step.
   user hasn't already flagged; U/clear undoes it; surfaced, never silent.
   *Designed, not built* — it mutates flags + XMP, so it shouldn't run
   blind/untested; it hooks into the ranking-apply path via the bus (below),
-  once per pile.
+  once per stack.
   **Open for JW:** even the `soft` F is unreliable until #69 is solved (fog,
   sky, shallow depth of field and shots through a crowd can grade F while
   looking fine). Hold the auto-reject until then, or limit it to frames soft
-  relative to the rest of their pile? The trigger above is subject to that
+  relative to the rest of their stack? The trigger above is subject to that
   answer.
 
 ## Architecture: bus-triggered ranking (JW's direction)
@@ -260,12 +260,12 @@ productionization step.
 Ranking rides the **message bus** (`crates/bus`), not a UI `invoke` on drawer-open
 (the v1 stand-in). Intended flow:
 
-1. **Any pile update publishes** an event (merge / split / name / flag / new
+1. **Any stack update publishes** an event (merge / split / name / flag / new
    cluster).
-2. A **ranking subscriber** runs the pile's scoring (a chore throttled on machine health,
-   `tasks.rs` `Spec`, `IndexCpu`), debounced/coalesced per pile.
-3. When ranks are ready it **publishes "ranks ready for pile &lt;id&gt;"**.
-4. The **UI subscribes**: if it's showing that pile (drawer open) or a collection
+2. A **ranking subscriber** runs the stack's scoring (a chore throttled on machine health,
+   `tasks.rs` `Spec`, `IndexCpu`), debounced/coalesced per stack.
+3. When ranks are ready it **publishes "ranks ready for stack &lt;id&gt;"**.
+4. The **UI subscribes**: if it's showing that stack (drawer open) or a collection
    containing it, it repaints trophy / order / auto-reject; otherwise nothing. No
    polling, no invoke-on-open.
 
@@ -278,7 +278,7 @@ collection, repaints the winner covers (in place, no reflow), re-orders + re-
 trophies the open drawer, so the trophy/order appear even when the drawer opened
 mid-scan (the "no trophy on a big collection" bug). The trigger is `ensureQuality`
 on collection-open plus that completion message. **Remaining:** a *backend*
-subscriber that re-ranks on pile-update events (today the UI re-renders covers
+subscriber that re-ranks on stack-update events (today the UI re-renders covers
 from cached scores after an edit, which is enough since frame scores don't change
 on merge/split), and **auto-reject trash** folded into the same message.
 
@@ -287,5 +287,5 @@ on merge/split), and **auto-reject trash** folded into the same message.
 - **Badge.** Keep the min-issue "acceptability" badge as-is, also show the
   composite `rank_score`, or fold them into one number? (Left as-is for v1.)
 - **Auto-reject trigger.** Hold the (unbuilt) auto-reject until #69 is solved,
-  or limit it to frames soft relative to the rest of their pile? Either way it
+  or limit it to frames soft relative to the rest of their stack? Either way it
   must not look at the acceptability score (see "Auto-reject trash" above).

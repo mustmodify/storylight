@@ -20,7 +20,7 @@ pub mod hdr;
 pub mod history;
 pub mod name;
 pub mod order;
-pub mod pile;
+pub mod stack;
 
 use serde_json::Value;
 use storylight_catalog::{Actor, Catalog};
@@ -55,9 +55,9 @@ pub(crate) fn describe(cat: &Catalog, path: &str, cover: Option<&str>) -> Result
     serde_json::to_value(c).map_err(|e| e.to_string())
 }
 
-/// A collection's pile state as the UI renders it (the shell decorates piles
+/// A collection's stack state as the UI renders it (the shell decorates stacks
 /// with stored names), for replies that hand the sender the new state.
-pub(crate) fn read_piles(cat: &Catalog, path: &str) -> Result<serde_json::Value, String> {
-    let g = crate::library_cmds::read_piles(cat, path)?;
+pub(crate) fn read_stacks(cat: &Catalog, path: &str) -> Result<serde_json::Value, String> {
+    let g = crate::library_cmds::read_stacks(cat, path)?;
     serde_json::to_value(g).map_err(|e| e.to_string())
 }

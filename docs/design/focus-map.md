@@ -11,7 +11,7 @@ A session that reads only this page should start from that branch and the
 "Measure" section below, not from §7.
 
 A per-frame map of which parts of the image are sharp, shown as a coloured
-overlay in Develop, in a pile (the drawer) and on the collection grid, plus
+overlay in Develop, in a stack (the drawer) and on the collection grid, plus
 summary numbers that feed rating and assisted culling. It is the per-region
 version of the sharpness score that exists today
 (`assess_sharpness`, @crates/library/src/lib.rs), which already computes a
@@ -73,7 +73,7 @@ Three shades of one colour, a blink and nothing:
   the camera's **AF point** (Canon writes it in the maker notes) and, once #80
   lands, on a **face**. "Sharp background, soft face" is a missed shot that a
   plain percentage would rate highly. That is the signal `rank_stack` lacked
-  in the #52 run, where it disagreed with JW's eye in 4 of 5 piles.
+  in the #52 run, where it disagreed with JW's eye in 4 of 5 stacks.
 
 ## 3. When it is computed
 
@@ -95,7 +95,7 @@ Three shades of one colour, a blink and nothing:
   recompute. That means the cache records last *viewed*, not last written.
 - **Summary numbers are computed for every frame** during the existing
   sharpness pass (proposed). Rating and culling need them for every frame in a
-  pile, and that pass already has the pixels in memory.
+  stack, and that pass already has the pixels in memory.
 - **Develop:** the cached map appears instantly. Later, a live GPU pass over the
   full-resolution demosaiced image can replace it; on data already on the card
   that costs well under a millisecond.
@@ -178,7 +178,7 @@ here, and merge it in whichever side lands second.
 ## 7. First step
 
 Before any UI: extend the sharpness pass to emit the grid and render masks
-for one real pile, one portrait and one sunset as images to look at. If the
+for one real stack, one portrait and one sunset as images to look at. If the
 map doesn't read right on those, nothing built on top of it will.
 
 ## Open questions (JW's)

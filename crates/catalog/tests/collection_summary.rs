@@ -1,10 +1,10 @@
 //! The per-collection facts `collection_list` reports (#163): photo count,
-//! EXIF coverage and capture range for a folder's own photos, and pile counts.
+//! EXIF coverage and capture range for a folder's own photos, and stack counts.
 
 mod common;
 use common::{tmp};
 
-use storylight_catalog::{Catalog, ExifRow, LoadedImage, NewDraftPile, PhotoSummary};
+use storylight_catalog::{Catalog, ExifRow, LoadedImage, NewDraftStack, PhotoSummary};
 
 fn exif(path: &str, at: i64) -> ExifRow {
     ExifRow {
@@ -43,17 +43,17 @@ fn summary_counts_only_the_folders_own_photos() {
 }
 
 #[test]
-fn pile_counts_split_stacks_from_singles() {
-    let (cat, _) = Catalog::open_at(&tmp("piles"), None, None).unwrap();
+fn stack_counts_split_stacks_from_singles() {
+    let (cat, _) = Catalog::open_at(&tmp("stacks"), None, None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    cat.replace_draft_piles(
+    cat.replace_draft_stacks(
         coll,
         &[
-            NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3"]) },
-            NewDraftPile { name: None, files: files(&["c.cr3", "d.cr3", "e.cr3"]) },
-            NewDraftPile { name: None, files: files(&["f.cr3"]) },
+            NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3"]) },
+            NewDraftStack { name: None, files: files(&["c.cr3", "d.cr3", "e.cr3"]) },
+            NewDraftStack { name: None, files: files(&["f.cr3"]) },
         ],
     )
     .unwrap();
@@ -64,6 +64,6 @@ fn pile_counts_split_stacks_from_singles() {
         .find(|(_, p, _)| p == coll)
         .map(|(u, _, _)| u)
         .unwrap();
-    assert_eq!(cat.pile_counts(&uuid).unwrap(), (2, 1));
-    assert_eq!(cat.pile_counts("no-such-collection").unwrap(), (0, 0));
+    assert_eq!(cat.stack_counts(&uuid).unwrap(), (2, 1));
+    assert_eq!(cat.stack_counts("no-such-collection").unwrap(), (0, 0));
 }

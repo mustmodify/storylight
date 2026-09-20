@@ -72,7 +72,7 @@ if (contractProblems.length) {
 }
 
 // --- the same check for bus REQUESTS -------------------------------------
-// Changes to the user's data are request messages now (photo.flag.set, pile.set,
+// Changes to the user's data are request messages now (photo.flag.set, stack.set,
 // history.undo, …), each handled by exactly one receiver registered from the
 // command registry (app/src-tauri/src/commands/mod.rs, one `id:` per row). A
 // request with no receiver fails at runtime exactly like a missing command
