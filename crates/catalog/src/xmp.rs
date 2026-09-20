@@ -440,6 +440,17 @@ pub const CRS_MAPPED: &[(&str, &str)] = &[
     ("saturation", "Saturation"),
 ];
 
+/// Lightroom's sharpening and noise reduction sliders, read from a sidecar but not written back
+/// (#78): (our JSON key, the crs property name). Our sliders keep Lightroom's own units, so the
+/// numbers come across as they are. `develop_edit_keys_exist` pins the keys like `CRS_MAPPED`'s.
+pub const CRS_IMPORT_ONLY: &[(&str, &str)] = &[
+    ("sharpen_amount", "Sharpness"),
+    ("sharpen_radius", "SharpenRadius"),
+    ("sharpen_masking", "SharpenEdgeMasking"),
+    ("noise_luminance", "LuminanceSmoothing"),
+    ("noise_color", "ColorNoiseReduction"),
+];
+
 /// What we can read back from a sidecar: `storylight:*` preferred, falling
 /// back to the interop properties (`xmpDM:pick`, `xmp:Label`). Returns None
 /// when there is no sidecar or it doesn't parse.
@@ -485,7 +496,7 @@ fn crs_to_json_key(local: &str) -> Option<&'static str> {
     } {
         return Some(k);
     }
-    CRS_MAPPED.iter().find(|(_, crs)| *crs == local).map(|(json, _)| *json)
+    CRS_MAPPED.iter().chain(CRS_IMPORT_ONLY).find(|(_, crs)| *crs == local).map(|(json, _)| *json)
 }
 
 /// Turn the crop values collected from `crs:` into ours, in place.
@@ -704,8 +715,8 @@ mod tests {
         assert!(got.contains(r#""contrast":25"#), "{got}");
         assert!(got.contains(r#""shadows":30"#), "{got}");
         assert!(got.contains(r#""vibrance":20"#), "{got}");
-        // Sharpness has no equivalent slider here; it must not be invented.
-        assert!(!got.contains("sharpness"), "{got}");
+        // Lightroom's capture sharpening comes across in the same units as ours (#78).
+        assert!(got.contains(r#""sharpen_amount":40"#), "{got}");
         // Kept apart from our own payload, because these values were chosen
         // against Adobe's rendering and are only approximate here.
         assert!(r.params_json.is_none(), "crs must not masquerade as ours");
@@ -804,6 +815,41 @@ mod tests {
             assert!(merged.contains(kept), "blanked {kept} in:
 {merged}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lightroom's sharpening and noise reduction sliders are read from a sidecar in our own
+    /// units (#78): the same numbers, since the develop edit keeps Lightroom's scales.
+    #[test]
+    fn lightroom_sharpening_and_noise_reduction_are_read_from_a_sidecar() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-nr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("IMG_1.CR3");
+        std::fs::write(&media, b"x").unwrap();
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Sharpness="80"
+    crs:SharpenRadius="+1.5"
+    crs:SharpenEdgeMasking="30"
+    crs:LuminanceSmoothing="45"
+    crs:ColorNoiseReduction="0"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+        let got = read_sidecar(&media).and_then(|r| r.crs_params).expect("the sliders are read");
+        let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(
+            (v["sharpen_amount"].as_f64(), v["sharpen_radius"].as_f64(), v["sharpen_masking"].as_f64()),
+            (Some(80.0), Some(1.5), Some(30.0)),
+            "{got}"
+        );
+        assert_eq!((v["noise_luminance"].as_f64(), v["noise_color"].as_f64()), (Some(45.0), Some(0.0)), "an explicit 0 is kept: {got}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
