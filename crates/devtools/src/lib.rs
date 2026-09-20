@@ -548,6 +548,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     }
     backfill_priority(&conn)?;
     seed_questions(&conn)?;
+    questions_floor(&conn)?;
     Ok(conn)
 }
 
@@ -592,6 +593,46 @@ fn seed_questions(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("seeding question {}: {e}", it["id"]))?;
     }
     tx.execute("INSERT INTO meta(key, value) VALUES ('questions_seeded', ?1)", [format!("{} items at {}", items.len(), hhmm(t))])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// The numbers JW has been given in chat went up to 170 while the store's counter
+/// stood at 115 (the seed), so question_add handed out 116 (#617). Numbers are never
+/// reused: once per store, a question 116 that was handed out after the seed moves to
+/// 170, and the counter is raised to 170 at least, so the next number is 171.
+const QUESTIONS_FLOOR: i64 = 170;
+fn questions_floor(conn: &Connection) -> Result<(), String> {
+    let done = |c: &Connection| -> Result<bool, String> {
+        c.query_row("SELECT COUNT(*) FROM meta WHERE key='questions_floor'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(|e| e.to_string())
+    };
+    if done(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if done(&tx)? {
+        return Ok(());
+    }
+    // The seeded items stop at 115; a 116 asked by a session is the one chat had already used.
+    tx.execute(
+        "UPDATE questions SET id=?1 WHERE id=116 AND asked_by <> 'todo #537'
+           AND NOT EXISTS (SELECT 1 FROM questions WHERE id=?1)",
+        [QUESTIONS_FLOOR],
+    )
+    .map_err(|e| e.to_string())?;
+    let top: i64 = tx
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM questions", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let seq = top.max(QUESTIONS_FLOOR);
+    let had = tx
+        .execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?1) WHERE name='questions'", [seq])
+        .map_err(|e| e.to_string())?;
+    if had == 0 {
+        tx.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('questions', ?1)", [seq]).map_err(|e| e.to_string())?;
+    }
+    tx.execute("INSERT INTO meta(key, value) VALUES ('questions_floor', ?1)", [format!("{QUESTIONS_FLOOR} at {}", hhmm(now()))])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
@@ -4208,11 +4249,42 @@ mod tests {
         assert!(w.ok("question_list", json!({"id": 111})).contains("you do it"), "numbers handed out after #537 was last copied");
         w.refused("question_set", json!({"id": 34, "answer": "x"}), "agent is required");
         let q = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq fresh"})));
-        assert_eq!(q, 116, "the next new number follows the seeded ones");
+        assert_eq!(q, 171, "the next new number follows the numbers chat used (#617)");
         // Opening the store again does not import a second time.
         let n1 = w.ok("question_list", json!({"status": "all", "limit": 500})).lines().count();
         let _ = w.ok("question_list", json!({}));
         assert_eq!(w.ok("question_list", json!({"status": "all", "limit": 500})).lines().count(), n1);
+    }
+
+    /// #617: the store once handed out 116 while chat had used up to 170. A store
+    /// made before the floor (a question 116 added after the seed, the counter at
+    /// 116) is moved once: 116 becomes 170 and the next number is 171. Numbers are
+    /// never reused, so the floor holds however often the store is opened.
+    #[test]
+    fn the_question_counter_never_falls_below_the_numbers_chat_used() {
+        let w = World::new("questions-floor");
+        let db = resolve(&w.stored()).unwrap().db;
+        let first = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq first"})));
+        assert!(first >= 171, "a fresh store starts past 170: {first}");
+        // An old store: the floor not yet applied, a 116 handed out, the counter at 116.
+        {
+            let c = open(&db).unwrap();
+            c.execute("DELETE FROM questions WHERE id >= 116", []).unwrap();
+            c.execute("DELETE FROM meta WHERE key='questions_floor'", []).unwrap();
+            c.execute(
+                "INSERT INTO questions(id, kind, text, status, asked_by, created) VALUES (116, 'do', 'zzq old 116', 'open', 'dev', 1)",
+                [],
+            )
+            .unwrap();
+            c.execute("UPDATE sqlite_sequence SET seq=116 WHERE name='questions'", []).unwrap();
+        }
+        let q = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq next"})));
+        assert_eq!(q, 171, "the next number is 171");
+        let moved = w.ok("question_list", json!({"id": 170}));
+        assert!(moved.contains("zzq old 116"), "116 answers to 170 now: {moved}");
+        w.refused("question_list", json!({"id": 116, "status": "all"}), "No question 116");
+        let again = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq after"})));
+        assert_eq!(again, 172, "opening the store again does not move the counter back");
     }
 
     /// #569: the `<dev>` tab shows what the store holds.
