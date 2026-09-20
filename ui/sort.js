@@ -1,0 +1,91 @@
+// How the collection grid and the open stack are ordered (#593). Plain data and pure
+// functions: nothing here touches the page or the catalog, so ui-smoke can call every one
+// of them. The sort only decides what order a list is drawn in; it never writes: the order
+// the catalog keeps is the hand order, and dragging a stack is what changes it.
+//
+//   time    shoot time: a stack by its earliest frame, a frame by its own.
+//   hand    the stored order, as given.
+//   rating  stacks: a score, +3 per pick, +1 per normal, -1 per reject, best first.
+//           frames: the quality ranking the caller passes in (best first).
+//   flag    picked, then normal, then rejected; shoot time inside each.
+//
+// A tie is always broken by shoot time, then by the order the list came in.
+
+const SORT_KEYS = [
+  { key: "time", label: "Shoot time" },
+  { key: "hand", label: "Hand-sorted" },
+  { key: "rating", label: "Rating" },
+  { key: "flag", label: "Flag" },
+];
+/// What a screen opens sorted by: the collection by shoot time, a stack picks first.
+const SORT_DEFAULTS = { collection: "time", stack: "flag" };
+
+/// 0 for a pick, 1 for a normal frame, 2 for a reject: the order flags sort in.
+const flagRank = (flag) => (flag === 1 ? 0 : flag === -1 ? 2 : 1);
+/// What a frame adds to its stack's rating.
+const flagScore = (flag) => (flag === 1 ? 3 : flag === -1 ? -1 : 1);
+
+/// Compare two frames' shoot times: the capture stamp, then the file's own time.
+function sortCompareTime(a, b) {
+  const x = a.captured || "";
+  const y = b.captured || "";
+  if (x !== y) return x < y ? -1 : 1;
+  return (a.epoch || 0) - (b.epoch || 0);
+}
+
+/// A stack's shoot time: its earliest frame (null when it has none).
+function stackTime(stack) {
+  let first = null;
+  for (const f of stack.frames || []) if (!first || sortCompareTime(f, first) < 0) first = f;
+  return first;
+}
+const compareStackTime = (a, b) => {
+  const x = stackTime(a);
+  const y = stackTime(b);
+  return x && y ? sortCompareTime(x, y) : x ? -1 : y ? 1 : 0;
+};
+
+/// A stack's rating: the sum of its frames' flag scores.
+function stackScore(stack, flagOf) {
+  return (stack.frames || []).reduce((n, f) => n + flagScore(flagOf(f.path)), 0);
+}
+
+/// A stack's best flag, as a rank: any pick -> 0, else any normal -> 1, else 2.
+function stackFlagRank(stack, flagOf) {
+  let best = 2;
+  for (const f of stack.frames || []) best = Math.min(best, flagRank(flagOf(f.path)));
+  return best;
+}
+
+/// `items` ordered by `cmp`, ties kept in the order they came in. A new array.
+function sortedBy(items, cmp) {
+  return items
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) => cmp(a.item, b.item) || a.i - b.i)
+    .map((x) => x.item);
+}
+
+/// The collection's stacks in the order `key` asks for. `flagOf(path)` gives a frame's flag
+/// (1, -1 or 0). The input is not changed.
+function sortStacks(stacks, key, flagOf) {
+  if (key === "hand") return stacks.slice();
+  if (key === "rating") {
+    return sortedBy(stacks, (a, b) => stackScore(b, flagOf) - stackScore(a, flagOf) || compareStackTime(a, b));
+  }
+  if (key === "flag") {
+    return sortedBy(stacks, (a, b) => stackFlagRank(a, flagOf) - stackFlagRank(b, flagOf) || compareStackTime(a, b));
+  }
+  return sortedBy(stacks, compareStackTime);
+}
+
+/// One stack's frames in the order `key` asks for. `flagOf` as above; `rankFrames(frames)`
+/// gives the frames best-first for "rating" (the quality ranking, kept apart because it
+/// needs the scores the page has). The input is not changed.
+function sortFrames(frames, key, flagOf, rankFrames) {
+  if (key === "hand") return frames.slice();
+  if (key === "rating") return rankFrames ? rankFrames(frames).frames.slice() : sortedBy(frames, sortCompareTime);
+  if (key === "flag") {
+    return sortedBy(frames, (a, b) => flagRank(flagOf(a.path)) - flagRank(flagOf(b.path)) || sortCompareTime(a, b));
+  }
+  return sortedBy(frames, sortCompareTime);
+}

@@ -22,8 +22,8 @@ pub struct MigrationStats {
     pub names: usize,
     pub merges: usize,
     pub splits: usize,
-    pub piles: usize,
-    pub piles_skipped: usize,
+    pub stacks: usize,
+    pub stacks_skipped: usize,
     pub flags: usize,
     pub recents: usize,
 }
@@ -131,27 +131,27 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             }
         }
 
-        // Piles: resolve the collection by NOCASE path (pile.collection is a
+        // Stacks: resolve the collection by NOCASE path (stack.collection is a
         // lowercased path); skip orphans whose collection is unknown.
-        for pile in &ledger.grouping_piles {
+        for stack in &ledger.grouping_stacks {
             let coll: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM collections WHERE lower(path)=lower(?1)",
-                    [pathkey::canon(&pile.collection)],
+                    [pathkey::canon(&stack.collection)],
                     |r| r.get(0),
                 )
                 .optional()?;
             let Some(coll) = coll else {
-                stats.piles_skipped += 1;
+                stats.stacks_skipped += 1;
                 continue;
             };
             tx.execute(
-                "INSERT INTO piles(collection_id,name) VALUES(?1,?2)",
-                params![coll, pile.name],
+                "INSERT INTO stacks(collection_id,name) VALUES(?1,?2)",
+                params![coll, stack.name],
             )?;
             let pid = tx.last_insert_rowid();
-            crate::set_members(&tx, pid, &pile.files)?;
-            stats.piles += 1;
+            crate::set_members(&tx, pid, &stack.files)?;
+            stats.stacks += 1;
         }
 
         // Photos from flags (keys are lowercased absolute paths).

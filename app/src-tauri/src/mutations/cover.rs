@@ -1,4 +1,4 @@
-//! `pile.cover.set` — pin (or unpin) the frame a collection's tile shows.
+//! `stack.cover.set` — pin (or unpin) the frame a collection's tile shows.
 //!
 //! Request payload: `{ "collection": <path>, "cover": <frame path> | "" (unpin),
 //! "actor"?: "user" }`. Replies with the re-described collection so the sender
@@ -12,7 +12,7 @@ use storylight_catalog::{Actor, Catalog, Op, SeqId};
 use super::history;
 use crate::commands::{apply_change, Change, Run};
 
-pub const TOPIC: &str = "pile.cover.set";
+pub const TOPIC: &str = "stack.cover.set";
 pub const CHANGED: &str = "collection.cover.changed";
 
 pub use storylight_catalog::ops::cover_key as key;

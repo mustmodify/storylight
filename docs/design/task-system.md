@@ -113,7 +113,7 @@ contract, and the contract tells you what's hard about it**:
   dimensions, scene class. Safe for an MCP caller to invoke freely and retry.
 - **Mutation** — a *change to user-visible state*. Therefore it needs cleanup
   on failure, ordering against other mutations on the same resource, and a
-  transaction boundary. Flag, name/merge/split a pile, set develop params,
+  transaction boundary. Flag, name/merge/split a stack, set develop params,
   write a sidecar, render-to-file. This is the category that makes the hard
   parts of the scheduler hard — and it's the only one that does.
 - **Reconciliation** — *idempotent but mutating*. Its input is "whatever the
@@ -146,7 +146,7 @@ number handed to the GPU and a ~0.5 ms redraw — **not a job at all.** It never
 enters a queue; it's ahead of everything by not being work.
 
 So the real Mutations are three kinds, none of them `image → image`:
-**catalog mutations** (flag, label, pile name/merge/split, develop params),
+**catalog mutations** (flag, label, stack name/merge/split, develop params),
 **file operations** (import, export, sidecar write), and **render-to-file**
 (the *only* one that produces pixels, at export time).
 
@@ -161,7 +161,7 @@ that caching them may not be worth it at all.
 
 Kept here deliberately as the open edges of JW's abstraction:
 
-- **Set-valued DataProducts.** Clustering is `(signatures, params) → piles`:
+- **Set-valued DataProducts.** Clustering is `(signatures, params) → stacks`:
   every DataProduct property, but keyed on a whole collection, not a file
   hash. Contact sheets are the same shape. The per-image framing in the
   original list has no slot for the feature the app is *about*. → set-valued
@@ -221,13 +221,13 @@ groupings` (`library_cmds.rs:378`) records the merge and then calls
 merge isn't expensive; the rescan bolted to it is. Principle 3's "no action
 big enough to wait long" condemns that shape directly. The fix is decomposition:
 the merge writes and returns; a *separate, debounced* re-cluster chore reacts —
-and can be skipped entirely in favour of patching only the affected piles.
+and can be skipped entirely in favour of patching only the affected stacks.
 (`library_name_grouping` is the counter-example done right: two writes, no
 rescan.)
 
-> **Fixed 2026-08-16 (#43).** The UI's pile actions now call
-> `library_update_pile`, which writes membership and returns a cheap
-> `read_piles` read-back — no clustering. The old welded commands
+> **Fixed 2026-08-16 (#43).** The UI's stack actions now call
+> `library_update_stack`, which writes membership and returns a cheap
+> `read_stacks` read-back — no clustering. The old welded commands
 > (`library_merge_groupings` / `library_split_grouping`) still exist and still
 > end in `library_scan`, but nothing in the UI calls them.
 
@@ -249,10 +249,10 @@ the ticker clusters the snapshot.
 
 Refinement over JW's "merge all 400": the existing code deliberately merges
 over *whatever has arrived* and re-merges periodically, which is what streams
-piles onto the screen mid-scan (principle 1). So the merge is **runnable on any
+stacks onto the screen mid-scan (principle 1). So the merge is **runnable on any
 subset, final when all N are terminal** — two triggers, periodic + completion.
-And because a later pass can move a frame *out* of a pile, the message is
-"pile X is currently these frames" (idempotent, last-writer-wins per pile),
+And because a later pass can move a frame *out* of a stack, the message is
+"stack X is currently these frames" (idempotent, last-writer-wins per stack),
 never "add these three" — the incremental form can't be dropped, replayed, or
 reordered, and we need all three.
 
@@ -321,7 +321,7 @@ the drain; the Tasks button — need to act on completion):
 
 **Minting the id — the "create one if it isn't set" rule.** A `SeqId`
 (`crates/catalog`: a **v4 GUID**, the id shape the catalog already uses for
-collections and piles — chosen over a counter because minting is async and
+collections and stacks — chosen over a counter because minting is async and
 unco-ordinated, and a per-run counter would be ambiguous once logged) now exists
 as the seam, ahead of the in-memory map. The rule:
 **any method that might chain, and is not handed a sequence id, mints one** — via
@@ -600,7 +600,7 @@ Payoffs (answers all three tangled TODO questions at once):
   open and `cargo build` died with "Access is denied".
 - Only the running app can add a **confirmation prompt, an undo entry, or a
   toast** for an assistant write ("an assistant rejecting 40 frames on its own
-  reading" — the open TODO question), and push it onto the same undo stack
+  reading" — the open TODO question), and push it onto the same undo history
   attributed as assistant-originated. An external process can do none of that.
 - The proxy serves the static tool list with the app closed. (The first draft
   had it keep a read-only catalog for app-closed reads; as built it doesn't —
@@ -823,7 +823,7 @@ to what was built.
 | O6+TAX-7 | The global cap governs the pool boundary but can't preempt an in-flight `par_iter` | Pool-boundary contract: cap governs task admission per resource; rayon governs work-items; ProcessorMetric throttles the index pool width / injects yields — never by counting par_iter items. | scheduler §4/§7 |
 | C1 | Batching user flags/edits regresses durability (each flag is durable now); "cheap to redo" is false for culling | User-originated mutations commit **synchronously** (batch size 1 on the action lane); batch only chore/reconciliation bookkeeping. Correct #1's "cheap to redo" to exclude irreproducible culling. | scheduler §5/§7 |
 | C4 | A large chore batch mid-commit blocks a user's flag (transactions aren't preemptible) — breaks "no action waits long" | Bound batch size by the action-latency budget as a first-class input, or a short-transaction fast path between chore sub-batches. §7 wording softened. | scheduler §7 |
-| C2 | "Last-writer-wins per pile" can strand a stale pile (pile key = mutable earliest-epoch anchor; no per-pile version) | Partial delivery stays **whole-snapshot replacement** as built; an incremental per-pile protocol (if ever) must not key on the mutable anchor, must carry a per-scan sequence number, and must emit retractions. §3 reworded. | scheduler §3 |
+| C2 | "Last-writer-wins per stack" can strand a stale stack (stack key = mutable earliest-epoch anchor; no per-stack version) | Partial delivery stays **whole-snapshot replacement** as built; an incremental per-stack protocol (if ever) must not key on the mutable anchor, must carry a per-scan sequence number, and must emit retractions. §3 reworded. | scheduler §3 |
 | C3 | Completion counting livelocks on a `rawler` panic unless the decrement lives in the same `Drop` as cleanup | The lifecycle wrapper's `Drop` is the single point that records the terminal outcome **and** cleans up — every exit path (return/error/panic/cancel) decrements once. §4/§5 joined. | scheduler §4/§5 |
 | TAX-1/2/3 | Several "pure content" DataProducts are functions of content **and** mutations (grouping = clusters + live decoration; sheets bake in flags; palette/exposure describe the graded frame) — content-only keys serve stale state | Name each set-valued product as its inner pure function + a freshly-applied mutation overlay (`apply_stored` already does this); composited-blob cache keys must include a decoration/flag/edit revision; soften "9 of 10 pure". §2/§9. | scheduler §2/§9 |
 | TAX-4 | Reconciliation's "DataProduct safety" is false — it writes the same rows as a Mutation | It shares only the *idempotent-retry* half; it declares `catalog-write` and takes a Mutation's serialization. §2/#4 wording corrected. | doc-only |
@@ -843,7 +843,7 @@ local fixes and a first real collection cycle — not the scheduler.**
 
 *Status (2026-08-23):* all three local fixes are done — `busy_timeout` + read
 pool (#42, 2026-08-15), one-transaction `set_flag` (#44, 2026-08-15), and the
-merge weld (#43, 2026-08-16: the UI's pile actions go through
-`library_update_pile`, a write plus a cheap `read_piles`, no clustering; the old
+merge weld (#43, 2026-08-16: the UI's stack actions go through
+`library_update_stack`, a write plus a cheap `read_stacks`, no clustering; the old
 `library_merge_groupings` / `library_split_grouping` commands still end in a full
 `library_scan` but have no UI caller).

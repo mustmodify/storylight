@@ -1,6 +1,6 @@
 # Messaging for changes, and undo
 
-Status (2026-08-23): **flags, pile edits, pile/single names, collection cover,
+Status (2026-08-23): **flags, stack edits, stack/single names, collection cover,
 Reset to drafts and Develop edits are requests and undoable** (Develop with one
 history per photo). Not yet tried in the running app. Labels still to move once
 they have a UI setter (today they only arrive from sidecars). Code: `crates/bus` (Requests),
@@ -68,13 +68,13 @@ MCP photo_flag_set ── bus().call("photo.flag.set", …) ──────�
 so a change and an undo sent right after it are served in the order they were
 sent. With a receiver per command an undo could be served first, find nothing,
 and the edit would commit after it (audit MSG-2). The one long command,
-`pile.reset` (it re-clusters a collection), is off the lane: it sends the lane
-two quick steps (`pile.reset.begin` snapshots and forgets the kept piles,
-`pile.reset.finish` records the history entry) and runs the scan between them on
+`stack.reset` (it re-clusters a collection), is off the lane: it sends the lane
+two quick steps (`stack.reset.begin` snapshots and forgets the kept stacks,
+`stack.reset.finish` records the history entry) and runs the scan between them on
 its own thread, so flags, renames and undo are served while it runs.
 
 A row whose command applies and records its own change answers `Run::Done(reply)`
-instead (`pile.set`, `pile.reset`, `develop.set`, `history.undo|redo`); `execute`
+instead (`stack.set`, `stack.reset`, `develop.set`, `history.undo|redo`); `execute`
 then only checks `enabled` and passes the reply on.
 
 
@@ -109,24 +109,24 @@ then only checks `enabled` and passes the reply on.
   (`HISTORY_CAP` — Claude's number, just a bound).
 - **Ctrl+Z undoes the newest entry whoever made it** (JW: "whichever is less
   code"). Assistant entries are labelled ("Claude: Reject 12 frames").
-- **Auto (draft) piles are not undoable** (JW: fine). Draft piles are not
+- **Auto (draft) stacks are not undoable** (JW: fine). Draft stacks are not
   normally rebuilt (JW's correction).
 - **No history panel yet, but on MCP now** (JW): `history_list`, `undo`, `redo`.
-- Redo: Ctrl+Shift+Z / Ctrl+Y; any new change ends the redo stack.
+- Redo: Ctrl+Shift+Z / Ctrl+Y; any new change ends the redo history.
 
 ## Not done yet (in order)
 
-1. ~~Pile edits and names~~ — done: `pile.set` (before/after snapshots of
-   every touched pile; undo brings a dissolved pile back with its own uuid) and
-   `pile.name.set` (names row + the pile's own name). Undo checks JW's message ids
-   *and* that the piles/name still look as the step left them, because
-   re-clustering and Reset rewrite piles outside the history. Also done:
-   `pile.order.set` (2026-08-29: the collection's whole new order of piles and
-   loose photos; undo puts back every position exactly, fact `pile.changed`
-   with cause `order`), `pile.cover.set` (pin/unpin, fact `collection.cover.changed`) and
-   `pile.reset` (Reset to
-   drafts — the whole collection's piles recorded, so one undo brings every
-   kept pile back; the legacy merge/split rule rows it clears are not restored).
+1. ~~Stack edits and names~~ — done: `stack.set` (before/after snapshots of
+   every touched stack; undo brings a dissolved stack back with its own uuid) and
+   `stack.name.set` (names row + the stack's own name). Undo checks JW's message ids
+   *and* that the stacks/name still look as the step left them, because
+   re-clustering and Reset rewrite stacks outside the history. Also done:
+   `stack.order.set` (2026-08-29: the collection's whole new order of stacks and
+   loose photos; undo puts back every position exactly, fact `stack.changed`
+   with cause `order`), `stack.cover.set` (pin/unpin, fact `collection.cover.changed`) and
+   `stack.reset` (Reset to
+   drafts — the whole collection's stacks recorded, so one undo brings every
+   kept stack back; the legacy merge/split rule rows it clears are not restored).
    The dead merge/split commands (#43) are deleted. Bus health: drops and slow
    deliveries are counted (`Bus::stats`) and the health monitor logs + publishes
    `bus/warning` when they rise.

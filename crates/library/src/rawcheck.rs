@@ -5,7 +5,7 @@
 //! measure ([`crate::rawclip`]) when there is one, otherwise the preview's
 //! ([`crate::blown`]). The camera's JPEG clips before the raw does, so only
 //! frames the preview flagged are checked; a frame the preview shows clean is
-//! taken as clean in the raw too. Frames of one pile shot at the same exposure
+//! taken as clean in the raw too. Frames of one stack shot at the same exposure
 //! are not each checked: the worst in the preview goes first, and what it shows
 //! is carried to its siblings, marked as inferred and naming the frame it came
 //! from, never as measured.
@@ -48,11 +48,11 @@ pub const SIMILAR_GRADE: f32 = 0.5;
 pub enum RawBlown {
     /// Counted on this frame's own sensor plane.
     Measured { clip: RawClip },
-    /// Not counted. `from`, in the same pile at the same exposure with at
+    /// Not counted. `from`, in the same stack at the same exposure with at
     /// least as much blown in its preview, is clean in its raw, so this frame
     /// is taken as clean too. `clip` is `from`'s count: this frame has no more.
     InferredClean { from: String, clip: RawClip },
-    /// Not counted. `from`, in the same pile at the same exposure with a
+    /// Not counted. `from`, in the same stack at the same exposure with a
     /// similar preview, is clipped in its raw, so this frame probably is. It is
     /// judged on its preview until its own raw is checked (later, at a lower
     /// priority).
@@ -130,7 +130,7 @@ pub fn ev100(f: &storylight_ingest::capture::ExifFacts) -> Option<f64> {
     (t > 0.0 && n > 0.0).then(|| (n * n / t).log2() - (iso / 100.0).log2()).filter(|ev| ev.is_finite())
 }
 
-/// One frame of a pile, as the plan sees it.
+/// One frame of a stack, as the plan sees it.
 #[derive(Clone, Debug)]
 pub struct PlanFrame {
     pub name: String,
@@ -140,7 +140,7 @@ pub struct PlanFrame {
     pub ev: Option<f64>,
 }
 
-/// What to do about one frame of a pile that has no raw verdict of its own.
+/// What to do about one frame of a stack that has no raw verdict of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     /// Check its raw. Tier 1 goes first: no sibling speaks for it. Tier 2 is a
@@ -156,15 +156,15 @@ fn clean_with_margin(c: &RawClip) -> bool {
     !preview_flags(&BlownArea { blown: a.blown * CLEAN_MARGIN, largest_blown: a.largest_blown * CLEAN_MARGIN, ..a })
 }
 
-/// Split a pile into runs at the same exposure ([`SAME_EXPOSURE_STOPS`]).
+/// Split a stack into runs at the same exposure ([`SAME_EXPOSURE_STOPS`]).
 /// Frames without an exposure are each a run of their own.
-fn exposure_runs(pile: &[PlanFrame]) -> Vec<Vec<usize>> {
-    let mut known: Vec<usize> = (0..pile.len()).filter(|&i| pile[i].ev.is_some()).collect();
-    known.sort_by(|&a, &b| pile[a].ev.partial_cmp(&pile[b].ev).unwrap_or(std::cmp::Ordering::Equal));
+fn exposure_runs(stack: &[PlanFrame]) -> Vec<Vec<usize>> {
+    let mut known: Vec<usize> = (0..stack.len()).filter(|&i| stack[i].ev.is_some()).collect();
+    known.sort_by(|&a, &b| stack[a].ev.partial_cmp(&stack[b].ev).unwrap_or(std::cmp::Ordering::Equal));
     let mut runs: Vec<Vec<usize>> = Vec::new();
     let mut start = f64::NEG_INFINITY;
     for i in known {
-        let ev = pile[i].ev.unwrap_or_default();
+        let ev = stack[i].ev.unwrap_or_default();
         match runs.last_mut() {
             Some(run) if ev - start <= SAME_EXPOSURE_STOPS + 1e-9 => run.push(i),
             _ => {
@@ -173,11 +173,11 @@ fn exposure_runs(pile: &[PlanFrame]) -> Vec<Vec<usize>> {
             }
         }
     }
-    runs.extend((0..pile.len()).filter(|&i| pile[i].ev.is_none()).map(|i| vec![i]));
+    runs.extend((0..stack.len()).filter(|&i| stack[i].ev.is_none()).map(|i| vec![i]));
     runs
 }
 
-/// The step for each flagged frame of `pile` that has no raw verdict of its
+/// The step for each flagged frame of `stack` that has no raw verdict of its
 /// own in `measured` (a frame's own count, or `None` when its raw can't be
 /// counted). Frames the preview doesn't flag get no step: they are never
 /// checked.
@@ -188,13 +188,13 @@ fn exposure_runs(pile: &[PlanFrame]) -> Vec<Vec<usize>> {
 /// patch); inferred likely
 /// clipped from a measured sibling clipped in the raw whose preview grade is
 /// no more than [`SIMILAR_GRADE`] worse; and checked otherwise.
-pub fn plan_pile(pile: &[PlanFrame], measured: &BTreeMap<String, Option<RawClip>>) -> Vec<(String, Step)> {
+pub fn plan_stack(stack: &[PlanFrame], measured: &BTreeMap<String, Option<RawClip>>) -> Vec<(String, Step)> {
     let mut out = Vec::new();
-    for run in exposure_runs(pile) {
+    for run in exposure_runs(stack) {
         let sources: Vec<(&PlanFrame, RawClip)> =
-            run.iter().filter_map(|&i| measured.get(&pile[i].name).copied().flatten().map(|c| (&pile[i], c))).collect();
+            run.iter().filter_map(|&i| measured.get(&stack[i].name).copied().flatten().map(|c| (&stack[i], c))).collect();
         for &i in &run {
-            let f = &pile[i];
+            let f = &stack[i];
             if measured.contains_key(&f.name) || !preview_flags(&f.jpeg) {
                 continue;
             }
@@ -221,19 +221,19 @@ pub fn plan_pile(pile: &[PlanFrame], measured: &BTreeMap<String, Option<RawClip>
     out
 }
 
-/// The frames to check next across `piles`: in each run at the same exposure,
+/// The frames to check next across `stacks`: in each run at the same exposure,
 /// the frame worst in its preview among those no sibling speaks for (tier 1).
-/// Only when no pile has one of those, the worst of the frames inferred likely
+/// Only when no stack has one of those, the worst of the frames inferred likely
 /// clipped (tier 2). Empty when nothing is left to check.
-pub fn next_round(piles: &[Vec<PlanFrame>], measured: &BTreeMap<String, Option<RawClip>>) -> Vec<String> {
+pub fn next_round(stacks: &[Vec<PlanFrame>], measured: &BTreeMap<String, Option<RawClip>>) -> Vec<String> {
     for tier in [1u8, 2] {
         let mut round = Vec::new();
-        for pile in piles {
-            let steps: BTreeMap<String, Step> = plan_pile(pile, measured).into_iter().collect();
-            for run in exposure_runs(pile) {
+        for stack in stacks {
+            let steps: BTreeMap<String, Step> = plan_stack(stack, measured).into_iter().collect();
+            for run in exposure_runs(stack) {
                 let worst = run
                     .iter()
-                    .map(|&i| &pile[i])
+                    .map(|&i| &stack[i])
                     .filter(|f| match (steps.get(&f.name), tier) {
                         (Some(Step::Check { tier: 1 }), 1) => true,
                         (Some(Step::InferClipped { .. }), 2) => true,
@@ -266,21 +266,21 @@ pub struct RawCheckReport {
 }
 
 /// Check the raws of the preview-flagged frames of the collection at `dir`,
-/// pile by pile, and store what each frame is judged on.
+/// stack by stack, and store what each frame is judged on.
 ///
-/// `piles` lists each pile's members by file name with their [`ev100`];
-/// frames in no pile are each their own. Frames without a preview measure are
+/// `stacks` lists each stack's members by file name with their [`ev100`];
+/// frames in no stack are each their own. Frames without a preview measure are
 /// left for the standard chores. Lowest priority: it decodes one frame at a
 /// time on its own lowest-priority thread ([`crate::raw_check_pool`]).
 /// `progress` counts frames checked; `on_round` is called after each
 /// round that decoded something, once its results are stored.
 pub fn raw_check_collection(
     dir: &str,
-    piles: &[Vec<(String, Option<f64>)>],
+    stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
     on_round: &(dyn Fn() + Sync),
 ) -> RawCheckReport {
-    raw_check_collection_with(dir, piles, progress, on_round, &raw_clip_job)
+    raw_check_collection_with(dir, stacks, progress, on_round, &raw_clip_job)
 }
 
 /// Count the clipped photosites of the raw at `path` on the raw check's own
@@ -298,7 +298,7 @@ pub fn raw_clip_job(path: &Path) -> Option<RawClip> {
 /// own pool. `clip_of` is called one frame at a time, from the calling thread.
 pub fn raw_check_collection_with(
     dir: &str,
-    piles: &[Vec<(String, Option<f64>)>],
+    stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
     on_round: &(dyn Fn() + Sync),
     clip_of: &dyn Fn(&Path) -> Option<RawClip>,
@@ -308,21 +308,21 @@ pub fn raw_check_collection_with(
     let mut grouped: Vec<Vec<PlanFrame>> = Vec::new();
     let mut measured: BTreeMap<String, Option<RawClip>> = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut pile_of_names: Vec<Vec<(String, Option<f64>)>> = piles.to_vec();
-    // Frames in no pile, each alone.
-    let in_piles: std::collections::BTreeSet<String> = piles.iter().flatten().map(|(n, _)| n.to_ascii_lowercase()).collect();
+    let mut stack_of_names: Vec<Vec<(String, Option<f64>)>> = stacks.to_vec();
+    // Frames in no stack, each alone.
+    let in_stacks: std::collections::BTreeSet<String> = stacks.iter().flatten().map(|(n, _)| n.to_ascii_lowercase()).collect();
     for e in walkdir::WalkDir::new(&root).max_depth(1).into_iter().filter_map(|e| e.ok()) {
         if e.file_type().is_file() && crate::is_media(e.path()) {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !in_piles.contains(&name.to_ascii_lowercase()) {
-                pile_of_names.push(vec![(name, None)]);
+            if !in_stacks.contains(&name.to_ascii_lowercase()) {
+                stack_of_names.push(vec![(name, None)]);
             }
         }
     }
     let mut report = RawCheckReport::default();
-    for pile in &pile_of_names {
+    for stack in &stack_of_names {
         let mut frames = Vec::new();
-        for (name, ev) in pile {
+        for (name, ev) in stack {
             if !seen.insert(name.clone()) {
                 continue;
             }
@@ -348,8 +348,8 @@ pub fn raw_check_collection_with(
     loop {
         // Record what is inferred now, so the view and the rank have it while
         // the checks go on.
-        for pile in &grouped {
-            for (name, step) in plan_pile(pile, &measured) {
+        for stack in &grouped {
+            for (name, step) in plan_stack(stack, &measured) {
                 let verdict = match step {
                     Step::InferClean { from, clip } => Some(RawBlown::InferredClean { from, clip }),
                     Step::InferClipped { from } => Some(RawBlown::LikelyClipped { from }),
@@ -379,8 +379,8 @@ pub fn raw_check_collection_with(
         measured.extend(results);
         on_round();
     }
-    for pile in &grouped {
-        for (_, step) in plan_pile(pile, &measured) {
+    for stack in &grouped {
+        for (_, step) in plan_stack(stack, &measured) {
             match step {
                 Step::InferClean { .. } => report.inferred_clean += 1,
                 Step::InferClipped { .. } => report.likely_clipped += 1,
@@ -421,41 +421,41 @@ mod tests {
     const BAD: f32 = 0.2;
 
     #[test]
-    fn the_worst_frame_of_a_pile_is_checked_first_and_a_clean_raw_clears_its_siblings() {
-        let pile = vec![frame("a", 0.05, 0.01, Some(10.0)), frame("b", 0.20, 0.05, Some(10.0)), frame("c", 0.08, 0.02, Some(10.1))];
+    fn the_worst_frame_of_a_stack_is_checked_first_and_a_clean_raw_clears_its_siblings() {
+        let stack = vec![frame("a", 0.05, 0.01, Some(10.0)), frame("b", 0.20, 0.05, Some(10.0)), frame("c", 0.08, 0.02, Some(10.1))];
         let none = BTreeMap::new();
-        assert_eq!(next_round(&[pile.clone()], &none), vec!["b".to_string()], "the worst preview goes first, alone");
+        assert_eq!(next_round(&[stack.clone()], &none), vec!["b".to_string()], "the worst preview goes first, alone");
         let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(CLEAN, CLEAN)))].into();
-        let steps: BTreeMap<_, _> = plan_pile(&pile, &measured).into_iter().collect();
+        let steps: BTreeMap<_, _> = plan_stack(&stack, &measured).into_iter().collect();
         assert_eq!(steps["a"], Step::InferClean { from: "b".into(), clip: clip(CLEAN, CLEAN) });
         assert_eq!(steps["c"], Step::InferClean { from: "b".into(), clip: clip(CLEAN, CLEAN) });
-        assert!(next_round(&[pile], &measured).is_empty(), "nothing left to decode");
+        assert!(next_round(&[stack], &measured).is_empty(), "nothing left to decode");
     }
 
     #[test]
     fn a_clipped_raw_marks_similar_siblings_likely_clipped_and_they_are_checked_later() {
         // b grades 0, a close to it, c far better (but still flagged).
-        let pile = vec![frame("a", 0.15, 0.04, Some(10.0)), frame("b", 0.20, 0.05, Some(10.0)), frame("c", 0.021, 0.0026, Some(10.0))];
+        let stack = vec![frame("a", 0.15, 0.04, Some(10.0)), frame("b", 0.20, 0.05, Some(10.0)), frame("c", 0.021, 0.0026, Some(10.0))];
         let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(BAD, BAD)))].into();
-        let steps: BTreeMap<_, _> = plan_pile(&pile, &measured).into_iter().collect();
+        let steps: BTreeMap<_, _> = plan_stack(&stack, &measured).into_iter().collect();
         assert_eq!(steps["a"], Step::InferClipped { from: "b".into() });
         assert_eq!(steps["c"], Step::Check { tier: 1 }, "not similar: no inference");
-        assert_eq!(next_round(&[pile.clone()], &measured), vec!["c".to_string()], "tier 1 before the likely clipped");
+        assert_eq!(next_round(&[stack.clone()], &measured), vec!["c".to_string()], "tier 1 before the likely clipped");
         let more: BTreeMap<_, _> = [("b".to_string(), Some(clip(BAD, BAD))), ("c".to_string(), None)].into();
-        assert_eq!(next_round(&[pile], &more), vec!["a".to_string()], "then the likely clipped, at the lower tier");
+        assert_eq!(next_round(&[stack], &more), vec!["a".to_string()], "then the likely clipped, at the lower tier");
     }
 
     #[test]
     fn a_bracket_is_not_inferred_across_exposures() {
         // A three-shot bracket, a stop apart: the darkest frame's clean raw
         // says nothing about the brighter ones.
-        let pile = vec![frame("dark", 0.30, 0.10, Some(11.0)), frame("mid", 0.10, 0.03, Some(10.0)), frame("bright", 0.05, 0.02, Some(9.0))];
+        let stack = vec![frame("dark", 0.30, 0.10, Some(11.0)), frame("mid", 0.10, 0.03, Some(10.0)), frame("bright", 0.05, 0.02, Some(9.0))];
         let none = BTreeMap::new();
-        let mut first = next_round(&[pile.clone()], &none);
+        let mut first = next_round(&[stack.clone()], &none);
         first.sort();
         assert_eq!(first, vec!["bright", "dark", "mid"], "each exposure is checked on its own");
         let measured: BTreeMap<_, _> = [("dark".to_string(), Some(clip(CLEAN, CLEAN)))].into();
-        let steps: BTreeMap<_, _> = plan_pile(&pile, &measured).into_iter().collect();
+        let steps: BTreeMap<_, _> = plan_stack(&stack, &measured).into_iter().collect();
         assert_eq!(steps["mid"], Step::Check { tier: 1 });
         assert_eq!(steps["bright"], Step::Check { tier: 1 });
     }
@@ -464,35 +464,35 @@ mod tests {
     /// does not clear a sibling; it is checked itself.
     #[test]
     fn a_source_barely_clean_in_the_raw_does_not_clear_its_siblings() {
-        let pile = vec![frame("a", 0.05, 0.004, Some(7.97)), frame("b", 0.06, 0.01, Some(7.88))];
+        let stack = vec![frame("a", 0.05, 0.004, Some(7.97)), frame("b", 0.06, 0.01, Some(7.88))];
         let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(0.0097, 0.0017)))].into();
         assert!(!preview_flags(&clip(0.0097, 0.0017).as_area()), "b is clean in its raw");
-        assert_eq!(plan_pile(&pile, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
+        assert_eq!(plan_stack(&stack, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
     }
 
     #[test]
     fn a_frame_without_an_exposure_is_never_inferred() {
-        let pile = vec![frame("a", 0.05, 0.01, None), frame("b", 0.20, 0.05, None)];
+        let stack = vec![frame("a", 0.05, 0.01, None), frame("b", 0.20, 0.05, None)];
         let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(CLEAN, CLEAN)))].into();
-        assert_eq!(plan_pile(&pile, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
+        assert_eq!(plan_stack(&stack, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
     }
 
     #[test]
     fn a_frame_the_preview_shows_clean_is_never_checked() {
-        let pile = vec![frame("clean", 0.001, 0.0005, Some(10.0)), frame("flagged", 0.2, 0.05, Some(10.0))];
+        let stack = vec![frame("clean", 0.001, 0.0005, Some(10.0)), frame("flagged", 0.2, 0.05, Some(10.0))];
         let none = BTreeMap::new();
-        let steps = plan_pile(&pile, &none);
+        let steps = plan_stack(&stack, &none);
         assert_eq!(steps, vec![("flagged".to_string(), Step::Check { tier: 1 })]);
         let measured: BTreeMap<_, _> = [("flagged".to_string(), Some(clip(BAD, BAD)))].into();
-        assert!(next_round(&[pile], &measured).is_empty());
+        assert!(next_round(&[stack], &measured).is_empty());
     }
 
     #[test]
     fn a_sibling_with_a_bigger_patch_is_not_inferred_clean() {
         // b has more blown in total but a smaller largest patch than a.
-        let pile = vec![frame("a", 0.03, 0.03, Some(10.0)), frame("b", 0.10, 0.01, Some(10.0))];
+        let stack = vec![frame("a", 0.03, 0.03, Some(10.0)), frame("b", 0.10, 0.01, Some(10.0))];
         let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(CLEAN, CLEAN)))].into();
-        assert_eq!(plan_pile(&pile, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
+        assert_eq!(plan_stack(&stack, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
     }
 
     #[test]
@@ -567,7 +567,7 @@ mod tests {
         assert!(s.describe().contains("inferred from _T1A0002.CR3"));
     }
 
-    /// The chore end to end on two JPEGs in one pile: the one the preview
+    /// The chore end to end on two JPEGs in one stack: the one the preview
     /// shows clean is never checked; the flagged one is, finds no raw, and
     /// stays judged on its preview, with no error.
     #[test]
@@ -583,10 +583,10 @@ mod tests {
         assert!(preview_flags(&analysis::measure(&flagged, want).blown.unwrap()));
 
         let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
-        let pile = vec![(name(&clean), Some(10.0)), (name(&flagged), Some(10.0))];
+        let stack = vec![(name(&clean), Some(10.0)), (name(&flagged), Some(10.0))];
         let progress = std::sync::atomic::AtomicUsize::new(0);
         let rounds = std::sync::atomic::AtomicUsize::new(0);
-        let report = raw_check_collection(&dir.to_string_lossy(), &[pile], &progress, &|| {
+        let report = raw_check_collection(&dir.to_string_lossy(), &[stack], &progress, &|| {
             rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(rounds.into_inner(), 1);

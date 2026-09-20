@@ -18,7 +18,7 @@ It is a ranking, not a list of nice ideas — the point is what yields to what.
    headroom is part of the product, not a courtesy.
 3. **Then the user's actions.** The thing the photographer is doing *right
    now* and waiting to see the result of: merging two stacks, flagging a
-   frame, renaming a pile, opening a drawer. Direct manipulation, expecting an
+   frame, renaming a stack, opening a drawer. Direct manipulation, expecting an
    immediate answer.
 4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
    drains, thumbnail warming — **including the ones a user action set off**.
@@ -47,7 +47,7 @@ Revisit the taxonomy then rather than pretending it is already settled.)
 
 Three rules follow. None was satisfied on 2026-08-09; since then the scan is
 pausable (the `control/pause` bus message — see "The message bus" below — sent
-by the UI around each pile action) and the placeholder is visible:
+by the UI around each stack action) and the placeholder is visible:
 
 - **A chore must be pausable, not just cancellable.** The scan should yield to
   keep the machine usable (rule 2) *and* yield so an action can be served
@@ -129,9 +129,9 @@ frames and the Develop photo, from `attention/set`'s `open` field and its
 Develop position), `Visible` (the frames of the stacks on screen, in tile
 order), `Collection`, `Background` (also every collection the user has left:
 its jobs continue but behind the open collection's, #224; the quality and stats passes use `Collection`, the post-import
-analysis `Background`). Each finished pile is published
-as `quality/ranked {collection, frames}` (a frame in no pile alone), then
-`{collection, done: true}`; the UI merges and repaints that pile's card
+analysis `Background`). Each finished stack is published
+as `quality/ranked {collection, frames}` (a frame in no stack alone), then
+`{collection, done: true}`; the UI merges and repaints that stack's card
 (`ui/library.js` `qualityPartial`). Chores are kept back by **lane limits**,
 never by a worker sleeping on a job it holds: a machine at red limits
 the queue to `Open` (`work.rs` `apply_band`, called
@@ -156,7 +156,7 @@ the lanes.
 `Background` (a collection left, by `attention/set`), in the order the photos were
 shot (`work::capture_order`: the capture time the catalog holds, else the file's own
 time, else the name, #225), ahead of any chore of its collection. Each fingerprint
-streams into the scan's `ScanBuffer`; the ticker and the partial piles are as before;
+streams into the scan's `ScanBuffer`; the ticker and the partial stacks are as before;
 the final clustering is `scan_collection_into`'s own last step, run by
 `library_scan_progress`, which still awaits the final groupings (#168 is its own
 item). `control/pause` holds the collection's queued jobs in place
@@ -184,27 +184,27 @@ tasks. Capping threads would not have fixed that; isolation does.
   mid-scan lets the scan finish and bank its fingerprint cache (each frame's
   signature is written to disk as it completes), so the next visit is instant.
   One exception, because nothing has started yet: a visit left while its
-  stored piles are still loading (`library_open`) starts no scan and no chores
+  stored stacks are still loading (`library_open`) starts no scan and no chores
   of its own; the next visit runs them, in order. Starting them anyway would run
   a full-priority scan of a collection nobody is looking at ahead of the
   visible one, and could race a second scan of the same folder
   (docs/DECISIONS-TO-REVIEW.md, render-prep).
   **Grouping is complete when every photo has an entry** (JW, 2026-08-29;
   schema v14, the entries tree, docs/architecture/data.md). A grouping scan
-  writes an entry for every file it handled: in a draft pile, or loose in the
+  writes an entry for every file it handled: in a draft stack, or loose in the
   collection (a single, or a file it couldn't read). A photo with no entry
   hasn't been grouped. A visit where every media file in the folder has an
-  entry runs no scan and replies with the stored piles; otherwise the
+  entry runs no scan and replies with the stored stacks; otherwise the
   incremental scan clusters only the photos without one. Entries are written
   only when a scan finishes, so a scan that is abandoned, fails or crashes
   leaves its photos without, and the next visit scans again. Only the files
   listed when the scan **started** get entries, so a photo that arrives
-  mid-scan (an import still copying) is left for the next visit. Pile edits
-  are entries too: a photo dissolved or dragged out of a pile stays loose, so
+  mid-scan (an import still copying) is left for the next visit. Stack edits
+  are entries too: a photo dissolved or dragged out of a stack stays loose, so
   grouping leaves it apart; undoing a stack made before grouping had its
-  photos returns them to no entry, so they're grouped. A pile the user makes
+  photos returns them to no entry, so they're grouped. A stack the user makes
   from the partial results takes in the rest of its cluster when the scan
-  finishes (`grow_piles_made_mid_scan`); piles from before the scan never grow.
+  finishes (`grow_stacks_made_mid_scan`); stacks from before the scan never grow.
   Reset to drafts deletes the collection's entries, so everything is grouped
   again.
   **For code that groups a folder** (app/src-tauri/src/library_cmds.rs): read
@@ -222,7 +222,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   clusters the snapshot (pure distance math, cheap) and emits
   `library://scan-partial`. The collection view renders stacks *as they form* —
   new stacks materialize, moved stacks slide, absorbed stacks fly into their new
-  pile — and everything is interactive mid-scan: open a stack, flag picks and
+  stack — and everything is interactive mid-scan: open a stack, flag picks and
   rejects, while the rest streams in. An open loupe is never yanked by a
   partial; the grid catches up when it closes.
 - **Task registry** (`app/src-tauri/src/tasks.rs`): every background operation
@@ -237,7 +237,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   through photos in Develop decodes the open one and, behind it, its neighbours,
   so the next arrow press is instant. The UI says where it is with one bus
   message, `attention/set` (`{ screen, current, sequence, index }`: the Develop
-  photo, its pile, where it sits in it), and every `open_image` sets the same
+  photo, its stack, where it sits in it), and every `open_image` sets the same
   position. `next_to_decode` turns the position and what is already decoded into
   the photos worth decoding, best first (the open photo, then +1, -1, +2, -2,
   then two ahead for one behind), as far as a memory budget goes: 40% of the
@@ -267,7 +267,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   open overtaken before its decode arrives (`OPEN_GEN`) says `superseded` and
   stops waiting at once. Leaving Develop reports a position that is not Develop,
   which drops the budget to the open photo alone. A decode that fails is not
-  tried again while its photo stays in the pile; opening it tries it once more.
+  tried again while its photo stays in the stack; opening it tries it once more.
 
 ### One standard interface for background work (2026-08-15)
 
@@ -331,21 +331,21 @@ pause pipe was a stopgap for.
   deadlock.
 - **Producers.** Two kinds of traffic share the bus.
   **Requests** (work that must happen, one receiver each, never dropped;
-  the UI does not wait for the reply, except for `pile.set` and `pile.reset`,
+  the UI does not wait for the reply, except for `stack.set` and `stack.reset`,
   whose reply carries the groupings (CONTRIBUTING 6b)): the nine commands in
   `app/src-tauri/src/commands/mod.rs`, whose ids are the topics:
-  `photo.flag.set`, `pile.set`, `pile.name.set`, `pile.order.set`, `pile.reset`,
-  `pile.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
+  `photo.flag.set`, `stack.set`, `stack.name.set`, `stack.order.set`, `stack.reset`,
+  `stack.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
   receiver makes the change, records it for undo and publishes the fact
   (@docs/design/messaging.md).
   **Facts** (announcements, best effort, any number of listeners): the changes
-  those requests made (`photo.flag.changed`, `pile.added`, `pile.changed`,
-  `pile.removed`, `collection.cover.changed`, `develop.changed`), the grouping
+  those requests made (`photo.flag.changed`, `stack.added`, `stack.changed`,
+  `stack.removed`, `collection.cover.changed`, `develop.changed`), the grouping
   scan's lifecycle (`scan/start`, `scan/paused`, `scan/resumed`, `scan/done`,
   `scan/failed`), the task registry (`task/started`, `task/progress`, at most four
   per task, one per 20 % step, and `task/{done,error}`), `develop.saved` (the live
   save), `file/recycled`, `quality/ranked`, `quality/stale`, `analysis/raw-blown`,
-  `health/sample` and `bus/warning`. `quality/ranked` carries the scores a pile at a
+  `health/sample` and `bus/warning`. `quality/ranked` carries the scores a stack at a
   time (`{collection, frames}`), then `{collection, done: true}` (B2, below).
   `attention/set` goes the other way: the UI's
   broadcast of where it is, for the wanted list's decodes and, with its

@@ -16,7 +16,7 @@ file).
 You name an event and press Import. The moment the copy starts, Storylight
 takes you to that collection in the Library. Photos appear in the grid as
 each file is copied and checked, in capture order, so they append at the end
-and never move what you are already looking at; draft piles form around them
+and never move what you are already looking at; draft stacks form around them
 as they arrive. You flag and group while the card is still copying. The
 header shows how far the copy is, and the full verify (#558) runs behind
 it if the setting is on. A second event can still go into the same folder,
@@ -30,10 +30,10 @@ folder, so it simply grows.
 | Import | `ingest_cmds.rs` `ingest_import` | one event per call; runs `ing::import_group` as an `Action` job; emits `ingest://progress` per file; **the catalog's collection row and the post-import analysis are created only after the whole copy**; the `verify` chore (#558) starts after the record is written |
 | The screen | `ui/main.js` `runImport` (~1030) | `await invoke("ingest_import")`, buttons disabled meanwhile, `showDone` with "Open collection" at the end; `overrideDest` already lets an import go into a chosen folder (Finish import uses it) |
 | Photos in the catalog | `library_cmds.rs` `persist_and_read` → `Catalog::load_images` | written by the first Library scan of the folder, not by the import |
-| The grid | `library_cmds.rs` scan, `ui/library.js` | opening a collection scans the folder and **streams partial piles** as fingerprinting continues; `persist_draft_piles(..., incremental)` exists |
+| The grid | `library_cmds.rs` scan, `ui/library.js` | opening a collection scans the folder and **streams partial stacks** as fingerprinting continues; `persist_draft_stacks(..., incremental)` exists |
 | Planned | per-photo-scheduling.md (#45) Phase D | "Import pushes each committed file at Background with the full Want" |
 
-The pieces are there: streaming piles, incremental persist, per-file progress,
+The pieces are there: streaming stacks, incremental persist, per-file progress,
 a chosen destination. What is missing is the order of events: the collection
 exists at the start, the screen leaves at the start, and each file announces
 itself.
@@ -74,7 +74,7 @@ temp; #558), the import:
 
 The grid's receiver for `photo.added` appends the new frames to the open
 collection in capture order (card files copy in filename order, which is
-capture order, so they land at the end and the piles you are looking at do
+capture order, so they land at the end and the stacks you are looking at do
 not move) and hands them to the grouping scan as an increment.
 
 **How this meets #45.** per-photo-scheduling.md is the plan JW remembers as
@@ -82,7 +82,7 @@ not move) and hands them to the grouping scan as an increment.
 sink in small batches (`CatalogSink`, ≤ 200 rows / 500 ms) so a flag never
 waits long for the writer, and its Phase D has the import push each committed
 file at `Background` with the full `Want` (fingerprint, thumbnail, stats), so
-piles form and the first open is warm. This plan's per-file announce is the
+stacks form and the first open is warm. This plan's per-file announce is the
 front half of Phase D: the row and the fact. Until Phase D lands, the fact
 triggers today's incremental rescan of the folder, throttled to once per 2 s
 while an import runs (the Phase A version); when Phase D lands, the push
@@ -104,19 +104,19 @@ only the appended ones animate. **Arrive first, group second** (JW,
 2026-09-12: "I _like_ the idea of photos arriving and then being grouped
 once I have seen them arrive. Feels like progress."): a new photo lands as a
 loose single at the end of the grid; the grouping pass that follows (the
-throttled rescan now, Phase D's push later) folds it into a draft pile a
-moment later, with the pile's usual slide-and-merge. **The first grouping
+throttled rescan now, Phase D's push later) folds it into a draft stack a
+moment later, with the stack's usual slide-and-merge. **The first grouping
 pass waits for the first 10 photos** (JW, 2026-09-12: "grouping happens
 before anything else which doesn't make sense. Maybe it should start after
 the 5th or 10th image"): opening the empty collection runs no scan; the
 first pass runs once 10 photos have landed (or the import ends sooner), and
 after that at most once every 2 s. The 10 is a constant beside the 2 s. The
 two steps are meant
-to be seen as two steps; do not hide the single by waiting for its pile. The
+to be seen as two steps; do not hide the single by waiting for its stack. The
 Develop and stack views ignore the fact
 (a photo arriving behind the one you are editing changes nothing there).
 
-Flags, names and piles made meanwhile are ordinary catalog state keyed by
+Flags, names and stacks made meanwhile are ordinary catalog state keyed by
 path; nothing the import does later touches them (`load_images` only fills
 missing capture times).
 

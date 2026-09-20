@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.13 (2026-09-12; item 94: pile.set and pile.reset keep replying with the groupings until #45; v1.12, 2026-09-12; v1.11 plus §6 "as built": B1 landed ec4b41e with the topic rename, flag values and the fact split moved to B4, `Run::Ops` through `execute` is B6), planner, for the
+**Status:** v1.13 (2026-09-12; item 94: stack.set and stack.reset keep replying with the groupings until #45; v1.12, 2026-09-12; v1.11 plus §6 "as built": B1 landed ec4b41e with the topic rename, flag values and the fact split moved to B4, `Run::Ops` through `execute` is B6), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -13,7 +13,7 @@ Two ideas, two names.
 
 **An Op is a change record.** "Set the flag on photo 42 to Pick." Plain data,
 no code. The catalog has a short, fixed list of Op kinds (set flag, rename,
-set cover, replace these piles, set the order, set these develop keys). The
+set cover, replace these stacks, set the order, set these develop keys). The
 catalog applies an Op and, as a by-product of looking at what it is replacing,
 **hands back the Op that would reverse it**. That returned Op is the undo
 entry. Undoing applies it and gets back *its* reverse, which is the redo
@@ -37,11 +37,11 @@ shortcuts and MCP live entirely on the command side.
 
 | Piece | Where | State |
 |---|---|---|
-| Change requests | `app/src-tauri/src/mutations/{flag,pile,order,name,cover,develop}.rs`, one bus request topic each (`flag/set`, `pile/update`, `pile/name`, `pile/order`, `pile/reset`, `cover/set`, `develop/set`), registered in `mutations/mod.rs::init` | each receiver reads old state, writes new, stamps `last_change`, pushes a `NewHistory { topic, changes: <JSON shaped per topic> }` row, publishes its fact |
+| Change requests | `app/src-tauri/src/mutations/{flag,stack,order,name,cover,develop}.rs`, one bus request topic each (`flag/set`, `stack/update`, `stack/name`, `stack/order`, `stack/reset`, `cover/set`, `develop/set`), registered in `mutations/mod.rs::init` | each receiver reads old state, writes new, stamps `last_change`, pushes a `NewHistory { topic, changes: <JSON shaped per topic> }` row, publishes its fact |
 | Undo/redo | `mutations/history.rs::step` | **one `match` on the topic with six arms** (lines 103–285), each re-implementing the same four steps: check every target's `last_change` message id (JW's rule), check the stored state still matches, write the other side, put the previous message id back, mark the row. ~30 lines per arm, copy-pasted with variations; a new change kind means a seventh arm |
 | History rows | `crates/catalog` `history` table: `scope, msg_id, topic, actor, label, changes, undone` | `changes` is opaque JSON only the matching arm can read |
-| Conflict rule | `last_change(path, field)` per photo/pile/collection | JW's design, kept as is |
-| MCP tools | `crates/mcp-proxy/tools.json` (33 hand-written tools) + a `match name` in `mcp.rs` (~1,000 lines) | `update_frame` → `flag/set`, `update_pile` → `pile/update` by hand; the query tools (`list_frames`, `get_sheet`…) are not mutations and stay |
+| Conflict rule | `last_change(path, field)` per photo/stack/collection | JW's design, kept as is |
+| MCP tools | `crates/mcp-proxy/tools.json` (33 hand-written tools) + a `match name` in `mcp.rs` (~1,000 lines) | `update_frame` → `flag/set`, `update_stack` → `stack/update` by hand; the query tools (`list_frames`, `get_sheet`…) are not mutations and stay |
 | Keyboard | `ui/library.js` `KEYMAP` (action → keys), `KEYMAP_LABELS`, a keymap editor, persisted overrides | the action names are UI-local; nothing on the Rust side knows them |
 | Tauri commands | 39 in `main.rs::generate_handler` | mixed: queries, opens, the bus bridge |
 
@@ -61,9 +61,9 @@ generating the lists from one place.
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     SetFlag   { path: String, flag: i8 },
-    SetName   { scope: String, key: String, name: Option<String>, pile: Option<(String, Option<String>)> /* the pile's uuid and its explicit name */ },
+    SetName   { scope: String, key: String, name: Option<String>, stack: Option<(String, Option<String>)> /* the stack's uuid and its explicit name */ },
     SetCover  { collection: String, cover: Option<String> },
-    SetPiles  { collection: String, piles: Vec<PileSnap>, remove: Vec<String> /* uuids */, ungroup: Vec<String> /* files back to no entry */ },
+    SetStacks  { collection: String, stacks: Vec<StackSnap>, remove: Vec<String> /* uuids */, ungroup: Vec<String> /* files back to no entry */ },
     SetOrder  { collection: String, positions: Vec<Position> },
     SetDevelop{ path: String, keys: Map<String, Value> /* only the keys this op sets */ },
     Batch     { ops: Vec<Op> },  // a struct variant: serde cannot internally tag a newtype variant holding a sequence
@@ -71,30 +71,30 @@ pub enum Op {
 ```
 
 These are today's six `changes` shapes with `before`/`after` split into two
-Ops. `PileSnap` and `Position` already exist. Rules:
+Ops. `StackSnap` and `Position` already exist. Rules:
 
 - `Op::apply(&self, tx: &CatalogTx) -> Result<Op>`: performs the change and
   returns the inverse, built from what it read before writing. `SetFlag`
-  reads `flag_of`, writes, returns `SetFlag { path, flag: old }`. `SetPiles`
-  snapshots the touched piles (`pile::snaps`) and returns `SetPiles` with
+  reads `flag_of`, writes, returns `SetFlag { path, flag: old }`. `SetStacks`
+  snapshots the touched stacks (`stack::snaps`) and returns `SetStacks` with
   those snaps and the uuids it created in `remove`. `Batch` applies in order
   and returns the inverses **in reverse order**. An Op that changes nothing
   (flag already Pick) returns `Batch { ops: vec![] }`, the no-op, and the command
   layer records nothing (today's "pressing P on a pick records nothing").
 - `Op::targets(&self) -> Vec<(String, &'static str)>`: the `(key, field)`
   pairs JW's `last_change` check runs on. Today's keys stay: the photo path
-  for flags and develop, `pile::key(uuid)`, `name::key`, `order::key`,
+  for flags and develop, `stack::key(uuid)`, `name::key`, `order::key`,
   `cover::key`. `Batch` is the union.
 - `Op::facts(&self) -> Vec<Fact>`: what to publish after it applied
-  (`flag/changed {changes}`, `pile/changed {collection, cause}`,
+  (`flag/changed {changes}`, `stack/changed {collection, cause}`,
   `develop/changed {path, edit}`, `collection/cover`). `Batch` merges by
-  collection so one re-cluster publishes one `pile/changed`.
+  collection so one re-cluster publishes one `stack/changed`.
 - `Op::label(&self, actor) -> String`: "Pick 3 frames", "Claude: Rename
   stack". A command may override it. **Phase B**: in Phase A the commands
   pass their label as today and `Op::label` is not built.
 - No Op reads the bus, the UI, or files. Pure catalog.
 
-The **state check** today's arms do by hand (piles/order/name/cover must
+The **state check** today's arms do by hand (stacks/order/name/cover must
 still look as the step left them) becomes generic and free: to undo, apply
 the stored inverse inside the transaction and compare *the inverse it
 returns* with the stored forward Op. If they differ, something changed the
@@ -105,22 +105,22 @@ code.
 **The comparison is `Op::same_effect(&self, &other) -> bool`, defined per
 kind, not `==`** (review): a naive equality would raise false conflicts on
 incidental differences. Per kind: `SetFlag`/`SetCover`/`SetName` compare
-their fields; `SetPiles` compares the snaps as *sets* (uuid order ignored),
+their fields; `SetStacks` compares the snaps as *sets* (uuid order ignored),
 each snap by `(uuid, name, draft, files as a set)` and never by
 `created_at` or any timestamp; `remove` as a set; `ungroup` is an
 instruction, not state, and is left out of the comparison; `SetOrder`
 compares positions as a map; `SetDevelop` compares keys after `normalize`
 (today's `develop.rs` rule: floats to a fixed precision, absent = default);
 `Batch` element-wise after sorting by target. A test reloads the catalog
-between a pile edit and its undo and asserts no conflict is reported on an
-untouched pile.
+between a stack edit and its undo and asserts no conflict is reported on an
+untouched stack.
 
 **Readers of `history.changes` and their replacement** (review): dropping
 the column in v15 touches five readers.
 
 | Reader | Today | After |
 |---|---|---|
-| `Catalog::rekey_grouping_keys` (lib.rs ~1195–1265, the #509 one-time pass behind meta `grouping_keys_history_rekeyed`) | rewrites `changes` for topic `pile/name` so old grouping keys match the new spelling | **the history half is deleted in the same change**: old rows are not migrated (JW), so there is nothing to re-key; the names-table half stays. The `grouping_keys_history_rekeyed` meta key and its test (`history.rs` ~638) go with it. |
+| `Catalog::rekey_grouping_keys` (lib.rs ~1195–1265, the #509 one-time pass behind meta `grouping_keys_history_rekeyed`) | rewrites `changes` for topic `stack/name` so old grouping keys match the new spelling | **the history half is deleted in the same change**: old rows are not migrated (JW), so there is nothing to re-key; the names-table half stays. The `grouping_keys_history_rekeyed` meta key and its test (`history.rs` ~638) go with it. |
 | `mutations/history.rs::step` | six arms parse `changes` | the generic step reads `op`/`inverse` (§3.2) |
 | `mcp.rs::list_history` (MCP `list_history`; the album skill uses it since #230 to see which photos have Develop edits) | reads `label`, `actor`, `topic`, `undone`, `created_at`; **not** `changes` | unchanged; `topic` is kept as the command id (`develop.set`), and the row gains `op` so a later skill can read which keys changed |
 | history tests (`mutations/history.rs` tests, `crates/catalog/tests/*` that build `NewHistory`) | construct `changes` JSON per topic | construct `Op`s; the test names in §5 cover them |
@@ -157,7 +157,7 @@ their undo halves and keep only "parse the request, build the Op(s)".
 
 ```rust
 pub struct CommandSpec {
-    /// Stable id, named by the rule in §3.3a ("photo.flag.set", "pile.cover.set").
+    /// Stable id, named by the rule in §3.3a ("photo.flag.set", "stack.cover.set").
     /// It is also the bus request topic: the old topic strings ("flag/set") are
     /// renamed everywhere in the same change (ui/*.js, tests, tools.json); no
     /// alias layer.
@@ -213,23 +213,23 @@ always from the list**, one lowercase word per segment, dotted, singular.
 Properties are nouns, never verbs (`photo.flag.set`, not `photo.flag`). The
 value goes in the parameters, never the name, and **`null` means "none"**:
 clearing a flag is `photo.flag.set {flag: null}`, unpinning a cover is
-`pile.cover.set {cover: null}`. One id per property, so undo is symmetric and
+`stack.cover.set {cover: null}`. One id per property, so undo is symmetric and
 there is no `clear`/`unpin` twin to keep in step (JW, 2026-09-05).
 
 | Today | Id | Params |
 |---|---|---|
 | `flag/set` | `photo.flag.set` | `{paths, flag: pick | reject | null}`; P/X/U bind to this with the three values |
-| `pile/update` | `pile.set` | members, draft (the pile itself) |
-| `pile/name` | `pile.name.set` | `{key, name | null}` |
-| `pile/order` | `pile.order.set` | `{collection, positions}` |
-| `pile/reset` | `pile.reset` | |
-| `cover/set` | `pile.cover.set` | `{collection, cover | null}` |
+| `stack/update` | `stack.set` | members, draft (the stack itself) |
+| `stack/name` | `stack.name.set` | `{key, name | null}` |
+| `stack/order` | `stack.order.set` | `{collection, positions}` |
+| `stack/reset` | `stack.reset` | |
+| `cover/set` | `stack.cover.set` | `{collection, cover | null}` |
 | `develop/set` | `develop.set` | `{path, keys}` |
 | `history/undo`, `history/redo` | `history.undo`, `history.redo`, `history.peek` | |
 
 Why noun-first: an alphabetical list groups by resource, and `command_list`
-reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
-`create_pile`) scatters them.
+reads as namespaces to an agent. Verb-first (our MCP `update_stack`,
+`create_stack`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
 close toggle select undo redo reset list get run search render cancel`**
@@ -259,22 +259,22 @@ need. Segments: 2 or 3 in every case; none needs 4.
 | select photos | `photo.select {paths}` | a `Run::Reply` (UI state), not an Op |
 | open in Develop | `photo.open {path}` | |
 | remove from library (Recycle Bin) | `photo.remove {paths}` | |
-| add photos to a pile / move between piles | `pile.photo.add {pile, paths}` | the source pile loses them: one Op |
-| take photos out of a pile | `pile.photo.remove {pile, paths}` | |
-| new pile from photos | `pile.add {paths, name}` | |
-| dissolve a pile | `pile.remove {pile}` | |
-| merge two piles | `pile.photo.add` with the other pile's members | no `merge` verb needed |
-| split a pile | `pile.add` with the tail | no `split` verb needed |
-| rename / unname | `pile.name.set {pile, name}` | |
-| keep a draft | `pile.kept.set {pile, kept: true}` | |
-| cover | `pile.cover.set {collection, cover}` | |
-| pile order | `pile.order.set {collection, positions}` | |
-| reset to drafts | `pile.reset {collection}` | |
-| in-stack sort | `pile.sort.set {by: time | rating}` | view state, `Run::Reply` |
+| add photos to a stack / move between stacks | `stack.photo.add {stack, paths}` | the source stack loses them: one Op |
+| take photos out of a stack | `stack.photo.remove {stack, paths}` | |
+| new stack from photos | `stack.add {paths, name}` | |
+| dissolve a stack | `stack.remove {stack}` | |
+| merge two stacks | `stack.photo.add` with the other stack's members | no `merge` verb needed |
+| split a stack | `stack.add` with the tail | no `split` verb needed |
+| rename / unname | `stack.name.set {stack, name}` | |
+| keep a draft | `stack.kept.set {stack, kept: true}` | |
+| cover | `stack.cover.set {collection, cover}` | |
+| stack order | `stack.order.set {collection, positions}` | |
+| reset to drafts | `stack.reset {collection}` | |
+| in-stack sort | `stack.sort.set {by: time | rating}` | view state, `Run::Reply` |
 | stack view size | `view.stack.size.set {size: s | m | l}` | **the one 4-segment id**; or `stack.size.set` if `view` is dropped as a resource |
 | full-height stack view | `view.stack.full.toggle` | 4 again; same choice |
 | collection name | `collection.name.set` | |
-| collection cover | `collection.cover.set` | (today `cover/set` is per collection: that is this row; `pile.cover.set` above is the pile's own) |
+| collection cover | `collection.cover.set` | (today `cover/set` is per collection: that is this row; `stack.cover.set` above is the stack's own) |
 | group a collection (scan) | `collection.group.run {collection}` | `run` is the verb for jobs |
 | sharpness / stats pass | `collection.analyze.run` | |
 | HDR merge | `hdr.run {paths}` | the job; its outputs are Ops (`photo.add`) |
@@ -294,18 +294,18 @@ Strain found and resolved:
 - **Jobs** (scan, analyze, import, HDR): `run` covers them without inventing
   `scan`/`merge`/`import` verbs. The *results* of a job are Ops.
 - **`merge`/`split`/`keep`/`dissolve`** all fall out as `add`/`remove`/`.set`
-  on `pile` or `pile.photo`: no verb list growth.
-- **Two "cover"s**: a pile's and a collection's. Noun-first keeps them apart
-  (`pile.cover.set`, `collection.cover.set`); verb-first would need
-  `set_pile_cover` / `set_collection_cover` and start the same scheme by
+  on `stack` or `stack.photo`: no verb list growth.
+- **Two "cover"s**: a stack's and a collection's. Noun-first keeps them apart
+  (`stack.cover.set`, `collection.cover.set`); verb-first would need
+  `set_stack_cover` / `set_collection_cover` and start the same scheme by
   accident.
 
 **Alternatives, and why not:**
 
 | Convention | Example | Fails on |
 |---|---|---|
-| verb-first snake (our MCP today) | `update_pile`, `set_flag` | `update` vs `set` vs `change` drift; scatters a resource's commands; the two covers |
-| noun.verb, free verbs | `photo.flag`, `pile.rename` | "flag" is a noun here and a verb there; 98% needs a verb list anyway |
+| verb-first snake (our MCP today) | `update_stack`, `set_flag` | `update` vs `set` vs `change` drift; scatters a resource's commands; the two covers |
+| noun.verb, free verbs | `photo.flag`, `stack.rename` | "flag" is a noun here and a verb there; 98% needs a verb list anyway |
 | noun[.property].verb, fixed verbs (**chosen**) | `photo.flag.set` | 4 segments for `view.*` (accepted) |
 | REST-ish: resource id + method field | `{resource: "photo.flag", method: "set"}` | the same scheme with the verb in a second field; worse to read in a log line and in a keymap |
 | LightCraft's | `library.holdView`, `stack.auto` | two-word camelCase verbs creep in (`holdView`, `autoSync`); no fixed verb list, so consistency is by taste |
@@ -337,7 +337,7 @@ it* in `params` (today the UI sends `paths`). No new shared mutable UI
 state in Rust; that is a later decision (§7 Q3).
 
 **How the HDR merge's undo fits** (review): `hdr.merge` returns
-`Run::Ops { ops: [AddPhoto{…}, SetPiles{…}], after: [] }` with the DNG
+`Run::Ops { ops: [AddPhoto{…}, SetStacks{…}], after: [] }` with the DNG
 already written by the merge task before the command commits (the file
 exists first, the catalog row second, so a crash leaves a file and no row,
 never the reverse). The history row stores, for the **undo** direction,
@@ -355,11 +355,11 @@ kind this needs; they arrive with WP4, not here.
 
 `mcp.rs::tools()` = the hand-written `tools.json` (the query and dev tools,
 which are not commands) **plus one generated tool per `mcp: true` command**,
-named from the id, noun-first, `.` → `_`: `photo_flag_set`, `pile_set`,
-`pile_name_set`, `pile_order_set`, `pile_cover_set`, `pile_reset`,
+named from the id, noun-first, `.` → `_`: `photo_flag_set`, `stack_set`,
+`stack_name_set`, `stack_order_set`, `stack_cover_set`, `stack_reset`,
 `develop_set`, `history_undo`, `history_redo`; schema = the spec's,
 description = the label. **The verb_noun mutation tools `update_frame`,
-`create_pile`, `update_pile`, `delete_pile`, `undo`, `redo` are retired in
+`create_stack`, `update_stack`, `delete_stack`, `undo`, `redo` are retired in
 the same change** (JW, 2026-09-06: keeping them because "the docs cite them"
 is "pretty weak grounds"; the naming rule is noun-first everywhere, as
 #525's dev-tool rename just applied), and the skill docs and tests that
@@ -396,7 +396,7 @@ not registry rows (nothing needs them there yet).
 you render frames); **they join the verb list** rather than being
 exceptions, and will recur (`collection_search`). `rank` does not: a stack
 *has* a rank, so it is a property and the tool reads it — `stack_rank_get`,
-noun-property-verb like `pile.cover.set` (JW, 2026-09-06: "rank sounds like
+noun-property-verb like `stack.cover.set` (JW, 2026-09-06: "rank sounds like
 a sub-resource"). The exception list stays empty.
 The skill docs, `docs/building-mcp-tools.md`, the ui-smoke/MCP tests and
 `mcp.rs`'s `match name` are updated together; no old name survives as an
@@ -457,13 +457,13 @@ receiver reads the stored inverse from the history row and applies it.
 `resource[.property].<past verb>`, with **three fact verbs mirroring the
 three write verbs** — `added` / `changed` / `removed` for `add` / `set` /
 `remove` (JW, 2026-09-05: one `changed` would hide "it is gone" from a
-listener; a screen showing a pile must tell a rename from a dissolve without
+listener; a screen showing a stack must tell a rename from a dissolve without
 reading a `cause` field). `reset` announces as `changed`. A batch is one
 fact carrying a list, as today. Queries (`get`, `list`) announce nothing;
 they reply.
 
-`flag/changed` → `photo.flag.changed`; `pile/changed` with `cause` →
-`pile.added` / `pile.changed` / `pile.removed` as the case is;
+`flag/changed` → `photo.flag.changed`; `stack/changed` with `cause` →
+`stack.added` / `stack.changed` / `stack.removed` as the case is;
 `develop/changed` → `develop.changed`; `collection/cover` →
 `collection.cover.changed`. Jobs (`run`) keep their lifecycle family, which
 already exists for scans: `started` / `progressed` / `done` / `failed`
@@ -479,14 +479,14 @@ JW's question was not "should replies be reliable" but "do we *need*
 send-and-wait at all". Answer: not inside the app.
 
 - **The UI never awaits a request.** It sends, paints optimistically, and
-  repaints from the fact (`photo.flag.changed`, `pile.changed`…) like every
+  repaints from the fact (`photo.flag.changed`, `stack.changed`…) like every
   other screen. Ordering needs no wait: a topic's receiver serves its inbox
   FIFO, so P then X on one photo lands in that order.
-- **State that a reply used to carry comes from the fact.** `pile.set`
-  today returns the new piles to its caller; after this, `pile.changed`
+- **State that a reply used to carry comes from the fact.** `stack.set`
+  today returns the new stacks to its caller; after this, `stack.changed`
   carries them and the caller reads them from the fact. **Deferred (JW,
-  item 94, 2026-09-12: "ok with your recommendation: keeping pile edits
-  waiting for now, and doing #45 first"):** `pile.set` and `pile.reset`
+  item 94, 2026-09-12: "ok with your recommendation: keeping stack edits
+  waiting for now, and doing #45 first"):** `stack.set` and `stack.reset`
   stay commands that return the new groupings to their sender and the UI
   keeps awaiting them; they convert to send-and-forget later, once the
   facts carry the groupings and #45 (batched background catalog writes) has
@@ -532,8 +532,8 @@ Rust; ours is enforced by the UI, which is fine for now.)
 
 ### 3.7 Explicitly not undoable
 
-Keep today's list and make it visible: `pile/reset`'s re-cluster output is
-not an Op (the scan writes draft piles outside the history; the *kept* piles
+Keep today's list and make it visible: `stack/reset`'s re-cluster output is
+not an Op (the scan writes draft stacks outside the history; the *kept* stacks
 it removed are, so one undo brings them back — unchanged). Scans, EXIF/stats
 passes, sidecar seeding, imports: `Run::Reply`, never history. A test idiom
 for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
@@ -545,12 +545,12 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | `crates/catalog/src/ops.rs` (new) | `Op`, `apply`, `targets`, `facts`, `label`; `normalize` moved here from `mutations/develop.rs` |
 | `crates/catalog/src/schema.rs`, `lib.rs` | v15: `history` gets `op`, `inverse`, `prev`, `effects_undo`, `effects_redo` (JSON), drops `changes`; `NewHistory` updated; `HistoryEntry` carries the parsed Ops; the history half of `rekey_grouping_keys` and the `grouping_keys_history_rekeyed` meta key are deleted |
 | `app/src-tauri/src/commands/mod.rs` (new) | `CommandSpec`, `Run`, `Ctx`, `COMMANDS`, `execute`, `list` |
-| `app/src-tauri/src/mutations/{flag,pile,order,name,cover,develop}.rs` | keep request parsing and `publish_changed`; delete the catalog writes and the undo halves; each exports its `CommandSpec` row |
+| `app/src-tauri/src/mutations/{flag,stack,order,name,cover,develop}.rs` | keep request parsing and `publish_changed`; delete the catalog writes and the undo halves; each exports its `CommandSpec` row |
 | `app/src-tauri/src/mutations/history.rs` | the generic `step`; `handle` unchanged in shape |
 | `app/src-tauri/src/mutations/mod.rs` | `init` registers one receiver per `COMMANDS` row |
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
 | `crates/mcp-proxy/tools.json` | the verb_noun mutation tools are removed; the query/dev tools stay; generated command tools are appended at runtime from the specs |
-| `docs/` skill and MCP docs citing `update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo` | updated to the generated names in the same change |
+| `docs/` skill and MCP docs citing `update_frame`, `create_stack`, `update_stack`, `delete_stack`, `undo`, `redo` | updated to the generated names in the same change |
 | `ui/library.js` | `KEYMAP` seeded from `command_list`; `KEYMAP_LABELS` removed |
 | `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving"; new rule: the UI never awaits a request, MCP and tests do (§3.5b) |
 | `CONTRIBUTING.md` | §6b item 2/3 corrected, new §6c Commands and Ops (§7 of this plan; goes to the Code Reviewer as a diff with Phase B) |
@@ -562,11 +562,11 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 1. `every_op_kind_round_trips`: for each kind, `inv = op.apply()`; `back = inv.apply()`; `back == op` (normalised). Property-test the flag and develop kinds over random values (proptest is already a dependency somewhere? if not, a loop over a small grid).
 2. `a_no_op_returns_an_empty_batch` (flag already set).
 3. `batch_inverse_is_reversed_order`.
-4. `targets_cover_every_key_the_old_arms_checked` — pins the key strings `pile::key`, `name::key`, `order::key`, `cover::key` so the conflict rule's keys do not drift.
+4. `targets_cover_every_key_the_old_arms_checked` — pins the key strings `stack::key`, `name::key`, `order::key`, `cover::key` so the conflict rule's keys do not drift.
 
 `mutations/history.rs` (rewrite the existing tests against the generic step; keep their names where the behaviour is the same):
 5. undo/redo round-trips for each kind (today's tests, now one parametrised loop).
-6. `a_state_change_outside_the_history_is_a_conflict` — rename a pile directly, undo → Conflict, entry dropped (today's per-arm checks, now generic).
+6. `a_state_change_outside_the_history_is_a_conflict` — rename a stack directly, undo → Conflict, entry dropped (today's per-arm checks, now generic).
 7. `undo_after_the_photo_moved_is_a_conflict` and `undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost` (existing).
 8. `five_changes_to_one_photo_unwind_one_at_a_time` (prev ids).
 
@@ -575,7 +575,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 10. `execute_records_one_history_entry_per_call_and_none_for_a_no_op`.
 11. `enabled_reason_is_returned_without_running` (a disabled command returns the reason and no Ops).
 12. `spec_schemas_are_valid_generated_tool_names_follow_the_ids_and_no_retired_tool_name_remains`.
-13. `an_untouched_pile_undo_round_trips_after_a_reload_with_no_false_conflict` (same_effect, §3.1).
+13. `an_untouched_stack_undo_round_trips_after_a_reload_with_no_false_conflict` (same_effect, §3.1).
 14. `undo_effects_run_after_commit_and_a_failed_effect_is_reported` (a fake `DeleteOwnFile` on a missing path: the row is gone, the reply carries the error).
 15. `compiled_in_keymap_defaults_equal_the_registry`.
 
@@ -594,19 +594,19 @@ MCP generation + `command_list`/`command_run`, `KEYMAP` seeded from the
 registry; the UI's `await Bus.request` sites become send + repaint-on-fact
 with an outcome subscription for failures (§3.5b). Tests 9–12 + ui-smoke
 (add: `a failed request reverts the optimistic paint and shows the reason`;
-`a pile edit repaints from pile.changed without awaiting the reply`).
+`a stack edit repaints from stack.changed without awaiting the reply`).
 
 As built (the builder's split, in todo #526): **B1** (landed ec4b41e) is
 the registry with one row per request wrapping today's handlers, and the
 topic rename: request topics are the command ids (`flag/set` →
-`photo.flag.set`, `pile/update` → `pile.set`, `pile/name` →
-`pile.name.set`, `pile/order` → `pile.order.set`, `pile/reset` →
-`pile.reset`, `cover/set` → `pile.cover.set`, `develop/set` →
+`photo.flag.set`, `stack/update` → `stack.set`, `stack/name` →
+`stack.name.set`, `stack/order` → `stack.order.set`, `stack/reset` →
+`stack.reset`, `cover/set` → `stack.cover.set`, `develop/set` →
 `develop.set`, `history/undo|redo` → `history.undo|redo`); facts renamed
-(`flag/changed` → `photo.flag.changed`, `pile/changed` → `pile.changed`,
+(`flag/changed` → `photo.flag.changed`, `stack/changed` → `stack.changed`,
 `develop/changed` → `develop.changed`, `develop/saved` → `develop.saved`,
 `collection/cover` → `collection.cover.changed`). B1 keeps
-`photo.flag.set` on 1/−1/0 and `pile.changed` with `cause`. **B4** does the
+`photo.flag.set` on 1/−1/0 and `stack.changed` with `cause`. **B4** does the
 `pick`/`reject`/null flag values and the `added`/`changed`/`removed` split
 of §3.5a. **B6**, a new last step after B5, routes `Run::Ops` through
 `execute`. The other plan docs were renamed to the new topics with B1.
@@ -682,7 +682,7 @@ assert".
 > - **Messages carry the command id and params; Ops never travel.** The
 >   request topic is the id. The UI sends and does not await (§6b).
 > - **Not undoable, by name:** scans, analysis passes, sidecar seeding,
->   imports, and `pile.reset`'s re-clustered drafts. Such a command returns
+>   imports, and `stack.reset`'s re-clustered drafts. Such a command returns
 >   `Run::Reply`; its test asserts the history length is unchanged ("not an
 >   undo step").
 
@@ -695,7 +695,7 @@ not what was asked.
 - **Q1.** Decided by the naming rule (§3.3a): ids are renamed now
   (`photo.flag.set`) and every sender (ui/*.js, tests, tools.json) is renamed
   in the same change; no alias layer.
-- **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
+- **Q2.** `stack/reset` stays undoable as today (kept stacks come back; the
   re-clustered drafts do not)? [yes, unchanged]
 - **Q3.** Decided (JW, 2026-09-06: "the first"): for `enabled`, the caller
   sends the selection with each query; Rust keeps no mirror of the UI's
@@ -703,6 +703,6 @@ not what was asked.
   its own.
 - **Q4.** Decided (JW, 2026-09-06): MCP mutation tools are generated from
   the command ids, noun-first (`photo_flag_set`); the verb_noun names
-  (`update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`,
+  (`update_frame`, `create_stack`, `update_stack`, `delete_stack`, `undo`,
   `redo`) are retired in the same change and the skill docs updated. No
   doubling, since the old names go rather than coexist.

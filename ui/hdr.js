@@ -8,8 +8,8 @@
 // 4b: the Merge HDR button asks for `hdr.merge.run`, which answers at once with a task id; the
 // screen follows `task/progress` and `task/done` (or `task/error`, whose detail is "cancelled" when
 // the user stopped it) for that id on the bus, and Cancel sends `task.cancel`. The result is a
-// float DNG next to the sources, and the stack takes it as a new member (the `pile.*` facts repaint
-// the stack as for any pile edit); this screen shows its preview.
+// float DNG next to the sources, and the stack takes it as a new member (the `stack.*` facts repaint
+// the stack as for any stack edit); this screen shows its preview.
 //
 // The screen is exactly the window (no page scroll); every region sizes by the box it sits
 // in, not by the picture's width (the `.fit` boxes), so a picture stays registered with

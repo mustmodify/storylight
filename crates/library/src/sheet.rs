@@ -1,10 +1,10 @@
-//! Contact sheets for a pile — a labelled grid image built for AI-assisted
+//! Contact sheets for a stack — a labelled grid image built for AI-assisted
 //! review (SPEC E-11.5).
 //!
 //! Distinct from `slcli sheets` in one decisive way: this renders from the
 //! **thumbnail cache**, not from full raw decodes. `slcli` decodes every frame
 //! (~1 s each), which is fine for a batch export but hopeless for an on-demand
-//! request — a 63-frame pile would take a minute. Here every tile is an
+//! request — a 63-frame stack would take a minute. Here every tile is an
 //! already-cached JPEG, so a sheet takes milliseconds.
 //!
 //! The two renderers should eventually converge; `slcli`'s has richer

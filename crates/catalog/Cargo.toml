@@ -13,7 +13,7 @@ serde_json = "1"
 chrono = "0.4"
 quick-xml = "0.41"
 # The Ledger struct is the migration source type; shared record types
-# (ImportRecord, GroupingPile, Settings) stay defined there.
+# (ImportRecord, GroupingStack, Settings) stay defined there.
 storylight-ingest = { path = "../ingest" }
 # Stable public ids (schema v4). Already in the lock file as a transitive
 # dependency, so this adds nothing to the build.

@@ -1037,7 +1037,7 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// edit: while it is on, the viewport shows the whole frame with the crop
 /// rectangle drawn over it (dimmed surround, border, thirds) instead of showing
 /// only the crop. Separate from `set_params` so toggling the tool never looks
-/// like an edit to the undo stack or the sidecar.
+/// like an edit to the undo history or the sidecar.
 /// `guide` picks the composition overlay: 0 thirds, 1 golden ratio, 2
 /// diagonals, 3 off. A preference about the tool, not an edit to the photo, so
 /// it rides here rather than in `DevelopEdit`.
@@ -1408,7 +1408,7 @@ async fn dev_overview(
 /// a shoot.
 ///
 /// Deliberately opaque here: what "where you were" means is a UI question and
-/// will grow (scroll position, the open pile, a filter), and none of that is
+/// will grow (scroll position, the open stack, a filter), and none of that is
 /// worth a schema change — it is a single `meta` row, like the keymap above.
 #[tauri::command(async)]
 fn ui_location_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
@@ -1737,7 +1737,7 @@ fn main() {
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
                 }
-                // Names that lost out when two spellings of one pile's key were
+                // Names that lost out when two spellings of one stack's key were
                 // merged (the original rows are in the catalog's meta table under
                 // grouping_keys_backup_*), so a missing name can be found.
                 if let Ok(Some(e)) = catalog.meta_take("grouping_keys_rekey_error") {
@@ -1751,7 +1751,7 @@ fn main() {
                 if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
                     // The counts the migration produced are stored beside the
                     // source name (#105 — they used to be computed and dropped),
-                    // so a "my pile names are gone" report has something to read.
+                    // so a "my stack names are gone" report has something to read.
                     match catalog.meta_get("migrated_summary").ok().flatten() {
                         Some(s) => applog::sys(&format!("catalog open (migrated from {from}: {s})")),
                         None => applog::sys(&format!("catalog open (migrated from {from})")),
@@ -1762,7 +1762,7 @@ fn main() {
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
                 // Retire collections today's scan rules would never have created —
                 // scratch directories and app output that were registered before
-                // those rules existed. Registered-source rows with no piles only;
+                // those rules existed. Registered-source rows with no stacks only;
                 // see prune_excluded_collections.
                 match catalog.prune_excluded_collections() {
                     Ok(removed) if !removed.is_empty() => {
@@ -1946,8 +1946,8 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_recycle_file,
-            library_cmds::library_new_pile,
-            library_cmds::library_dissolve_pile,
+            library_cmds::library_new_stack,
+            library_cmds::library_dissolve_stack,
             library_cmds::library_add_collection,
             library_cmds::library_new_collection,
             export::photo_export_run,
@@ -2613,27 +2613,27 @@ mod exit_wait_tests {
     use std::time::Duration;
     use storylight_bus::{Bus, Message};
 
-    /// #378: a `pile.reset` in flight at exit (its handler runs the scan, seconds long) is
+    /// #378: a `stack.reset` in flight at exit (its handler runs the scan, seconds long) is
     /// either waited for, and the log says how long, or dropped, and the log says so.
     #[test]
     fn a_slow_reset_in_flight_is_waited_for_or_logged_as_dropped() {
         let bus = Bus::new();
-        let _r = bus.receive("pile.reset", |_m| {
+        let _r = bus.receive("stack.reset", |_m| {
             std::thread::sleep(Duration::from_millis(150));
             Ok(serde_json::Value::Null)
         });
-        bus.request(Message::backend("pile.reset", serde_json::Value::Null)).unwrap();
+        bus.request(Message::backend("stack.reset", serde_json::Value::Null)).unwrap();
         let t = std::time::Instant::now();
         let left = bus.wait_idle(Duration::from_secs(5));
         let (warn, line) = exit_wait_line(left, t.elapsed(), Duration::from_secs(5));
         assert!(!warn, "{line}");
         assert!(line.starts_with("exit waited ") && line.contains("(bound 5000 ms)"), "{line}");
 
-        let _s = bus.receive("pile.reset2", |_m| {
+        let _s = bus.receive("stack.reset2", |_m| {
             std::thread::sleep(Duration::from_millis(600));
             Ok(serde_json::Value::Null)
         });
-        bus.request(Message::backend("pile.reset2", serde_json::Value::Null)).unwrap();
+        bus.request(Message::backend("stack.reset2", serde_json::Value::Null)).unwrap();
         let t = std::time::Instant::now();
         let left = bus.wait_idle(Duration::from_millis(50));
         let (warn, line) = exit_wait_line(left, t.elapsed(), Duration::from_millis(50));

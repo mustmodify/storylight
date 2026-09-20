@@ -18,7 +18,7 @@ the collection tile shows that a stack holds brackets.
 | Signature cache | `cached_signature`, lib.rs:263 | One file per frame under `%LOCALAPPDATA%\Storylight\signatures\<blake3(canon path, mtime, size)>.sig`, exactly **56 bytes** (8 dhash + 48 colour). Key = path + mtime + size. |
 | Scan | `scan_collection_into`, lib.rs:516 | `par_iter` over files on the **index pool** (below-normal priority); each `(Frame, Signature)` is pushed into a `ScanBuffer`; the ticker thread clusters snapshots every ~1.2 s (`ScanBuffer::cluster`) and the end clusters the lot. Both call `cluster_items`. |
 | Cluster | `cluster_items`, lib.rs:700 | Sort by `(epoch, filename)`; pass 1 grows runs (gap ≤ `gap_secs`=120 s, distance ≤ 22 to centroid or previous, cap `MAX_STACK`=12 unless `IDENTICAL`≤4); pass 2 unions run centroids within `gap_secs*4` of each other under the same cap; `build_grouping` per cluster. |
-| Decorate | `apply_stored`, `app/src-tauri/src/library_cmds.rs:203` | Applies stored splits (`split_grouping`), merges, kept piles (`extract_pile`), names, to a *fresh* clustering. Stored piles themselves are read back by `read_piles` with no clustering. |
+| Decorate | `apply_stored`, `app/src-tauri/src/library_cmds.rs:203` | Applies stored splits (`split_grouping`), merges, kept stacks (`extract_stack`), names, to a *fresh* clustering. Stored stacks themselves are read back by `read_stacks` with no clustering. |
 | EXIF | `read_exif_under` (lib.rs:619) called by the EXIF pass (library_cmds.rs:1441) | Runs **after** the scan, on the index pool, writes `ExifFacts` JSON + `captured_at` to the catalog. `capture::read_exif` is header-only (rawler `get_decoder` + `raw_metadata` + the dimensions: a DNG's from its raw IFD, any other raw's from a `dummy` `raw_image`). |
 | Brackets for the UI | `library_brackets`, library_cmds.rs:924 | Reads the catalog's `ExifFacts`, builds `brackets::Shot`s, calls `detect(shots, 2, 1.0)`, returns `path → BracketTag`. The UI (`bracketMap`) uses it for covers, badges, flag propagation. |
 | UI thumbnail versioning | `renderCollection`, ui/library.js (`noteThumbVersions`) | **Uses `Frame.epoch` as the file's mtime** to version thumbnail URLs (#99). Changing `epoch`'s meaning without a replacement breaks cache busting after a file is edited. |
@@ -81,7 +81,7 @@ Some((Frame {
 }, rec.sig))
 ```
 
-UI: `noteThumbVersions` (and anything else reading `f.epoch` as a file version — grep `epoch` in `ui/*.js`; the known sites are `noteThumbVersions` and the drawer's epoch sort) switches to `f.mtime || f.epoch` for versioning and keeps `f.epoch` for ordering. Stored piles (`read_piles`) rebuild `Frame`s from catalog rows: set `epoch` from the row's `captured_at` when present, `mtime` from the row's mtime, so a re-opened collection orders the same way as a fresh scan.
+UI: `noteThumbVersions` (and anything else reading `f.epoch` as a file version — grep `epoch` in `ui/*.js`; the known sites are `noteThumbVersions` and the drawer's epoch sort) switches to `f.mtime || f.epoch` for versioning and keeps `f.epoch` for ordering. Stored stacks (`read_stacks`) rebuild `Frame`s from catalog rows: set `epoch` from the row's `captured_at` when present, `mtime` from the row's mtime, so a re-opened collection orders the same way as a fresh scan.
 
 `describe_collection` (cover/first/last by mtime) is untouched.
 
@@ -172,26 +172,26 @@ pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &Groupin
 
 `Ignored` frames (if `Role::Ignored` survives WP1) are one-member units like any loose frame: they still appear in a stack somewhere (the UI hides them), they just never bind a bracket. The `MAX_STACK` doc comment gains one line: "counts pictures: a bracket is one".
 
-### 2.5 Stored splits, merges and piles
+### 2.5 Stored splits, merges and stacks
 
 `apply_stored` runs on the fresh clustering, whose `Frame`s carry `raw`/`ev`/`epoch`, so bracket membership is recomputable there.
 
 - **Split inside a bracket** (`split_grouping`, lib.rs:844): after finding `idx`, compute `tags = detect(shots_of_frames(&g.frames))`; if `frames[idx-1]` and `frames[idx]` share a non-empty bracket id, move `idx` to the bracket's first index when the bracket's Base is at or after `idx`, else to one past its last index. If that makes the split a no-op (idx 0 or len), keep `g` whole. Log once per occurrence: `applog::proc("split inside bracket <id> moved to <filename>")`. A split is stored as `(key, filename)`; the stored row is left as is (it is re-interpreted every time), so no migration.
 - **Merges**: a merge joins whole groupings; a bracket is never divided by one. Nothing to do.
-- **Kept piles** (`extract_pile`): JW's hand-made sets are authoritative and may hold one member of a bracket. Leave the data alone. The UI marks it (§2.7).
+- **Kept stacks** (`extract_stack`): JW's hand-made sets are authoritative and may hold one member of a bracket. Leave the data alone. The UI marks it (§2.7).
 
 ### 2.6 Partial snapshots and incremental scans
 
 - `ScanBuffer::cluster` already goes through `cluster_items`; `detect` is re-run on every snapshot. A bracket seen with one or two members so far may be detected as not-a-bracket (needs ≥2 raws spanning ≥1 EV) and cluster as loose frames; when the third member arrives the next snapshot regroups them. The final result is the same function over the complete set, so it is right by construction. One test proves it (§4).
-- Incremental scan (`skip` = files already in a pile): a bracket whose members were piled in an earlier scan while a new member arrives later clusters the newcomer alone, as any late file does today. Known limit, noted in the plan's Accept; a Reset rescans everything.
+- Incremental scan (`skip` = files already in a stack): a bracket whose members were stacked in an earlier scan while a new member arrives later clusters the newcomer alone, as any late file does today. Known limit, noted in the plan's Accept; a Reset rescans everything.
 
 ### 2.7 UI
 
 `ui/library.js`:
 
 - `noteThumbVersions`: version by `f.mtime || f.epoch` (§2.1).
-- Collection stack tile (`renderCollection`, where the tile's count badge is drawn): with `bracketMap` loaded, compute for the stack `ids = distinct non-ignored bracket ids among its frames`. `ids.length === 1` and every member of that id is in the stack → badge `HDR <n>` (same `.bracket-badge` class, top centre); `ids.length > 1` → `HDR ×<ids.length>`; a stack holding **fewer** members of an id than `tag.size` minus ignored → the badge gets a `split` modifier (`HDR 1/3`, title "This bracket is split across stacks") so a kept pile that divides a bracket is visible without being rewritten.
-- `pileSheets` and `drawerFrames` are unchanged (they already pick the Base as cover and collapse members in the drawer).
+- Collection stack tile (`renderCollection`, where the tile's count badge is drawn): with `bracketMap` loaded, compute for the stack `ids = distinct non-ignored bracket ids among its frames`. `ids.length === 1` and every member of that id is in the stack → badge `HDR <n>` (same `.bracket-badge` class, top centre); `ids.length > 1` → `HDR ×<ids.length>`; a stack holding **fewer** members of an id than `tag.size` minus ignored → the badge gets a `split` modifier (`HDR 1/3`, title "This bracket is split across stacks") so a kept stack that divides a bracket is visible without being rewritten.
+- `stackSheets` and `drawerFrames` are unchanged (they already pick the Base as cover and collapse members in the drawer).
 - Nothing in the UI regroups (fuseBrackets is already gone, WP0).
 
 ## 3. Files and functions touched
@@ -200,8 +200,8 @@ pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &Groupin
 |---|---|
 | `crates/library/src/lib.rs` | `Frame` + `mtime`, `raw`, `ev`; `cached_signature` → `cached_record` + `CaptureFacts` + v1/v2 read/write; `fingerprint_one_inner`; `Unit`, `collapse_brackets`, `cluster_units`, new `cluster_items`; `split_grouping` bracket snap; `MAX_STACK` comment. |
 | `crates/library/src/brackets.rs` | `WINDOW_SECS`, `MIN_SPAN_EV`, `shot_of`, `shots_of_frames`. |
-| `app/src-tauri/src/library_cmds.rs` | `library_brackets` uses the shared constants/`shot_of`; `read_piles` fills `epoch` from `captured_at` and `mtime` from the row (check `Catalog::piles_of` / the photos row for an mtime column; if there is none, `mtime = epoch` and the UI falls back). |
-| `crates/catalog` | Only if the photos row lacks an mtime for `read_piles`; otherwise nothing. No migration of stored piles (JW: draft piles may re-form; kept piles stay). |
+| `app/src-tauri/src/library_cmds.rs` | `library_brackets` uses the shared constants/`shot_of`; `read_stacks` fills `epoch` from `captured_at` and `mtime` from the row (check `Catalog::stacks_of` / the photos row for an mtime column; if there is none, `mtime = epoch` and the UI falls back). |
+| `crates/catalog` | Only if the photos row lacks an mtime for `read_stacks`; otherwise nothing. No migration of stored stacks (JW: draft stacks may re-form; kept stacks stay). |
 | `ui/library.js` | `noteThumbVersions`; tile badge; the `split` modifier. |
 | `ui/index.html` | `.bracket-badge.split` style (dimmer, same place). |
 | `docs/design/hdr-merge-plan.md` | WP2's Accept line: add the incremental-scan limit (§2.6). |
@@ -230,10 +230,10 @@ Trim at commit time per CONTRIBUTING §5 (keep 1–5 and the two ui-smoke checks
 
 Run on `E:\Photography\2026\Juniper Picnic 91, 2026` after a Reset (so it is a cold-cache full scan):
 
-- Script over the final `library_groupings` payload (or the `piles` table): **0 of 40** bracket ids appear in more than one stack; every stack's cover (first frame, or `pileSheets`' pick) is a `Base`; every stack has ≤ 12 units.
+- Script over the final `library_groupings` payload (or the `stacks` table): **0 of 40** bracket ids appear in more than one stack; every stack's cover (first frame, or `stackSheets`' pick) is a `Base`; every stack has ≤ 12 units.
 - Before the EXIF pass finishes (watch the log for `exif pass DONE`), the partial stacks already show brackets whole (they come from the scan's own facts, not the catalog).
 - Log the scan's `ms/frame` cold and warm; warm must stay ≤ 1 ms/frame (the v2 cache), cold within 10% of the 187 ms/frame baseline. State both.
-- Draft piles on other collections re-form on their next scan (accepted by JW 2026-09-05); say which collections you opened and that nothing errored.
+- Draft stacks on other collections re-form on their next scan (accepted by JW 2026-09-05); say which collections you opened and that nothing errored.
 
 ## 6. Order of work (each step builds and its tests pass before the next)
 
@@ -258,4 +258,4 @@ Run on `E:\Photography\2026\Juniper Picnic 91, 2026` after a Reset (so it is a c
 ## 9. Open for JW (recommendations given; put into #513)
 
 1. **Should an `Ignored` (unreadable Lightroom DNG) frame be hidden from the collection tile's count?** Recommendation: yes, the tile count excludes it, consistent with "pretend it doesn't exist" — but only if WP1 leaves `Ignored` in place; otherwise moot.
-2. **Should a kept pile that splits a bracket be auto-repaired?** Recommendation: no (hand-made = authoritative), show `HDR 1/3`; JW can drag the rest in. Reverse if he says kept piles may be rewritten.
+2. **Should a kept stack that splits a bracket be auto-repaired?** Recommendation: no (hand-made = authoritative), show `HDR 1/3`; JW can drag the rest in. Reverse if he says kept stacks may be rewritten.

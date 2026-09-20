@@ -5,7 +5,7 @@
 //!       [--n 30] [--timing 1,5] [--threads 5] [--clean K] [--csv out.csv]
 //!
 //! `frames.tsv` lists the shoot's frames, one per line:
-//! `filename <tab> pile id <tab> shutter <tab> aperture <tab> iso [<tab> ...]`
+//! `filename <tab> stack id <tab> shutter <tab> aperture <tab> iso [<tab> ...]`
 //! (exported from the catalog). Each frame's preview blown area is read from
 //! its stored analysis record, or measured here (not stored) when it has none.
 //!
@@ -25,14 +25,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use lib::rawcheck::{next_round, plan_pile, preview_flags, PlanFrame, Step};
+use lib::rawcheck::{next_round, plan_stack, preview_flags, PlanFrame, Step};
 use lib::rubric::blown::score_area;
 use rayon::prelude::*;
 use storylight_library as lib;
 
 struct Row {
     name: String,
-    pile: String,
+    stack: String,
     ev: Option<f64>,
     jpeg: lib::BlownArea,
 }
@@ -113,7 +113,7 @@ fn main() {
     let mut unmeasured = 0;
     for (f, jpeg) in lines.iter().zip(jpegs) {
         match jpeg {
-            Some(jpeg) => rows.push(Row { name: f[0].clone(), pile: f[1].clone(), ev: ev100(&f[2], &f[3], &f[4]), jpeg }),
+            Some(jpeg) => rows.push(Row { name: f[0].clone(), stack: f[1].clone(), ev: ev100(&f[2], &f[3], &f[4]), jpeg }),
             None => unmeasured += 1,
         }
     }
@@ -231,13 +231,13 @@ fn main() {
     println!("\ncounted {} frames on {threads} threads in {:.1} s ({:.0} ms/frame)", res.len(), wall / 1000.0, wall / res.len().max(1) as f64);
     let counted: BTreeMap<String, Option<lib::RawClip>> = res.iter().map(|(n, r)| (n.clone(), r.map(|x| x.0))).collect();
     if let Some(path) = &csv {
-        let mut s = String::from("file,pile,ev,flagged,jpg_blown,jpg_largest,jpg_score,r,g1,g2,b,all,any,largest_all,largest_any,all_score,any_score\n");
+        let mut s = String::from("file,stack,ev,flagged,jpg_blown,jpg_largest,jpg_score,r,g1,g2,b,all,any,largest_all,largest_any,all_score,any_score\n");
         for (name, c) in &counted {
             let r = by_name[name.as_str()];
             let c = c.unwrap_or_default();
             s += &format!(
                 "{name},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                r.pile,
+                r.stack,
                 r.ev.map(|e| format!("{e:.2}")).unwrap_or_default(),
                 preview_flags(&r.jpeg),
                 r.jpeg.blown,
@@ -285,16 +285,16 @@ fn main() {
     );
 
     // The chore's plan, with the counts standing in for decodes.
-    let mut piles: BTreeMap<String, Vec<PlanFrame>> = BTreeMap::new();
+    let mut stacks: BTreeMap<String, Vec<PlanFrame>> = BTreeMap::new();
     for r in &rows {
-        let key = if r.pile.is_empty() { format!("solo:{}", r.name) } else { r.pile.clone() };
-        piles.entry(key).or_default().push(PlanFrame { name: r.name.clone(), jpeg: r.jpeg, ev: r.ev });
+        let key = if r.stack.is_empty() { format!("solo:{}", r.name) } else { r.stack.clone() };
+        stacks.entry(key).or_default().push(PlanFrame { name: r.name.clone(), jpeg: r.jpeg, ev: r.ev });
     }
-    let piles: Vec<Vec<PlanFrame>> = piles.into_values().collect();
+    let stacks: Vec<Vec<PlanFrame>> = stacks.into_values().collect();
     let mut measured: BTreeMap<String, Option<lib::RawClip>> = BTreeMap::new();
     let (mut decodes, mut rounds, mut first_round) = (0, 0, 0);
     loop {
-        let round = next_round(&piles, &measured);
+        let round = next_round(&stacks, &measured);
         if round.is_empty() {
             break;
         }
@@ -308,8 +308,8 @@ fn main() {
         }
     }
     let (mut inf_clean, mut inf_clean_wrong) = (0, 0);
-    for pile in &piles {
-        for (name, step) in plan_pile(pile, &measured) {
+    for stack in &stacks {
+        for (name, step) in plan_stack(stack, &measured) {
             if let Step::InferClean { from, .. } = step {
                 inf_clean += 1;
                 if let Some(Some(c)) = counted.get(&name) {
@@ -323,11 +323,11 @@ fn main() {
     }
     let per = wall / res.len().max(1) as f64;
     println!(
-        "chore plan: {} piles; {decodes} decodes in {rounds} rounds (first round {first_round}); {inf_clean} frames inferred clean, {inf_clean_wrong} of them clipped in their own raw",
-        piles.len()
+        "chore plan: {} stacks; {decodes} decodes in {rounds} rounds (first round {first_round}); {inf_clean} frames inferred clean, {inf_clean_wrong} of them clipped in their own raw",
+        stacks.len()
     );
     println!(
-        "  at {per:.0} ms/frame: (c) flagged + pile plan {:.1} min (first round alone {:.1} min)",
+        "  at {per:.0} ms/frame: (c) flagged + stack plan {:.1} min (first round alone {:.1} min)",
         decodes as f64 * per / 60000.0,
         first_round as f64 * per / 60000.0
     );

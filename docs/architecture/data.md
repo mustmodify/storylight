@@ -16,7 +16,7 @@ so a crash mid-migration retries losslessly).
 
 ```
 catalog ─┬─ collection (a folder on disk = one imported shoot)
-         │     └─ grouping (a run of similar frames; drawn as a pile)
+         │     └─ grouping (a run of similar frames; drawn as a stack)
          │           └─ image (one file)
          └─ …
 ```
@@ -72,20 +72,20 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   extra copies as JSON).
 - `names`, `merges`, `splits` — scoped `event` (import screen) or `grouping`
   (library); merge sets and split lists migrate verbatim as opaque keys.
-- `piles` — **all** piles, creation-ordered (Home shows newest first). Each
+- `stacks` — **all** stacks, creation-ordered (Home shows newest first). Each
   carries a `draft` flag (schema v7): `draft=1` is a clustering suggestion (a
-  re-cluster may replace it), `draft=0` a user-kept pile (never overwritten).
+  re-cluster may replace it), `draft=0` a user-kept stack (never overwritten).
 - `entries` (schema v14) — **the catalog as a tree** (JW, 2026-08-29: every
   element is first-class, with a position, and can have children). One row per
-  pile and per photo: `parent_kind`/`parent_id` (a collection or a pile),
-  `child_kind`/`child_id` (a pile or a photo), and `position` among the
+  stack and per photo: `parent_kind`/`parent_id` (a collection or a stack),
+  `child_kind`/`child_id` (a stack or a photo), and `position` among the
   parent's children. A polymorphic link table over the existing tables, so each
-  kind keeps its own columns. It is the one record of pile membership (it
-  replaced `pile_members`), and membership is **exclusive** by construction: a
-  photo has one entry, so `update_pile` (the one write behind merge/carve/drag/
-  dissolve) setting a pile's members takes them out of any other pile, and an
-  emptied pile is deleted. A photo has three states:
-  - **in a pile** — an entry under the pile;
+  kind keeps its own columns. It is the one record of stack membership (it
+  replaced `stack_members`), and membership is **exclusive** by construction: a
+  photo has one entry, so `update_stack` (the one write behind merge/carve/drag/
+  dissolve) setting a stack's members takes them out of any other stack, and an
+  emptied stack is deleted. A photo has three states:
+  - **in a stack** — an entry under the stack;
   - **loose** — an entry under the collection: a single the scan left alone, or
     a photo the user dissolved or dragged out. Grouping leaves it be;
   - **no entry** — not grouped yet. The incremental scan clusters only these,
@@ -94,9 +94,9 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 
   `position` NULL means never placed: shown after the placed elements, by
   capture time (so plain capture order until the user reorders). The user's
-  drag sends a collection's whole new order (`pile.order.set`), which places every
-  pile and loose photo in it. Triggers keep the
-  tree whole: a new pile gets an entry under its collection, a deleted pile's
+  drag sends a collection's whole new order (`stack.order.set`), which places every
+  stack and loose photo in it. Triggers keep the
+  tree whole: a new stack gets an entry under its collection, a deleted stack's
   photos become loose, a deleted photo or collection takes its entries with it.
   Grouping-complete is "every media file has an entry" (docs/async.md).
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
@@ -142,8 +142,8 @@ with that shipped migration, and adding to it never reaches the live triggers.
 A bookkeeping column (`captured_at`, `exif`, `collection_id`) stays out of the
 list.
 
-**Schema v7 and v8** (2026-08-15, #62): v7 adds `piles.draft` (draft vs kept —
-see the `piles` note above). v8 adds `photos.captured_at` (EXIF capture time in
+**Schema v7 and v8** (2026-08-15, #62): v7 adds `stacks.draft` (draft vs kept —
+see the `stacks` note above). v8 adds `photos.captured_at` (EXIF capture time in
 unix seconds, nullable until loaded), so a collection can be shown from storage
 without re-deriving times; it is deliberately **not** in `photos_edited`'s
 column list — writing it must not bump `edited_at` or dirty the sidecar.
@@ -192,13 +192,13 @@ shoot. So:
   file count on purpose, so a name survives adding frames; a separate content
   hash flags "frames added since import".
 - **Grouping key** = `collection path | first filename` — a display/reconcile
-  handle, recomputed from a pile's earliest frame.
-- **A persisted pile has a `uuid`** (schema v4), the stable id `update_pile`
+  handle, recomputed from a stack's earliest frame.
+- **A persisted stack has a `uuid`** (schema v4), the stable id `update_stack`
   addresses. Its membership is its photos' entries (exclusive across the
   collection), so it is robust to re-clustering; the key above is derived for
   display, not identity.
 - **Flags and develop edits are keyed by absolute path**, so they survive
-  re-clustering and follow the photo between piles. Since schema v3 the path
+  re-clustering and follow the photo between stacks. Since schema v3 the path
   keys `photos.path`, `develop_edits.path` and `recents.path` are stored
   **lowercased with forward slashes**; `collections.path` and
   `imports.destination` get forward slashes but keep their case (they are shown

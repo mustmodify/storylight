@@ -6,7 +6,7 @@
 //! gives crash-safe single-row writes and readers that never block the writer
 //! (the anti-Lightroom-lock-file property).
 //!
-//! Shared record types (`ImportRecord`, `GroupingPile`, `Settings`) stay
+//! Shared record types (`ImportRecord`, `GroupingStack`, `Settings`) stay
 //! defined in `storylight-ingest`; this crate stores and retrieves them.
 
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, PileKinds, PileName, PrevMsg};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -147,10 +147,10 @@ CREATE TABLE IF NOT EXISTS develop_edits (
   xmp_dirty INTEGER NOT NULL DEFAULT 1);
 "#;
 
-/// One pile, resolved for display: members as both bare filenames and
+/// One stack, resolved for display: members as both bare filenames and
 /// absolute paths.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct PileDetail {
+pub struct StackDetail {
     pub id: i64,
     /// The stable public id — what a caller outside this catalog should use.
     pub uuid: String,
@@ -160,21 +160,21 @@ pub struct PileDetail {
     pub paths: Vec<String>,
 }
 
-/// A pile as stored, for reading a collection back without re-clustering.
+/// A stack as stored, for reading a collection back without re-clustering.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct StoredPile {
-    /// The stable public id — the handle `update_pile_images` addresses.
+pub struct StoredStack {
+    /// The stable public id — the handle `update_stack_images` addresses.
     pub uuid: String,
     pub name: Option<String>,
-    /// True for a clustering suggestion (disposable), false for a kept pile.
+    /// True for a clustering suggestion (disposable), false for a kept stack.
     pub draft: bool,
     /// Member filenames (bare, relative to the collection folder).
     pub files: Vec<String>,
 }
 
-/// A draft pile to persist (from a clustering pass).
+/// A draft stack to persist (from a clustering pass).
 #[derive(Debug, Clone)]
-pub struct NewDraftPile {
+pub struct NewDraftStack {
     pub name: Option<String>,
     pub files: Vec<String>,
 }
@@ -259,7 +259,7 @@ impl Seeded {
 /// Who is behind a change — part of the context most mutations carry (alongside
 /// the collection and a [`SeqId`]). Its oldest job is the polarity behind the
 /// `draft` flag: only the `Algorithm` makes drafts (disposable on re-cluster);
-/// everything else is a real, kept pile. `Assistant` is an MCP write.
+/// everything else is a real, kept stack. `Assistant` is an MCP write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Actor {
@@ -276,7 +276,7 @@ impl Actor {
 }
 
 /// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
-/// same id shape the catalog already uses for collections and piles. **In-memory
+/// same id shape the catalog already uses for collections and stacks. **In-memory
 /// only** (design §5 — a sequence can't be trusted across a restart, so it is
 /// never persisted); the fan-out/completion and cancellation layers (§5/§6) key
 /// on it. A GUID rather than a counter because minting is **async and
@@ -339,9 +339,9 @@ pub struct NewHistory {
     pub prev: String,
 }
 
-/// One pile's full state, as an undo record keeps it.
+/// One stack's full state, as an undo record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PileSnap {
+pub struct StackSnap {
     pub uuid: String,
     pub name: Option<String>,
     pub draft: bool,
@@ -449,7 +449,7 @@ impl CatalogTx<'_> {
     }
 
     /// The members (bare filenames) of collection `coll` that have no photo
-    /// row, i.e. are no longer there. Restoring a pile that names one would
+    /// row, i.e. are no longer there. Restoring a stack that names one would
     /// create a row, and a phantom frame, for a file that is gone.
     pub fn members_missing<'a>(&self, coll: i64, files: impl IntoIterator<Item = &'a String>) -> Result<Vec<String>> {
         let mut missing = Vec::new();
@@ -531,7 +531,7 @@ impl CatalogTx<'_> {
         Ok(self.tx.query_row(&sql, [scope], HistoryEntry::from_row).optional()?)
     }
 
-    /// Mark an entry undone (on the redo stack) or re-applied.
+    /// Mark an entry undone (on the redo history) or re-applied.
     pub fn history_set_state(&self, id: i64, undone: bool) -> Result<()> {
         self.tx.execute("UPDATE history SET undone=?2 WHERE id=?1", params![id, undone as i64])?;
         Ok(())
@@ -554,40 +554,40 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    /// Replace this collection's **draft** piles (kept piles untouched) with a
+    /// Replace this collection's **draft** stacks (kept stacks untouched) with a
     /// fresh clustering result — a full re-cluster. `collection_path` must
     /// already be canonical.
-    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+    pub fn replace_draft_stacks(&self, collection_path: &str, stacks: &[NewDraftStack]) -> Result<()> {
         let coll = self.collection_id(collection_path)?;
         // The old drafts' photos go back to not grouped, so the new clustering
-        // can take them (deleting the piles alone would leave them loose).
+        // can take them (deleting the stacks alone would leave them loose).
         self.tx.execute(
-            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='pile'
-               AND parent_id IN (SELECT id FROM piles WHERE collection_id=?1 AND draft=1)",
+            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='stack'
+               AND parent_id IN (SELECT id FROM stacks WHERE collection_id=?1 AND draft=1)",
             [coll],
         )?;
         self.tx
-            .execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
-        self.insert_draft_piles(coll, piles)
+            .execute("DELETE FROM stacks WHERE collection_id=?1 AND draft=1", [coll])?;
+        self.insert_draft_stacks(coll, stacks)
     }
 
-    /// The swap of [`Catalog::replace_draft_piles`]: drop the collection's old drafts and make
-    /// the staged ones, set-based. A photo that already has an entry (a kept pile, a
+    /// The swap of [`Catalog::replace_draft_stacks`]: drop the collection's old drafts and make
+    /// the staged ones, set-based. A photo that already has an entry (a kept stack, a
     /// placement the user made while the staging ran) is not taken, and a draft left with
-    /// no photo is not made; positions are the photo's place among the pile's remaining members.
+    /// no photo is not made; positions are the photo's place among the stack's remaining members.
     fn swap_in_staged_drafts(&self, coll: i64, stage: &str) -> Result<()> {
         self.tx.execute(
-            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='pile'
-               AND parent_id IN (SELECT id FROM piles WHERE collection_id=?1 AND draft=1)",
+            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='stack'
+               AND parent_id IN (SELECT id FROM stacks WHERE collection_id=?1 AND draft=1)",
             [coll],
         )?;
-        self.tx.execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
-        let base: i64 = self.tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM piles", [], |r| r.get(0))?;
+        self.tx.execute("DELETE FROM stacks WHERE collection_id=?1 AND draft=1", [coll])?;
+        let base: i64 = self.tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM stacks", [], |r| r.get(0))?;
         // The uuid is given here, not left to the table's AFTER INSERT trigger: that is one
-        // more statement for every pile, inside the one transaction a press waits behind.
+        // more statement for every stack, inside the one transaction a press waits behind.
         self.tx.execute(
             &format!(
-                "INSERT INTO piles(id, collection_id, name, draft, uuid)
+                "INSERT INTO stacks(id, collection_id, name, draft, uuid)
                  SELECT ?2 + idx, ?1, name, 1, {} FROM
                    (SELECT DISTINCT s.idx AS idx, s.name AS name FROM {stage} s
                      WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.child_kind='photo' AND e.child_id=s.photo_id)
@@ -599,7 +599,7 @@ impl CatalogTx<'_> {
         self.tx.execute(
             &format!(
                 "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
-                 SELECT 'pile', ?1 + idx, 'photo', photo_id, n FROM
+                 SELECT 'stack', ?1 + idx, 'photo', photo_id, n FROM
                    (SELECT s.idx AS idx, s.photo_id AS photo_id,
                            row_number() OVER (PARTITION BY s.idx ORDER BY s.pos) - 1 AS n
                       FROM {stage} s
@@ -612,13 +612,13 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    /// Add draft piles without disturbing existing ones — the **incremental**
-    /// cluster: only newly-ungrouped images are clustered, and their piles are
-    /// appended, leaving every existing pile (kept or draft) intact.
+    /// Add draft stacks without disturbing existing ones — the **incremental**
+    /// cluster: only newly-ungrouped images are clustered, and their stacks are
+    /// appended, leaving every existing stack (kept or draft) intact.
     /// `collection_path` must be canonical.
-    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+    pub fn add_draft_stacks(&self, collection_path: &str, stacks: &[NewDraftStack]) -> Result<()> {
         let coll = self.collection_id(collection_path)?;
-        self.insert_draft_piles(coll, piles)
+        self.insert_draft_stacks(coll, stacks)
     }
 
     fn collection_id(&self, collection_path: &str) -> Result<i64> {
@@ -630,34 +630,34 @@ impl CatalogTx<'_> {
     /// Grouping's own write: a draft only takes photos that have no entry,
     /// checked in this transaction, so a photo the user placed a moment ago
     /// (stacked, dragged out) is never taken back by the scan.
-    fn insert_draft_piles(&self, coll: i64, piles: &[NewDraftPile]) -> Result<()> {
-        for p in piles {
+    fn insert_draft_stacks(&self, coll: i64, stacks: &[NewDraftStack]) -> Result<()> {
+        for p in stacks {
             let files = self.without_entry(coll, &p.files)?;
             if files.is_empty() {
                 continue;
             }
             self.tx.execute(
-                "INSERT INTO piles(collection_id, name, draft) VALUES(?1, ?2, 1)",
+                "INSERT INTO stacks(collection_id, name, draft) VALUES(?1, ?2, 1)",
                 params![coll, p.name],
             )?;
-            let pile_id = self.tx.last_insert_rowid();
-            set_members(&self.tx, pile_id, &files)?;
+            let stack_id = self.tx.last_insert_rowid();
+            set_members(&self.tx, stack_id, &files)?;
         }
         Ok(())
     }
 
-    /// The one pile-membership write, enforcing **exclusive membership**: an
-    /// image is in at most one pile. Setting a pile's `images` pulls those
-    /// filenames out of every other pile in the same collection, so a merge is
-    /// just "this pile = the union" and a drag-in is "this pile = its files +
-    /// the dragged one" — the source loses them automatically. Any other pile
-    /// left empty is deleted; any image left in no pile is unpiled (not deleted).
+    /// The one stack-membership write, enforcing **exclusive membership**: an
+    /// image is in at most one stack. Setting a stack's `images` pulls those
+    /// filenames out of every other stack in the same collection, so a merge is
+    /// just "this stack = the union" and a drag-in is "this stack = its files +
+    /// the dragged one" — the source loses them automatically. Any other stack
+    /// left empty is deleted; any image left in no stack is unstacked (not deleted).
     ///
-    /// `uuid` names an existing pile (`None` to create); `images` are its members
-    /// (`None` deletes the pile); `actor` sets kept (`User`) vs draft
+    /// `uuid` names an existing stack (`None` to create); `images` are its members
+    /// (`None` deletes the stack); `actor` sets kept (`User`) vs draft
     /// (`Algorithm`); `collection` is required only to create (must be canonical).
-    /// Returns the pile's uuid, or `None` when it deleted one.
-    pub fn update_pile(
+    /// Returns the stack's uuid, or `None` when it deleted one.
+    pub fn update_stack(
         &self,
         uuid: Option<&str>,
         images: Option<&[String]>,
@@ -665,51 +665,51 @@ impl CatalogTx<'_> {
         collection: Option<&str>,
     ) -> Result<Option<String>> {
         match (uuid, images) {
-            // Delete: its members become unpiled.
+            // Delete: its members become unstacked.
             (Some(u), None) => {
                 if let Some(id) =
-                    self.tx.query_row("SELECT id FROM piles WHERE uuid=?1", [u], |r| r.get::<_, i64>(0)).optional()?
+                    self.tx.query_row("SELECT id FROM stacks WHERE uuid=?1", [u], |r| r.get::<_, i64>(0)).optional()?
                 {
-                    loosen_pile(&self.tx, id)?;
+                    loosen_stack(&self.tx, id)?;
                 }
-                self.tx.execute("DELETE FROM piles WHERE uuid=?1", [u])?;
+                self.tx.execute("DELETE FROM stacks WHERE uuid=?1", [u])?;
                 Ok(None)
             }
-            // Replace an existing pile's members.
+            // Replace an existing stack's members.
             (Some(u), Some(files)) => {
                 let (id, coll): (i64, i64) = self
                     .tx
-                    .query_row("SELECT id, collection_id FROM piles WHERE uuid=?1", [u], |r| {
+                    .query_row("SELECT id, collection_id FROM stacks WHERE uuid=?1", [u], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
-                    .with_context(|| format!("pile {u} not found"))?;
-                self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, actor.draft()])?;
+                    .with_context(|| format!("stack {u} not found"))?;
+                self.tx.execute("UPDATE stacks SET draft=?2 WHERE id=?1", params![id, actor.draft()])?;
                 self.set_members(id, files)?;
                 self.delete_emptied(coll, id)?;
                 Ok(Some(u.to_string()))
             }
-            // Create a new pile.
+            // Create a new stack.
             (None, Some(files)) => {
-                let cp = collection.context("update_pile: creating a pile needs a collection")?;
+                let cp = collection.context("update_stack: creating a stack needs a collection")?;
                 let coll: i64 = self
                     .tx
                     .query_row("SELECT id FROM collections WHERE path=?1", [cp], |r| r.get(0))
                     .context("collection not registered")?;
                 self.tx.execute(
-                    "INSERT INTO piles(collection_id, name, draft) VALUES(?1, NULL, ?2)",
+                    "INSERT INTO stacks(collection_id, name, draft) VALUES(?1, NULL, ?2)",
                     params![coll, actor.draft()],
                 )?;
                 let id = self.tx.last_insert_rowid();
                 self.set_members(id, files)?;
                 self.delete_emptied(coll, id)?;
-                Ok(Some(self.tx.query_row("SELECT uuid FROM piles WHERE id=?1", [id], |r| r.get(0))?))
+                Ok(Some(self.tx.query_row("SELECT uuid FROM stacks WHERE id=?1", [id], |r| r.get(0))?))
             }
-            (None, None) => anyhow::bail!("update_pile: neither a pile to change nor images to set"),
+            (None, None) => anyhow::bail!("update_stack: neither a stack to change nor images to set"),
         }
     }
 
-    fn set_members(&self, pile_id: i64, files: &[String]) -> Result<()> {
-        set_members(&self.tx, pile_id, files)
+    fn set_members(&self, stack_id: i64, files: &[String]) -> Result<()> {
+        set_members(&self.tx, stack_id, files)
     }
 
 
@@ -734,7 +734,7 @@ impl CatalogTx<'_> {
     }
 
     /// Take `files` (in collection `coll`) back to having no entry, so the
-    /// next grouping scan groups them: how an undo returns photos a pile edit
+    /// next grouping scan groups them: how an undo returns photos a stack edit
     /// took before grouping had handled them.
     pub fn clear_entries(&self, coll: i64, files: &[String]) -> Result<()> {
         for f in files {
@@ -745,7 +745,7 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    /// The positions of collection `coll`'s piles and loose photos (see
+    /// The positions of collection `coll`'s stacks and loose photos (see
     /// [`Element`]), sorted by element.
     pub fn positions(&self, coll: i64) -> Result<Vec<(Element, Option<i64>)>> {
         positions_in(&self.tx, coll)
@@ -832,8 +832,8 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    /// The pile in a collection that holds `member`, as (uuid, name).
-    pub fn pile_by_member(&self, collection_path: &str, member: &str) -> Result<Option<(String, Option<String>)>> {
+    /// The stack in a collection that holds `member`, as (uuid, name).
+    pub fn stack_by_member(&self, collection_path: &str, member: &str) -> Result<Option<(String, Option<String>)>> {
         let Some(coll) = self
             .tx
             .query_row(
@@ -849,52 +849,52 @@ impl CatalogTx<'_> {
         Ok(self
             .tx
             .query_row(
-                "SELECT p.uuid, p.name FROM entries e JOIN piles p ON p.id = e.parent_id
-                 WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='pile'",
+                "SELECT p.uuid, p.name FROM entries e JOIN stacks p ON p.id = e.parent_id
+                 WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='stack'",
                 [photo],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
     }
 
-    /// Set a pile's own name by uuid (what the home screen shows).
-    pub fn pile_set_name(&self, uuid: &str, name: Option<&str>) -> Result<()> {
-        self.tx.execute("UPDATE piles SET name=?2 WHERE uuid=?1", params![uuid, name])?;
+    /// Set a stack's own name by uuid (what the home screen shows).
+    pub fn stack_set_name(&self, uuid: &str, name: Option<&str>) -> Result<()> {
+        self.tx.execute("UPDATE stacks SET name=?2 WHERE uuid=?1", params![uuid, name])?;
         Ok(())
     }
 
-    /// One pile as it stands now — what an undo record keeps — or `None` if no
-    /// pile has that uuid.
-    pub fn pile_snap(&self, uuid: &str) -> Result<Option<PileSnap>> {
+    /// One stack as it stands now — what an undo record keeps — or `None` if no
+    /// stack has that uuid.
+    pub fn stack_snap(&self, uuid: &str) -> Result<Option<StackSnap>> {
         let head: Option<(i64, Option<String>, i64)> = self
             .tx
-            .query_row("SELECT id, name, draft FROM piles WHERE uuid=?1", [uuid], |r| {
+            .query_row("SELECT id, name, draft FROM stacks WHERE uuid=?1", [uuid], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
         let Some((id, name, draft)) = head else { return Ok(None) };
         let files = members_of(&self.tx, id)?;
-        Ok(Some(PileSnap { uuid: uuid.to_string(), name, draft: draft != 0, files }))
+        Ok(Some(StackSnap { uuid: uuid.to_string(), name, draft: draft != 0, files }))
     }
 
-    /// The uuids of every pile in collection `coll`.
-    pub fn pile_uuids(&self, coll: i64) -> Result<Vec<String>> {
-        let mut st = self.tx.prepare("SELECT uuid FROM piles WHERE collection_id=?1 ORDER BY id")?;
+    /// The uuids of every stack in collection `coll`.
+    pub fn stack_uuids(&self, coll: i64) -> Result<Vec<String>> {
+        let mut st = self.tx.prepare("SELECT uuid FROM stacks WHERE collection_id=?1 ORDER BY id")?;
         let v = st.query_map([coll], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
     }
 
-    /// The uuids of every pile in collection `coll` that holds any of `files` —
-    /// the piles a membership write can take frames from.
-    pub fn piles_holding(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {
+    /// The uuids of every stack in collection `coll` that holds any of `files` —
+    /// the stacks a membership write can take frames from.
+    pub fn stacks_holding(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for f in files {
             let Some(photo) = photo_id_if_any(&self.tx, coll, f)? else { continue };
             let u: Option<String> = self
                 .tx
                 .query_row(
-                    "SELECT p.uuid FROM entries e JOIN piles p ON p.id = e.parent_id
-                     WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='pile'",
+                    "SELECT p.uuid FROM entries e JOIN stacks p ON p.id = e.parent_id
+                     WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='stack'",
                     [photo],
                     |r| r.get(0),
                 )
@@ -908,37 +908,37 @@ impl CatalogTx<'_> {
         Ok(out)
     }
 
-    /// Put a set of piles back exactly as `snaps` records them (same uuids,
-    /// members, draft flag; a deleted pile is recreated with its name), and
-    /// delete the piles in `remove`. Exclusive membership still holds: a
-    /// restored frame leaves any other pile, and a pile emptied that way goes.
-    /// This is how an undo or redo of a pile edit is applied.
-    pub fn restore_piles(&self, coll: i64, snaps: &[PileSnap], remove: &[String]) -> Result<()> {
+    /// Put a set of stacks back exactly as `snaps` records them (same uuids,
+    /// members, draft flag; a deleted stack is recreated with its name), and
+    /// delete the stacks in `remove`. Exclusive membership still holds: a
+    /// restored frame leaves any other stack, and a stack emptied that way goes.
+    /// This is how an undo or redo of a stack edit is applied.
+    pub fn restore_stacks(&self, coll: i64, snaps: &[StackSnap], remove: &[String]) -> Result<()> {
         for u in remove {
             if let Some(id) = self
                 .tx
-                .query_row("SELECT id FROM piles WHERE uuid=?1 AND collection_id=?2", params![u, coll], |r| {
+                .query_row("SELECT id FROM stacks WHERE uuid=?1 AND collection_id=?2", params![u, coll], |r| {
                     r.get::<_, i64>(0)
                 })
                 .optional()?
             {
-                loosen_pile(&self.tx, id)?;
+                loosen_stack(&self.tx, id)?;
             }
-            self.tx.execute("DELETE FROM piles WHERE uuid=?1 AND collection_id=?2", params![u, coll])?;
+            self.tx.execute("DELETE FROM stacks WHERE uuid=?1 AND collection_id=?2", params![u, coll])?;
         }
         for s in snaps {
             let id: Option<i64> = self
                 .tx
-                .query_row("SELECT id FROM piles WHERE uuid=?1", [&s.uuid], |r| r.get(0))
+                .query_row("SELECT id FROM stacks WHERE uuid=?1", [&s.uuid], |r| r.get(0))
                 .optional()?;
             let id = match id {
                 Some(id) => {
-                    self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, s.draft as i64])?;
+                    self.tx.execute("UPDATE stacks SET draft=?2 WHERE id=?1", params![id, s.draft as i64])?;
                     id
                 }
                 None => {
                     self.tx.execute(
-                        "INSERT INTO piles(collection_id, uuid, name, draft) VALUES(?1, ?2, ?3, ?4)",
+                        "INSERT INTO stacks(collection_id, uuid, name, draft) VALUES(?1, ?2, ?3, ?4)",
                         params![coll, s.uuid, s.name, s.draft as i64],
                     )?;
                     self.tx.last_insert_rowid()
@@ -946,14 +946,14 @@ impl CatalogTx<'_> {
             };
             self.set_members(id, &s.files)?;
         }
-        // Piles emptied by the restore (not ones the snapshot itself holds).
-        delete_emptied_piles(&self.tx, coll, None)
+        // Stacks emptied by the restore (not ones the snapshot itself holds).
+        delete_emptied_stacks(&self.tx, coll, None)
     }
 
-    /// Delete piles of `coll` (except `keep`) that have no members left — a
+    /// Delete stacks of `coll` (except `keep`) that have no members left — a
     /// source fully absorbed by a merge or drag-out.
     fn delete_emptied(&self, coll: i64, keep: i64) -> Result<()> {
-        delete_emptied_piles(&self.tx, coll, Some(keep))
+        delete_emptied_stacks(&self.tx, coll, Some(keep))
     }
 
     /// Record one image's loaded metadata (the Load pass). Creates the photo row
@@ -1102,16 +1102,16 @@ impl Drop for Catalog {
 /// about 10 ms (measured at 4000 photos by `examples/writer_hold_bulk.rs`, #387; the
 /// longest flag press behind a chunk, release build): capture times 7 ms at 100 rows,
 /// mtimes 5 ms at 250, loose placement 8 ms at 100; EXIF and stats rows are heavier
-/// (about 200 us a row with their JSON), so 40; a draft pile of five photos is about
+/// (about 200 us a row with their JSON), so 40; a draft stack of five photos is about
 /// 2.5 ms to stage and 2.5 ms to add.
 const LOAD_CHUNK: usize = 100;
 const MTIME_CHUNK: usize = 250;
 const EXIF_CHUNK: usize = 40;
 const STATS_CHUNK: usize = 40;
 const LOOSE_CHUNK: usize = 100;
-/// Draft piles staged in one transaction by [`Catalog::replace_draft_piles`].
+/// Draft stacks staged in one transaction by [`Catalog::replace_draft_stacks`].
 const STAGE_CHUNK: usize = 15;
-/// Draft piles appended in one transaction by [`Catalog::add_draft_piles`].
+/// Draft stacks appended in one transaction by [`Catalog::add_draft_stacks`].
 const ADD_CHUNK: usize = 12;
 /// How long a bulk write lets go of the writer between chunks.
 const CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
@@ -1286,15 +1286,15 @@ impl Catalog {
                 // dropped (#105), which meant a one-shot, once-per-user
                 // migration of everything the app knows left no evidence of
                 // what it moved — exactly the thing you want in the log when
-                // somebody reports that a name or a pile went missing.
+                // somebody reports that a name or a stack went missing.
                 if let Some(s) = migrate::migrate_from_ledger(&cat, ledger)? {
                     let _ = cat.meta_set(
                         "migrated_summary",
                         &format!(
                             "{} collection(s), {} import(s), {} name(s), {} merge(s), \
-                             {} split(s), {} pile(s) ({} skipped), {} flag(s), {} recent(s)",
+                             {} split(s), {} stack(s) ({} skipped), {} flag(s), {} recent(s)",
                             s.collections, s.imports, s.names, s.merges, s.splits,
-                            s.piles, s.piles_skipped, s.flags, s.recents
+                            s.stacks, s.stacks_skipped, s.flags, s.recents
                         ),
                     );
                 }
@@ -1512,7 +1512,7 @@ impl Catalog {
 
     /// The write connection's guard, recovered if a panic inside a transaction
     /// poisoned the mutex: refusing every later write would spread one bug to
-    /// picks, edits and piles until a restart (#389). A `Transaction` rolls back as
+    /// picks, edits and stacks until a restart (#389). A `Transaction` rolls back as
     /// the panic unwinds, but a raw BEGIN (or a panic before the `Transaction`
     /// exists) would leave the connection inside an open transaction that the next
     /// writer joins, so recovery rolls back whatever is still open.
@@ -1943,12 +1943,12 @@ impl Catalog {
         Ok(())
     }
 
-    // -------------------------------------------------------------- piles (v7)
+    // -------------------------------------------------------------- stacks (v7)
 
-    /// Every pile of a collection — draft and kept — with its members, so a
+    /// Every stack of a collection — draft and kept — with its members, so a
     /// collection can be shown without re-clustering. Empty when the collection
-    /// has never been scanned (no piles persisted yet).
-    pub fn piles_of(&self, collection_path: &str) -> Result<Vec<StoredPile>> {
+    /// has never been scanned (no stacks persisted yet).
+    pub fn stacks_of(&self, collection_path: &str) -> Result<Vec<StoredStack>> {
         let collection_path = pathkey::canon_keep_case(collection_path);
         let conn = self.reader();
         let coll: Option<i64> = conn
@@ -1956,7 +1956,7 @@ impl Catalog {
             .optional()?;
         let Some(coll) = coll else { return Ok(vec![]) };
         let mut st = conn.prepare(
-            "SELECT id, uuid, name, draft FROM piles WHERE collection_id=?1 ORDER BY id",
+            "SELECT id, uuid, name, draft FROM stacks WHERE collection_id=?1 ORDER BY id",
         )?;
         let heads: Vec<(i64, String, Option<String>, i64)> = st
             .query_map([coll], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -1964,15 +1964,15 @@ impl Catalog {
         let mut out = Vec::with_capacity(heads.len());
         for (id, uuid, name, draft) in heads {
             let files = members_of(&conn, id)?;
-            out.push(StoredPile { uuid, name, draft: draft != 0, files });
+            out.push(StoredStack { uuid, name, draft: draft != 0, files });
         }
         Ok(out)
     }
 
-    /// Persist a clustering result, replacing this collection's draft piles and
-    /// leaving kept piles alone (a full re-cluster). Staged in chunks, swapped in by one
+    /// Persist a clustering result, replacing this collection's draft stacks and
+    /// leaving kept stacks alone (a full re-cluster). Staged in chunks, swapped in by one
     /// short transaction: a reader never sees half of it (#387).
-    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+    pub fn replace_draft_stacks(&self, collection_path: &str, stacks: &[NewDraftStack]) -> Result<()> {
         // A whole collection's drafts in one transaction held the writer for 400-500 ms at
         // 4000 photos (#387), and a press waited all of it. The new set is staged in
         // chunks into a temp table (this connection only: no reader sees it), then one
@@ -1994,13 +1994,13 @@ impl Catalog {
             ))?;
             Ok(())
         })?;
-        let indexed: Vec<(usize, &NewDraftPile)> = piles.iter().enumerate().collect();
-        let staged = self.in_chunks(&indexed, STAGE_CHUNK, |tx, (idx, pile)| {
-            for (pos, file) in pile.files.iter().enumerate() {
+        let indexed: Vec<(usize, &NewDraftStack)> = stacks.iter().enumerate().collect();
+        let staged = self.in_chunks(&indexed, STAGE_CHUNK, |tx, (idx, stack)| {
+            for (pos, file) in stack.files.iter().enumerate() {
                 let id = photo_id(&tx.tx, coll, file)?;
                 tx.tx.execute(
                     &format!("INSERT INTO {stage}(idx, name, pos, photo_id) VALUES(?1, ?2, ?3, ?4)"),
-                    params![*idx as i64, pile.name, pos as i64, id],
+                    params![*idx as i64, stack.name, pos as i64, id],
                 )?;
             }
             Ok(())
@@ -2010,18 +2010,18 @@ impl Catalog {
         swapped
     }
 
-    /// Append draft piles for newly-ungrouped images without touching existing
-    /// piles (the incremental cluster). A chunk of piles a transaction (#387).
-    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+    /// Append draft stacks for newly-ungrouped images without touching existing
+    /// stacks (the incremental cluster). A chunk of stacks a transaction (#387).
+    pub fn add_draft_stacks(&self, collection_path: &str, stacks: &[NewDraftStack]) -> Result<()> {
         let collection_path = pathkey::canon_keep_case(collection_path);
         let coll: i64 = self
             .reader()
             .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
             .context("collection not registered")?;
-        self.in_chunks(piles, ADD_CHUNK, |tx, pile| tx.insert_draft_piles(coll, std::slice::from_ref(pile)))
+        self.in_chunks(stacks, ADD_CHUNK, |tx, stack| tx.insert_draft_stacks(coll, std::slice::from_ref(stack)))
     }
 
-    /// Record photos the grouping scan handled but left out of every pile as
+    /// Record photos the grouping scan handled but left out of every stack as
     /// loose photos of the collection, so they count as grouped. A photo that
     /// already has an entry keeps it. A chunk of files a transaction (#387).
     pub fn place_loose(&self, collection_path: &str, files: &[String]) -> Result<()> {
@@ -2041,7 +2041,7 @@ impl Catalog {
         })
     }
 
-    /// The positions of a collection's piles and loose photos, `None` where
+    /// The positions of a collection's stacks and loose photos, `None` where
     /// never placed. Empty for an unregistered collection.
     pub fn positions_of(&self, collection_path: &str) -> Result<Vec<(Element, Option<i64>)>> {
         let conn = self.reader();
@@ -2059,7 +2059,7 @@ impl Catalog {
     }
 
     /// The collection's photos that have an entry, lowercased filenames: the
-    /// ones grouping has handled (in a pile, or loose). The incremental scan
+    /// ones grouping has handled (in a stack, or loose). The incremental scan
     /// groups only the others.
     pub fn entered_files(&self, collection_path: &str) -> Result<std::collections::HashSet<String>> {
         let conn = self.reader();
@@ -2075,23 +2075,23 @@ impl Catalog {
         Ok(v)
     }
 
-    /// Apply a membership patch by pile uuid: `Some(files)` replaces a pile's
-    /// members, `None` deletes the pile. Frames left in no pile become unpiled.
+    /// Apply a membership patch by stack uuid: `Some(files)` replaces a stack's
+    /// members, `None` deletes the stack. Frames left in no stack become unstacked.
     /// The whole patch is one transaction (all-or-nothing).
-    pub fn update_pile_images(&self, patch: &[(String, Option<Vec<String>>)]) -> Result<()> {
+    pub fn update_stack_images(&self, patch: &[(String, Option<Vec<String>>)]) -> Result<()> {
         self.transaction(|tx| {
             for (uuid, files) in patch {
-                tx.update_pile(Some(uuid), files.as_deref(), Actor::User, None)?;
+                tx.update_stack(Some(uuid), files.as_deref(), Actor::User, None)?;
             }
             Ok(())
         })
     }
 
-    /// One pile-membership write in its own transaction (create / replace /
-    /// delete). Exclusive membership means a merge, a drag between piles, a
-    /// carve, and a drag-to-unpile are all this one call — see
-    /// [`CatalogTx::update_pile`]. `collection` is canonicalised here.
-    pub fn update_pile(
+    /// One stack-membership write in its own transaction (create / replace /
+    /// delete). Exclusive membership means a merge, a drag between stacks, a
+    /// carve, and a drag-to-unstack are all this one call — see
+    /// [`CatalogTx::update_stack`]. `collection` is canonicalised here.
+    pub fn update_stack(
         &self,
         uuid: Option<&str>,
         images: Option<&[String]>,
@@ -2099,7 +2099,7 @@ impl Catalog {
         collection: Option<&str>,
     ) -> Result<Option<String>> {
         let cp = collection.map(pathkey::canon_keep_case);
-        self.transaction(|tx| tx.update_pile(uuid, images, actor, cp.as_deref()))
+        self.transaction(|tx| tx.update_stack(uuid, images, actor, cp.as_deref()))
     }
 
     // ------------------------------------------------------ image metadata (v8)
@@ -2332,14 +2332,14 @@ impl Catalog {
         Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
     }
 
-    /// Stacks (piles of two or more frames) and single-frame piles in a
+    /// Stacks (stacks of two or more frames) and single-frame stacks in a
     /// collection, by its public id.
-    pub fn pile_counts(&self, collection_uuid: &str) -> Result<(usize, usize)> {
+    pub fn stack_counts(&self, collection_uuid: &str) -> Result<(usize, usize)> {
         let (stacks, singles): (i64, i64) = self.reader().query_row(
             "SELECT COALESCE(SUM(n > 1), 0), COALESCE(SUM(n = 1), 0) FROM ( \
-               SELECT COUNT(e.child_id) AS n FROM piles p \
+               SELECT COUNT(e.child_id) AS n FROM stacks p \
                JOIN collections c ON c.id = p.collection_id \
-               LEFT JOIN entries e ON e.parent_kind = 'pile' AND e.parent_id = p.id \
+               LEFT JOIN entries e ON e.parent_kind = 'stack' AND e.parent_id = p.id \
                WHERE c.uuid = ?1 GROUP BY p.id)",
             [collection_uuid],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -2517,9 +2517,9 @@ impl Catalog {
         Ok(())
     }
 
-    // ------------------------------------------------------------------ piles
+    // ------------------------------------------------------------------ stacks
 
-    /// All piles, in creation order (oldest first — parity with the ledger's
+    /// All stacks, in creation order (oldest first — parity with the ledger's
     /// vector, which callers reverse for newest-first).
     /// Collections with their row ids. The rest of the app addresses
     /// collections by path; the MCP surface addresses them by id, because an
@@ -2543,18 +2543,18 @@ impl Catalog {
             .optional()?)
     }
 
-    /// The kept piles of one collection, by collection id, each with its own
+    /// The kept stacks of one collection, by collection id, each with its own
     /// id and members.
     ///
-    /// Returns draft and kept piles alike (since v7 both are stored rows; the
+    /// Returns draft and kept stacks alike (since v7 both are stored rows; the
     /// `draft` column tells them apart but is not read here).
-    pub fn piles_with_ids(
+    pub fn stacks_with_ids(
         &self,
         collection_id: i64,
     ) -> Result<Vec<(String, Option<String>, Vec<String>)>> {
         let conn = self.reader();
         let mut st = conn
-            .prepare("SELECT id, uuid, name FROM piles WHERE collection_id=?1 ORDER BY id")?;
+            .prepare("SELECT id, uuid, name FROM stacks WHERE collection_id=?1 ORDER BY id")?;
         let heads = st
             .query_map([collection_id], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
@@ -2568,16 +2568,16 @@ impl Catalog {
         Ok(out)
     }
 
-    /// One pile by id, with the absolute paths of its members — resolved
-    /// against its collection's folder, since pile membership is stored by
+    /// One stack by id, with the absolute paths of its members — resolved
+    /// against its collection's folder, since stack membership is stored by
     /// filename so it survives the collection moving.
-    pub fn pile_by_uuid(&self, pile_uuid: &str) -> Result<Option<PileDetail>> {
+    pub fn stack_by_uuid(&self, stack_uuid: &str) -> Result<Option<StackDetail>> {
         let conn = self.reader();
         let head = conn
             .query_row(
-                "SELECT p.name, c.path, c.name, p.id FROM piles p
+                "SELECT p.name, c.path, c.name, p.id FROM stacks p
                  JOIN collections c ON c.id = p.collection_id WHERE p.uuid=?1",
-                [pile_uuid],
+                [stack_uuid],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
@@ -2588,11 +2588,11 @@ impl Catalog {
                 },
             )
             .optional()?;
-        let Some((name, coll_path, coll_name, pile_id)) = head else { return Ok(None) };
-        let files = members_of(&conn, pile_id)?;
-        Ok(Some(PileDetail {
-            id: pile_id,
-            uuid: pile_uuid.to_string(),
+        let Some((name, coll_path, coll_name, stack_id)) = head else { return Ok(None) };
+        let files = members_of(&conn, stack_id)?;
+        Ok(Some(StackDetail {
+            id: stack_id,
+            uuid: stack_uuid.to_string(),
             name,
             collection_name: coll_name,
             paths: files.iter().map(|f| pathkey::join(&coll_path, f)).collect(),
@@ -2600,8 +2600,8 @@ impl Catalog {
         }))
     }
 
-    pub fn piles_all(&self) -> Result<Vec<ing::GroupingPile>> {
-        self.piles_query(None)
+    pub fn stacks_all(&self) -> Result<Vec<ing::GroupingStack>> {
+        self.stacks_query(None)
     }
 
     /// When the photo's flag/label last changed (the sidecar freshness stamp).
@@ -2612,7 +2612,7 @@ impl Catalog {
     }
 
     /// A file that has been recycled leaves its collection (#314), in one
-    /// transaction: out of its pile (a pile it empties goes too), its entry and
+    /// transaction: out of its stack (a stack it empties goes too), its entry and
     /// photo row deleted (flag, label, capture time, decode note), and the
     /// collection's cover cleared if it was this file. Develop edits and history
     /// keyed by the path are left as they are. A path the catalog does not know is
@@ -2647,19 +2647,19 @@ impl Catalog {
             .is_some())
     }
 
-    /// Every KEPT pile of every collection, oldest first: what Home shows. Drafts
-    /// are left out because every scan adds new ones, so the newest piles of the
+    /// Every KEPT stack of every collection, oldest first: what Home shows. Drafts
+    /// are left out because every scan adds new ones, so the newest stacks of the
     /// catalog are always drafts and would crowd out the ones the user made (#300).
-    pub fn kept_piles_all(&self) -> Result<Vec<ing::GroupingPile>> {
-        self.piles_query_where(None, true)
+    pub fn kept_stacks_all(&self) -> Result<Vec<ing::GroupingStack>> {
+        self.stacks_query_where(None, true)
     }
 
-    /// The KEPT piles of one collection (user-curated: named, merged, split,
+    /// The KEPT stacks of one collection (user-curated: named, merged, split,
     /// carved), which a scan applies over a fresh clustering. Drafts are left
     /// out on purpose: they are the previous clustering's suggestion, and the
     /// scan re-derives and re-saves them.
-    pub fn kept_piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
-        let all = self.piles_query_where(Some(collection), true)?;
+    pub fn kept_stacks_for(&self, collection: &str) -> Result<Vec<ing::GroupingStack>> {
+        let all = self.stacks_query_where(Some(collection), true)?;
         Ok(all)
     }
 
@@ -2667,7 +2667,7 @@ impl Catalog {
     /// from `source_path` into it, with everything the catalog keyed by their
     /// path: the photo rows (flag, label, capture time), develop edits and
     /// recents, re-keyed from the old path to the new one. They leave the
-    /// source's piles; in the new collection they have no entry, so it is
+    /// source's stacks; in the new collection they have no entry, so it is
     /// grouped fresh when opened. One transaction: a clash (a photo row
     /// already at a new path) fails the whole move and changes nothing.
     /// Returns the new collection's id. Moving the files on disk is the
@@ -2748,19 +2748,19 @@ impl Catalog {
         Ok(dest_id)
     }
 
-    /// Piles of one collection (lowercased path key), creation order.
-    pub fn piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
-        self.piles_query(Some(collection))
+    /// Stacks of one collection (lowercased path key), creation order.
+    pub fn stacks_for(&self, collection: &str) -> Result<Vec<ing::GroupingStack>> {
+        self.stacks_query(Some(collection))
     }
 
-    fn piles_query(&self, collection: Option<&str>) -> Result<Vec<ing::GroupingPile>> {
-        self.piles_query_where(collection, false)
+    fn stacks_query(&self, collection: Option<&str>) -> Result<Vec<ing::GroupingStack>> {
+        self.stacks_query_where(collection, false)
     }
 
-    fn piles_query_where(&self, collection: Option<&str>, kept_only: bool) -> Result<Vec<ing::GroupingPile>> {
+    fn stacks_query_where(&self, collection: Option<&str>, kept_only: bool) -> Result<Vec<ing::GroupingStack>> {
         let conn = self.reader();
         let mut st = conn.prepare(
-            "SELECT p.id, lower(c.path), p.name FROM piles p
+            "SELECT p.id, lower(c.path), p.name FROM stacks p
              JOIN collections c ON c.id = p.collection_id
              WHERE (?1 IS NULL OR lower(c.path) = lower(?1)) AND (?2 = 0 OR p.draft = 0)
              ORDER BY p.id",
@@ -2773,15 +2773,15 @@ impl Catalog {
         let mut out = Vec::with_capacity(heads.len());
         for (id, coll, name) in heads {
             let files = members_of(&conn, id)?;
-            out.push(ing::GroupingPile { collection: coll, files, name });
+            out.push(ing::GroupingStack { collection: coll, files, name });
         }
         Ok(out)
     }
 
-    /// Create a pile in the collection at `collection_path` (any case). The
-    /// files are first detached from any existing pile of that collection —
-    /// a file lives in one pile — and emptied piles are dropped.
-    pub fn pile_create(
+    /// Create a stack in the collection at `collection_path` (any case). The
+    /// files are first detached from any existing stack of that collection —
+    /// a file lives in one stack — and emptied stacks are dropped.
+    pub fn stack_create(
         &self,
         collection_path: &str,
         files: &[String],
@@ -2802,18 +2802,18 @@ impl Catalog {
             .context("collection not registered")?;
         Self::detach_files_tx(&tx, coll, files)?;
         tx.execute(
-            "INSERT INTO piles(collection_id, name) VALUES(?1, ?2)",
+            "INSERT INTO stacks(collection_id, name) VALUES(?1, ?2)",
             params![coll, name.filter(|n| !n.trim().is_empty())],
         )?;
-        let pile_id = tx.last_insert_rowid();
-        set_members(&tx, pile_id, files)?;
+        let stack_id = tx.last_insert_rowid();
+        set_members(&tx, stack_id, files)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Remove `files` from every pile of the collection, dropping emptied
-    /// piles (drag-out / new-collection detach).
-    pub fn pile_detach_files(&self, collection_path: &str, files: &[String]) -> Result<()> {
+    /// Remove `files` from every stack of the collection, dropping emptied
+    /// stacks (drag-out / new-collection detach).
+    pub fn stack_detach_files(&self, collection_path: &str, files: &[String]) -> Result<()> {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
@@ -2836,15 +2836,15 @@ impl Catalog {
             let pos = top_position_of_photo(tx, photo)?;
             tx.execute(
                 "UPDATE entries SET parent_kind='collection', parent_id=?2, position=?3
-                 WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile'",
+                 WHERE child_kind='photo' AND child_id=?1 AND parent_kind='stack'",
                 params![photo, coll, pos],
             )?;
         }
-        delete_emptied_piles(tx, coll, None)
+        delete_emptied_stacks(tx, coll, None)
     }
 
-    /// Delete every pile of the collection containing any of `files`.
-    pub fn pile_dissolve_containing(&self, collection_path: &str, files: &[String]) -> Result<()> {
+    /// Delete every stack of the collection containing any of `files`.
+    pub fn stack_dissolve_containing(&self, collection_path: &str, files: &[String]) -> Result<()> {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
@@ -2857,28 +2857,28 @@ impl Catalog {
         };
         for f in files {
             let Some(photo) = photo_id_if_any(&conn, coll, f)? else { continue };
-            let pile: Option<i64> = conn
+            let stack: Option<i64> = conn
                 .query_row(
-                    "SELECT parent_id FROM entries WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile'",
+                    "SELECT parent_id FROM entries WHERE child_kind='photo' AND child_id=?1 AND parent_kind='stack'",
                     [photo],
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(pile) = pile {
-                loosen_pile(&conn, pile)?;
-                conn.execute("DELETE FROM piles WHERE id=?1", [pile])?;
+            if let Some(stack) = stack {
+                loosen_stack(&conn, stack)?;
+                conn.execute("DELETE FROM stacks WHERE id=?1", [stack])?;
             }
         }
         Ok(())
     }
 
-    /// Delete all piles of a collection (reset-groupings).
+    /// Delete all stacks of a collection (reset-groupings).
     /// Undo every structural decision the user made about one collection —
-    /// merges, splits and kept piles — as a single unit.
+    /// merges, splits and kept stacks — as a single unit.
     ///
     /// This was three independent commits (CODE-REVIEW-FINDINGS.md #13), so a
     /// crash or error part-way left half-reset state the old single-file save
-    /// could never have produced: piles gone but merges still applied, or the
+    /// could never have produced: stacks gone but merges still applied, or the
     /// reverse. One user gesture, one transaction.
     pub fn reset_collection_structure(&self, collection_path: &str, scope: &str) -> Result<()> {
         let prefix = pathkey::dir_prefix(collection_path);
@@ -2907,7 +2907,7 @@ impl Catalog {
             "DELETE FROM splits WHERE scope=?1 AND substr(lower(key), 1, length(?2)) = ?2",
             params![scope, prefix.as_str()],
         )?;
-        // Regrouping from scratch: no piles, and no photo counts as placed, so
+        // Regrouping from scratch: no stacks, and no photo counts as placed, so
         // the next scan groups every photo again.
         let coll: Option<i64> = tx
             .query_row(
@@ -2917,7 +2917,7 @@ impl Catalog {
             )
             .optional()?;
         if let Some(coll) = coll {
-            tx.execute("DELETE FROM piles WHERE collection_id=?1", [coll])?;
+            tx.execute("DELETE FROM stacks WHERE collection_id=?1", [coll])?;
             tx.execute(
                 "DELETE FROM entries WHERE child_kind='photo'
                    AND child_id IN (SELECT id FROM photos WHERE collection_id=?1)",
@@ -2930,10 +2930,10 @@ impl Catalog {
     }
 
 
-    /// Name (or clear the name of) the pile of `collection_path` that contains
-    /// `member` — the grouping-rename write-through that keeps Home pile names
+    /// Name (or clear the name of) the stack of `collection_path` that contains
+    /// `member` — the grouping-rename write-through that keeps Home stack names
     /// in sync.
-    pub fn pile_set_name_by_member(
+    pub fn stack_set_name_by_member(
         &self,
         collection_path: &str,
         member: &str,
@@ -2951,9 +2951,9 @@ impl Catalog {
         };
         let Some(photo) = photo_id_if_any(&conn, coll, member)? else { return Ok(()) };
         conn.execute(
-            "UPDATE piles SET name=?2 WHERE id IN
+            "UPDATE stacks SET name=?2 WHERE id IN
                (SELECT parent_id FROM entries
-                WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile')",
+                WHERE child_kind='photo' AND child_id=?1 AND parent_kind='stack')",
             params![photo, name],
         )?;
         Ok(())
@@ -3396,7 +3396,7 @@ impl Catalog {
     /// - **`source='registered'` only.** An `import` row records that
     ///   Storylight copied files somewhere and verified them; that is history,
     ///   not a guess, and is never deleted by a cleanup.
-    /// - **No kept piles.** A pile is a user decision. If one exists, someone
+    /// - **No kept stacks.** A stack is a user decision. If one exists, someone
     ///   worked in that folder and it is not junk whatever its name.
     ///
     /// Flags and develop edits are keyed by path, not by collection, so they
@@ -3419,10 +3419,10 @@ impl Catalog {
             if !excluded {
                 continue;
             }
-            // Kept piles only: drafts are the grouping pass's disposable
+            // Kept stacks only: drafts are the grouping pass's disposable
             // suggestion, written on first open, and cascade away with the row.
             let kept: i64 = conn.query_row(
-                "SELECT count(*) FROM piles WHERE collection_id=?1 AND draft=0",
+                "SELECT count(*) FROM stacks WHERE collection_id=?1 AND draft=0",
                 [id],
                 |r| r.get(0),
             )?;
@@ -3521,12 +3521,12 @@ pub struct PhotoSummary {
 
 // ------------------------------------------------------- the entries tree (v14)
 //
-// Pile membership is `entries` rows: a photo under a pile, positioned. These
+// Stack membership is `entries` rows: a photo under a stack, positioned. These
 // are the only writers of photo entries outside the migration.
 
 /// The photo row for `filename` in collection `coll`, created if the catalog
 /// has never seen it. `filename` keeps the case the caller gave (the scan's
-/// own spelling), which is what pile members are compared by.
+/// own spelling), which is what stack members are compared by.
 fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i64> {
     let coll_path: String = conn.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
     let key = pathkey::canon(&pathkey::join(&coll_path, filename));
@@ -3547,19 +3547,19 @@ fn photo_id_if_any(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Re
     Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0)).optional()?)
 }
 
-/// Make `files` exactly the members of `pile_id`, in that order. A photo has
-/// one entry, so moving it here takes it out of any other pile (exclusive
+/// Make `files` exactly the members of `stack_id`, in that order. A photo has
+/// one entry, so moving it here takes it out of any other stack (exclusive
 /// membership). A former member not in `files` stays in the collection as a
 /// loose photo: removing it was deliberate, so grouping leaves it be.
-pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[String]) -> Result<()> {
-    let coll: i64 = conn.query_row("SELECT collection_id FROM piles WHERE id=?1", [pile_id], |r| r.get(0))?;
+pub(crate) fn set_members(conn: &rusqlite::Connection, stack_id: i64, files: &[String]) -> Result<()> {
+    let coll: i64 = conn.query_row("SELECT collection_id FROM stacks WHERE id=?1", [stack_id], |r| r.get(0))?;
     let mut ids = Vec::with_capacity(files.len());
     for f in files {
         ids.push(photo_id(conn, coll, f)?);
     }
-    // A pile with no place yet takes the earliest place its photos had, so a
-    // pile made where the user dropped stays there (not at the end).
-    let own = pile_position(conn, pile_id)?;
+    // A stack with no place yet takes the earliest place its photos had, so a
+    // stack made where the user dropped stays there (not at the end).
+    let own = stack_position(conn, stack_id)?;
     let mut hint: Option<i64> = None;
     if own.is_none() {
         for id in &ids {
@@ -3572,9 +3572,9 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
     let keep: std::collections::HashSet<i64> = ids.iter().copied().collect();
     let current: Vec<i64> = {
         let mut st = conn.prepare(
-            "SELECT child_id FROM entries WHERE parent_kind='pile' AND parent_id=?1 AND child_kind='photo'",
+            "SELECT child_id FROM entries WHERE parent_kind='stack' AND parent_id=?1 AND child_kind='photo'",
         )?;
-        let v = st.query_map([pile_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let v = st.query_map([stack_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
     for old in current.into_iter().filter(|id| !keep.contains(id)) {
@@ -3587,31 +3587,31 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
     for (pos, id) in ids.iter().enumerate() {
         conn.execute(
             "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
-             VALUES('pile', ?1, 'photo', ?2, ?3)
+             VALUES('stack', ?1, 'photo', ?2, ?3)
              ON CONFLICT(child_kind, child_id) DO UPDATE SET
-               parent_kind='pile', parent_id=excluded.parent_id, position=excluded.position",
-            params![pile_id, id, pos as i64],
+               parent_kind='stack', parent_id=excluded.parent_id, position=excluded.position",
+            params![stack_id, id, pos as i64],
         )?;
     }
     if let Some(p) = hint {
         conn.execute(
-            "UPDATE entries SET position=?2 WHERE child_kind='pile' AND child_id=?1 AND position IS NULL",
-            params![pile_id, p],
+            "UPDATE entries SET position=?2 WHERE child_kind='stack' AND child_id=?1 AND position IS NULL",
+            params![stack_id, p],
         )?;
     }
     Ok(())
 }
 
-/// Where a pile sits among its collection's elements (`None` = unplaced).
-fn pile_position(conn: &rusqlite::Connection, pile_id: i64) -> Result<Option<i64>> {
+/// Where a stack sits among its collection's elements (`None` = unplaced).
+fn stack_position(conn: &rusqlite::Connection, stack_id: i64) -> Result<Option<i64>> {
     Ok(conn
-        .query_row("SELECT position FROM entries WHERE child_kind='pile' AND child_id=?1", [pile_id], |r| r.get(0))
+        .query_row("SELECT position FROM entries WHERE child_kind='stack' AND child_id=?1", [stack_id], |r| r.get(0))
         .optional()?
         .flatten())
 }
 
 /// Where a photo sits among its collection's elements: its own position when
-/// loose, its pile's when in one.
+/// loose, its stack's when in one.
 fn top_position_of_photo(conn: &rusqlite::Connection, photo: i64) -> Result<Option<i64>> {
     let row: Option<(String, i64, Option<i64>)> = conn
         .query_row(
@@ -3621,33 +3621,33 @@ fn top_position_of_photo(conn: &rusqlite::Connection, photo: i64) -> Result<Opti
         )
         .optional()?;
     match row {
-        Some((k, pile, _)) if k == "pile" => pile_position(conn, pile),
+        Some((k, stack, _)) if k == "stack" => stack_position(conn, stack),
         Some((_, _, pos)) => Ok(pos),
         None => Ok(None),
     }
 }
 
-/// Before a pile is deleted, its photos become loose where it was, so a
+/// Before a stack is deleted, its photos become loose where it was, so a
 /// dissolve leaves them in its place rather than at the end of the grid: in
-/// the pile's own order, one apart from the pile's slot up, so no two tie
-/// (the pile's neighbours are [`ORDER_GAP`] away).
-fn loosen_pile(conn: &rusqlite::Connection, pile_id: i64) -> Result<()> {
-    let pos = pile_position(conn, pile_id)?;
+/// the stack's own order, one apart from the stack's slot up, so no two tie
+/// (the stack's neighbours are [`ORDER_GAP`] away).
+fn loosen_stack(conn: &rusqlite::Connection, stack_id: i64) -> Result<()> {
+    let pos = stack_position(conn, stack_id)?;
     let members: Vec<i64> = {
         let mut st = conn.prepare(
-            "SELECT child_id FROM entries WHERE parent_kind='pile' AND parent_id=?1 AND child_kind='photo'
+            "SELECT child_id FROM entries WHERE parent_kind='stack' AND parent_id=?1 AND child_kind='photo'
              ORDER BY position, rowid",
         )?;
-        let v = st.query_map([pile_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let v = st.query_map([stack_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
     for (i, photo) in members.iter().enumerate() {
         let at = pos.map(|p| p + (i as i64).min(ORDER_GAP - 1));
         conn.execute(
             "UPDATE entries SET parent_kind='collection',
-               parent_id=(SELECT collection_id FROM piles WHERE id=?1), position=?3
+               parent_id=(SELECT collection_id FROM stacks WHERE id=?1), position=?3
              WHERE child_kind='photo' AND child_id=?2",
-            params![pile_id, photo, at],
+            params![stack_id, photo, at],
         )?;
     }
     Ok(())
@@ -3657,12 +3657,12 @@ fn loosen_pile(conn: &rusqlite::Connection, pile_id: i64) -> Result<()> {
 /// insert between two neighbours fits without renumbering.
 pub const ORDER_GAP: i64 = 1024;
 
-/// A top-level element of a collection: a pile, by uuid, or a loose photo, by
-/// filename. Serialised as `{"pile": uuid}` / `{"photo": filename}`.
+/// A top-level element of a collection: a stack, by uuid, or a loose photo, by
+/// filename. Serialised as `{"stack": uuid}` / `{"photo": filename}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Element {
-    Pile(String),
+    Stack(String),
     Photo(String),
 }
 
@@ -3683,13 +3683,13 @@ pub fn order_positions(current: &[(Element, Option<i64>)], order: &[Element]) ->
     items
 }
 
-/// The positions of a collection's top-level elements (its piles and loose
+/// The positions of a collection's top-level elements (its stacks and loose
 /// photos), `None` where never placed. Sorted by element, so two readings of
 /// the same state compare equal.
 fn positions_in(conn: &rusqlite::Connection, coll: i64) -> Result<Vec<(Element, Option<i64>)>> {
     let mut st = conn.prepare_cached(
         "SELECT e.child_kind, p.uuid, ph.filename, e.position FROM entries e
-         LEFT JOIN piles p ON e.child_kind = 'pile' AND p.id = e.child_id
+         LEFT JOIN stacks p ON e.child_kind = 'stack' AND p.id = e.child_id
          LEFT JOIN photos ph ON e.child_kind = 'photo' AND ph.id = e.child_id
          WHERE e.parent_kind = 'collection' AND e.parent_id = ?1",
     )?;
@@ -3700,7 +3700,7 @@ fn positions_in(conn: &rusqlite::Connection, coll: i64) -> Result<Vec<(Element, 
     for row in rows {
         let (kind, uuid, filename, pos) = row?;
         let el = match (kind.as_str(), uuid, filename) {
-            ("pile", Some(u), _) => Element::Pile(u),
+            ("stack", Some(u), _) => Element::Stack(u),
             ("photo", _, Some(f)) => Element::Photo(f),
             _ => continue,
         };
@@ -3711,16 +3711,16 @@ fn positions_in(conn: &rusqlite::Connection, coll: i64) -> Result<Vec<(Element, 
 }
 
 /// Set the position of each listed top-level element of `coll`. An element
-/// that isn't one (a photo inside a pile, or one grouping hasn't handled) is
+/// that isn't one (a photo inside a stack, or one grouping hasn't handled) is
 /// left alone: no entry is made for it.
 fn set_positions_in(conn: &rusqlite::Connection, coll: i64, items: &[(Element, Option<i64>)]) -> Result<()> {
     for (el, pos) in items {
         match el {
-            Element::Pile(u) => {
+            Element::Stack(u) => {
                 conn.execute(
                     "UPDATE entries SET position = ?3
-                     WHERE child_kind = 'pile' AND parent_kind = 'collection' AND parent_id = ?2
-                       AND child_id = (SELECT id FROM piles WHERE uuid = ?1)",
+                     WHERE child_kind = 'stack' AND parent_kind = 'collection' AND parent_id = ?2
+                       AND child_id = (SELECT id FROM stacks WHERE uuid = ?1)",
                     params![u, coll, pos],
                 )?;
             }
@@ -3739,22 +3739,22 @@ fn set_positions_in(conn: &rusqlite::Connection, coll: i64, items: &[(Element, O
     Ok(())
 }
 
-/// A pile's member filenames, in their order.
-fn members_of(conn: &rusqlite::Connection, pile_id: i64) -> Result<Vec<String>> {
+/// A stack's member filenames, in their order.
+fn members_of(conn: &rusqlite::Connection, stack_id: i64) -> Result<Vec<String>> {
     let mut st = conn.prepare_cached(
         "SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id
-         WHERE e.parent_kind='pile' AND e.parent_id=?1 AND e.child_kind='photo'
+         WHERE e.parent_kind='stack' AND e.parent_id=?1 AND e.child_kind='photo'
          ORDER BY e.position, e.rowid",
     )?;
-    let v = st.query_map([pile_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let v = st.query_map([stack_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(v)
 }
 
-/// Delete the piles of `coll` (other than `keep`) with no members left.
-fn delete_emptied_piles(conn: &rusqlite::Connection, coll: i64, keep: Option<i64>) -> Result<()> {
+/// Delete the stacks of `coll` (other than `keep`) with no members left.
+fn delete_emptied_stacks(conn: &rusqlite::Connection, coll: i64, keep: Option<i64>) -> Result<()> {
     conn.execute(
-        "DELETE FROM piles WHERE collection_id=?1 AND id IS NOT ?2
-           AND id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='pile')",
+        "DELETE FROM stacks WHERE collection_id=?1 AND id IS NOT ?2
+           AND id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='stack')",
         params![coll, keep],
     )?;
     Ok(())
@@ -3936,34 +3936,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #387: replacing a collection's draft piles writes the new set in chunks without
+    /// #387: replacing a collection's draft stacks writes the new set in chunks without
     /// showing it, then swaps it in with one short transaction, so a reader (the grid
     /// opening, a sheet, an undo) sees the old set whole or the new set whole, never half.
     #[test]
-    fn replace_draft_piles_is_never_seen_half_done() {
+    fn replace_draft_stacks_is_never_seen_half_done() {
         let n = 3000;
         let (cat, dir) = bulk_catalog("replace", n);
         let names = |lo: usize, hi: usize| -> Vec<String> { (lo..hi).map(|i| format!("img_{i:05}.cr3")).collect() };
-        let piles_of_5 = |offset: usize| -> Vec<super::NewDraftPile> {
-            (0..n / 5).map(|k| super::NewDraftPile { name: Some(format!("g{offset}-{k}")), files: names(k * 5, k * 5 + 5) }).collect()
+        let stacks_of_5 = |offset: usize| -> Vec<super::NewDraftStack> {
+            (0..n / 5).map(|k| super::NewDraftStack { name: Some(format!("g{offset}-{k}")), files: names(k * 5, k * 5 + 5) }).collect()
         };
-        cat.replace_draft_piles("c:/bench/shoot", &piles_of_5(0)).unwrap();
-        let old = cat.piles_of("c:/bench/shoot").unwrap();
+        cat.replace_draft_stacks("c:/bench/shoot", &stacks_of_5(0)).unwrap();
+        let old = cat.stacks_of("c:/bench/shoot").unwrap();
         assert_eq!(old.len(), n / 5);
 
         let before = cat.transactions();
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = {
             let (cat, done) = (cat.clone(), done.clone());
-            let new = piles_of_5(1);
+            let new = stacks_of_5(1);
             std::thread::spawn(move || {
-                cat.replace_draft_piles("c:/bench/shoot", &new).unwrap();
+                cat.replace_draft_stacks("c:/bench/shoot", &new).unwrap();
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
             })
         };
         let mut seen_old = 0;
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            let now = cat.piles_of("c:/bench/shoot").unwrap();
+            let now = cat.stacks_of("c:/bench/shoot").unwrap();
             assert_eq!(now.len(), n / 5, "never a half set");
             let first = now[0].name.clone().unwrap();
             let prefix = if first.starts_with("g0-") { seen_old += 1; "g0-" } else { "g1-" };
@@ -3973,51 +3973,51 @@ mod tests {
         assert!(seen_old > 0, "a read between the chunks got the old set");
         let chunks = (n / 5 + 14) / 15;
         assert_eq!(cat.transactions() - before, chunks as u64 + 3, "stage table, one transaction a chunk, the swap, the clean-up");
-        let after = cat.piles_of("c:/bench/shoot").unwrap();
+        let after = cat.stacks_of("c:/bench/shoot").unwrap();
         assert_eq!(after.len(), n / 5);
         assert!(after.iter().enumerate().all(|(k, p)| p.draft && p.name.as_deref() == Some(format!("g1-{k}").as_str()) && p.files == names(k * 5, k * 5 + 5)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The swap keeps what the old replace kept: a photo a kept pile or a placement already
+    /// The swap keeps what the old replace kept: a photo a kept stack or a placement already
     /// holds is not taken, and a draft left with no photo is not made.
     #[test]
-    fn replace_draft_piles_leaves_placed_photos_alone() {
+    fn replace_draft_stacks_leaves_placed_photos_alone() {
         let (cat, dir) = bulk_catalog("replace-placed", 12);
         let f = |i: usize| format!("img_{i:05}.cr3");
-        cat.replace_draft_piles("c:/bench/shoot", &[super::NewDraftPile { name: None, files: vec![f(0), f(1), f(2)] }]).unwrap();
-        // The user stacks images 1, 2 and 3 into a kept pile.
-        cat.update_pile(None, Some(&[f(1), f(2), f(3)]), super::Actor::User, Some("c:/bench/shoot")).unwrap();
-        cat.replace_draft_piles(
+        cat.replace_draft_stacks("c:/bench/shoot", &[super::NewDraftStack { name: None, files: vec![f(0), f(1), f(2)] }]).unwrap();
+        // The user stacks images 1, 2 and 3 into a kept stack.
+        cat.update_stack(None, Some(&[f(1), f(2), f(3)]), super::Actor::User, Some("c:/bench/shoot")).unwrap();
+        cat.replace_draft_stacks(
             "c:/bench/shoot",
             &[
-                super::NewDraftPile { name: Some("a".into()), files: vec![f(0), f(1), f(4)] },
-                super::NewDraftPile { name: Some("b".into()), files: vec![f(2), f(3)] },
-                super::NewDraftPile { name: Some("c".into()), files: vec![f(5), f(6)] },
+                super::NewDraftStack { name: Some("a".into()), files: vec![f(0), f(1), f(4)] },
+                super::NewDraftStack { name: Some("b".into()), files: vec![f(2), f(3)] },
+                super::NewDraftStack { name: Some("c".into()), files: vec![f(5), f(6)] },
             ],
         )
         .unwrap();
-        let piles = cat.piles_of("c:/bench/shoot").unwrap();
-        let drafts: Vec<(Option<String>, Vec<String>)> = piles.iter().filter(|p| p.draft).map(|p| (p.name.clone(), p.files.clone())).collect();
+        let stacks = cat.stacks_of("c:/bench/shoot").unwrap();
+        let drafts: Vec<(Option<String>, Vec<String>)> = stacks.iter().filter(|p| p.draft).map(|p| (p.name.clone(), p.files.clone())).collect();
         assert_eq!(
             drafts,
             [(Some("a".into()), vec![f(0), f(4)]), (Some("c".into()), vec![f(5), f(6)])],
-            "1 stays in the kept pile, and b (both members placed) is not made"
+            "1 stays in the kept stack, and b (both members placed) is not made"
         );
-        assert!(piles.iter().any(|p| !p.draft && p.files.len() == 3), "the kept pile is untouched");
+        assert!(stacks.iter().any(|p| !p.draft && p.files.len() == 3), "the kept stack is untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Appending draft piles (the incremental cluster) goes a chunk of piles at a time too.
+    /// Appending draft stacks (the incremental cluster) goes a chunk of stacks at a time too.
     #[test]
-    fn add_draft_piles_commits_in_chunks() {
+    fn add_draft_stacks_commits_in_chunks() {
         let (cat, dir) = bulk_catalog("add-drafts", 650);
-        let piles: Vec<super::NewDraftPile> =
-            (0..130).map(|k| super::NewDraftPile { name: None, files: (k * 5..k * 5 + 5).map(|i| format!("img_{i:05}.cr3")).collect() }).collect();
+        let stacks: Vec<super::NewDraftStack> =
+            (0..130).map(|k| super::NewDraftStack { name: None, files: (k * 5..k * 5 + 5).map(|i| format!("img_{i:05}.cr3")).collect() }).collect();
         let before = cat.transactions();
-        cat.add_draft_piles("c:/bench/shoot", &piles).unwrap();
-        assert_eq!(cat.transactions() - before, 11, "130 piles: 12 a transaction");
-        assert_eq!(cat.piles_of("c:/bench/shoot").unwrap().len(), 130);
+        cat.add_draft_stacks("c:/bench/shoot", &stacks).unwrap();
+        assert_eq!(cat.transactions() - before, 11, "130 stacks: 12 a transaction");
+        assert_eq!(cat.stacks_of("c:/bench/shoot").unwrap().len(), 130);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

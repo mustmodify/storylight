@@ -95,7 +95,7 @@ const CANNED = {
   library_collections: [],
   library_flags: {},
   library_dims: {},
-  home_data: { recent_collections: [], random_piles: [], recent_photos: [], has_any: false },
+  home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false },
   collection_image_counts: [],
   library_undecodable: {},
   tasks_list: [],
@@ -132,7 +132,7 @@ const CANNED = {
 // The Efficiency section's read (devtools timings::report): a table row per span,
 // hop and end to end, and the newest requests' numbers for the graphs.
 CANNED.dev_timings = {
-  commands: ["photo.flag.set", "pile.set"],
+  commands: ["photo.flag.set", "stack.set"],
   count: 3,
   rows: [
     { name: "apply", kind: "span", from: "writer_acquired", to: "applied", count: 3, median_ms: 2.0, p95_ms: 9.0, max_ms: 9.0 },
@@ -140,9 +140,9 @@ CANNED.dev_timings = {
     { name: "end to end", kind: "end_to_end", from: null, to: null, count: 3, median_ms: 21.0, p95_ms: 40.0, max_ms: 40.0 },
   ],
   requests: [
-    { id: "a", command: "pile.set", initiated_at: 1000.0, ok: true, size: 3, values: { apply: 2.0, "bus transit and inbox wait": 0.4, "end to end": 21.0 } },
-    { id: "b", command: "pile.set", initiated_at: 1001.0, ok: false, size: null, values: { apply: 9.0, "bus transit and inbox wait": -1.5, "end to end": 40.0 } },
-    { id: "c", command: "pile.set", initiated_at: 1002.0, ok: true, size: 1, values: { apply: 1.0, "bus transit and inbox wait": 0.1, "end to end": 15.0 } },
+    { id: "a", command: "stack.set", initiated_at: 1000.0, ok: true, size: 3, values: { apply: 2.0, "bus transit and inbox wait": 0.4, "end to end": 21.0 } },
+    { id: "b", command: "stack.set", initiated_at: 1001.0, ok: false, size: null, values: { apply: 9.0, "bus transit and inbox wait": -1.5, "end to end": 40.0 } },
+    { id: "c", command: "stack.set", initiated_at: 1002.0, ok: true, size: 1, values: { apply: 1.0, "bus transit and inbox wait": 0.1, "end to end": 15.0 } },
   ],
 };
 

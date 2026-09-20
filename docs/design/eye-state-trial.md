@@ -151,14 +151,14 @@ already missed per frame (5 the mesh lost, 1 at 0.49).
 
 Within a burst a blink is still a blink whatever the head does (the tilt is
 asked only when there is no burst). The trial walked all frames of the shoot
-in time order; the app walks a pile's frames, so a pile split mid-burst
+in time order; the app walks a stack's frames, so a stack split mid-burst
 judges each part alone.
 
 **Where it runs.** The rank and issues need a frame's neighbours, so the
-burst is judged where piles are known: the collection quality pass
-(`library_quality` -> `collection_quality_in_piles`, from the catalog's
-piles and capture times) that orders piles and crowns a winner, and MCP
-`rank_stack` (`rank_pile`). Both read only the stored records (no extra
+burst is judged where stacks are known: the collection quality pass
+(`library_quality` -> `collection_quality_in_stacks`, from the catalog's
+stacks and capture times) that orders stacks and crowns a winner, and MCP
+`rank_stack` (`rank_stack`). Both read only the stored records (no extra
 decode). Single-frame views (Analysis, `get_frame_metrics`, the minimum-score check)
 judge the frame alone, with the head tilt.
 

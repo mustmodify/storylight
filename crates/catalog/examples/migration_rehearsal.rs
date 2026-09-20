@@ -130,7 +130,7 @@ fn main() -> Result<()> {
         rows
     };
     println!("\n  sample photo paths: {sample:#?}");
-    for t in ["collections", "piles", "photos"] {
+    for t in ["collections", "stacks", "photos"] {
         let missing: i64 =
             after_conn.query_row(&format!("SELECT count(*) FROM {t} WHERE uuid IS NULL"), [], |r| r.get(0))?;
         let total: i64 = after_conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;

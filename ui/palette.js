@@ -242,13 +242,13 @@ function paletteStageB(entry, rest, p, spaced = false) {
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
     }
-  } else if (entry.command === "pile.name.set") {
+  } else if (entry.command === "stack.name.set") {
     const stacks = paletteStacks();
     if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);
     else if (!stacks.length) plan = need("open a stack, or select one, first");
     else if (stacks.length > 1) plan = need(`${stacks.length} stacks are selected: name one at a time`);
-    else plan = { topic: "pile.name.set", payload: { key: stacks[0].key, name: value || null, actor: "user" }, what: value ? `Name the stack "${value}"` : "Clear the stack's name", word };
-  } else if (entry.command === "pile.cover.set") {
+    else plan = { topic: "stack.name.set", payload: { key: stacks[0].key, name: value || null, actor: "user" }, what: value ? `Name the stack "${value}"` : "Clear the stack's name", word };
+  } else if (entry.command === "stack.cover.set") {
     let frame;
     let err;
     if (dot && value) {
@@ -262,7 +262,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     } else if (one.error) err = one.error;
     else frame = one.frame;
     if (!err && !openCollection) err = "open a collection first";
-    plan = err ? need(err) : { topic: "pile.cover.set", payload: { collection: openCollection.path, cover: frame.path, actor: "user" }, what: `Make ${frame.filename} the cover`, word };
+    plan = err ? need(err) : { topic: "stack.cover.set", payload: { collection: openCollection.path, cover: frame.path, actor: "user" }, what: `Make ${frame.filename} the cover`, word };
   } else {
     plan = need(`${word} is not wired yet`);
   }

@@ -254,7 +254,7 @@
   // builds its DOM the first time you open it.
   const CAP = 500;
   // Only the newest KEEP_PAYLOADS records keep their payload, and nothing is turned into text
-  // until the panel is open: a pile reply of a 1800-frame collection is 0.4 MB of JSON and
+  // until the panel is open: a stack reply of a 1800-frame collection is 0.4 MB of JSON and
   // 0.5 ms to stringify, and 500 of them held 198 MB (SHL-28, #376). An older record keeps its
   // header (time, origin, topic, id) and loses the payload. A kept payload is a reference, so the
   // panel shows it as it is when it is read, which is what a sender that edits it afterwards left.

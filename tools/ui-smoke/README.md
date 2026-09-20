@@ -59,7 +59,7 @@ are request messages, each with one receiver — docs/design/messaging.md):
 `app/src-tauri/src/mutations/mod.rs` to its topic string, scrapes every quoted
 topic in the first argument of `Bus.request(` across `ui/*.js`, and a check
 asserts every sent topic has a receiver. Verified by misspelling one: red with
-`no receiver: pile/resett`.
+`no receiver: stack/resett`.
 
 ## What it does and does not cover
 
