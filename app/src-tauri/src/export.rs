@@ -164,7 +164,21 @@ pub fn develop_photo(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Developed, Failure> {
-    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    develop_photo_as(cat, src, long_edge, cancel, progress, true)
+}
+
+/// [`develop_photo`], with the stored edit left off when `with_edit` is false: the photo as an
+/// untouched one of its kind (a raw gets its capture sharpening and colour noise reduction), for
+/// a before/after (`histogram_get`, #623).
+pub fn develop_photo_as(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    with_edit: bool,
+) -> Result<Developed, Failure> {
+    let edit = if with_edit { crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default() } else { Default::default() };
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
