@@ -240,8 +240,10 @@ Claude working through the MCP tools (#623).
 These go through the Code Reviewer's numbers, one per turn, when JW wants to
 talk about editing:
 
-1. Stage-1 Auto (A4): fit it to Lightroom's Auto on your R5 raws first, before
-   any model?
+1. ~~Stage-1 Auto (A4): fit it to Lightroom's Auto on your R5 raws first, before
+   any model?~~ **Answered 2026-09-20:** "yes. Can we use lightcraft's settings
+   also?" Yes: LightCraft's Auto (MIT/Apache) is the starting point and baseline,
+   mapped to our sliders, then refitted on JW's set. Plan in todo #71.
 2. Masking order: range masks first (masking.md rec 2), or a brush first?
 3. AI masks are stored as computed masks, not turned into shapes (M7)?
 4. Which Auto sliders you want (A6 settles it per user, or pick a default
