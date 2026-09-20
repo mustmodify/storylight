@@ -14,6 +14,7 @@ mod health;
 mod mcp;
 mod mutations;
 mod previews;
+mod rendered;
 mod ingest_cmds;
 mod landing;
 mod library_cmds;
@@ -1553,6 +1554,38 @@ async fn preview_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     }
 }
 
+/// A rendered picture over `rendered://localhost/?path=&px=` (full-view, the preview-view; #605):
+/// the file when it is already drawn, else drawn under the same admission cap as a thumbnail.
+async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let Ok(url) = tauri::Url::parse(uri) else { return thumb_not_found() };
+    let (mut path, mut px) = (None, rendered::LONG_EDGE);
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "path" => path = Some(v.into_owned()),
+            "px" => px = v.parse().unwrap_or(rendered::LONG_EDGE),
+            _ => {}
+        }
+    }
+    let (Some(path), Some(cat)) = (path, CATALOG.get()) else { return thumb_not_found() };
+    let px = px.clamp(256, 4096);
+    let (p, c) = (path.clone(), cat.clone());
+    if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
+        return thumb_ok(bytes);
+    }
+    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let c = cat.clone();
+    let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
+    drop(permit);
+    match made {
+        Ok(Ok((bytes, _))) => thumb_ok(bytes),
+        Ok(Err(why)) => {
+            applog::warn("rendered", &why);
+            thumb_not_found()
+        }
+        Err(_) => thumb_not_found(),
+    }
+}
+
 async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
@@ -1693,6 +1726,13 @@ fn main() {
             let uri = request.uri().to_string();
             tauri::async_runtime::spawn(async move {
                 responder.respond(preview_response(&uri).await);
+            });
+        })
+        // Rendered pictures for full-view: rendered://localhost/?path=&px= (rendered.rs).
+        .register_asynchronous_uri_scheme_protocol("rendered", |_ctx, request, responder| {
+            let uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(rendered_response(&uri).await);
             });
         })
         .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
