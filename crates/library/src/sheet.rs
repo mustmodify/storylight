@@ -157,16 +157,7 @@ pub fn render(frames: &[SheetFrame], title: &str, tile: u32, cols: u32) -> Resul
             }
         }
 
-        // Tile number on a chip, so it stays legible over any image.
-        let num = format!("{}", i + 1);
-        let num_scale = PxScale::from(20.0);
-        let (nw, _) = text_size(num_scale, &font, &num);
-        draw_filled_rect_mut(
-            &mut sheet,
-            Rect::at(cx as i32, cy as i32).of_size(nw + 12, 24),
-            Rgb([18, 18, 20]),
-        );
-        draw_text_mut(&mut sheet, ACCENT, (cx + 6) as i32, (cy + 2) as i32, num_scale, &font, &num);
+        draw_number_chip(&mut sheet, &font, cx, cy, i + 1);
 
         let label_scale = PxScale::from(18.0);
         let label_y = (cy + rh + 6) as i32;
@@ -190,6 +181,50 @@ pub fn render(frames: &[SheetFrame], title: &str, tile: u32, cols: u32) -> Resul
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82);
     sheet.write_with_encoder(encoder)?;
     Ok(Sheet { jpeg, cols, rows, index, undecodable })
+}
+
+/// The tile number on a chip at (`cx`, `cy`), so it stays legible over any image.
+fn draw_number_chip(sheet: &mut RgbImage, font: &FontVec, cx: u32, cy: u32, n: usize) {
+    let num = format!("{n}");
+    let num_scale = PxScale::from(20.0);
+    let (nw, _) = text_size(num_scale, font, &num);
+    draw_filled_rect_mut(sheet, Rect::at(cx as i32, cy as i32).of_size(nw + 12, 24), Rgb([18, 18, 20]));
+    draw_text_mut(sheet, ACCENT, (cx + 6) as i32, (cy + 2) as i32, num_scale, font, &num);
+}
+
+/// One panel of a [`render_crops`] sheet: a frame's name and its square crop.
+pub struct CropPanel {
+    pub filename: String,
+    pub image: RgbImage,
+}
+
+/// Lay square crops (the same region of several frames, for comparing focus or eyes across a
+/// burst) in a grid, numbered in reading order like [`render`]'s tiles, each under its
+/// filename. Every panel is drawn at 100%, no resampling; panels smaller than the largest
+/// (a small frame) are padded, not scaled.
+pub fn render_crops(panels: &[CropPanel], title: &str, cols: u32) -> Result<Sheet> {
+    anyhow::ensure!(!panels.is_empty(), "no crops to render");
+    let font = load_font()?;
+    let cols = cols.max(1).min(panels.len() as u32);
+    let rows = (panels.len() as u32).div_ceil(cols);
+    let side = panels.iter().map(|p| p.image.width().max(p.image.height())).max().unwrap_or(64);
+    let w = PAD + cols * (side + PAD);
+    let h = HEADER_H + PAD + rows * (side + LABEL_H + PAD);
+    let mut sheet = RgbImage::from_pixel(w, h, BG);
+    draw_text_mut(&mut sheet, ACCENT, PAD as i32, 12, PxScale::from(23.0), &font, title);
+    let mut index = Vec::with_capacity(panels.len());
+    for (i, p) in panels.iter().enumerate() {
+        let cx = PAD + (i as u32 % cols) * (side + PAD);
+        let cy = HEADER_H + PAD + (i as u32 / cols) * (side + LABEL_H + PAD);
+        imageops::replace(&mut sheet, &p.image, cx as i64, cy as i64);
+        draw_number_chip(&mut sheet, &font, cx, cy, i + 1);
+        draw_text_mut(&mut sheet, TEXT, cx as i32, (cy + side + 6) as i32, PxScale::from(18.0), &font, &p.filename);
+        index.push((i + 1, p.filename.clone()));
+    }
+    let mut jpeg = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88);
+    sheet.write_with_encoder(encoder)?;
+    Ok(Sheet { jpeg, cols, rows, index, undecodable: Vec::new() })
 }
 
 /// Build frames from paths, asking `flags` for each frame's pick/reject state.
@@ -219,4 +254,37 @@ fn load_font() -> Result<FontVec> {
         }
     }
     anyhow::bail!("no usable system font found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #623: crops laid side by side keep each panel's pixels at 100%, in reading order,
+    /// numbered and named, in the grid asked for.
+    #[test]
+    fn a_crop_sheet_lays_the_panels_out_in_reading_order_at_100_percent() {
+        let solid = |c: [u8; 3]| RgbImage::from_pixel(64, 64, Rgb(c));
+        let panels = vec![
+            CropPanel { filename: "a.cr3".into(), image: solid([220, 20, 20]) },
+            CropPanel { filename: "b.cr3".into(), image: solid([20, 220, 20]) },
+            CropPanel { filename: "c.cr3".into(), image: solid([20, 20, 220]) },
+        ];
+        let sheet = render_crops(&panels, "crops", 2).unwrap();
+        assert_eq!((sheet.cols, sheet.rows), (2, 2));
+        assert_eq!(sheet.index, vec![(1, "a.cr3".to_string()), (2, "b.cr3".to_string()), (3, "c.cr3".to_string())]);
+        let img = image::load_from_memory(&sheet.jpeg).unwrap().to_rgb8();
+        assert_eq!(img.width(), PAD + 2 * (64 + PAD), "two columns of 64 px panels");
+        // The middle of each panel, away from the number chip, is its colour.
+        let at = |col: u32, row: u32| {
+            let x = PAD + col * (64 + PAD) + 40;
+            let y = HEADER_H + PAD + row * (64 + LABEL_H + PAD) + 40;
+            *img.get_pixel(x, y)
+        };
+        let near = |p: Rgb<u8>, want: [u8; 3]| p.0.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 30);
+        assert!(near(at(0, 0), [220, 20, 20]), "panel 1: {:?}", at(0, 0));
+        assert!(near(at(1, 0), [20, 220, 20]), "panel 2: {:?}", at(1, 0));
+        assert!(near(at(0, 1), [20, 20, 220]), "panel 3: {:?}", at(0, 1));
+        assert!(render_crops(&[], "none", 2).is_err());
+    }
 }
