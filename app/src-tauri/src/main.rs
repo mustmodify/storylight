@@ -2437,7 +2437,7 @@ mod tests {
         let obj = json.as_object().expect("serialises to an object");
 
         let mut expected: Vec<&str> =
-            storylight_catalog::xmp::CRS_MAPPED.iter().map(|(k, _)| *k).collect();
+            storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         expected.push("exposure"); // written separately, same hazard
 
         for key in expected {
