@@ -8,6 +8,7 @@ pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
 pub mod pathkey;
+pub mod rendered;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -717,8 +718,12 @@ pub const THUMB_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// skipped rather than failing the sweep — the cache is disposable by
 /// construction, so nothing here is worth an error.
 pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
-    let dir = thumb_cache_dir();
-    let Ok(rd) = fs::read_dir(&dir) else { return (0, 0) };
+    sweep_dir(&thumb_cache_dir(), max_bytes)
+}
+
+/// [`thumb_cache_sweep`] for any flat cache folder (the rendered-preview cache shares it).
+pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
+    let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
     let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
         .filter_map(|e| e.ok())
         .filter_map(|e| {
