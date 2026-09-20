@@ -664,10 +664,13 @@ impl Mosaic {
     }
 
     // ----------------------------------------------------------------------- the persisted form
+    //
+    // Three parts, so an edit rewrites only the small one: `meta` never changes after the merge (the
+    // tiles' statistics and features), `regions` is what the user's edits change, and the label map.
 
-    /// The mosaic's text: everything but the label map (`label_bytes`).
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(&Record {
+    /// What never changes after the merge, as text.
+    pub fn meta_json(&self) -> String {
+        serde_json::to_string(&Meta {
             algorithm: ALGORITHM.into(),
             format: FORMAT,
             sources: self.sources,
@@ -676,10 +679,13 @@ impl Mosaic {
             tile_px: self.tile_px.clone(),
             tile_stat: self.tile_stat.clone(),
             tile_feat: self.tile_feat.clone(),
-            regions: self.regions.clone(),
-            next_region_id: self.next_region_id,
         })
         .unwrap_or_default()
+    }
+
+    /// The regions and the choices on them, as text: what an edit changes.
+    pub fn regions_json(&self) -> String {
+        serde_json::to_string(&RegionsRecord { next_region_id: self.next_region_id, regions: self.regions.clone() }).unwrap_or_default()
     }
 
     /// The label map as it is stored: the tile of every working pixel, u16 little endian.
@@ -687,29 +693,33 @@ impl Mosaic {
         self.label.iter().flat_map(|t| t.to_le_bytes()).collect()
     }
 
-    /// The mosaic from what `to_json` and `label_bytes` gave. An error says what is wrong with them.
-    pub fn from_parts(json: &str, label: &[u8]) -> Result<Mosaic, String> {
-        let r: Record = serde_json::from_str(json).map_err(|e| format!("the mosaic is not readable: {e}"))?;
-        if r.algorithm != ALGORITHM || r.format != FORMAT {
-            return Err(format!("the mosaic is from another algorithm ({} format {})", r.algorithm, r.format));
+    /// The mosaic from its three stored parts. An error says what is wrong with them.
+    pub fn from_parts(meta: &str, regions: &str, label: &[u8]) -> Result<Mosaic, String> {
+        let m: Meta = serde_json::from_str(meta).map_err(|e| format!("the mosaic is not readable: {e}"))?;
+        if m.algorithm != ALGORITHM || m.format != FORMAT {
+            return Err(format!("the mosaic is from another algorithm ({} format {})", m.algorithm, m.format));
         }
-        let (w, h) = r.working;
+        let r: RegionsRecord = serde_json::from_str(regions).map_err(|e| format!("the mosaic's regions are not readable: {e}"))?;
+        let (w, h) = m.working;
         if label.len() != 2 * w * h {
             return Err(format!("the label map is {} bytes, {} expected", label.len(), 2 * w * h));
         }
         let label: Vec<u16> = label.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-        if label.iter().any(|&t| t as usize >= r.tiles) || r.tile_px.len() != r.tiles || r.tile_stat.len() != r.tiles || r.tile_feat.len() != r.tiles {
+        if label.iter().any(|&t| t as usize >= m.tiles) || m.tile_px.len() != m.tiles || m.tile_stat.len() != m.tiles || m.tile_feat.len() != m.tiles {
             return Err("the mosaic's tables do not match its tile count".into());
         }
+        if r.regions.iter().any(|g| g.tiles.iter().any(|&t| t as usize >= m.tiles) || g.choice.len() != m.sources) {
+            return Err("the mosaic's regions do not match its tiles and exposures".into());
+        }
         Ok(Mosaic {
-            sources: r.sources,
+            sources: m.sources,
             w,
             h,
             label,
-            tiles: r.tiles,
-            tile_px: r.tile_px,
-            tile_stat: r.tile_stat,
-            tile_feat: r.tile_feat,
+            tiles: m.tiles,
+            tile_px: m.tile_px,
+            tile_stat: m.tile_stat,
+            tile_feat: m.tile_feat,
             regions: r.regions,
             next_region_id: r.next_region_id,
         })
@@ -717,7 +727,7 @@ impl Mosaic {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Record {
+struct Meta {
     algorithm: String,
     format: u32,
     sources: usize,
@@ -726,8 +736,12 @@ struct Record {
     tile_px: Vec<u32>,
     tile_stat: Vec<Vec<TileStat>>,
     tile_feat: Vec<[f32; 5]>,
-    regions: Vec<Region>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RegionsRecord {
     next_region_id: u32,
+    regions: Vec<Region>,
 }
 
 // --------------------------------------------------------------------------------- the Draft
@@ -1183,13 +1197,21 @@ mod tests {
         let mut m = one_region();
         m.set_choice(0, 1, Choice::Exclude).unwrap();
         m.refine(0).unwrap();
-        let json = m.to_json();
-        let again = Mosaic::from_parts(&json, &m.label_bytes()).unwrap();
+        let (meta, regions) = (m.meta_json(), m.regions_json());
+        let again = Mosaic::from_parts(&meta, &regions, &m.label_bytes()).unwrap();
         assert_eq!(again, m);
-        assert!(Mosaic::from_parts(&json, &m.label_bytes()[2..]).unwrap_err().contains("label map"));
-        assert!(Mosaic::from_parts("{", &[]).unwrap_err().contains("not readable"));
-        let other = json.replace("slic-1", "slic-2");
-        assert!(Mosaic::from_parts(&other, &m.label_bytes()).unwrap_err().contains("another algorithm"));
+        assert!(Mosaic::from_parts(&meta, &regions, &m.label_bytes()[2..]).unwrap_err().contains("label map"));
+        assert!(Mosaic::from_parts("{", &regions, &[]).unwrap_err().contains("not readable"));
+        assert!(Mosaic::from_parts(&meta, "[", &m.label_bytes()).unwrap_err().contains("regions are not readable"));
+        let other = meta.replace("slic-1", "slic-2");
+        assert!(Mosaic::from_parts(&other, &regions, &m.label_bytes()).unwrap_err().contains("another algorithm"));
+        // regions naming a tile or an exposure the mosaic does not have are refused, not trusted
+        let bad = regions.replace("\"tiles\":[", "\"tiles\":[99999,");
+        assert!(Mosaic::from_parts(&meta, &bad, &m.label_bytes()).unwrap_err().contains("do not match"));
+        // the meta does not change with the user's edits; the regions do
+        let mut edited = m.clone();
+        edited.set_choice(edited.regions[1].id, 0, Choice::Exclude).ok();
+        assert_eq!(edited.meta_json(), meta, "the meta never changes");
     }
 
     // ---- segmentation
@@ -1359,9 +1381,8 @@ mod tests {
         eprintln!("mosaic: {} tiles, {} regions, the largest {:.0}% of the picture, made in {made:.2} s; label map {} x {}", m.tiles, active, 100.0 * biggest, m.w, m.h);
         assert!((500..2500).contains(&m.tiles), "{} tiles", m.tiles);
         assert!((1..=40).contains(&active), "{active} regions");
-        let json = m.to_json();
-        eprintln!("persisted: {} bytes of text and {} of label map", json.len(), m.label_bytes().len());
-        assert_eq!(Mosaic::from_parts(&json, &m.label_bytes()).unwrap(), m);
+        eprintln!("persisted: {} bytes of meta, {} of regions, {} of label map", m.meta_json().len(), m.regions_json().len(), m.label_bytes().len());
+        assert_eq!(Mosaic::from_parts(&m.meta_json(), &m.regions_json(), &m.label_bytes()).unwrap(), m);
 
         let t = Instant::now();
         let d = Draft::from_run(&run, 4);
