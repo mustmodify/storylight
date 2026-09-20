@@ -5,9 +5,9 @@
 //
 //   time    shoot time: a stack by its earliest frame, a frame by its own.
 //   hand    the stored order, as given.
-//   rating  stacks: a score, +3 per pick, +1 per normal, -1 per reject, best first.
+//   rating  stacks: a score, +3 per pick, +1 per unflagged, -1 per reject, best first.
 //           frames: the quality ranking the caller passes in (best first).
-//   flag    picked, then normal, then rejected; shoot time inside each.
+//   flag    picked, then unflagged, then rejected; shoot time inside each.
 //
 // A tie is always broken by shoot time, then by the order the list came in.
 
@@ -20,7 +20,7 @@ const SORT_KEYS = [
 /// What a screen opens sorted by: the collection by shoot time, a stack picks first.
 const SORT_DEFAULTS = { collection: "time", stack: "flag" };
 
-/// 0 for a pick, 1 for a normal frame, 2 for a reject: the order flags sort in.
+/// 0 for a pick, 1 for an unflagged frame, 2 for a reject: the order flags sort in.
 const flagRank = (flag) => (flag === 1 ? 0 : flag === -1 ? 2 : 1);
 /// What a frame adds to its stack's rating.
 const flagScore = (flag) => (flag === 1 ? 3 : flag === -1 ? -1 : 1);
@@ -50,7 +50,7 @@ function stackScore(stack, flagOf) {
   return (stack.frames || []).reduce((n, f) => n + flagScore(flagOf(f.path)), 0);
 }
 
-/// A stack's best flag, as a rank: any pick -> 0, else any normal -> 1, else 2.
+/// A stack's best flag, as a rank: any pick -> 0, else any unflagged -> 1, else 2.
 function stackFlagRank(stack, flagOf) {
   let best = 2;
   for (const f of stack.frames || []) best = Math.min(best, flagRank(flagOf(f.path)));

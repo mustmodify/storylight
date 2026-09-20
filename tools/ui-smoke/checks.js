@@ -581,8 +581,8 @@
     };
     const flagOf = (p) => flags[p] || 0;
     const keys = (list) => list.map((s) => s.key).join(" ");
-    // A starts at 10:05 (one normal), B at 10:00 (one pick, one reject), C at 10:20 (two normals),
-    // D at 10:10 (one reject), E at 09:00 (a pick and a normal; scores 4 like C's... 3+1)
+    // A starts at 10:05 (one unflagged), B at 10:00 (one pick, one reject), C at 10:20 (two unflagged),
+    // D at 10:10 (one reject), E at 09:00 (a pick and a unflagged; scores 4 like C's... 3+1)
     const A = stack("A", [frame("a1", "2026:10:01 10:05:00", 0)]);
     const B = stack("B", [frame("b1", "2026:10:01 10:09:00", 1), frame("b2", "2026:10:01 10:00:00", -1)]);
     const C = stack("C", [frame("c1", "2026:10:01 10:20:00", 0), frame("c2", "2026:10:01 10:21:00", 0)]);
@@ -592,14 +592,14 @@
     ok("sort functions exist", typeof sortStacks === "function" && typeof sortFrames === "function");
     ok("shoot time: a stack sits at its earliest frame (B at 10:00, not its pick at 10:09)", keys(sortStacks(list, "time", flagOf)) === "E B A D C", keys(sortStacks(list, "time", flagOf)));
     // scores: A 1, B 3-1=2, C 2, D -1, E 4. B and C tie at 2: B is earlier.
-    ok("rating: +3 pick, +1 normal, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
-    ok("flag: stacks with a pick, then normal, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
+    ok("rating: +3 pick, +1 unflagged, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
+    ok("flag: stacks with a pick, then unflagged, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
     ok("hand: the stored order, unchanged", keys(sortStacks(list, "hand", flagOf)) === "A B C D E");
     ok("sorting does not touch its input", keys(list) === "A B C D E");
     const fr = [frame("f1", "10:03", 0), frame("f2", "10:01", -1), frame("f3", "10:02", 1), frame("f4", "10:00", 0), frame("f5", "10:04", 1)];
     fr.forEach((f) => (flags[f.path] = f.flag));
     const names = (l) => l.map((f) => f.filename).join(" ");
-    ok("frames by flag: picked, normal, rejected; time inside each", names(sortFrames(fr, "flag", flagOf)) === "f3 f5 f4 f1 f2", names(sortFrames(fr, "flag", flagOf)));
+    ok("frames by flag: picked, unflagged, rejected; time inside each", names(sortFrames(fr, "flag", flagOf)) === "f3 f5 f4 f1 f2", names(sortFrames(fr, "flag", flagOf)));
     ok("frames by shoot time", names(sortFrames(fr, "time", flagOf)) === "f4 f2 f3 f1 f5", names(sortFrames(fr, "time", flagOf)));
     ok("frames by hand: as given", names(sortFrames(fr, "hand", flagOf)) === "f1 f2 f3 f4 f5");
     ok("frames by rating: the ranking the caller passes in", names(sortFrames(fr, "rating", flagOf, (l) => ({ frames: [...l].reverse() }))) === "f5 f4 f3 f2 f1");
@@ -1601,7 +1601,7 @@
     const savedFlags = { ...flagMap };
     const savedSort = sortKeys.stack;
     try {
-      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest normal.
+      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest unflagged.
       const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3`, captured: `10:0${i}` }));
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       flagMap["e:/x/f1.cr3"] = 1;
@@ -1609,7 +1609,7 @@
       flagMap["e:/x/f2.cr3"] = -1;
       sortKeys.stack = "flag";
       const names = (fs) => fs.map((f) => f.filename).join(" ");
-      ok("Flag sort: picks first, then normal, then rejects, shoot time inside each", names(drawerFrames(frames)) === "f1.cr3 f4.cr3 f0.cr3 f3.cr3 f5.cr3 f2.cr3", names(drawerFrames(frames)));
+      ok("Flag sort: picks first, then unflagged, then rejects, shoot time inside each", names(drawerFrames(frames)) === "f1.cr3 f4.cr3 f0.cr3 f3.cr3 f5.cr3 f2.cr3", names(drawerFrames(frames)));
       sortKeys.stack = "time";
       ok("...and Shoot time is capture order", names(drawerFrames(frames)) === names(frames));
     } finally {
@@ -1668,7 +1668,7 @@
       const a = mk(20, "a");
       flag(a, 7, 13);
       let d = tile(a);
-      ok("7 picks, 13 rejects, no normal: a green and a red segment, none grey", JSON.stringify(bar(d)) === '["pk 35","rj 65"]', JSON.stringify(bar(d)));
+      ok("7 picks, 13 rejects, no unflagged: a green and a red segment, none grey", JSON.stringify(bar(d)) === '["pk 35","rj 65"]', JSON.stringify(bar(d)));
       ok("...the badge is a green check and the pick count", d.querySelector(".count").textContent.trim() === "✓ 7" && d.querySelector(".count").classList.contains("done"), d.querySelector(".count").outerHTML);
       ok("...and the caption reads the counts", d.querySelector(".grouping-cap small").textContent.startsWith("7 picked · 13 rejected"), d.querySelector(".grouping-cap small").textContent);
 
@@ -1681,14 +1681,14 @@
       const c = mk(18, "c");
       flag(c, 2, 15);
       d = tile(c);
-      ok("2 picks, 15 rejects, 1 normal: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","nm 6"]', JSON.stringify(bar(d)));
-      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 normal" && d.querySelector(".count").classList.contains("normal"), d.querySelector(".count").outerHTML);
-      ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .nm").length === 3);
+      ok("2 picks, 15 rejects, 1 unflagged: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
+      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 unflagged" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
+      ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .uf").length === 3);
 
       const e = mk(5, "e");
       flag(e, 0, 0);
       d = tile(e);
-      ok("a stack with nothing flagged is all grey and says 5 normal", JSON.stringify(bar(d)) === '["nm 100"]' && d.querySelector(".count").textContent.trim() === "5 normal");
+      ok("a stack with nothing flagged is all grey and says 5 unflagged", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 unflagged");
       ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
 
       // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
@@ -1731,7 +1731,7 @@
     saved.coll = openCollection;
     openCollection = { path: "E:/x", name: "x", count: 10, total_bytes: 0, start: "", end: "", present: true };
     try {
-      // Shot in the order a, b, c, d: A has only normal photos, B a pick, C is all rejected, D two picks.
+      // Shot in the order a, b, c, d: A has only unflagged photos, B a pick, C is all rejected, D two picks.
       const A = mk(3, "a", "10:00"), B = mk(3, "b", "10:10"), C = mk(2, "c", "10:20"), D = mk(2, "d", "10:30");
       flag(A, 0, 0); flag(B, 1, 0); flag(C, 0, 2); flag(D, 2, 0);
       groupings = [D, C, B, A]; // the stored (hand) order is not the shoot order
@@ -1747,7 +1747,7 @@
       ok("switching sort keys sends nothing to the catalog and leaves the stored order alone", keys(groupings) === "d,c,b,a" && made.every((m) => /ui\.log\.add|set_window_title/.test(m)), `${keys(groupings)} ${made.join(" ")}`);
 
       sortKeys.collection = "flag";
-      ok("flag: stacks with a pick first (shoot time inside), then normal, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
+      ok("flag: stacks with a pick first (shoot time inside), then unflagged, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
       sortKeys.collection = "hand";
       ok("hand-sorted is the stored order", keys(visibleStacks(groupings)) === "d,c,b,a", keys(visibleStacks(groupings)));
 
@@ -1810,13 +1810,13 @@
       // Filter: checkboxes, several at once, one setting each.
       $("menu-filter").click();
       const box = (c) => $("card-filter").querySelector(`[data-flag="${c}"]`);
-      ok("Filter has Pick, Normal and Rejected, all checked", ["p", "n", "r"].every((c) => box(c) && box(c).checked));
+      ok("Filter has Pick, Unflagged and Rejected, all checked", ["p", "u", "r"].every((c) => box(c) && box(c).checked));
       box("r").checked = false;
       box("r").dispatchEvent(new Event("change", { bubbles: true }));
       ok("unchecking Rejected hides rejects", flagFilter === "keep", flagFilter);
-      ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("n").checked);
-      box("n").checked = false;
-      box("n").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("u").checked);
+      box("u").checked = false;
+      box("u").dispatchEvent(new Event("change", { bubbles: true }));
       ok("two boxes off leaves Pick only, and the last box cannot be cleared", flagFilter === "picks" && box("p").disabled, `${flagFilter} ${box("p").disabled}`);
       press("Escape");
 
@@ -2132,24 +2132,24 @@
       ok("...and no longer says rejected", !cap().includes("rejected"), cap());
       ok("...the label is the shown count", label() === "3 images", label());
       ok("...the bar is all green", JSON.stringify(bar()) === '["pk"]', JSON.stringify(bar()));
-      ok("...the badge cannot say normal or rejected", badge() === "\u2713 3", badge());
+      ok("...the badge cannot say unflagged or rejected", badge() === "\u2713 3", badge());
       ok("...the fanned prints are the shown frames only, the cover among them", prints().length >= 1 && prints().length <= 3 && prints().every((p) => ["E:/x/f9.cr3", "E:/x/f10.cr3", "E:/x/f11.cr3"].includes(p)), JSON.stringify(prints()));
       ok("...the tile still opens the real stack", body.querySelector(".grouping").dataset.key === "k591");
       ok("...the header counts what is shown", shownCountText() === "3 of 12 photos shown", shownCountText());
       ok("...and the drawer's count follows the same rule", loupeSubText(g) === "3 photos \u00b7 9 hidden", loupeSubText(g));
 
-      // Hide rejects, with two normal frames.
+      // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
       flagFilter = "keep";
       paint();
-      ok("Hide rejects: picked and normal are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 normal \u00b7 7 hidden"), cap());
-      ok("...the badge still asks for the 2 normal", badge() === "2 normal", badge());
+      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 unflagged \u00b7 7 hidden"), cap());
+      ok("...the badge still asks for the 2 unflagged", badge() === "2 unflagged", badge());
 
       // A flag change under the filter re-derives what the tile shows.
       flagMap["e:/x/f9.cr3"] = -1;
       paintGridFlags();
-      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 normal \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
+      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 unflagged \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
 
       // The last pick of a stack leaves under Picks only: the stack leaves the grid.
       flagFilter = "picks";
@@ -2472,20 +2472,22 @@
     try {
       const letters = (t) => paletteParseShow(t).letters;
       ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
-      ok("picked normal == pn == np == Hide rejects", letters("picked normal") === "pn" && letters("pn") === "pn" && letters("np") === "pn" && filterForLetters("pn") === "keep");
+      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "keep");
       ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
-      ok("alone or all clears", letters("") === "pnr" && letters("all") === "pnr" && filterForLetters("pnr") === "all");
-      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, normal, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      ok("alone or all clears", letters("") === "pur" && letters("all") === "pur" && filterForLetters("pur") === "all");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, unflagged, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
-      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="n" checked>/.test(filterCardHtml("nr")) && !/disabled/.test(filterCardHtml("nr")));
-      r.open("show picked normal");
+      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("ur")));
+      r.open("show picked unflagged");
       r.key("Enter");
-      ok("/show picked normal is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      ok("/show picked unflagged is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
+      ok("the Filter card reads Pick, Unflagged and Rejected, with no Normal", /Pick/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
       flagMap["e:/x/_t1a5812.cr3"] = 1;
-      ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("n", "E:/x/_T1A5813.CR3") && !framePassesFilter("n", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
+      ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("u", "E:/x/_T1A5813.CR3") && !framePassesFilter("u", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
       r.open("show pz");
       r.key("Enter");
       ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
@@ -2887,7 +2889,7 @@
       const shown = () =>
         (body.querySelector(".grouping-cap small")?.textContent || "") +
         ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
-      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 normal");
+      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 unflagged");
       ok("the card shows its pick and reject counts", right(), shown());
       refreshRanking("E:/x");
       ok("...and still does after the covers are repainted", right(), shown());

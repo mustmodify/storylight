@@ -810,18 +810,18 @@
     }
     .stack .stack-flags b.pick { color: var(--good); }
     .stack .stack-flags b.rej { color: var(--bad); }
-    /* The stack tile's flag bar (#557): picks green, rejects red, normal photos
+    /* The stack tile's flag bar (#557): picks green, rejects red, unflagged photos
        grey, as wide as their share of the stack. */
     .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
     .flag-bar i.pk { background: var(--good); }
     .flag-bar i.rj { background: var(--bad); }
-    .flag-bar i.nm { background: #6b6b6b; }
-    .stack .count.normal { background: #6b6b6b; color: #f2f2f2; }
+    .flag-bar i.uf { background: #6b6b6b; }
+    .stack .count.unflagged { background: #6b6b6b; color: #f2f2f2; }
     .stack .count.done { background: var(--good); color: #0c1a0c; }
     .stack .count.rejected { background: #4a4a4a; color: #b0b0b0; }
     .grouping-cap small .pk { color: var(--good); }
     .grouping-cap small .rj { color: var(--bad); }
-    .grouping-cap small .nm { color: var(--dim); }
+    .grouping-cap small .uf { color: var(--dim); }
 
     /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
        down and the Develop viewport follows by its ResizeObserver. */
