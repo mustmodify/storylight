@@ -9,11 +9,11 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | A+ | #543, the other five Light sliders | 30 | if you have time |
 | B | #604 lens corrections, one photo per lens | 8 | yes |
 | C | #71 Auto, Lightroom's Auto on 28 photos | 28 | yes |
-| D | #78 sharpening and noise reduction | 6 | yes |
+| D | #78 sharpening and noise reduction | 11 | yes |
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 
-52 exports are needed, 82 with A+. Nothing here is urgent: the builds that use
+57 exports are needed, 87 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Before you start
@@ -155,11 +155,24 @@ From zeroed, change one Detail-panel setting at a time. Folder `D-detail`:
 | Sharpening Masking 50 | `_T1A8902 masking 50.jpg` |
 | Noise Reduction Luminance 30 | `_T1A8902 luminance 30.jpg` |
 
+High-ISO noise reduction (JW 176: "i definitely end up taking high-iso shots ...
+so good noise reduction is important"). From zeroed, change Luminance only:
+
+| Raw | Luminance | File name |
+|---|---|---|
+| `E:\Photography\2026\Willow Rally 71\_T1A7296.CR3` | 30 | `_T1A7296 luminance 30.jpg` |
+| same | 60 | `_T1A7296 luminance 60.jpg` |
+| `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3` | 30 | `_T1A4849-2 luminance 30.jpg` |
+| same | 60 | `_T1A4849-2 luminance 60.jpg` |
+
+Also export `_T1A7296` zeroed again with the preset, as
+`_T1A7296 zeroed preset.jpg`: the earlier export has no settings embedded.
+
 And one night shot at zeroed, to check the calibration isn't fitted to one
 frame: `E:\Photography\2025\Willow Ramble 46\_T1A7747.CR3`, exported as
 `_T1A7747 zeroed.jpg`.
 
-Six files.
+Eleven files.
 
 ## E. Demosaic (#76)
 

@@ -229,7 +229,8 @@ Claude working through the MCP tools (#623). JW (174, 2026-09-20): Claude tools 
 |---|---|---|
 | E1 | Every AI model is an opt-in download: licence shown first, resumable, mirrors, SHA-256 checked, nothing bundled. It lives under Settings > Integrations ("download AI models", JW #615). | MUST |
 | E2 | Every model's licence passes Storylight's GPL-compatible rule before it's offered. | MUST |
-| E3 | AI raw denoise: a non-destructive Amount, cached by content, model and version; export never silently leaves it out. RawNIND (GPL-3.0) is the first candidate. | SHOULD |
+| E0 | Phase 1 (JW 176): classical noise reduction that holds up on JW's high-ISO shots. Luminance and Color calibrated against his Lightroom on high-ISO frames (_T1A7296; _T1A4849-2 at ISO 10000), and applied at 100% as well as at fit view. Todo #78. | MUST |
+| E3 | Phase 2 (JW 176: "If we can use context awareness that would probably be great maybe as phase 2?"): AI raw denoise, a non-destructive Amount, cached by content, model and version; export never silently leaves it out. RawNIND (GPL-3.0) is the first candidate. After E0. | SHOULD |
 | E4 | Match a stack to one reference frame for exposure and white balance (Capture One's Smart Adjustments). It fits Storylight's stacks. | SHOULD |
 | E5 | Adaptive presets: a saved look that carries AI masks, rebuilt per photo, with an Amount 0-200 (needs M6/M7/M12). | SHOULD |
 | E6 | Fix it (decided shape; needs #80 and a teacher model with a usable licence). | LATER |
@@ -249,7 +250,12 @@ talk about editing:
 3. AI masks are stored as computed masks, not turned into shapes (M7)?
 4. Which Auto sliders you want (A6 settles it per user, or pick a default
    set)?
-5. AI denoise (E3): wanted, and where in the order?
+5. ~~AI denoise (E3): wanted, and where in the order?~~ **Answered 2026-09-20 (176):**
+   "i definitely end up taking high-iso shots see
+   C:\Users\jw\storylight-wt\_pictures\lr-export\_T1A7296*.jpg so good noise
+   reduction is important. If we can use context awareness that would probably be
+   great maybe as phase 2?" Phase 1 is classical noise reduction calibrated
+   against his Lightroom (E0, #78); phase 2 is AI denoise (E3).
 6. Style learning (E7): worth counting your edited photos now?
 
 ## 6. Stale doc found on the way
