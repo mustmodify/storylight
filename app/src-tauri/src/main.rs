@@ -1723,6 +1723,8 @@ fn main() {
             ));
         }
     });
+    // The same for the rendered pictures of full-view and the preview-view (#605).
+    let _ = rendered::sweep_on_launch(storylight_ingest::rendered::RENDERED_MAX_BYTES);
     tauri::Builder::default()
         // Single-instance guard, registered first so it runs before anything
         // else. A second launch triggers this callback in the *running* instance

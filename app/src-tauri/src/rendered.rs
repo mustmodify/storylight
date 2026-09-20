@@ -27,6 +27,19 @@ fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
     rendered_key(path, &stored_text(cat, path), long_edge)
 }
 
+/// Trim the rendered-picture folder to `max_bytes` once, on its own low-priority thread (#605): a
+/// chore by every measure, nobody waits on it, and it only touches our own disposable cache. Once
+/// per launch is enough, as for the thumbnails (main.rs). The handle is for the test.
+pub fn sweep_on_launch(max_bytes: u64) -> std::io::Result<std::thread::JoinHandle<(usize, u64)>> {
+    std::thread::Builder::new().name("rendered-sweep".into()).spawn(move || {
+        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes);
+        if n > 0 {
+            crate::applog::sys(&format!("rendered-picture cache swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
+        }
+        (n, bytes)
+    })
+}
+
 /// The picture if it is already drawn: a file read, no graphics device.
 pub fn cached(cat: &Catalog, path: &str, long_edge: u32) -> Option<Vec<u8>> {
     rendered_try(&key_for(cat, path, long_edge)?)
@@ -75,6 +88,25 @@ mod tests {
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    /// The launch sweep takes a folder over its cap down under it, oldest first, and leaves one
+    /// under its cap alone.
+    #[test]
+    fn the_launch_sweep_trims_a_rendered_folder_over_its_cap() {
+        let (root, _cat, _coll) = fixture("sweep");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for k in ["k1", "k2", "k3"] {
+            rendered_put(k, &[7u8; 1000]);
+            std::thread::sleep(std::time::Duration::from_millis(30)); // distinct write times
+        }
+        let left = || std::fs::read_dir(storylight_ingest::rendered::rendered_dir()).unwrap().count();
+        assert_eq!(sweep_on_launch(10_000).unwrap().join().unwrap(), (0, 0), "under its cap: nothing goes");
+        assert_eq!(left(), 3);
+        let (n, freed) = sweep_on_launch(2_500).unwrap().join().unwrap();
+        assert_eq!((n, freed, left()), (1, 1000, 2), "over its cap: the oldest goes, down to 80% of it");
+        assert!(rendered_try("k1").is_none() && rendered_try("k3").is_some(), "the oldest is the one gone");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Develop's first picture is the cached render when there is one (no GPU needed to read it).
