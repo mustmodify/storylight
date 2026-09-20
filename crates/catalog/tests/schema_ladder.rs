@@ -27,9 +27,9 @@ const V1_SCHEMA: &str = r#"
             CREATE TABLE merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
             CREATE TABLE splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
               PRIMARY KEY (scope, key, filename));
-            CREATE TABLE stacks (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
+            CREATE TABLE piles (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
               created_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE stack_members (stack_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (stack_id, filename));
+            CREATE TABLE pile_members (pile_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
             CREATE TABLE recents (kind TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
               viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
             CREATE TABLE develop_edits (path TEXT PRIMARY KEY COLLATE NOCASE, params TEXT NOT NULL,
@@ -109,8 +109,8 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
             INSERT INTO recents(kind,path,viewed_at) VALUES('photo','e:\photos\shoot\a.cr3',1);
             INSERT INTO develop_edits(path,params,updated_at) VALUES('e:\photos\shoot\a.cr3','{}',1);
             INSERT INTO names(scope,key,name) VALUES('grouping','e:\photos\shoot\a.cr3','Set A');
-            INSERT INTO stacks(id,collection_id,name) VALUES(1,1,'Set A');
-            INSERT INTO stack_members(stack_id,filename) VALUES(1,'a.cr3');
+            INSERT INTO piles(id,collection_id,name) VALUES(1,1,'Set A');
+            INSERT INTO pile_members(pile_id,filename) VALUES(1,'a.cr3');
             INSERT INTO imports(key,destination,imported_at,file_count,verified,content_hash)
               VALUES('k','E:\Photos\Shoot','2026-01-01',2,1,'h');
             "#,
@@ -260,8 +260,8 @@ fn v14_moves_memberships_into_entries_without_touching_edited_at() {
             INSERT INTO photos(id,path,collection_id,filename,updated_at) VALUES
               (1,'e:/photos/shoot/a.cr3',1,'a.cr3',100),
               (3,'e:/photos/shoot/c.cr3',NULL,'c.cr3',300);
-            INSERT INTO stacks(id,collection_id,name) VALUES(1,1,'Old'),(2,1,'New');
-            INSERT INTO stack_members(stack_id,filename) VALUES
+            INSERT INTO piles(id,collection_id,name) VALUES(1,1,'Old'),(2,1,'New');
+            INSERT INTO pile_members(pile_id,filename) VALUES
               (1,'a.cr3'),
               (2,'A.CR3'),(2,'c.cr3'),(2,'gone.cr3');
             "#,

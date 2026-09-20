@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS splits (scope TEXT NOT NULL, key TEXT NOT NULL, filen
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY (scope, key, filename));
-CREATE TABLE IF NOT EXISTS stacks (id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS piles (id INTEGER PRIMARY KEY,
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
   name TEXT,
   -- 1 = a draft (the clustering algorithm's suggestion: persisted so a
@@ -127,11 +127,11 @@ CREATE TABLE IF NOT EXISTS stacks (id INTEGER PRIMARY KEY,
   draft INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
-CREATE TABLE IF NOT EXISTS stack_members (stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS pile_members (pile_id INTEGER NOT NULL REFERENCES piles(id) ON DELETE CASCADE,
   filename TEXT NOT NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
-  PRIMARY KEY (stack_id, filename));
+  PRIMARY KEY (pile_id, filename));
 CREATE TABLE IF NOT EXISTS recents (kind TEXT NOT NULL CHECK (kind IN ('collection','photo')),
   path TEXT NOT NULL COLLATE NOCASE, viewed_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
