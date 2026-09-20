@@ -488,7 +488,12 @@ mod tests {
             lower.match_indices(&old).any(|(i, _)| !lower[..i].ends_with("com"))
         };
         for c in COMMANDS {
-            assert!(!says_it(c.id) && !says_it(c.about) && !says_it(c.params), "command {} says the old word", c.id);
+            let agent = c.mcp.as_ref().map_or(String::new(), |m| format!("{} {}", m.about, m.params));
+            assert!(
+                !says_it(c.id) && !says_it(c.label) && !says_it(c.params) && !says_it(&agent),
+                "command {} says the old word",
+                c.id
+            );
         }
         let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
         for entry in std::fs::read_dir(&ui).unwrap() {
