@@ -228,6 +228,10 @@ const KEYMAP = {
   pick: ["p"],
   reject: ["x"],
   unflag: ["u"],
+  // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
+  // N N K N instead of X > X > K > X.
+  pickNext: ["k"],
+  rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
   prev: ["ArrowLeft", "ArrowUp"],
   edit: ["Enter", "e"],
@@ -323,6 +327,8 @@ const KEYMAP_LABELS = {
   pick: "Pick",
   reject: "Reject",
   unflag: "Clear flag",
+  pickNext: "Pick and next",
+  rejectNext: "Reject and next",
   next: "Next frame",
   prev: "Previous frame",
   edit: "Open in Develop",
@@ -3236,8 +3242,10 @@ function paintFlags(panel) {
 }
 
 /// Flag the current target — the frame selection if there is one, else the
-/// focused frame — as pick (1), reject (-1) or clear (0), and persist it.
-async function applyFlag(flag) {
+/// focused frame — as pick (1), reject (-1) or clear (0), and persist it. `advance` goes on to
+/// the next visible frame afterwards, as the arrow key would (the pick-and-next and
+/// reject-and-next keys), even when the Auto-advance toggle is off or a batch was flagged.
+async function applyFlag(flag, advance = false) {
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (!panel) return;
   const files = frameSelection.size
@@ -3262,7 +3270,7 @@ async function applyFlag(flag) {
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
-  if (autoAdvance && paths.length === 1) advanceAfterFlag();
+  if (advance || (autoAdvance && paths.length === 1)) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
@@ -3620,6 +3628,8 @@ window.addEventListener("keydown", (e) => {
   if (act === "pick") { e.preventDefault(); applyFlag(1); }
   else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
+  else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
+  else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
   else if (act === "cover") {
     // A cover is one image — multiple selected is a no-op, not "pick one".

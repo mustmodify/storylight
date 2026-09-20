@@ -286,6 +286,76 @@
     }
   });
 
+  // --- pick and next, reject and next (#643) ----------------------------------------------
+  section("pick and reject, and on to the next photo", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: autoAdvance };
+    const mark = window.__SL_CALLS.length;
+    const lib = views.library, wasLib = lib.classList.contains("active");
+    try {
+      lib.classList.add("active"); // the drawer's keys belong to the Library
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      autoAdvance = false; // these keys go on whatever the toggle says
+      const frames = ["a", "b", "c", "d"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/pn-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pn", uuid: "u-pn", is_stack: true, count: 4, start: 0, end: 0, frames, name: "PN" };
+      expandStack(g, null);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
+      const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.pickNext.includes("k") && KEYMAP.rejectNext.includes("n") && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+
+      at("a");
+      press("k");
+      ok("K picks the photo and moves to the next one", flag("a") === 1 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      press("n");
+      ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
+      press("p");
+      ok("P alone still flags and stays (Auto-advance is off)", flag("c") === 1 && focusFile === "c.cr3");
+      at("d");
+      press("n");
+      ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
+      press("k");
+      ok("...and K too", flag("d") === 1 && focusFile === "d.cr3");
+
+      at("a");
+      frameSelection = new Set(["a.cr3", "b.cr3"]);
+      press("n");
+      ok("with several selected, N rejects them all and then moves on from the cursor, as X and then an arrow would", flag("a") === -1 && flag("b") === -1 && focusFile === "b.cr3", `${flag("a")} ${flag("b")} ${focusFile}`);
+      const sent = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set").length;
+      ok("each is the undoable photo.flag.set request", sent >= 6, String(sent));
+
+      // Full-view.
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      fullViewOpen(frames[0].path, g);
+      press("k");
+      ok("in full-view K picks the photo and shows the next", flag("a") === 1 && fullView.frames[fullView.index].filename === "b.cr3");
+      press("n");
+      ok("...N rejects it and shows the next", flag("b") === -1 && fullView.frames[fullView.index].filename === "c.cr3");
+      fullViewStep(1);
+      press("k");
+      ok("...at the last photo it flags and stays", flag("d") === 1 && fullView.frames[fullView.index].filename === "d.cr3");
+      fullViewClose(false);
+
+      // Preview-view follows the cursor.
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      at("a");
+      previewViewOpen(frames[0].path, g);
+      press("k");
+      ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
+      previewViewClose();
+    } finally {
+      lib.classList.toggle("active", wasLib);
+      window.__SL_CALLS.splice(mark);
+      autoAdvance = saved.auto;
+      if (fullView) fullViewClose(false);
+      previewViewClose();
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus; frameSelection = saved.sel;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- zoom in full-view, with the percent of full resolution (#605, #624) ---------------
   section("full-view zoom", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
