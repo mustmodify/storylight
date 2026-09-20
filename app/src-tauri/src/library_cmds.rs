@@ -1069,6 +1069,30 @@ pub(crate) fn brackets_of(
         .collect())
 }
 
+/// The command palette's "elsewhere" search (#528): up to `limit` catalog hits
+/// for `text` (collection names, stack names, filenames). One read of catalog
+/// columns, never an analysis record; it runs as a job so a slow disk cannot hold
+/// an async worker (CONTRIBUTING §6b). An action: the user is waiting for the rows.
+#[tauri::command]
+pub async fn library_search(
+    cat: tauri::State<'_, CatalogState>,
+    text: String,
+    limit: usize,
+) -> Result<Vec<storylight_catalog::SearchHit>, String> {
+    let catalog = cat.0.clone();
+    crate::tasks::run_job(
+        crate::tasks::Spec {
+            kind: "search",
+            label: "Search".to_string(),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total: 0,
+        },
+        move || catalog.search(&text, limit.min(50)),
+    )
+    .await
+}
+
 // Setting a flag is a message now: the `photo.flag.set` request, received by
 // `mutations::flag` (which also records it for undo).
 
