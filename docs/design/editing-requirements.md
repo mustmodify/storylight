@@ -184,6 +184,29 @@ vector shapes. masking-trial.md and LightCraft both store the computed mask
 instead, because vectorising hair and foliage loses too much. The second has
 the evidence; rec 5 should change.
 
+**JW's order (177, 2026-09-20):** "range (i often use sky / inverted sky),
+gradient, radial gradient, plants / object". Masking's timing is still in
+"everything else" (board 424). Rows keep their numbers; build them in this order:
+
+1. The substrate every mask needs: the mask texture, combine and invert, Amount,
+   local sliders (M3, M4; masking.md #147, #150).
+2. Range masks by luminance and colour (M1), and **Sky with its inverse**, which
+   JW uses often (M6's sky part). Sky needs a model: the trialled
+   EfficientViT-Seg B1 (19 MB, Apache-2.0) plus the sky colour key and a guided
+   filter (masking-trial.md). So the model runtime (#80) and the opt-in model
+   download (E1) come forward to here, ahead of every other AI mask. Refine
+   Edges (M5) comes with it, since the sky edge needs it.
+3. Linear gradient (M2's gradient).
+4. Radial gradient (M2's radial).
+5. Plants and objects: landscape classes such as vegetation (M10), click-to-mask
+   objects (M9), and Subject (M6's subject part).
+6. Not named by JW, so after these: brush (M2's brush), stored AI masks rebuilt
+   on presets (M12), people parts (M11), depth (M13). M7 (store the computed
+   mask) and M14 (a Claude tool per mask) apply from step 2 on.
+
+This keeps masking.md rec 2's order (range first, drawn shapes next, AI
+last), except that Sky moves up to the first step.
+
 | # | Requirement | Mark |
 |---|---|---|
 | M1 | Range masks by luminance and by colour. | MUST |
@@ -247,7 +270,9 @@ talk about editing:
    any model?~~ **Answered 2026-09-20:** "yes. Can we use lightcraft's settings
    also?" Yes: LightCraft's Auto (MIT/Apache) is the starting point and baseline,
    mapped to our sliders, then refitted on JW's set. Plan in todo #71.
-2. Masking order: range masks first (masking.md rec 2), or a brush first?
+2. ~~Masking order: range masks first (masking.md rec 2), or a brush first?~~
+   **Answered 2026-09-20 (177):** "range (i often use sky / inverted sky),
+   gradient, radial gradient, plants / object". The order is in §3, "JW's order".
 3. AI masks are stored as computed masks, not turned into shapes (M7)?
 4. Which Auto sliders you want (A6 settles it per user, or pick a default
    set)?
