@@ -15,6 +15,27 @@
 // sends, and is not awaited: the screen repaints from the fact the command publishes, and
 // a refusal comes back as a note (section 7).
 
+const PALETTE_SETTINGS_KEY = "storylight.palette.settings";
+
+/// One of the palette's settings (a convenience on this machine, like the recent words: in
+/// localStorage, and the default if it is not there).
+function paletteSetting(name, dflt) {
+  try {
+    const v = JSON.parse(localStorage.getItem(PALETTE_SETTINGS_KEY) || "{}")[name];
+    return v === undefined ? dflt : v;
+  } catch {
+    return dflt;
+  }
+}
+
+function paletteSetSetting(name, value) {
+  try {
+    localStorage.setItem(PALETTE_SETTINGS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PALETTE_SETTINGS_KEY) || "{}"), [name]: value }));
+  } catch {
+    // no storage: the setting lasts until the window closes
+  }
+}
+
 const palette = {
   open: false,
   sel: 0, // the highlighted row
@@ -22,6 +43,10 @@ const palette = {
   lastKey: "",
   returnTo: null, // where keyboard focus was, to give back on close
   registry: null, // command_list's reply by id, when it has arrived
+  // The "elsewhere" tier (section 3a): the rest of the library, searched once you stop typing.
+  // `hits` belong to the text `q`; `timer` is the pause that fetches them.
+  searchWideAfterMs: paletteSetting("searchWideAfterMs", 5000),
+  else: { q: null, hits: [], timer: 0, seq: 0 },
 };
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
 const PALETTE_ROWS = 8;
@@ -133,6 +158,48 @@ function palettePhotoRows(frames, max = PALETTE_ROWS) {
   return rows;
 }
 
+/// The "elsewhere" rows for `q`, once its hits have arrived: a divider, then the hits grouped
+/// by collection (at most 3 each, then "+N more"), 8 rows in all. Nothing until the pause is over.
+function paletteElseRows(q) {
+  if (palette.else.q !== q) return [];
+  const rows = [{ kind: "divider", label: "elsewhere in the library" }];
+  if (!palette.else.hits.length) return [...rows, { kind: "note", label: "nothing elsewhere" }];
+  const groups = new Map();
+  for (const h of palette.else.hits) {
+    if (!groups.has(h.collection)) groups.set(h.collection, []);
+    groups.get(h.collection).push(h);
+  }
+  const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  const label = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const shown = [];
+  for (const hits of groups.values()) {
+    for (const h of hits.slice(0, 3)) shown.push({ kind: "else", hit: h, label: label(h) });
+    if (hits.length > 3) shown.push({ kind: "more", label: `+${hits.length - 3} more in ${where(hits[0])}` });
+  }
+  return [...rows, ...shown.slice(0, PALETTE_ROWS)];
+}
+
+/// Restart the pause when the search text changes; when it is over, ask the catalog. Called as
+/// you type, never on a redraw, so moving the highlight does not restart it.
+function paletteWatch() {
+  const c = palette.view;
+  const q = c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
+  if (palette.else.q === q || (palette.else.pending === q && q)) return;
+  clearTimeout(palette.else.timer);
+  palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
+  if (!q || !palette.open) return;
+  const seq = palette.else.seq;
+  palette.else.timer = setTimeout(() => {
+    invoke("library_search", { text: q, limit: 40 })
+      .then((hits) => {
+        if (!palette.open || palette.else.seq !== seq) return;
+        palette.else = { q, hits: Array.isArray(hits) ? hits : [], timer: 0, seq, pending: q };
+        paletteDraw();
+      })
+      .catch(() => {});
+  }, palette.searchWideAfterMs);
+}
+
 /// The second stage: a command is chosen and `rest` is the target and the value.
 function paletteStageB(entry, rest, p, spaced = false) {
   const need = (msg) => ({ error: msg });
@@ -145,11 +212,16 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename" }];
     if (q && !hits.length) rows.push({ kind: "note", label: `no photo here matches "${q}"` });
     const marks = hits.map((f) => f.path);
-    const plan = !q
+    const wide = q ? paletteElseRows(q) : [];
+    rows.push(...wide);
+    const at = rows[palette.sel];
+    const plan = at && at.kind === "else"
+      ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word }
+      : !q
       ? need("type part of a filename")
       : !hits.length
       ? need(`no photo here matches "${q}"`)
-      : { run: () => paletteGoTo((rows[palette.sel] && rows[palette.sel].frame ? rows[palette.sel].frame : hits[0]).path), what: "search", word };
+      : { run: () => paletteGoTo((at && at.frame ? at.frame : hits[0]).path), what: "search", word };
     return { p, rows, plan, entry, stage: "target", marks };
   }
   if (entry.view === "back") {
@@ -287,7 +359,7 @@ function paletteDraw() {
   const list = $("palette-list");
   list.innerHTML = c.rows
     .map((r, i) => {
-      const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo") ? " sel" : ""}`;
+      const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
       const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
@@ -295,6 +367,7 @@ function paletteDraw() {
     .join("");
   $("palette-status").textContent = "";
   $("palette-status").classList.remove("error");
+  list.querySelector(".palette-row.sel")?.scrollIntoView({ block: "nearest" });
   markTarget(c.marks);
 }
 
@@ -359,8 +432,23 @@ function paletteAccept() {
   paletteDraw();
 }
 
+/// Top or bottom (section 2): the strip is one element, moved to the edge and given its class.
+/// At the bottom the list grows upward from the line, so the best match is nearest it.
+function paletteApplyEdge() {
+  const el = $("palette");
+  const bottom = paletteSetting("edge", "top") === "bottom";
+  el.classList.toggle("bottom", bottom);
+  el.classList.toggle("top", !bottom);
+  if (bottom) {
+    if (el.parentElement !== document.body) document.body.appendChild(el);
+  } else if (el.parentElement !== $("banners")) {
+    $("banners").prepend(el);
+  }
+}
+
 function paletteOpen() {
   if (palette.open) return $("palette-input").focus();
+  paletteApplyEdge();
   palette.open = true;
   palette.returnTo = document.activeElement;
   palette.sel = 0;
@@ -384,6 +472,8 @@ function paletteOpen() {
 function paletteClose() {
   if (!palette.open) return;
   palette.open = false;
+  clearTimeout(palette.else.timer);
+  palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1 };
   $("palette").hidden = true;
   markTarget([]);
   const back = palette.returnTo;
@@ -407,11 +497,11 @@ window.addEventListener("keydown", (e) => {
 
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
-  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" ? i : -1)).filter((i) => i >= 0);
+  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
   const move = (d) => {
     if (!pickable.length) return;
-    const at = Math.max(0, pickable.indexOf(palette.sel));
-    palette.sel = pickable[Math.max(0, Math.min(pickable.length - 1, at + d))];
+    const at = pickable.indexOf(palette.sel);
+    palette.sel = at < 0 ? pickable[d > 0 ? 0 : pickable.length - 1] : pickable[Math.max(0, Math.min(pickable.length - 1, at + d))];
     paletteDraw();
   };
   switch (e.key) {
@@ -440,16 +530,31 @@ $("palette-input").addEventListener("keydown", (e) => {
   }
 });
 
-$("palette-input").addEventListener("input", () => paletteDraw());
+$("palette-input").addEventListener("input", () => {
+  paletteDraw();
+  paletteWatch();
+});
 
 $("palette-list").addEventListener("click", (e) => {
   const row = e.target.closest(".palette-row");
   if (!row) return;
   const i = Number(row.dataset.i);
   const r = palette.view && palette.view.rows[i];
-  if (!r || (r.kind !== "command" && r.kind !== "photo")) return;
+  if (!r || (r.kind !== "command" && r.kind !== "photo" && r.kind !== "else")) return;
   palette.sel = i;
+  if (r.kind === "else") return paletteEnter(false);
   if (palette.view.entry && palette.view.entry.view === "search" && r.kind === "photo") return paletteEnter(false);
   paletteAccept();
   $("palette-input").focus();
 });
+
+// The Settings choice (a select in the Settings dialog): applies at once, even while open.
+const paletteEdgeSelect = $("palette-edge");
+if (paletteEdgeSelect) {
+  paletteEdgeSelect.value = paletteSetting("edge", "top");
+  paletteEdgeSelect.addEventListener("change", () => {
+    paletteSetSetting("edge", paletteEdgeSelect.value === "bottom" ? "bottom" : "top");
+    paletteApplyEdge();
+  });
+}
+paletteApplyEdge();

@@ -327,9 +327,8 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    `/cover . 5813` both pin that photo; `/cover .` alone uses the one selected frame.
 4. **A photo token matches in a row** (exact, prefix, inside), never as scattered letters; a command token
    matches as §6 says. An exact filename or stem beats longer names that contain it.
-5. **Not built yet:** the Settings top/bottom toggle (the strip is top), "elsewhere" search and
-   `library_search` (tests 14, 15), `/caption` (#529), the Develop focus check of §8 (by eye, on the real
-   app), `name`/`cover` words for several stacks. The word table has no `dissolve`, `keep`, `sort` or `reset
+5. **Not built yet:** `/caption` (#529; captions are not searched either, there is no column), the Develop focus
+   check of §8 (by eye, on the real app), `name`/`cover` words for several stacks. The word table has no `dissolve`, `keep`, `sort` or `reset
    drafts` because the registry has no command for them yet.
 6. **Tab** on a photo row opens a collapsed stack (never a keystroke); Enter on `/search` goes to the photo
    (opening its stack); Enter on a command runs it without opening anything.
@@ -340,3 +339,15 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
 8. **A target is only what the filter leaves on screen** (Code Reviewer's nit): `paletteTargets` reads
    `visibleStacks` (and `framePasses` in an open stack), so a match never names a photo with no tile.
    `/back` (#613) is a view word: it calls `goBack()`, what Esc and the side button do.
+9. **Elsewhere is built** (tests 14, 15). `Catalog::search` / `library_search {text, limit}` return collections,
+   then stacks, then photos (a stack hit carries `member`, the filename of its first frame, so Enter can open
+   it). The UI asks once `palette.searchWideAfterMs` (5000) passes with no keystroke, and drops the rows at the
+   next keystroke. Rows: a divider, then hits grouped by collection (3 each, "+N more in <collection>"), 8 rows
+   in all; the list scrolls past that. Enter: a photo or a stack opens its collection at that frame
+   (`enterCollection(c, filename)`); a collection opens with `nameFilter` set, shown as a "matches ..." chip
+   in the collection header with a clear button, cleared on opening another collection. The filter is a
+   session filter beside the flag filter (`filterOn()`).
+10. **Top or bottom** is `#palette.top|.bottom` and a select in Settings (applies at once). At the bottom the
+    element is moved to the last row of the body grid and its list is `column-reverse`. Both this and
+    `searchWideAfterMs` live in `localStorage` (`storylight.palette.settings`), not in the typed backend
+    Settings: they are per-machine conveniences like the recent words, and the dialog's Save does not carry them.

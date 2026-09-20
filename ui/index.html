@@ -27,7 +27,7 @@
          banner is an optional middle row, and when it is display:none its
          row collapses to 0 while the active view keeps the 1fr row. Auto
          placement would put the view in an implicit third row. */
-      grid-template-rows: 44px auto 1fr;
+      grid-template-rows: 44px auto 1fr auto;
       /* ONE column, pinned to the window: `minmax(0, 1fr)`, never a bare
          `auto`/`1fr`. A grid track's automatic minimum is its content's
          min-content width, so an `auto` column would grow to the widest row
@@ -838,6 +838,13 @@
     .palette-row { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-radius: 5px; cursor: default; color: var(--dim); }
     .palette-row.command, .palette-row.photo { cursor: pointer; color: var(--text); }
     .palette-row.sel { background: rgba(255,255,255,.09); }
+    .palette.bottom { grid-row: 4; border-bottom: 0; border-top: 1px solid var(--line); display: flex; flex-direction: column-reverse; }
+    .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
+    .palette-list { max-height: 20em; overflow-y: auto; }
+    .palette-row.else { cursor: pointer; color: var(--text); }
+    .palette-row.divider { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 5px; }
+    .match-chip { align-self: center; margin-right: 8px; color: var(--accent); font-size: 12px; }
+    .match-chip button { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; padding: 0 2px; }
     .palette-hint { margin-left: auto; color: var(--faint); font-size: 12px; }
     .palette-thumb { width: 40px; height: 28px; object-fit: cover; border-radius: 3px; background: var(--raised); }
     .palette-target { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1687,6 +1694,12 @@
           Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
           sidecar. Sidecars other apps leave behind are still read either way.</small>
       </label>
+    </div>
+    <h3 class="adv-head">Command palette</h3>
+    <div class="field">
+      <label for="palette-edge">Where the palette sits</label>
+      <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+      <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
     </div>
     <h3 class="adv-head">Keyboard</h3>
     <div class="field">

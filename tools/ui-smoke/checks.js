@@ -6373,6 +6373,103 @@
       results.push({ name: "palette outcome (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the "elsewhere" tier: after the pause, below a divider, local rows unmoved (#528, test 14) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const entered = [];
+      const searches = () => window.__SL_CALLS.filter((c) => c.cmd === "library_search");
+      try {
+        palette.searchWideAfterMs = 80;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("collection", "Sunset probly dup", "E:/other/sunset"),
+          hit("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3"),
+          ...["a", "b", "c", "d", "e"].map((n) => hit("photo", "_T1A5811" + n + ".CR3", "E:/other/zoo")),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/zoo", name: "zoo", present: true };
+        const before = searches().length;
+        r.open("search 5811");
+        const labels = () => r.rows().map((n) => n.textContent);
+        const local = labels();
+        ok("elsewhere: nothing is asked or shown before the pause", searches().length === before && !r.rows().some((n) => n.classList.contains("divider")));
+        r.type("search 581");
+        r.type("search 5811");
+        await wait(40);
+        ok("elsewhere: a keystroke restarts the pause", searches().length === before);
+        await wait(250);
+        ok("elsewhere: after the pause the catalog is asked once, for the text", searches().length === before + 1 && searches()[before].args.text === "5811", JSON.stringify(searches().slice(before)));
+        const after = labels();
+        const div = r.rows().findIndex((n) => n.classList.contains("divider"));
+        ok("elsewhere: a divider follows the local rows, which have not moved", div === local.length && after.slice(0, div).join("|") === local.join("|"), after.join(" / "));
+        const rest = after.slice(div + 1);
+        ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
+        ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · pisgah)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
+        r.type("search 5811x");
+        ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => n.classList.contains("divider")));
+        await wait(250);
+        // Enter on a collection row opens it with the search kept as a filter.
+        r.type("search 5811");
+        await wait(250);
+        const rows = r.rows();
+        const first = rows.findIndex((n) => n.classList.contains("else"));
+        palette.sel = first;
+        paletteDraw();
+        r.key("Enter");
+        await wait(50);
+        ok("elsewhere: Enter on a collection row opens it", entered.length === 1 && window.__SL_CALLS.some((x) => x.cmd === "library_describe" && x.args.path === "E:/other/sunset"), JSON.stringify(entered));
+        ok("elsewhere: ...with the search kept as a filter", nameFilter === "5811" && visibleStacks(groupings, flagFilter).length === 1 && visibleStacks(groupings, flagFilter)[0].key === "k1", nameFilter);
+        setNameFilter("");
+        ok("elsewhere: clearing it shows everything again", nameFilter === "" && visibleStacks(groupings, flagFilter).length === 3);
+        // A stack row opens the collection at that stack's frame; a photo row at the photo.
+        entered.length = 0;
+        for (const [want, label] of [["_T1A0001.CR3", /^golden hour/], ["_T1A5811a.CR3", /^_T1A5811a/]]) {
+          r.open("search 5811");
+          await wait(250);
+          palette.sel = r.rows().findIndex((n) => label.test(n.textContent));
+          paletteDraw();
+          r.key("Enter");
+          await wait(50);
+          ok("elsewhere: Enter on " + want + "'s row opens its collection at that frame", entered.length && entered[entered.length - 1][1] === want, JSON.stringify(entered));
+        }
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- top or bottom: one element, moved to the edge (#528) ---
+    try {
+      const r = paletteRig();
+      const sel = document.getElementById("palette-edge");
+      const el = document.getElementById("palette");
+      try {
+        ok("edge: the Settings dialog has the choice, defaulting to top", !!sel && sel.value === "top" && el.classList.contains("top") && el.parentElement.id === "banners");
+        sel.value = "bottom";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("edge: bottom puts the strip last on the page, with its class", el.classList.contains("bottom") && !el.classList.contains("top") && el.parentElement === document.body);
+        r.open("pick");
+        const list = document.getElementById("palette-list");
+        ok("edge: at the bottom the list grows upward from the line", getComputedStyle(list).flexDirection === "column-reverse" && r.isOpen());
+        r.key("Escape");
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("edge: top puts it back in the banners", el.classList.contains("top") && el.parentElement.id === "banners");
+      } finally {
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette edge (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
     try {
       const r = paletteRig();
