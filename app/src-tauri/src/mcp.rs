@@ -945,6 +945,42 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
 /// Per-frame quality for named frames: acceptability score + its issue breakdown,
 /// plus the ranking sub-scores and composite. Answers "is this specific frame
 /// sharp/usable?" before a frame is added to a selection.
+/// The most photos one `histogram_get` call measures: each is developed on the GPU.
+const HISTOGRAM_MAX_FRAMES: usize = 16;
+
+/// `histogram_get`: numbers about each photo AS DEVELOPED (its stored edit applied, or with
+/// `edited` false the photo as an untouched one), measured on the same render `frame_render`
+/// makes, shrunk to fit `long_edge`. JSON, in the order asked (#623). Develops each photo, so it
+/// needs the GPU; a photo that cannot be developed is listed with the reason, not dropped.
+fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edited: bool, long_edge: u32) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() || filenames.len() > HISTOGRAM_MAX_FRAMES {
+        return Err(format!("filenames is 1 to {HISTOGRAM_MAX_FRAMES} photos, got {}.", filenames.len()));
+    }
+    let missing: Vec<&str> = filenames.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+    if !missing.is_empty() {
+        return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
+    }
+    let mut photos = Vec::with_capacity(filenames.len());
+    for name in filenames {
+        let src = frame_file(&dir, name).expect("checked above");
+        let src_str = pathkey::canon(&src.to_string_lossy());
+        let cancel = storylight_pipeline::CancelFlag::default();
+        let measured = crate::export::develop_photo_as(cat, &src_str, Some(long_edge), &cancel, &mut |_, _| true, edited)
+            .map_err(|e| e.message())
+            .and_then(|d| {
+                storylight_library::histogram::measure_rgb8(d.image.w, d.image.h, &d.image.rgb).ok_or_else(|| "the developed picture is empty".to_string())
+            });
+        photos.push(match measured {
+            Ok(h) => json!({ "filename": name, "edited": edited, "histogram": h }),
+            Err(why) => json!({ "filename": name, "failed": why }),
+        });
+    }
+    serde_json::to_string_pretty(&json!({ "measured_on": format!("the developed picture shrunk to fit {long_edge} px, 8 bits a channel; brightness is Rec. 709 luma of the encoded values"), "photos": photos }))
+        .map(text_reply)
+        .map_err(|e| e.to_string())
+}
+
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
 /// order asked. A name that is not in the collection refuses the whole call.
 fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
@@ -1753,7 +1789,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _heavy = matches!(
                 name,
-                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render")
+                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get")
             )
             .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
 
@@ -1826,6 +1862,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             frame_metrics_get(&ctx.catalog, id, &names)
                         }
                     }
+                    None => Err("collection_id is required (see collection_list).".into()),
+                },
+                Some("histogram_get") => match text("collection_id") {
+                    Some(id) => histogram_get(
+                        &ctx.catalog,
+                        id,
+                        &strings("filenames"),
+                        args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
+                        int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
+                    ),
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("develop_get") => match text("collection_id") {
@@ -2292,6 +2338,76 @@ mod tests {
             img.pixels().map(|p| p.0[0] as f64).sum::<f64>() / img.pixels().count() as f64
         };
         assert!(mean("bright.jpg") > 120.0, "exposure +2 is applied: the red channel of an 80 frame reads {}", mean("bright.jpg"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #623: histogram_get measures the picture as developed. A grey ramp comes back as a ramp, an
+    /// exposure push moves it up and clips more of the top, and `edited: false` measures the
+    /// photo without its edit. (The measuring itself is tested in `storylight_library::histogram`.)
+    #[test]
+    fn histogram_get_measures_the_picture_as_developed() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
+        if !crate::export::gpu_or_skip("histogram_get_measures_the_picture_as_developed") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-mcp-histogram-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["ramp.png", "pushed.png"] {
+            image::RgbImage::from_fn(256, 16, |x, _| image::Rgb([x as u8; 3])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let spelled = coll.join("pushed.png").to_string_lossy().replace('\\', "/");
+        cat.develop_set(&spelled, &json!({"exposure": 1.0}).to_string()).unwrap();
+
+        let get = |names: Value, extra: Value| -> Value {
+            let mut args = json!({"collection_id": cid, "filenames": names, "long_edge": 256});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (t, e) = call(&ctx, "histogram_get", args);
+            assert!(!e, "{t}");
+            serde_json::from_str(&t).unwrap()
+        };
+        let both = get(json!(["ramp.png", "pushed.png"]), json!({}));
+        let (ramp, pushed) = (&both["photos"][0]["histogram"], &both["photos"][1]["histogram"]);
+        assert_eq!(both["photos"][0]["filename"], "ramp.png", "in the order asked");
+        let p50 = |h: &Value| h["p50"].as_f64().unwrap();
+        assert!((p50(ramp) - 127.0).abs() < 14.0, "a ramp's middle is the middle: {ramp}");
+        assert!(p50(pushed) > p50(ramp) + 25.0, "+1 EV raises the middle: {} vs {}", p50(pushed), p50(ramp));
+        assert!(
+            pushed["clipped_high"][0].as_f64().unwrap() > ramp["clipped_high"][0].as_f64().unwrap() + 0.1,
+            "and clips more of the top: {} vs {}",
+            pushed["clipped_high"],
+            ramp["clipped_high"]
+        );
+        let bare = get(json!(["pushed.png"]), json!({"edited": false}));
+        assert!((p50(&bare["photos"][0]["histogram"]) - p50(ramp)).abs() < 3.0, "edited:false ignores the edit: {bare}");
+        assert_eq!(bare["photos"][0]["edited"], false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The argument checks need no graphics device.
+    #[test]
+    fn histogram_get_checks_its_arguments_before_it_needs_a_gpu() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-histogram-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::new(8, 8).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let (t, e) = call(&ctx, "histogram_get", json!({"collection_id": cid, "filenames": []}));
+        assert!(e && t.contains("1 to 16"), "{t}");
+        let many: Vec<String> = (0..17).map(|_| "a.png".to_string()).collect();
+        assert!(call(&ctx, "histogram_get", json!({"collection_id": cid, "filenames": many})).1, "too many");
+        let (t, e) = call(&ctx, "histogram_get", json!({"collection_id": cid, "filenames": ["a.png", "nope.png"]}));
+        assert!(e && t.contains("nope.png"), "a missing photo is named: {t}");
+        assert!(call(&ctx, "histogram_get", json!({"filenames": ["a.png"]})).1, "collection_id is required");
         let _ = std::fs::remove_dir_all(&root);
     }
 
