@@ -2563,7 +2563,7 @@ impl Catalog {
     /// on the fetched Vec, then store it back).
     pub fn set_merges(&self, scope: &str, sets: &[Vec<String>]) -> Result<()> {
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction()?; // deferred: the first statement is a write (#634)
         tx.execute("DELETE FROM merges WHERE scope=?1", [scope])?;
         for set in sets {
             tx.execute(
@@ -2588,7 +2588,7 @@ impl Catalog {
 
     pub fn set_splits(&self, scope: &str, list: &[(String, String)]) -> Result<()> {
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction()?; // deferred: the first statement is a write (#634)
         tx.execute("DELETE FROM splits WHERE scope=?1", [scope])?;
         for (key, filename) in list {
             tx.execute(
@@ -2703,7 +2703,7 @@ impl Catalog {
     pub fn photo_forget(&self, path: &str) -> Result<()> {
         let key = pathkey::canon(path);
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         let row: Option<(i64, i64, String)> = tx
             .query_row("SELECT id, collection_id, filename FROM photos WHERE path=?1", [&key], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -2765,7 +2765,7 @@ impl Catalog {
         let source_path = pathkey::canon_keep_case(source_path);
         let dest_path = pathkey::canon_keep_case(dest_path);
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction()?; // deferred: the first statement is a write (#634)
         tx.execute(
             "INSERT INTO collections(path,name,source) VALUES(?1,?2,'registered')
              ON CONFLICT(path) DO NOTHING",
@@ -2874,7 +2874,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         let coll: i64 = tx
             .query_row(
                 "SELECT id FROM collections WHERE path=?1",
@@ -2901,7 +2901,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         if let Some(coll) = tx
             .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
             .optional()?
@@ -2966,7 +2966,7 @@ impl Catalog {
     pub fn reset_collection_structure(&self, collection_path: &str, scope: &str) -> Result<()> {
         let prefix = pathkey::dir_prefix(collection_path);
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
 
         // Merge sets are opaque JSON arrays of keys, so they are filtered in
         // Rust rather than SQL.
@@ -3356,7 +3356,7 @@ impl Catalog {
         // fact the app publishes for them.
         let by = format!("sidecar-{}", uuid::Uuid::new_v4());
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         for Found { media, key, side_ms, read } in found {
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
@@ -4201,6 +4201,59 @@ mod tests {
         assert_eq!(r.expect("the write waited for the other connection's lock"), 10);
         assert!(t.elapsed() >= std::time::Duration::from_millis(300), "it really did wait: {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run `f` while another connection holds the write lock for 400 ms. Returns what `f`
+    /// returned and how long it took.
+    fn while_the_write_lock_is_held<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> (T, std::time::Duration) {
+        let other = rusqlite::Connection::open(dir.join("t.slcat")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let t = std::time::Instant::now();
+        let out = f();
+        let took = t.elapsed();
+        release.join().unwrap();
+        (out, took)
+    }
+
+    /// #634: the write transactions that read before they write wait for the lock too.
+    #[test]
+    fn the_stack_and_photo_writes_wait_for_the_write_lock_instead_of_failing() {
+        let (cat, dir) = bulk_catalog("busy-wait-2", 6);
+        let files = |lo: usize, hi: usize| -> Vec<String> { (lo..hi).map(|i| format!("img_{i:05}.cr3")).collect() };
+        let waited = |took: std::time::Duration| assert!(took >= std::time::Duration::from_millis(300), "it really did wait: {took:?}");
+
+        let (r, took) = while_the_write_lock_is_held(&dir, || cat.stack_create("c:/bench/shoot", &files(0, 2), Some("pair")));
+        r.expect("stack_create waited for the lock");
+        waited(took);
+
+        let (r, took) = while_the_write_lock_is_held(&dir, || cat.stack_detach_files("c:/bench/shoot", &files(0, 1)));
+        r.expect("stack_detach_files waited for the lock");
+        waited(took);
+
+        let (r, took) = while_the_write_lock_is_held(&dir, || cat.photo_forget("c:/bench/shoot/img_00003.cr3"));
+        r.expect("photo_forget waited for the lock");
+        waited(took);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #634: a write transaction on the writer connection is IMMEDIATE when it reads before it
+    /// writes (a deferred one gets BUSY at once, without waiting). The ones that begin with a
+    /// write say so on the same line; a new one has to choose.
+    #[test]
+    fn every_deferred_write_transaction_says_why() {
+        let src = include_str!("lib.rs");
+        let production = src.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let bad: Vec<String> = production
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("conn.transaction()?") && !l.contains("// deferred:"))
+            .map(|(i, l)| format!("line {}: {}", i + 1, l.trim()))
+            .collect();
+        assert!(bad.is_empty(), "begin these IMMEDIATE, or say '// deferred: <why>': {bad:#?}");
     }
 
     /// A checkpoint in progress does not hold the write connection: with the thread stuck
