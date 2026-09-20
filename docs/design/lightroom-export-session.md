@@ -1,0 +1,174 @@
+# One Lightroom session: every export the calibration work needs
+
+**For JW.** Tech Lead, 2026-09-20. This replaces question 170 (the Blacks
+batch), so you sit down in Lightroom once instead of five times. It collects:
+
+| Batch | For | Exports | Needed |
+|---|---|---|---|
+| A | #543 slider calibration, Blacks | 6 | yes |
+| A+ | #543, the other five Light sliders | 30 | if you have time |
+| B | #604 lens corrections, one photo per lens | 8 | yes |
+| C | #71 Auto, Lightroom's Auto on 28 photos | 28 | yes |
+| D | #78 sharpening and noise reduction | 6 | yes |
+| E | #76 demosaic, 1:1 comparison | 3 | yes |
+
+51 exports are needed, 81 with A+. Nothing here is urgent: the builds that use
+them come after your four priorities.
+
+## Before you start
+
+- **Use virtual copies** (Ctrl+' in Lightroom) for every variant, so your own
+  edits and your sidecars stay exactly as they are. Never save metadata to the
+  files for this session.
+- **One export preset for everything** (call it "SL calibration"):
+  - File type JPEG, Quality 100, colour space sRGB.
+  - No resizing (full size).
+  - Output sharpening off.
+  - Metadata: All Metadata (this embeds Lightroom's slider values in the JPEG,
+    which batch C needs).
+  - No watermark.
+  - Export to the batch's folder below, with the file name given (Lightroom's
+    "Custom Name" with the raw's name plus the text after it).
+- **All folders are under** `C:\Users\jw\storylight-wt\_pictures\lr-export\`
+  (where your earlier exports are). Make the subfolders `A-blacks`, `A-sliders`,
+  `B-lens`, `C-auto`, `D-detail` and `E-demosaic`.
+- **"Zeroed"** below means: profile Adobe Standard; White Balance As Shot;
+  Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity,
+  Dehaze, Vibrance and Saturation all 0; tone curve linear; no crop.
+  - Sharpening and noise reduction at Lightroom's raw defaults: Sharpening 40,
+    Radius 1.0, Detail 25, Masking 0, Luminance 0, Color 25.
+  - Lens: Profile Corrections and Remove Chromatic Aberration both **off**,
+    unless the batch says otherwise.
+
+## A. Slider calibration: Blacks (#543; replaces question 170)
+
+Two raws:
+
+- `E:\Photography\2026\PRHS Prom 2026\_T1A3847.CR3` (ISO 100)
+- `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3` (the
+  bird, ISO 10000)
+
+Start from **exactly the "zeroed" state of your earlier exports of these two
+photos** (`lr-export\_T1A3847 zeroed.jpg` and `_T1A4849-2 zeroed.jpg`), so the
+new exports compare with the old ones. Change only Blacks:
+
+| Blacks | File name |
+|---|---|
+| -20 | `<raw> blacks -20.jpg` |
+| -60 | `<raw> blacks -60.jpg` |
+| +40 | `<raw> blacks +40.jpg` |
+
+Folder `A-blacks`. Six files, for example `_T1A3847 blacks -20.jpg`.
+
+### A+. The other five Light sliders (only if you have time)
+
+The same two raws and the same zeroed start. One slider at a time, the others
+at 0. Folder `A-sliders`, file `<raw> <slider> <value>.jpg` (for example
+`_T1A4849-2 highlights -100.jpg`):
+
+| Slider | Values |
+|---|---|
+| Contrast | -50, +50, +100 |
+| Highlights | -100, -50, +50 |
+| Shadows | -50, +50, +100 |
+| Whites | -50, +50, +100 |
+| Vibrance | -50, +50, +100 |
+
+Thirty files. Skipping them costs a later session, nothing else.
+
+## B. Lens corrections (#604)
+
+One photo per lens you shoot most, each at the lens's widest focal length:
+
+| Lens | Raw |
+|---|---|
+| RF15-35mm F2.8 L IS USM, at 15 mm | `E:\Photography\2026\Maple Morning 25\_T1A8651.CR3` |
+| Canon EF 70-200mm f/4L, at 70 mm | `E:\Photography\2026\Maple Morning 25\_T1A8255.CR3` |
+| RF24-105mm F4 L IS USM, at 24 mm | `E:\Photography\2025\Safari\BH1A2824.CR3` |
+| RF100-500mm F4.5-7.1 L IS USM, at 100 mm | `E:\Photography\2025\Safari\BH1A0950.CR3` |
+
+**Swap any of these** for another photo from the same lens at the same focal
+length if it has no straight line near the edge of the frame (a roofline, a
+pole, the horizon) or no bright edge in a corner. Those two things are what
+the check measures. Keep the raw's own file name.
+
+Two exports each, from zeroed. Folder `B-lens`:
+
+| State | File name |
+|---|---|
+| Profile Corrections **on** and Remove Chromatic Aberration **on** (the profile Lightroom picks) | `<raw> lens on.jpg` |
+| Both off | `<raw> lens off.jpg` |
+
+Eight files.
+
+## C. Lightroom's Auto (#71)
+
+28 raws from different kinds of shoot: sunrise, night, fireworks, indoor
+concerts and ceremonies, portraits, prom, waterfalls, snow, birds, safari,
+flowers, sunset. For each one: start from zeroed, then press **Auto** in the
+Basic panel once. Nothing else. Export as `<raw> auto.jpg` to `C-auto`.
+
+| Folder under E:\Photography | Raws |
+|---|---|
+| 2026\Juniper Picnic 91, 2026 | _T1A5864, _T1A5917 |
+| 2026\Willow Rally 71 | _T1A7295, _T1A7299 |
+| 2025\Willow Ramble 46 | _T1A7747, _T1A7791 |
+| 2026\July Fourth Fireworks | _T1A5365, _T1A5377 |
+| 2026\Asheville Oak Chorus March 2026 | _T1A0517, _T1A0748 |
+| 2026\Gertrude Award Ceremony | _T1A3152, _T1A3247 |
+| 2026\Witchy Photo Shoot with Jo | _T1A0600, _T1A9401 |
+| 2026\PRHS Prom 2026 | _T1A3865, _T1A4053 |
+| 2025\Elk Falls | _T1A7673, _T1A7686 |
+| 2026\Maple Morning 25 | _T1A8263, _T1A8461 |
+| 2026\Alderbrook Beach Bird Sanctuary | _T1A4883-2, _T1A5053 |
+| 2025\Safari | BH1A2541, BH1A5088 |
+| 2026\Roadside Flowers | _T1A8270, _T1A8339 |
+| 2026\Craggy Sunset June 23, 2026 | _T1A5273, _T1A5300 |
+
+All are `.CR3`. These were picked by position in each folder, not by looking
+at them. **Swap any that's a test shot, a duplicate or a near-black frame**
+for a neighbour from the same shoot, and keep its own file name. The "All
+Metadata" setting puts Lightroom's Auto values in each JPEG, so nothing else
+needs saving.
+
+## D. Sharpening and noise reduction (#78)
+
+`E:\Photography\2026\Witchy Vibe Test Shoot 1\_T1A8902.CR3` (ISO 800), the
+frame the first calibration used. (Another `_T1A8902.CR3` exists in "DuPond
+Frozen January 2026"; it's not that one.)
+
+From zeroed, change one Detail-panel setting at a time. Folder `D-detail`:
+
+| Change from zeroed | File name |
+|---|---|
+| Sharpening Amount 80 | `_T1A8902 sharpening 80.jpg` |
+| Sharpening Radius 2.0 | `_T1A8902 radius 2.0.jpg` |
+| Sharpening Detail 75 | `_T1A8902 detail 75.jpg` |
+| Sharpening Masking 50 | `_T1A8902 masking 50.jpg` |
+| Noise Reduction Luminance 30 | `_T1A8902 luminance 30.jpg` |
+
+And one night shot at zeroed, to check the calibration isn't fitted to one
+frame: `E:\Photography\2025\Willow Ramble 46\_T1A7747.CR3`, exported as
+`_T1A7747 zeroed.jpg`.
+
+Six files.
+
+## E. Demosaic (#76)
+
+Three raws, from zeroed but with **all sharpening and noise reduction off**
+(Sharpening Amount 0, Luminance 0, Color 0), so only Lightroom's demosaic
+differs from ours. Folder `E-demosaic`, file `<raw> nodetail.jpg`:
+
+- `E:\Photography\2026\Witchy Vibe Test Shoot 1\_T1A8902.CR3` (fine detail,
+  ISO 800)
+- `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+  (feathers, ISO 10000)
+- `E:\Photography\2026\Maple Morning 25\_T1A8651.CR3` (building edges and
+  branches against the sky)
+
+Three files.
+
+## When you're done
+
+Tell the Code Reviewer "exports done". Each builder reads its own folder.
+Nothing needs copying anywhere else.
