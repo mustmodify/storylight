@@ -235,6 +235,17 @@ pub struct ExifRow {
     pub height: Option<u32>,
 }
 
+/// The row an HDR merge's mosaic is kept in (schema v17): see `Catalog::hdr_mosaic_get`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HdrMosaicRow {
+    /// What never changes after the merge, as text.
+    pub meta: String,
+    /// The regions and the user's choices, as text: what an edit changes.
+    pub regions: String,
+    /// The tile of every working pixel, u16 little endian.
+    pub label: Vec<u8>,
+}
+
 /// One photo's catalog row, minus its edits ([`Catalog::photo_record`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhotoRecord {
@@ -809,6 +820,26 @@ impl CatalogTx<'_> {
             params![pathkey::canon(path), params_json],
         )?;
         Ok(())
+    }
+
+    /// An HDR merge's whole mosaic row, read inside the transaction (an edit builds its change from it).
+    pub fn hdr_mosaic(&self, merge: &str) -> Result<Option<HdrMosaicRow>> {
+        Ok(self
+            .tx
+            .query_row("SELECT meta, regions, label FROM hdr_mosaics WHERE merge=?1", [merge], |r| {
+                Ok(HdrMosaicRow { meta: r.get(0)?, regions: r.get(1)?, label: r.get(2)? })
+            })
+            .optional()?)
+    }
+
+    /// The regions text of an HDR merge's mosaic (#626 4c-2), if the merge has one.
+    pub fn hdr_regions_of(&self, merge: &str) -> Result<Option<String>> {
+        Ok(self.tx.query_row("SELECT regions FROM hdr_mosaics WHERE merge=?1", [merge], |r| r.get(0)).optional()?)
+    }
+
+    /// Replace the regions text of a merge's mosaic. Returns how many rows changed (0: the merge has none).
+    pub fn set_hdr_regions(&self, merge: &str, regions: &str) -> Result<usize> {
+        Ok(self.tx.execute("UPDATE hdr_mosaics SET regions=?2, updated_at=unixepoch() WHERE merge=?1", params![merge, regions])?)
     }
 
     /// A collection's pinned cover frame, if one is pinned.
@@ -1968,6 +1999,36 @@ impl Catalog {
             .query_map(params![scope, limit as i64], HistoryEntry::from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
+    }
+
+    /// The mosaic of an HDR merge (#626 4c-2): the row the merge made, if it has one.
+    pub fn hdr_mosaic_get(&self, merge: &str) -> Result<Option<HdrMosaicRow>> {
+        Ok(self
+            .reader()
+            .query_row("SELECT meta, regions, label FROM hdr_mosaics WHERE merge=?1", [merge], |r| {
+                Ok(HdrMosaicRow { meta: r.get(0)?, regions: r.get(1)?, label: r.get(2)? })
+            })
+            .optional()?)
+    }
+
+    /// Keep the mosaic a merge made. Making the same merge again (redo) replaces it.
+    pub fn hdr_mosaic_put(&self, merge: &str, meta: &str, regions: &str, label: &[u8]) -> Result<()> {
+        self.transaction(|tx| {
+            tx.tx.execute(
+                "INSERT INTO hdr_mosaics(merge, meta, regions, label) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(merge) DO UPDATE SET meta=excluded.meta, regions=excluded.regions, label=excluded.label, updated_at=unixepoch()",
+                params![merge, meta, regions, label],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Drop a merge's mosaic (its undo takes the file out too). Fine when there is none.
+    pub fn hdr_mosaic_delete(&self, merge: &str) -> Result<()> {
+        self.transaction(|tx| {
+            tx.tx.execute("DELETE FROM hdr_mosaics WHERE merge=?1", [merge])?;
+            Ok(())
+        })
     }
 
     /// Run several writes in one transaction. The closure gets a [`CatalogTx`]
