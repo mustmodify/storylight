@@ -99,3 +99,32 @@ fn a_float_raws_values_at_the_white_level_are_not_treated_as_clipped() {
     assert!(f <= 2, "at fit the values at the white level differ from the half-scale picture by {f} levels");
     assert!(o <= 2, "at 1:1 the values at the white level differ from the half-scale picture by {o} levels");
 }
+
+/// `BaselineExposure` as rawler's DNG decode leaves it: +`stops` as a signed rational.
+fn tagged(mut raw: rawler::RawImage, stops: i32) -> rawler::RawImage {
+    use rawler::formats::tiff::{SRational, Value};
+    raw.dng_tags.insert(50730, Value::SRational(vec![SRational::new(stops * 1000, 1000)]));
+    raw
+}
+
+/// A merged DNG is written divided by the merge's ceiling, and says how much in `BaselineExposure`
+/// (E5): a file at half the values with +1 stop is the same picture as the file at full values.
+/// Develop must read the tag, or every merge opens a ceiling's worth of stops dark. GPU (fit and
+/// 1:1) and CPU path.
+#[test]
+fn a_merged_dngs_baseline_exposure_brings_back_the_brightness_it_was_scaled_down_by() {
+    let full: Vec<f32> = (0..SIDE * SIDE).map(|i| scene(i % SIDE, i / SIDE)).collect();
+    let half: Vec<f32> = full.iter().map(|v| v * 0.5).collect();
+
+    let profile = color::camera_neutral(&mosaic(RawImageData::Float(full.clone()), 1));
+    let (a, ..) = demosaic_half_with(&mosaic(RawImageData::Float(full.clone()), 1), &profile).unwrap();
+    let (b, ..) = demosaic_half_with(&tagged(mosaic(RawImageData::Float(half.clone()), 1), 1), &profile).unwrap();
+    let worst_cpu = a.iter().zip(&b).map(|(x, y)| (x - y).abs() / x.abs().max(1e-3)).fold(0.0f32, f32::max);
+    assert!(worst_cpu < 1e-4, "the CPU path differs from the full-scale picture by {worst_cpu} (relative)");
+
+    let Some((fit_a, full_a)) = renders(mosaic(RawImageData::Float(full), 1)) else { return };
+    let (fit_b, full_b) = renders(tagged(mosaic(RawImageData::Float(half), 1), 1)).expect("same GPU");
+    let (f, o) = (worst(&fit_a, &fit_b), worst(&full_a, &full_b));
+    assert!(f <= 2, "at fit the tagged half-scale file differs from the full-scale picture by {f} levels");
+    assert!(o <= 2, "at 1:1 the tagged half-scale file differs from the full-scale picture by {o} levels");
+}

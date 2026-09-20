@@ -20,10 +20,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use rawler::decoders::RawDecodeParams;
+use rawler::decoders::{RawDecodeParams, WellKnownIFD};
 use rawler::exif::Exif;
 use rawler::formats::bmff::Bmff;
+use rawler::formats::tiff::Value;
 use rawler::rawsource::RawSource;
+use rawler::tags::DngTag;
 use rawler::{RawImage, RawlerError};
 
 use crate::{CancelFlag, Cancelled};
@@ -203,12 +205,23 @@ pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImag
         let exif = decoder.raw_metadata(source, &params).map(|m| m.exif).unwrap_or_default();
         cancel.check()?;
         let token = rawler::cancel::CancellationToken::from_atomic(cancel.shared());
-        let raw = match decoder.raw_image_cancellable(source, &params, false, &token) {
+        let mut raw = match decoder.raw_image_cancellable(source, &params, false, &token) {
             Err(RawlerError::Cancelled) => return Err(Cancelled.into()),
             raw => raw?,
         };
+        // rawler reads a DNG's BaselineExposure but does not leave it on the decode; a merged
+        // float DNG needs it (`baseline_gain` in lib.rs).
+        if let Some(stops) = baseline_exposure_of(decoder.as_ref()) {
+            raw.dng_tags.insert(DngTag::BaselineExposure as u16, Value::Float(vec![stops]));
+        }
         Ok((raw, exif))
     })
+}
+
+/// A DNG's `BaselineExposure` in stops, from the file's root tags; None for any other raw.
+fn baseline_exposure_of(decoder: &dyn rawler::decoders::Decoder) -> Option<f32> {
+    let ifd = decoder.ifd(WellKnownIFD::VirtualDngRootTags).ok()??;
+    ifd.get_entry(DngTag::BaselineExposure)?.value.get_f32(0).ok()?
 }
 
 /// The names of the fields, other than the pixels, in which two decodes of
