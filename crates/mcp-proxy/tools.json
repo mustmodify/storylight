@@ -98,7 +98,7 @@
   },
   {
     "name": "crop_get",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first.",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -108,7 +108,14 @@
         },
         "filename": {
           "type": "string",
-          "description": "One frame's filename within the collection (e.g. '_T1A7392.CR3')."
+          "description": "One frame's filename within the collection (e.g. '_T1A7392.CR3'). Or use filenames."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Up to 8 frames: the same region of each in one numbered image. Or use filename.",
+          "items": {
+            "type": "string"
+          }
         },
         "x": {
           "type": "number",
@@ -120,12 +127,11 @@
         },
         "size": {
           "type": "integer",
-          "description": "Side of the square in source pixels (default 1024, max 1600). Smaller = more magnified once a vision model downscales the upload to ~1.15 MP."
+          "description": "Side of the square in source pixels (default 1024, max 1600; with filenames default 512, max 1024). Smaller = more magnified once a vision model downscales the upload to ~1.15 MP."
         }
       },
       "required": [
-        "collection_id",
-        "filename"
+        "collection_id"
       ],
       "additionalProperties": false
     }

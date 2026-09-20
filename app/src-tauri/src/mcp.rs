@@ -1147,6 +1147,55 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     ]}))
 }
 
+/// The most frames `crop_get` lays side by side: one Winnow page.
+const CROP_MAX_FRAMES: usize = 8;
+
+/// `crop_get` across frames (#623): the same x/y of each frame (fractions of the upright
+/// frame, so frames of different sizes show the same part of the picture), 100% each, in
+/// one image numbered like `sheet_get`, to compare focus, eyes or a face across a burst
+/// without one call and one image per frame.
+fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32) -> Result<Value, String> {
+    use base64::Engine;
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() || filenames.len() > CROP_MAX_FRAMES {
+        return Err(format!("filenames is 1 to {CROP_MAX_FRAMES} frames (a Winnow page), got {}.", filenames.len()));
+    }
+    let missing: Vec<&str> = filenames.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+    if !missing.is_empty() {
+        return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
+    }
+    let mut panels = Vec::with_capacity(filenames.len());
+    let mut key = String::new();
+    for name in filenames {
+        let src = frame_file(&dir, name).expect("checked above");
+        // One full preview at a time: the picture is dropped once its square is cut.
+        let rgb = storylight_ingest::preview_rgb_full(&src.to_string_lossy()).map_err(|e| format!("{name}: {e}"))?;
+        let (crop, (w, h), (left, top)) = storylight_ingest::crop_rgb(&rgb, x, y, size);
+        let side = crop.width();
+        key.push_str(&format!(
+            "{}. {name} - {side}x{side} px at 100% from the {w}x{h} frame, top-left ({left}, {top}) = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down.\n",
+            panels.len() + 1,
+            left as f32 / w as f32 * 100.0,
+            (left + side) as f32 / w as f32 * 100.0,
+            top as f32 / h as f32 * 100.0,
+            (top + side) as f32 / h as f32 * 100.0,
+        ));
+        panels.push(storylight_library::sheet::CropPanel { filename: name.clone(), image: crop });
+    }
+    let cols = storylight_library::sheet::default_cols(panels.len()).min(4);
+    let title = format!("{} frames, the same spot (x {:.2}, y {:.2})", panels.len(), x, y);
+    let sheet = storylight_library::sheet::render_crops(&panels, &title, cols).map_err(|e| format!("could not render the crops: {e}"))?;
+    let head = format!(
+        "{title}\n{} panels, {} columns, reading order. Source: each camera's embedded full-size JPEG (in-camera sharpening), so judge focus from it, not fine raw detail.\n",
+        panels.len(),
+        sheet.cols
+    );
+    Ok(json!({ "content": [
+        { "type": "text", "text": format!("{head}{key}") },
+        { "type": "image", "mimeType": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(&sheet.jpeg) }
+    ]}))
+}
+
 /// Where frame_render writes: the caller's `out_dir`, which must be absolute (a
 /// relative one would be resolved against the app's own working folder, which the
 /// caller cannot see, and the reply would then name a folder it never wrote to,
@@ -1813,22 +1862,39 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("crop_get") => match (text("collection_id"), text("filename")) {
-                    (Some(id), Some(name)) => {
+                Some("crop_get") => match text("collection_id") {
+                    None => Err("collection_id is required (see collection_list).".into()),
+                    Some(id) => {
                         let frac = |k: &str| {
                             args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
                         };
-                        crop_get(
-                            &ctx.catalog,
-                            id,
-                            name,
-                            frac("x"),
-                            frac("y"),
-                            int("size").unwrap_or(1024).clamp(64, 1600) as u32,
-                        )
+                        if args.and_then(|a| a.get("filenames")).is_some() {
+                            if text("filename").is_some() {
+                                Err("Pass filename (one frame) or filenames (several), not both.".into())
+                            } else {
+                                crop_get_many(
+                                    &ctx.catalog,
+                                    id,
+                                    &strings("filenames"),
+                                    frac("x"),
+                                    frac("y"),
+                                    int("size").unwrap_or(512).clamp(64, 1024) as u32,
+                                )
+                            }
+                        } else {
+                            match text("filename") {
+                                Some(name) => crop_get(
+                                    &ctx.catalog,
+                                    id,
+                                    name,
+                                    frac("x"),
+                                    frac("y"),
+                                    int("size").unwrap_or(1024).clamp(64, 1600) as u32,
+                                ),
+                                None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
+                            }
+                        }
                     }
-                    (None, _) => Err("collection_id is required (see collection_list).".into()),
-                    (_, None) => Err("filename is required (one frame, e.g. '_T1A7392.CR3').".into()),
                 },
                 Some("frame_render") => match text("collection_id") {
                     Some(id) => {
@@ -2284,6 +2350,59 @@ mod tests {
         let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
         assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
         cache.assert_cached_only_here();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #623: `crop_get` with `filenames` returns ONE image whose panels are the same region of each
+    /// frame, whatever the frames' sizes. The frames are a test pattern whose red is the position
+    /// across and green the position down, so each panel's middle says what part it was cut from.
+    #[test]
+    fn crop_get_across_frames_returns_one_image_of_the_same_region_of_each() {
+        use base64::Engine;
+        let root = std::env::temp_dir().join(format!("sl-mcp-crops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 40])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+
+        let ask = |args: Value| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
+            respond(&msg, &ctx).unwrap()["result"].clone()
+        };
+        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.75, "size": 64}));
+        assert_ne!(r["isError"], json!(true), "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("1. a.png") && text.contains("2. b.png") && text.contains("3. c.png"), "numbered like a sheet: {text}");
+        assert_eq!(r["content"].as_array().unwrap().len(), 2, "one text and ONE image");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+        let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        // 3 panels of 64 px in 3 columns (default_cols(3) = 2: two rows).
+        let (pad, header, label) = (14u32, 44u32, 30u32);
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            let (col, row) = (i as u32 % 2, i as u32 / 2);
+            let p = img.get_pixel(pad + col * (64 + pad) + 40, header + pad + row * (64 + label + pad) + 40);
+            // 40 px into a 64 px panel is a little right of and below the spot asked for; the
+            // pattern changes by 255/w per pixel, so allow the width of that offset plus JPEG.
+            let w = [320.0, 640.0, 400.0][i];
+            let h = [240.0, 480.0, 400.0][i];
+            let (want_r, want_g) = (255.0 * 0.25 + 8.0 * 255.0 / w, 255.0 * 0.75 + 8.0 * 255.0 / h);
+            assert!((p[0] as f32 - want_r).abs() < 14.0 && (p[1] as f32 - want_g).abs() < 14.0, "panel {name}: {p:?} want about ({want_r:.0}, {want_g:.0})");
+        }
+        // A missing frame, too many frames and both forms are refused, naming the problem.
+        let bad = ask(json!({"collection_id": cid, "filenames": ["a.png", "nope.png"]}));
+        assert!(bad["isError"] == json!(true) && bad["content"][0]["text"].as_str().unwrap().contains("nope.png"), "{bad}");
+        let many: Vec<String> = (0..9).map(|_| "a.png".to_string()).collect();
+        assert_eq!(ask(json!({"collection_id": cid, "filenames": many}))["isError"], json!(true), "more than 8 frames");
+        assert_eq!(ask(json!({"collection_id": cid, "filename": "a.png", "filenames": ["b.png"]}))["isError"], json!(true), "filename and filenames");
+        // One frame by `filename` is the loupe it always was: one image, no panel number.
+        let one = ask(json!({"collection_id": cid, "filename": "a.png"}));
+        assert!(one["content"][0]["text"].as_str().unwrap().starts_with("a.png - a "), "{one}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

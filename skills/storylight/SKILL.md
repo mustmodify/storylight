@@ -52,7 +52,7 @@ the Storylight repo.
 | `frame_list` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
 | `sheet_list` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
 | `sheet_get` | **see** frames as a numbered contact sheet (image + key) - a stack (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
-| `crop_get` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
+| `crop_get` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye. With `filenames` (2-8 frames of a burst) it returns ONE numbered image of the same x/y region of each, side by side, so you can pick the sharpest, or the one with open eyes, in one look | embedded JPEG, ~1 s a frame |
 | `stack_rank_get` | order a stack by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `frame_metrics_get` | quality of named frames + a grade histogram of them | decodes (cached) |
 | `frame_analysis_get` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `photo_search` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
