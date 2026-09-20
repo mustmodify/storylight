@@ -11,8 +11,9 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | C | #71 Auto, Lightroom's Auto on 28 photos | 28 | yes |
 | D | #78 sharpening and noise reduction | 6 | yes |
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
+| F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 
-51 exports are needed, 81 with A+. Nothing here is urgent: the builds that use
+52 exports are needed, 82 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Before you start
@@ -31,7 +32,7 @@ them come after your four priorities.
     "Custom Name" with the raw's name plus the text after it).
 - **All folders are under** `C:\Users\jw\storylight-wt\_pictures\lr-export\`
   (where your earlier exports are). Make the subfolders `A-blacks`, `A-sliders`,
-  `B-lens`, `C-auto`, `D-detail` and `E-demosaic`.
+  `B-lens`, `C-auto`, `D-detail`, `E-demosaic` and `F-hdr`.
 - **"Zeroed"** below means: profile Adobe Standard; White Balance As Shot;
   Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity,
   Dehaze, Vibrance and Saturation all 0; tone curve linear; no crop.
@@ -167,6 +168,19 @@ differs from ours. Folder `E-demosaic`, file `<raw> nodetail.jpg`:
   branches against the sky)
 
 Three files.
+
+## F. Your Lightroom HDR merge (#626, check E3)
+
+One file: `E:\Photography6\Juniper Picnic 91, 2026\_T1A5939-HDR.dng`,
+Lightroom's own merge of that bracket. The JPEG exported earlier has Photo
+Merge's Auto Tone baked in, so it can't be compared with Storylight's merge.
+
+Set it to zeroed, with **Auto Tone off** (in Photo Merge's settings, and no
+Auto pressed in Basic): profile Adobe Standard, every Basic slider 0, no
+crop. Export with the same preset, to folder `F-hdr`, as
+`_T1A5939-HDR zeroed.jpg`.
+
+One file.
 
 ## When you're done
 
