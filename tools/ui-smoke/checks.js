@@ -4057,6 +4057,148 @@
       results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+
+    // --- HDR Eligibility (WP4 4c-3): the tab opens the merge's Draft, shows its regions, edits choices ----
+    // hdr.mosaic.open answers { task }, the task's facts drive "Preparing the Draft", then hdr.mosaic.get
+    // (regions and a coarse map of which region is where) and hdr.mosaic.render (the picture, over thumb://);
+    // a click on the picture picks the region under it; each choice is hdr.region.set, and its fact
+    // (hdr.regions.changed, undo and redo included) repaints the tab.
+    try {
+      const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, body: document.body.style.cssText };
+      const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+      const tag = (id, role, ev) => ({ id, role, size: 4, ev });
+      const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      const ids = (w, h, rows) => {
+        const b = new Uint8Array(w * h * 2);
+        rows.forEach((v, i) => { b[2 * i] = v & 255; b[2 * i + 1] = v >> 8; });
+        return btoa(String.fromCharCode(...b));
+      };
+      const regions = (refined) => [
+        { id: 0, parent: null, active: !refined, tiles: 18, area: 0.5, choice: ["auto", "auto", "auto"], usable: [true, true, false], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 90, moved: 0 }] },
+        { id: 1, parent: null, active: true, tiles: 1, area: 0.5, choice: ["auto", "auto", "auto"], usable: [true, true, true], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }] },
+      ].concat(refined ? [
+        { id: 2, parent: 0, active: true, tiles: 9, area: 0.25, choice: ["auto", "auto", "auto"], usable: [true, true, false], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 90, moved: 0 }] },
+      ] : []);
+      const got = (refined) => ({ merge: "req-50", ready: true, sources: 3, working: { w: 512, h: 341 }, regions: regions(refined), map: { w: 4, h: 2, ids: ids(4, 2, [0, 0, 1, 1, 0, 0, 1, 1]) } });
+      try {
+        bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
+        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
+        openCollection = { path: "C:/p", name: "p" };
+        window.__SL_BUS_FAIL = {};
+        window.__SL_BUS_REPLY = {
+          "hdr.mosaic.open": { task: 50 },
+          "hdr.mosaic.get": got(false),
+          "hdr.mosaic.render": { image: "C:/lib/hdr-recipes/req-50.draft-1.jpg", width: 2048, height: 1366 },
+          "hdr.region.set": { merge: "req-50", changed: true, warning: null, children: [] },
+        };
+        hdrOpen("m1.CR3");
+        let tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        ok("before a merge Eligibility is off", tabs[1].disabled && tabs[2].disabled);
+        hdrState.merge = { ...hdrNewMerge(), status: "done", by: "req-50", result: "C:/p/m1-SL-HDR.dng" };
+        hdrState.shown = "C:/p/m1-SL-HDR.dng";
+        hdrRenderSide();
+        tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        ok("once the merge is made Eligibility opens, Contribution stays off", !tabs[1].disabled && tabs[2].disabled, tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
+
+        tabs[1].click();
+        await wait(30);
+        ok("opening the tab asks for the merge's Draft by its id", JSON.stringify(requests("hdr.mosaic.open").slice(-1)) === JSON.stringify([{ merge: "req-50" }]) && hdrState.elig.status === "opening" && hdrState.elig.task === 50, JSON.stringify(hdrState.elig));
+        ok("...and says it is preparing", /Preparing the Draft/.test($("hdr-panel").textContent), $("hdr-panel").textContent);
+        fact("task/progress", { id: 51, label: "x", done: 9, total: 12 });
+        ok("another task's progress is not the Draft's", hdrState.elig.done === 0);
+        fact("task/progress", { id: 50, label: "HDR Draft", done: 3, total: 12 });
+        ok("its own progress shows", hdrState.elig.done === 3 && /step 3 of 12/.test($("hdr-panel").textContent), $("hdr-panel").textContent);
+        const gets0 = requests("hdr.mosaic.get").length;
+        fact("task/done", { id: 50, label: "HDR Draft", detail: "req-50" });
+        await wait(60);
+        ok("when the Draft is ready it asks for the regions and the picture", requests("hdr.mosaic.get").length === gets0 + 1 && requests("hdr.mosaic.render").length >= 1 && hdrState.elig.status === "ready", JSON.stringify(hdrState.elig).slice(0, 200));
+        const draft = document.querySelector("#hdr-main img.hdr-draft");
+        ok("the Draft is in the main area (over thumb://)", !!draft && /req-50\.draft-1\.jpg/.test(decodeURIComponent(draft.src)), draft && draft.src);
+        const cards = [...document.querySelectorAll("#hdr-panel .hdr-reg")];
+        ok("every active region is listed with its share and tiles", cards.length === 2 && /50%/.test(cards[0].textContent) && /18 tiles/.test(cards[0].textContent) && /1 tile\b/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+        ok("nothing is picked yet and the tab says so", hdrState.elig.selected === null && /No region picked yet/.test($("hdr-panel").textContent));
+
+        // a click on the left of the picture is region 0: the map sends it
+        const box = draft.getBoundingClientRect();
+        const clickAt = (fx, fy) => draft.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * fx, clientY: box.top + box.height * fy }));
+        const renders0 = requests("hdr.mosaic.render").length;
+        clickAt(0.2, 0.3);
+        await wait(40);
+        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(requests("hdr.mosaic.render").slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && requests("hdr.mosaic.render").length === renders0 + 1, JSON.stringify(requests("hdr.mosaic.render").slice(-1)));
+        const rows = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
+        ok("the picked region shows an exposure a row, named by its offset", rows.length === 3 && rows.map((r) => r.querySelector("b").textContent).join("/") === "\u22122 EV/0/+2 EV", rows.map((r) => r.textContent.replace(/\s+/g, " ")).join(" | "));
+        ok("a row says why an exposure is not usable there", /90% too dark/.test(rows[2].textContent) && /usable here/.test(rows[0].textContent), rows[2].textContent);
+        ok("each exposure has Auto, Include and Exclude, the current one lit", rows.every((r) => [...r.querySelectorAll(".hdr-choice")].map((b) => b.textContent).join(",") === "Auto,Include,Exclude" && r.querySelector(".hdr-choice.active").textContent === "Auto"));
+        ok("Use Base only, Refine are there; Recombine is not (region 0 is not a part)", !!$("hdr-base-only") && !$("hdr-base-only").disabled && !!$("hdr-refine") && !$("hdr-refine").disabled && !$("hdr-recombine"));
+
+        // an edit is hdr.region.set with the region, the exposure and the choice
+        rows[1].querySelectorAll(".hdr-choice")[2].click();
+        await wait(30);
+        ok("Exclude sends hdr.region.set for that region and exposure", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, source: 1, choice: "exclude" }]), JSON.stringify(requests("hdr.region.set")));
+        // the fact (an edit, an undo or a redo) makes the tab read the mosaic again
+        const gets1 = requests("hdr.mosaic.get").length;
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("hdr.regions.changed for this merge reads the regions again", requests("hdr.mosaic.get").length === gets1 + 1);
+        fact("hdr.regions.changed", { merge: "someone-else" });
+        await wait(30);
+        ok("...another merge's change is not this tab's", requests("hdr.mosaic.get").length === gets1 + 1);
+
+        // a refused edit says why, and the tab goes on
+        window.__SL_BUS_FAIL["hdr.region.set"] = "the last usable exposure in a region cannot be excluded";
+        document.querySelectorAll("#hdr-panel .hdr-src-row")[0].querySelectorAll(".hdr-choice")[2].click();
+        await wait(40);
+        ok("a refused edit shows its reason in the tab", /last usable exposure/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(-200));
+        delete window.__SL_BUS_FAIL["hdr.region.set"];
+        window.__SL_BUS_REPLY["hdr.region.set"] = { merge: "req-50", changed: false, warning: "this exposure is not usable in the region, so including it changes nothing there", children: [] };
+        document.querySelectorAll("#hdr-panel .hdr-src-row")[2].querySelectorAll(".hdr-choice")[1].click();
+        await wait(40);
+        ok("including an unusable exposure shows the warning", /not usable in the region/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(-200));
+
+        // Refine, then the part is a region with Recombine
+        window.__SL_BUS_REPLY["hdr.region.set"] = { merge: "req-50", changed: true, warning: null, children: [2, 3] };
+        $("hdr-refine").click();
+        await wait(30);
+        ok("Refine sends refine for the picked region", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, refine: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(true);
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("the refined region is gone from the list and a pick that was refined away is dropped", hdrState.elig.selected === null && [...document.querySelectorAll("#hdr-panel .hdr-reg")].length === 2 && !document.querySelector('#hdr-panel .hdr-reg[data-region="0"]'), document.querySelector("#hdr-panel").textContent.slice(0, 200));
+        document.querySelector('#hdr-panel .hdr-reg[data-region="2"]') && document.querySelector('#hdr-panel .hdr-reg[data-region="2"]').click();
+        await wait(20);
+        ok("a part offers Recombine, naming its parent", !!$("hdr-recombine") && $("hdr-recombine").dataset.parent === "0");
+        $("hdr-recombine").click();
+        await wait(30);
+        ok("Recombine sends recombine for the parent", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, recombine: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+
+        // a region of one tile cannot be refined, and says why
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        document.querySelector('#hdr-panel .hdr-reg[data-region="1"]').click();
+        await wait(20);
+        ok("Refine is off for a region of one tile, with the reason", $("hdr-refine").disabled && /one tile/.test($("hdr-refine").title), $("hdr-refine").title);
+
+        tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        tabs[0].click();
+        ok("the Automatic tab brings back its own panel and picture", /merge makes one picture/.test($("hdr-panel").textContent) && !document.querySelector("#hdr-main img.hdr-draft"));
+      } finally {
+        bracketMap = saved.map;
+        openLoupeG = saved.open;
+        openCollection = saved.coll;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        if (saved.fail === undefined) delete window.__SL_BUS_FAIL; else window.__SL_BUS_FAIL = saved.fail;
+        document.body.style.cssText = saved.body;
+        hdrState.merge = hdrNewMerge();
+        hdrState.elig = hdrNewElig();
+        hdrState.tab = "auto";
+        if (views.hdr.classList.contains("active")) showView("library");
+      }
+    } catch (e) {
+      results.push({ name: "HDR Eligibility (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
