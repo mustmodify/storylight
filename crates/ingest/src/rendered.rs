@@ -1,0 +1,167 @@
+//! The rendered-preview cache (#605): a photo as Develop would draw it, kept as a JPEG on disk so
+//! full-view and the preview-view can show an edited photo without decoding the raw.
+//!
+//! A cached picture is keyed by what it was made from: the file's identity (its path in canonical
+//! form, mtime and size, as the thumbnail cache keys a file), the stored Develop edit as text, the
+//! long edge it was drawn at and [`RENDER_VERSION`]. An edit is simply a new key: the old picture
+//! stays until the sweep takes it, and nothing has to be told that a photo changed. Raise
+//! [`RENDER_VERSION`] when the pipeline changes how a photo looks, and every picture drawn before
+//! it is passed over.
+//!
+//! This module only keeps and finds the bytes; drawing one is the app's (it needs the graphics
+//! device). The folder is `rendered` under [`crate::localdata::local_data_dir`], disposable like
+//! the thumbnails.
+
+use std::fs;
+use std::path::PathBuf;
+
+use crate::{pathkey, write_atomic};
+
+/// What a picture was drawn by. Bump it when the pipeline changes a photo's look.
+pub const RENDER_VERSION: u32 = 1;
+
+/// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
+/// about 780 KB (measured, #605), so 1,000 photos are ~780 MB and this holds about 5,000.
+pub const RENDERED_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The cache folder.
+pub fn rendered_dir() -> PathBuf {
+    crate::localdata::local_data_dir().join("rendered")
+}
+
+/// The key of the picture of `path` with the stored edit `edit` (the Develop JSON as saved; empty
+/// for a photo with none) at `long_edge` pixels. None when the file cannot be read.
+pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
+    let md = fs::metadata(path).ok()?;
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let mut h = blake3::Hasher::new();
+    h.update(pathkey::canon(path).as_bytes());
+    h.update(&mtime.as_secs().to_le_bytes());
+    h.update(&md.len().to_le_bytes());
+    h.update(&(edit.len() as u64).to_le_bytes());
+    h.update(edit.as_bytes());
+    h.update(&long_edge.to_le_bytes());
+    h.update(&RENDER_VERSION.to_le_bytes());
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// The cached picture for `key`, if it is on disk.
+pub fn rendered_try(key: &str) -> Option<Vec<u8>> {
+    try_in(&rendered_dir(), key)
+}
+
+/// Keep `bytes` under `key`. Written whole or not at all, so a reader never sees half a picture.
+pub fn rendered_put(key: &str, bytes: &[u8]) {
+    put_in(&rendered_dir(), key, bytes);
+}
+
+/// Trim the folder to `max_bytes`, oldest written first (see [`crate::thumb_cache_sweep`]).
+/// Returns `(files_removed, bytes_freed)`.
+pub fn rendered_sweep(max_bytes: u64) -> (usize, u64) {
+    crate::sweep_dir(&rendered_dir(), max_bytes)
+}
+
+// The folder is a parameter underneath so the tests keep a folder of their own: a test that
+// redirects the process's local-data folder makes every other test that reads it wait or fail.
+fn try_in(dir: &std::path::Path, key: &str) -> Option<Vec<u8>> {
+    let bytes = fs::read(dir.join(format!("{key}.jpg"))).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+fn put_in(dir: &std::path::Path, key: &str, bytes: &[u8]) {
+    let _ = fs::create_dir_all(dir);
+    let _ = write_atomic(&dir.join(format!("{key}.jpg")), bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-rendered-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_picture_is_found_under_its_key_and_an_edit_is_a_new_key() {
+        let root = scratch("find");
+        let dir = root.join("rendered");
+        let photo = root.join("A.CR3");
+        fs::write(&photo, b"raw bytes").unwrap();
+        let p = photo.to_string_lossy().into_owned();
+
+        let plain = rendered_key(&p, "", 2560).unwrap();
+        assert!(try_in(&dir, &plain).is_none(), "nothing yet");
+        put_in(&dir, &plain, b"jpeg one");
+        assert_eq!(try_in(&dir, &plain).as_deref(), Some(&b"jpeg one"[..]));
+
+        let edited = rendered_key(&p, r#"{"exposure":0.5}"#, 2560).unwrap();
+        assert_ne!(plain, edited, "an edit is a new key");
+        assert!(try_in(&dir, &edited).is_none(), "the edited photo has no picture until one is drawn");
+        assert_eq!(try_in(&dir, &plain).as_deref(), Some(&b"jpeg one"[..]), "the old picture stays");
+        assert_ne!(plain, rendered_key(&p, "", 800).unwrap(), "a size is a key");
+        assert_eq!(plain, rendered_key(&p, "", 2560).unwrap(), "the same inputs, the same key");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_changed_file_or_spelling_of_its_path_is_found_or_missed_as_it_should() {
+        let root = scratch("identity");
+        let photo = root.join("B.CR3");
+        fs::write(&photo, b"first").unwrap();
+        let p = photo.to_string_lossy().into_owned();
+        let key = rendered_key(&p, "", 2560).unwrap();
+
+        // The catalog spells paths in lower case, the disk in its own case, either slash.
+        let lower = p.to_lowercase().replace('\\', "/");
+        assert_eq!(rendered_key(&lower, "", 2560).unwrap(), key, "one file, one key, however its path is spelled");
+
+        // The same path with other contents (a different size) is another photo.
+        fs::write(&photo, b"a longer second version").unwrap();
+        assert_ne!(rendered_key(&p, "", 2560).unwrap(), key, "a changed file is a new key");
+        assert!(rendered_key(&root.join("missing.cr3").to_string_lossy(), "", 2560).is_none(), "an unreadable file has no key");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_newer_render_version_passes_over_older_pictures() {
+        let root = scratch("version");
+        let photo = root.join("C.CR3");
+        fs::write(&photo, b"raw").unwrap();
+        let p = photo.to_string_lossy().into_owned();
+        // What the key would be under another version: same inputs, the version bytes changed.
+        let md = fs::metadata(&photo).unwrap();
+        let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let mut h = blake3::Hasher::new();
+        h.update(pathkey::canon(&p).as_bytes());
+        h.update(&mtime.as_secs().to_le_bytes());
+        h.update(&md.len().to_le_bytes());
+        h.update(&0u64.to_le_bytes());
+        h.update(&2560u32.to_le_bytes());
+        h.update(&(RENDER_VERSION + 1).to_le_bytes());
+        let next = h.finalize().to_hex().to_string();
+        assert_ne!(rendered_key(&p, "", 2560).unwrap(), next, "the version is part of the key");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sweep_takes_the_oldest_pictures_first_and_leaves_the_rest() {
+        let root = scratch("sweep");
+        let dir = root.join("rendered");
+        fs::create_dir_all(&dir).unwrap();
+        let t0 = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let path = dir.join(format!("{name}.jpg"));
+            fs::write(&path, vec![0u8; 1000]).unwrap();
+            let f = fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(t0 + std::time::Duration::from_secs(100 * i as u64)).unwrap();
+        }
+        assert_eq!(crate::sweep_dir(&dir, 10_000), (0, 0), "under the cap nothing goes");
+        let (n, freed) = crate::sweep_dir(&dir, 1500);
+        assert!(n >= 2 && freed >= 2000, "{n} {freed}");
+        assert!(dir.join("new.jpg").exists() && !dir.join("old.jpg").exists(), "the oldest went first");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

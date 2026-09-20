@@ -1,0 +1,135 @@
+//! Rendered pictures (#605): a photo as Develop draws it, at a fixed long edge, kept in the
+//! rendered-preview cache (`storylight_ingest::rendered`) so full-view and the preview-view show an
+//! edited photo without a raw decode on the way. The first view of a photo draws it (the raw
+//! decode, the half-size working image, the same shaders as Develop and Export); every later one
+//! reads the file. An edit is a new cache key, so there is nothing to invalidate.
+//!
+//! Served to the page over the `rendered://` scheme (`main.rs`, `rendered_response`).
+
+use storylight_catalog::Catalog;
+use storylight_ingest::export_file::{encode_jpeg, ExportMeta};
+use storylight_ingest::rendered::{rendered_key, rendered_put, rendered_try};
+use storylight_pipeline::CancelFlag;
+
+/// The long edge full-view and the preview-view ask for (to be checked against the screen).
+pub const LONG_EDGE: u32 = 2560;
+
+/// JPEG quality of a rendered picture: it is looked at, not delivered.
+const QUALITY: u8 = 88;
+
+/// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
+fn stored_text(cat: &Catalog, path: &str) -> String {
+    cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default()
+}
+
+/// A rendered picture's key for `path` as it is now (its file and its stored edit).
+fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
+    rendered_key(path, &stored_text(cat, path), long_edge)
+}
+
+/// The picture if it is already drawn: a file read, no graphics device.
+pub fn cached(cat: &Catalog, path: &str, long_edge: u32) -> Option<Vec<u8>> {
+    rendered_try(&key_for(cat, path, long_edge)?)
+}
+
+/// The picture of `path` at `long_edge`, and whether it came from the cache. Drawn, encoded and
+/// kept when it is not there. An unreadable photo, or one that cannot be drawn, is an error with
+/// the plain reason, and nothing is kept.
+pub fn render(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, bool), String> {
+    let key = key_for(cat, path, long_edge).ok_or_else(|| format!("could not read {path}"))?;
+    if let Some(bytes) = rendered_try(&key) {
+        return Ok((bytes, true));
+    }
+    let developed = crate::export::develop_photo(cat, path, Some(long_edge), &CancelFlag::default(), &mut |_, _| true)
+        .map_err(|f| f.message())?;
+    let img = developed.image;
+    let bytes = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))?;
+    rendered_put(&key, &bytes);
+    Ok((bytes, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use storylight_ingest::pathkey;
+
+    /// A catalog and a folder of small pictures to draw, in a temp folder of the test's own.
+    fn fixture(name: &str) -> (std::path::PathBuf, Arc<Catalog>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-rendered-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        (root, cat, coll)
+    }
+
+    fn picture(path: &std::path::Path, w: u32, h: u32) {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    /// Measurement, not a check (#605): `SL_MEASURE_RAW=<a raw> cargo test -p storylight --bin
+    /// storylight measure_rendered -- --ignored --nocapture`. Draws the photo at 800 and 2560 px,
+    /// twice each, and prints the time of each stage and the size of the file.
+    #[test]
+    #[ignore]
+    fn measure_rendered() {
+        let _own = crate::export::engine_test_lock();
+        let Ok(raw) = std::env::var("SL_MEASURE_RAW") else { return };
+        let (root, cat, _coll) = fixture("measure");
+        for le in [800u32, 2560, 800, 2560] {
+            let t0 = std::time::Instant::now();
+            let d = crate::export::develop_photo(&cat, &raw, Some(le), &CancelFlag::default(), &mut |_, _| true)
+                .map_err(|f| f.message())
+                .unwrap();
+            let t1 = std::time::Instant::now();
+            let img = d.image;
+            let bytes = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).unwrap();
+            let t2 = std::time::Instant::now();
+            let path = root.join(format!("m{le}.jpg"));
+            std::fs::write(&path, &bytes).unwrap();
+            let t3 = std::time::Instant::now();
+            eprintln!(
+                "MEASURE {le}px -> {}x{}: develop (decode + render) {} ms, encode {} ms, write {} ms, {} KB",
+                img.w, img.h, (t1 - t0).as_millis(), (t2 - t1).as_millis(), (t3 - t2).as_millis(), bytes.len() / 1024
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A picture is drawn once; the second ask reads the file. An edit draws a new one and
+    /// leaves the old; nothing is enlarged; an unreadable photo is an error and keeps nothing.
+    #[test]
+    fn a_picture_is_drawn_once_an_edit_draws_another_and_a_missing_photo_keeps_nothing() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
+        if !crate::export::gpu_or_skip("a_picture_is_drawn_once") {
+            return;
+        }
+        let (root, cat, coll) = fixture("once");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+
+        let (first, hit) = render(&cat, &a, 256).unwrap();
+        assert!(!hit, "the first ask draws the picture");
+        assert_eq!(image::load_from_memory(&first).unwrap().to_rgb8().dimensions(), (256, 128), "fitted to the long edge");
+        assert!(cached(&cat, &a, 256).is_some(), "and it is kept");
+        let (again, hit) = render(&cat, &a, 256).unwrap();
+        assert!(hit && again == first, "the second ask reads the file");
+
+        let (big, _) = render(&cat, &a, 1000).unwrap();
+        assert_eq!(image::load_from_memory(&big).unwrap().to_rgb8().dimensions(), (400, 200), "a source smaller than the edge is not enlarged");
+
+        let spelled = a.replace('\\', "/").to_ascii_uppercase();
+        cat.develop_set(&spelled, r#"{"exposure":2.0}"#).unwrap();
+        assert!(cached(&cat, &a, 256).is_none(), "an edit is a new key: nothing is drawn for it yet");
+        let (edited, hit) = render(&cat, &a, 256).unwrap();
+        assert!(!hit && edited != first, "the edited photo is drawn again, and looks different");
+
+        let gone = coll.join("gone.png").to_string_lossy().into_owned();
+        assert!(render(&cat, &gone, 256).is_err(), "a photo that is not there is an error");
+        assert!(cached(&cat, &gone, 256).is_none(), "and keeps nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
