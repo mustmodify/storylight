@@ -308,7 +308,9 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
     // itself is a no-op and the hue survives. Not a clamp — it never lowers a
     // channel, so dehaze and the clipping histogram are unaffected.
     let peak = max(wb_cam.r, max(wb_cam.g, wb_cam.b));
-    let cw = smoothstep(vec3<f32>(0.95), vec3<f32>(1.0), vec3<f32>(r, g, b));
+    // A float raw (an HDR merge) has no clipped sensor values: what is near 1.0 is
+    // real radiance, kept as it is (the CPU path does the same).
+    let cw = select(smoothstep(vec3<f32>(0.95), vec3<f32>(1.0), vec3<f32>(r, g, b)), vec3<f32>(0.0), dp.black_range.z > 0.5);
     let cam = mix(wb_cam, vec3<f32>(peak), cw);
 
     var srgb: vec3<f32>;
