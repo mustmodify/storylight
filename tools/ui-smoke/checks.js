@@ -204,6 +204,88 @@
     }
   });
 
+  // --- full-view: one photo of the open stack at the whole window (#605) ----------------
+  section("full-view", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
+    const opened = [];
+    const mark = window.__SL_CALLS.length; // later sections count requests from the start: leave none of ours
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "fv", uuid: "u-fv", is_stack: true, count: 3, start: 0, end: 0, frames, name: "FV" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const shown = () => (fullViewIsOpen() ? fullView.frames[fullView.index].filename : null);
+      openInDevelop = (p, grp) => opened.push(p);
+      const drawerFocus = focusFile;
+
+      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      ok("a double click on a drawer frame opens full-view on it, not Develop", shown() === "b.cr3" && opened.length === 0, `${shown()} ${opened.length}`);
+      const el = document.getElementById("fullview");
+      ok("...as a sheet over the window", !!el && !el.hidden && getComputedStyle(el).position === "fixed" && document.body.classList.contains("fullview-open"));
+      const pic = el.querySelector(".fv-pic");
+      ok("...showing the rendered picture of that photo, with the thumbnail under it until it arrives",
+        pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
+      ok("...and says where it is in the stack", el.querySelector(".fv-pos").textContent === "2 of 3" && el.querySelector(".fv-name").textContent === "b.cr3");
+
+      press("ArrowRight");
+      ok("an arrow steps to the next frame", shown() === "c.cr3");
+      press("ArrowRight");
+      ok("...and stops at the end of the stack", shown() === "c.cr3");
+      press("ArrowLeft");
+      press("ArrowLeft");
+      press("ArrowLeft");
+      ok("...and at the start", shown() === "a.cr3");
+      ok("the drawer's own cursor did not move while full-view had the keys", focusFile === drawerFocus, `${focusFile} vs ${drawerFocus}`);
+
+      press("p");
+      ok("P picks the photo shown", flagMap["e:/x/a.cr3"] === 1 && Object.keys(flagMap).length === 1, JSON.stringify(flagMap));
+      ok("...and the sheet says so", el.querySelector(".fv-flag").textContent === "pick");
+      press("x");
+      ok("X rejects it", flagMap["e:/x/a.cr3"] === -1 && el.querySelector(".fv-flag").textContent === "reject");
+      press("u");
+      ok("U clears it", flagMap["e:/x/a.cr3"] === undefined && el.querySelector(".fv-flag").textContent === "");
+      const sent = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set").slice(-3).map((c) => c.args.payload);
+      ok("each flag is the undoable photo.flag.set request, for that one photo", sent.length === 3 && sent.every((p) => p.paths.length === 1 && p.paths[0] === "E:/x/a.cr3"), JSON.stringify(sent));
+
+      press("ArrowRight");
+      press("Escape");
+      ok("Esc leaves full-view", !fullViewIsOpen() && el.hidden && !document.body.classList.contains("fullview-open"));
+      ok("...the stack drawer is still open, with the frame that was shown focused", !!document.querySelector(".stack-loupe") && focusFile === "b.cr3" && document.querySelector('.stack-loupe figure.focus')?.dataset.file === "b.cr3", String(focusFile));
+
+      fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      press("s");
+      ok("S leaves it too", !fullViewIsOpen() && focusFile === "c.cr3");
+      fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      goBack();
+      ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
+
+      ok("/full is a palette word", PALETTE_WORDS.some((w) => w.words.includes("full") && w.view === "full"));
+      ok("...and opens the drawer's focused photo", paletteFullTarget(g) === "E:/x/a.cr3", String(paletteFullTarget(g)));
+      ok("full-view opens only on a photo of the stack", fullViewOpen("E:/x/none.cr3", g) === false && !fullViewIsOpen());
+
+      fullViewOpen("E:/x/b.cr3", g);
+      press("Enter");
+      ok("Enter asks for Develop on the photo shown", window.__SL_CALLS.some((c) => c.cmd === "open_preview" && c.args.path === "E:/x/b.cr3") && !fullViewIsOpen());
+
+      const down = new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true });
+      fig("c").dispatchEvent(down);
+      ok("a middle press does not start the browser's autoscroll", down.defaultPrevented);
+      fig("c").dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+      ok("a middle click goes straight to Develop, skipping full-view", opened.includes("E:/x/c.cr3") && !fullViewIsOpen());
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      openInDevelop = saved.develop;
+      if (fullView) fullViewClose(false);
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- the collection grid: stacks spread apart, up to five columns (#608) ------------
   // The grid is laid out at a given width in a host of its own, so the columns it makes can be
   // counted whatever the smoke page's window is: 4 where it was 4, a fifth when there is room,
@@ -4741,6 +4823,47 @@
       results.push({ name: "filler in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
+    }
+
+    // --- Develop from full-view, and Back to it (#605) -------------------------------
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/Photography/fv-${n}.cr3` }));
+      const g = { key: "fv-edit", name: "FV", frames, count: 3 };
+      const savedColl = openCollection, savedCtx = developContext, savedPath = currentDevelopPath, savedGroupings = groupings;
+      const realShow = showLibrary, realExpand = expandStack;
+      openCollection = { path: "E:/Photography/Shoot", name: "Shoot" };
+      window.__SL_PEEK = () => null;
+      try {
+        fullViewOpen(frames[1].path, g);
+        const before = calls("open_preview").length;
+        await fullViewEdit();
+        ok("Edit hands the viewport the rendered picture first (open_preview), for the photo shown",
+          calls("open_preview").length === before + 1 && calls("open_preview")[before].args.path === frames[1].path);
+        ok("...then Develop opens on it, and full-view is gone", currentDevelopPath === frames[1].path && !fullViewIsOpen() && activeViewName() === "develop", String(activeViewName()));
+        ok("...Develop's arrows step through the same stack", developContext.frames.length === 3 && developContext.index === 1);
+        await stepDevelop(1);
+        showLibrary = async () => { showView("library"); };
+        expandStack = () => {};
+        groupings = [g];
+        backToGrouping();
+        ok("Back from Develop returns to full-view, on the photo being developed", fullViewIsOpen() && fullView.frames[fullView.index].path === frames[2].path, String(fullViewIsOpen() && fullView.index));
+        fullViewClose(false);
+        await openInDevelop(frames[0].path, g);
+        backToGrouping();
+        ok("Develop opened any other way goes back to the stack, not to full-view", !fullViewIsOpen());
+      } finally {
+        showLibrary = realShow;
+        expandStack = realExpand;
+        groupings = savedGroupings;
+        if (fullView) fullViewClose(false);
+        openCollection = savedColl;
+        developContext = savedCtx;
+        currentDevelopPath = savedPath;
+        delete window.__SL_PEEK;
+      }
+    } catch (e) {
+      results.push({ name: "Develop from full-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------

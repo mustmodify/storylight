@@ -32,6 +32,14 @@ pub fn cached(cat: &Catalog, path: &str, long_edge: u32) -> Option<Vec<u8>> {
     rendered_try(&key_for(cat, path, long_edge)?)
 }
 
+/// The cached picture as pixels, for Develop to put on its viewport before the raw has decoded:
+/// the photo as full-view showed it, edits included. None when nothing is drawn for it yet.
+pub fn cached_rgba8(cat: &Catalog, path: &str, long_edge: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(&cached(cat, path, long_edge)?).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
 /// The picture of `path` at `long_edge`, and whether it came from the cache. Drawn, encoded and
 /// kept when it is not there. An unreadable photo, or one that cannot be drawn, is an error with
 /// the plain reason, and nothing is kept.
@@ -67,6 +75,22 @@ mod tests {
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    /// Develop's first picture is the cached render when there is one (no GPU needed to read it).
+    #[test]
+    fn develop_opens_on_a_picture_full_view_drew() {
+        let (root, cat, coll) = fixture("handoff");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        assert!(cached_rgba8(&cat, &a, 256).is_none(), "nothing drawn yet: Develop falls back to the camera's preview");
+        let drawn = encode_jpeg(&vec![128u8; 64 * 32 * 3], 64, 32, QUALITY, &ExportMeta::default()).unwrap();
+        rendered_put(&key_for(&cat, &a, 256).unwrap(), &drawn);
+        let (rgba, w, h) = cached_rgba8(&cat, &a, 256).unwrap();
+        assert_eq!((w, h), (64, 32), "the drawn picture, not the file's own pixels");
+        assert_eq!(rgba.len(), 64 * 32 * 4);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Measurement, not a check (#605): `SL_MEASURE_RAW=<a raw> cargo test -p storylight --bin

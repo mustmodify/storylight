@@ -2471,7 +2471,17 @@ function wireFrameFigures(g, panel) {
       paintFrameSelection(panel);
     });
 
+    // A double click opens full-view on the frame (#605); a middle click goes straight to
+    // Develop. The middle button's default (WebView2's autoscroll) is cancelled on press.
     fig.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      fullViewOpen(fig.dataset.path, g);
+    });
+    fig.addEventListener("mousedown", (ev) => {
+      if (ev.button === 1) ev.preventDefault();
+    });
+    fig.addEventListener("auxclick", (ev) => {
+      if (ev.button !== 1) return;
       ev.preventDefault();
       openInDevelop(fig.dataset.path, g);
     });
@@ -4407,7 +4417,7 @@ function updateGroupingMergeBar() {
 // the stack without returning to the grid each time.
 let developContext = null;
 
-async function openInDevelop(path, grouping) {
+async function openInDevelop(path, grouping, { fromFullView = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -4417,6 +4427,7 @@ async function openInDevelop(path, grouping) {
       title: grouping.name || timeRange(grouping.start, grouping.end),
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
+      fromFullView, // Back returns to full-view on the photo being developed (#605)
     };
   } else {
     // A photo opened on its own gets its own one-frame context: its title, Info
@@ -4613,6 +4624,7 @@ function backToGrouping() {
     frameAnchor = focusFile;
     paintFrameSelection(panel);
   }
+  if (developContext.fromFullView) fullViewOpen(cur.path, g);
 }
 
 /// Leave Develop for the whole collection (the Collection crumb) — no stack
@@ -4705,6 +4717,7 @@ tabs.library.onclick = () => showLibrary();
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (headerMenuOpen()) { closeHeaderMenus(); return; }
+  if (fullViewIsOpen()) { fullViewClose(); return; }
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (views.hdr.classList.contains("active")) { hdrClose(); return; }
   if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
@@ -5518,6 +5531,13 @@ tabs.home.onclick = () => showHome(); // showHome always refetches
 
 /// The stack that is open, or null. closeLoupe() clears openGrouping but leaves openLoupeG
 /// holding the last one, so openGrouping is what says a drawer is up.
+/// The photo `/full` opens: the drawer's focused frame, else its first shown one.
+function paletteFullTarget(g) {
+  const shown = fullViewFrames(g);
+  const at = shown.find((f) => f.filename === focusFile) || shown[0];
+  return at ? at.path : null;
+}
+
 function paletteOpenStack() {
   return openGrouping && document.querySelector(".stack-loupe") ? openLoupeG : null;
 }

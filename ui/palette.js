@@ -235,6 +235,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "full") {
+    const g = paletteOpenStack();
+    const ok = views.library.classList.contains("active") && !!g;
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? "the focused photo of the open stack, at full size" : "open a stack first" }],
+      plan: ok ? { run: () => fullViewOpen(paletteFullTarget(g), g), what: "full-view", word } : need("open a stack first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "winnow") {
     const ok = views.library.classList.contains("active") && !!paletteOpenStack();
     return {

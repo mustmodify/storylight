@@ -583,10 +583,18 @@ async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String>
     let t = std::time::Instant::now();
     let gen = OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
-    let (rgba, w, h) = tauri::async_runtime::spawn_blocking(move || storylight_ingest::preview_rgba8(&p))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    // A photo full-view has already drawn opens on that picture, edits included, not on the
+    // camera's unedited JPEG (#605): the same place and scale as full-view showed it.
+    let cat = CATALOG.get().cloned();
+    let (rgba, w, h) = tauri::async_runtime::spawn_blocking(move || {
+        match cat.and_then(|c| rendered::cached_rgba8(&c, &p, rendered::LONG_EDGE)) {
+            Some(drawn) => Ok(drawn),
+            None => storylight_ingest::preview_rgba8(&p),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     app.state::<AppState>().render.send(render::Msg::Preview { gen, rgba, w, h });
     applog::perf(
         &format!("open_preview {} ({w}×{h}) read", applog::base(&path)),
