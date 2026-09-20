@@ -281,6 +281,13 @@
         const h = rule(`.stack-loupe .frame-grid figure.${flag}:hover:not(.selected)`);
         ok(`...and the grey hover outline gives way to it`, !!h && h.style.outlineStyle === "none", h ? h.style.cssText : "no rule");
       }
+      // The hover outline of an unflagged photo is in the same band as the flag border: 2px wide,
+      // drawn inward from the tile's edge (offset -2px), so its inner edge is 2px from the tile
+      // and 2px outside the photo, which sits 4px in (#611's second line).
+      const grey = rule(".stack-loupe .frame-grid figure:hover");
+      ok("an unflagged photo's hover outline is 2px wide, drawn inward from the tile edge", !!grey && /^2px /.test(grey.style.getPropertyValue("outline")) && parseFloat(grey.style.outlineOffset) === -2, grey ? grey.style.cssText : "no rule");
+      const photoInset = (() => { const f = host.children[0].children[0]; return f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left; })();
+      ok("...so its inner edge is 2px from the tile: a 2px gap to the photo", !!grey && photoInset - -parseFloat(grey.style.outlineOffset) === 2, `photo inset ${photoInset}`);
       const sel = host.children[0].children[3];
       ok("a selected pick keeps the accent outline over its border", getComputedStyle(sel).outlineColor !== getComputedStyle(host.children[0].children[1]).outlineColor && parseFloat(getComputedStyle(sel).outlineWidth) >= 3, `${getComputedStyle(sel).outlineWidth} ${getComputedStyle(sel).outlineColor}`);
     } finally {

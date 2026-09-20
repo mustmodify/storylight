@@ -85,6 +85,15 @@ fn park(mut vp: Viewport) {
     }
 }
 
+/// Every test that takes or parks the process-wide engine (an export, or `gpu_or_skip`, or a
+/// render through them) holds this for its whole run, so they run one at a time: another test's
+/// export empties `ENGINE` while it runs, and `engine_parked()` would read that (#609).
+#[cfg(test)]
+pub(crate) fn engine_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ENGINE_TEST: Mutex<()> = Mutex::new(());
+    ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Whether the parked viewport exists (for the tests).
 #[cfg(test)]
 fn engine_parked() -> bool {
@@ -361,6 +370,7 @@ mod tests {
     /// file, the engine is kept for the next export, and a second export never replaces the first.
     #[test]
     fn an_export_writes_the_developed_photo_and_never_replaces_a_file() {
+        let _own = engine_test_lock();
         if skip_without_gpu() {
             return;
         }
@@ -413,6 +423,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_export_leaves_no_file() {
+        let _own = engine_test_lock();
         if skip_without_gpu() {
             return;
         }
@@ -426,6 +437,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_unreadable_photo_is_a_plain_failure() {
+        let _own = engine_test_lock();
         let f = fixture("missing");
         let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");

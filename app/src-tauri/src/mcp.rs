@@ -2038,6 +2038,7 @@ mod tests {
     /// output name even when two frames share a stem.
     #[test]
     fn render_frames_never_overwrites_and_stays_out_of_the_library() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
         let root = std::env::temp_dir().join(format!("sl-mcp-render-out-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("lib").join("shoot");
@@ -2099,6 +2100,7 @@ mod tests {
     /// at; when every source is big enough the reply says nothing about it.
     #[test]
     fn render_frames_does_not_enlarge_a_small_source_and_names_it() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
         if !crate::export::gpu_or_skip("render_frames_does_not_enlarge") {
             return;
         }
@@ -2143,6 +2145,7 @@ mod tests {
     /// no edit is written whole, and the reply no longer says anything about edits not applied.
     #[test]
     fn render_frames_applies_the_develop_edits() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
         if !crate::export::gpu_or_skip("render_frames_applies_the_develop_edits") {
             return;
         }
