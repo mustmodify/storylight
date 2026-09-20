@@ -4731,7 +4731,7 @@ tabs.library.onclick = () => showLibrary();
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (headerMenuOpen()) { closeHeaderMenus(); return; }
-  if (fullViewIsOpen()) { fullViewClose(); return; }
+  if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && views.library.classList.contains("active")) { previewViewClose(); return; }
   if (views.hdr.classList.contains("active")) { hdrClose(); return; }

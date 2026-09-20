@@ -286,6 +286,116 @@
     }
   });
 
+  // --- zoom in full-view, with the percent of full resolution (#605, #624) ---------------
+  section("full-view zoom", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
+    const mark = window.__SL_CALLS.length;
+    try {
+      // The arithmetic.
+      const f = fullViewFit(1200, 800, 1.5);
+      ok("a 3:2 photo fits a 3:2 window exactly", Math.round(f.fw) === 1200 && Math.round(f.fh) === 800 && f.left === 0 && f.top === 0);
+      const tall = fullViewFit(1200, 800, 0.5);
+      ok("a portrait photo fits the height, centred", Math.round(tall.fh) === 800 && Math.round(tall.fw) === 400 && Math.round(tall.left) === 400);
+      const t0 = fullViewTransform(1200, 800, 1.5, 0, 0.2, 0.9);
+      ok("unzoomed, the picture stays centred whatever the centre said", t0.s === 1 && Math.abs(t0.tx) < 1e-6 && Math.abs(t0.ty) < 1e-6 && t0.cx === 0.5 && t0.cy === 0.5);
+      const t2 = fullViewTransform(1200, 800, 1.5, 2, 0, 1);
+      ok("zoomed 4x, the centre is held inside the picture so no gap opens", Math.abs(t2.cx - 0.125) < 1e-9 && Math.abs(t2.cy - 0.875) < 1e-9 && Math.abs(t2.tx) < 1e-6);
+      const at = fullViewPointAt(fullViewTransform(1200, 800, 1.5, 1, 0.5, 0.5), 600, 400);
+      ok("the window's centre is the picture's centre at any zoom", Math.abs(at.x - 0.5) < 1e-9 && Math.abs(at.y - 0.5) < 1e-9);
+      ok("2560 px of an 8192 px photo reads 31%", fullViewPercent(2560, 8192) === "31%");
+      ok("one device pixel per photosite reads 100%", fullViewPercent(8192, 8192) === "100%");
+      ok("below 10% there is a decimal", fullViewPercent(400, 8192) === "4.9%");
+      ok("an unknown size reads nothing", fullViewPercent(2560, 0) === "" && fullViewPercent(0, 8192) === "");
+      const sz = fullViewFullSize([6000, 4000], { rotate_quarters: 1, crop_left: 0.1, crop_right: 0.1, crop_top: 0, crop_bottom: 0.5 });
+      ok("the full size is turned and cropped by the stored edit", sz.w === 3200 && sz.h === 3000, JSON.stringify(sz));
+      ok("...the plain size without one, and nothing without dimensions", JSON.stringify(fullViewFullSize([6000, 4000], null)) === '{"w":6000,"h":4000}' && fullViewFullSize(null, null) === null);
+      ok("the raw is wanted only past the rendered picture's resolution, and only if the photo has more", !fullViewNeedsDeep(2560, 8192) && fullViewNeedsDeep(2561, 8192) && !fullViewNeedsDeep(5000, 2000));
+
+      // On the page.
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/zz-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "fvz", uuid: "u-fvz", is_stack: true, count: 2, start: 0, end: 0, frames, name: "FVZ" };
+      for (const fr of frames) dimsMap[fr.path.toLowerCase()] = [8192, 5464];
+      expandStack(g, null);
+      fullViewOpen(frames[0].path, g);
+      fullView.full = fullViewFullSize([8192, 5464], null); // as the stored edit would answer
+      fullViewApply(true);
+      const el = document.getElementById("fullview");
+      const stage = el.querySelector(".fv-stage");
+      const pct = el.querySelector(".fv-pct");
+      const ptr = (type, x, y, button = 0) => el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button, pointerId: 7, bubbles: true, cancelable: true }));
+      const vw = el.clientWidth, vh = el.clientHeight;
+      const dpr = window.devicePixelRatio || 1;
+      const fit = fullViewFit(vw, vh, fullViewAspect());
+      ok("opened unzoomed, the percent is how much of the full resolution the fitted picture is",
+        fullView.level === 0 && pct.textContent === fullViewPercent(fit.fw * dpr, 8192) && pct.classList.contains("on"), `${pct.textContent} ${pct.className}`);
+      ok("...large, half transparent and never in the way of a click",
+        parseFloat(getComputedStyle(pct).fontSize) >= 40 && getComputedStyle(pct).pointerEvents === "none");
+      ok("...and has no deep render asked for yet", fullView.deepAsks === 0 && !el.querySelector(".fv-deep").getAttribute("src"));
+
+      ptr("pointerdown", vw * 0.7, vh * 0.4);
+      ptr("pointerup", vw * 0.7, vh * 0.4);
+      ok("a click zooms in one level", fullView.level === 1 && stage.style.transform.includes("scale(2)"), stage.style.transform);
+      ok("...on the point clicked: it was right of and above the centre", fullView.cx > 0.5 && fullView.cy < 0.5, `${fullView.cx},${fullView.cy}`);
+      ok("...and the percent doubles", pct.textContent === fullViewPercent(2 * fit.fw * dpr, 8192), pct.textContent);
+
+      const cx0 = fullView.cx, cy0 = fullView.cy;
+      ptr("pointerdown", 400, 300);
+      ptr("pointermove", 330, 260);
+      ptr("pointerup", 330, 260);
+      ok("a drag pans (the picture follows the pointer) and does not zoom", fullView.level === 1 && (fullView.cx !== cx0 || fullView.cy !== cy0), `${cx0},${cy0} -> ${fullView.cx},${fullView.cy}`);
+
+      for (let i = 0; i < 3; i++) {
+        ptr("pointerdown", vw / 2, vh / 2);
+        ptr("pointerup", vw / 2, vh / 2);
+      }
+      ok("zoom stops at 8x of the fitted size", fullView.level === FV_ZOOM_MAX, String(fullView.level));
+      const longDevice = Math.max(fullView.t.s * fullView.t.fw, fullView.t.s * fullView.t.fh) * dpr;
+      ok("zoomed past the rendered picture's resolution, the raw is asked for, once, as the deeper render",
+        longDevice > FV_RENDER_PX && fullView.deepAsks === 1 && (el.querySelector(".fv-deep").getAttribute("src") || "").includes("px=" + FV_DEEP_PX), `${longDevice} ${fullView.deepAsks}`);
+      fullViewApply(true);
+      ptr("pointerdown", 300, 300);
+      ptr("pointermove", 250, 250);
+      ptr("pointerup", 250, 250);
+      ok("...and not again for more zoom or a pan", fullView.deepAsks === 1);
+      flagGlowPaint(el, frames[0].path);
+      ok("the flag glow is off while zoomed", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
+
+      goBack();
+      ok("Back zooms out one level and stays in full-view", fullViewIsOpen() && fullView.level === FV_ZOOM_MAX - 1);
+      goBack(); goBack();
+      ok("...down to the fitted picture", fullViewIsOpen() && fullView.level === 0);
+      goBack();
+      ok("...and then it leaves, as it did", !fullViewIsOpen());
+
+      fullViewOpen(frames[0].path, g);
+      fullView.full = fullViewFullSize([8192, 5464], null);
+      fullViewZoomIn(vw / 2, vh / 2);
+      fullViewStep(1);
+      ok("stepping to another photo starts it fitted, with nothing asked for", fullView.level === 0 && fullView.deepAsks === 0 && !el.querySelector(".fv-deep").getAttribute("src"));
+
+      // The percent's hold: while the mouse is in the bottom-left quadrant it stays.
+      fullView.full = fullViewFullSize([8192, 5464], null);
+      fullViewApply(true);
+      ptr("pointermove", vw * 0.2, vh * 0.8);
+      ok("the mouse in the bottom-left quadrant holds the percent on (no timer running)", pct.classList.contains("on") && fullViewPctTimer === null);
+      ptr("pointermove", vw * 0.8, vh * 0.2);
+      ok("...and leaving it starts the count again", pct.classList.contains("on") && fullViewPctTimer !== null);
+      ptr("pointerdown", 5, 5, 2);
+      ptr("pointerup", 5, 5, 2);
+      ok("a right press does not zoom", fullView.level === 0);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      if (fullView) fullViewClose(false);
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- preview-view: the photo beside or above the drawer (#612) --------------------------
   section("preview-view layout rule", () => {
     const L = 1.5, P = 1 / 1.5;
@@ -5073,6 +5183,32 @@
       }
     } catch (e) {
       results.push({ name: "preview-view clicks (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the percent fades after its time (#624) ---------------------------------------
+    try {
+      const savedMs = FV_PCT_MS;
+      const frames = ["a"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/zp-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "fvp", uuid: "u-fvp", is_stack: true, count: 1, start: 0, end: 0, frames, name: "FVP" };
+      try {
+        FV_PCT_MS = 60;
+        dimsMap[frames[0].path.toLowerCase()] = [8192, 5464];
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        fullViewApply(true);
+        const pct = document.querySelector("#fullview .fv-pct");
+        ok("the percent shows after a zoom", pct.classList.contains("on") && !!pct.textContent);
+        await wait(200);
+        ok("...and is gone after its time", !pct.classList.contains("on"));
+        fullViewZoomIn(100, 100);
+        ok("...and a new zoom brings it back", pct.classList.contains("on"));
+      } finally {
+        FV_PCT_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[frames[0].path.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------
