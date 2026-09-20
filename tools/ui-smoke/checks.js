@@ -365,6 +365,71 @@
     }
   });
 
+  // --- the flag glow on the big photo (#614) ---------------------------------------------
+  section("flag glow", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, settings, lib: views.library.classList.contains("active") };
+    const mark = window.__SL_CALLS.length;
+    try {
+      views.library.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      settings = { ...(settings || {}), show_flag_in_preview: true };
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "fg", uuid: "u-fg", is_stack: true, count: 3, start: 0, end: 0, frames, name: "FG" };
+      expandStack(g, null);
+      flagMap["e:/x/a.cr3"] = 1;
+      flagMap["e:/x/b.cr3"] = -1;
+      const glow = (id, cls) => getComputedStyle(document.querySelector(`#${id} img.${cls}`)).filter;
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+      fullViewOpen("E:/x/a.cr3", g);
+      const pick = glow("fullview", "fv-pic");
+      ok("a picked photo shown in full-view has a glow", /drop-shadow/.test(pick), pick);
+      fullViewStep(1);
+      const rej = glow("fullview", "fv-pic");
+      ok("a rejected one has a different one", /drop-shadow/.test(rej) && rej !== pick, rej);
+      fullViewStep(1);
+      ok("an unflagged one has none", glow("fullview", "fv-pic") === "none", glow("fullview", "fv-pic"));
+      press("p");
+      ok("flagging while it is shown repaints the glow at once", glow("fullview", "fv-pic") === pick, glow("fullview", "fv-pic"));
+      window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: "E:/x/c.cr3", before: 1, after: -1 }] }, origin: "backend" });
+      ok("...and so does a flag changed from elsewhere (an undo, Claude)", glow("fullview", "fv-pic") === rej, glow("fullview", "fv-pic"));
+      settings = { ...settings, show_flag_in_preview: false };
+      fullViewStep(-1);
+      ok("with the setting off there is no glow", glow("fullview", "fv-pic") === "none" && !document.getElementById("fullview").classList.contains("flag-glow"));
+      settings = { ...settings, show_flag_in_preview: true };
+      fullViewClose(false);
+
+      previewViewOpen("E:/x/a.cr3", g);
+      ok("preview-view shows it the same way: a pick", /drop-shadow/.test(glow("preview-view", "pv-pic")) && glow("preview-view", "pv-pic") === pick, glow("preview-view", "pv-pic"));
+      previewViewShow("E:/x/b.cr3");
+      ok("...a reject", glow("preview-view", "pv-pic") === rej, glow("preview-view", "pv-pic"));
+      settings = { ...settings, show_flag_in_preview: false };
+      previewViewShow("E:/x/a.cr3");
+      ok("...and nothing when the setting is off", glow("preview-view", "pv-pic") === "none");
+      ok("Develop never shows it", !document.querySelector("#view-develop .flag-glow") && !document.querySelector("#view-develop [data-flag]"));
+
+      settings = { ...settings, show_flag_in_preview: false };
+      openSettings();
+      ok("the Settings dialog shows the option, and it is off when saved off", !!$("show-flag-in-preview") && $("show-flag-in-preview").checked === false);
+      $("settings").close(); suspendViewportForOverlay(false, "settings"); // its close event comes later
+      settings = { ...settings, show_flag_in_preview: undefined };
+      openSettings();
+      ok("...and on when the saved settings never heard of it", $("show-flag-in-preview").checked === true);
+      $("settings").close(); suspendViewportForOverlay(false, "settings");
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      previewViewClose();
+      if (fullView) fullViewClose(false);
+      removeLoupe();
+      settings = saved.settings;
+      views.library.classList.toggle("active", saved.lib);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- the collection grid: stacks spread apart, up to five columns (#608) ------------
   // The grid is laid out at a given width in a host of its own, so the columns it makes can be
   // counted whatever the smoke page's window is: 4 where it was 4, a fifth when there is room,

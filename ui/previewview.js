@@ -144,6 +144,7 @@ function previewViewPaintFlag() {
   const word = flagWord(previewView.path);
   el.textContent = word === "none" ? "" : word;
   el.dataset.flag = word;
+  flagGlowPaint(document.getElementById("preview-view"), previewView.path);
 }
 
 /// The drawer's cursor moved (an arrow, a click): preview-view follows it if it is open.

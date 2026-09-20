@@ -28,6 +28,14 @@ const renderedSrc = (path, px = 2560) => `http://rendered.localhost/?path=${enco
 
 const fullViewIsOpen = () => !!fullView;
 
+/// The glow on the big photo (#614): `el` takes the photo's flag and the class that draws it, when
+/// the setting is on. Shared by full-view and the preview-view. Never called for Develop.
+function flagGlowPaint(el, path) {
+  const on = !(typeof settings !== "undefined" && settings && settings.show_flag_in_preview === false);
+  el.classList.toggle("flag-glow", on);
+  el.dataset.flag = on ? flagWord(path) : "none";
+}
+
 function fullViewEl() {
   let el = document.getElementById("fullview");
   if (el) return el;
@@ -89,6 +97,7 @@ function fullViewPaintFlag() {
   const word = flagWord(fullView.frames[fullView.index].path);
   el.textContent = word === "none" ? "" : word;
   el.dataset.flag = word;
+  flagGlowPaint(document.getElementById("fullview"), fullView.frames[fullView.index].path);
 }
 
 function fullViewStep(delta) {

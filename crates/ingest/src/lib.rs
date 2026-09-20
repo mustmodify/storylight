@@ -1900,6 +1900,10 @@ pub struct Settings {
     /// dialog's own "Don't show this again" turns this off; Settings turns it back on.
     #[serde(default = "yes")]
     pub hdr_confirm_undo: bool,
+    /// A soft green or red glow around the big photo in full-view and the preview-view for a
+    /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
+    #[serde(default = "yes")]
+    pub show_flag_in_preview: bool,
     /// Where Export writes its JPEGs (docs/design/export.md section 3.4; a working name).
     /// Empty until the first export asks for it; the Export control and the Settings screen
     /// both set this one value.
@@ -1926,6 +1930,7 @@ impl Default for Settings {
             verify_after_copy: true,
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
+            show_flag_in_preview: true,
             export_folder: String::new(),
             lensfun_folder: String::new(),
         }
@@ -2166,6 +2171,21 @@ mod thumb_size_tests {
         assert_eq!(size(300, 200, 2048), (200, 300), "a small source is turned, not enlarged");
         assert_eq!(size(1200, 500, 600), (250, 600), "a large source is shrunk, then turned");
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_glow_setting_is_on_by_default_and_survives_a_round_trip() {
+        assert!(Settings::default().show_flag_in_preview, "on unless turned off");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
+        let off = Settings { show_flag_in_preview: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.show_flag_in_preview, "off is kept");
     }
 }
 
