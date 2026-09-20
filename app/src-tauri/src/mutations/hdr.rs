@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use storylight_bus::Message;
 use storylight_catalog::{pathkey, Actor, Catalog, StackSnap};
 use storylight_pipeline::hdr::{self, Src};
+use storylight_pipeline::hdr_regions;
 use storylight_pipeline::CancelFlag;
 
 use super::{history, stack};
@@ -220,10 +221,21 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
 
     let run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| step(1))?;
     cancel.check()?;
+    let mut run = run;
+    // The merge as a raw, and from it the mosaic the Eligibility tab edits (#626 4c): made once, here,
+    // and never made again silently. A merge whose mosaic cannot be made is still a merge.
+    let samples = std::mem::take(&mut run.merged.e);
+    let mut merged_raw = hdr::merged_raw(&run.frames[base].raw, samples);
+    let mosaic = match hdr_regions::mosaic_of(&run, &merged_raw) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            crate::applog::warn("proc", &format!("hdr merge: no mosaic for {by} ({e}): the Eligibility tab has nothing to edit"));
+            None
+        }
+    };
     let hdr::Run { frames, scales, gains, merged, ghosts, noise_match, .. } = run;
     let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
     let size = (frames[base].raw.width, frames[base].raw.height);
-    let mut merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
     let picture = hdr::preview(&merged_raw, 0.0)?;
     // The Problems view: the picture with what no frame held and what moved tinted over it.
     let problems = hdr::problems_picture(&merged.dominant, &ghosts, size, &picture);
@@ -252,6 +264,11 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
     // What undo and redo need, kept apart from the catalog: the request, and the file it made; and the
     // Problems picture the screen shows.
     write_recipe(by, req, &path, Some(&problems), Some(&noise_match));
+    if let (Some(m), Some(cat)) = (&mosaic, CATALOG.get()) {
+        if let Err(e) = cat.hdr_mosaic_put(by, &m.meta_json(), &m.regions_json(), &m.label_bytes()) {
+            crate::applog::warn("proc", &format!("hdr merge: could not keep the mosaic of {by} ({e})"));
+        }
+    }
 
     // Register the new file like any other in the collection, then put it in the Base's stack.
     let cat = CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
@@ -363,6 +380,10 @@ pub fn delete_output(cat: &Catalog, by: &str) -> Option<PathBuf> {
     }
     if let Err(e) = cat.photo_forget(&pathkey::from_path(&file)) {
         crate::applog::warn("proc", &format!("hdr merge undo: could not forget {} ({e})", file.display()));
+    }
+    // its mosaic goes with it (redo makes the merge, and so the mosaic, again)
+    if let Err(e) = cat.hdr_mosaic_delete(by) {
+        crate::applog::warn("proc", &format!("hdr merge undo: could not forget the mosaic of {by} ({e})"));
     }
     Some(file)
 }
@@ -635,6 +656,7 @@ mod tests {
             actor: Actor::User,
         };
         write_recipe("m-hdr-d1", &req, &dng, None, None);
+        c.hdr_mosaic_put("m-hdr-d1", "{}", "{}", &[0, 0]).unwrap();
         let msg = Message::backend(FINISH, json!({ "collection": coll, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-d1" }));
         finish(&c, &msg).unwrap();
         Merged { c, dng, _cache, root }
@@ -691,6 +713,7 @@ mod tests {
         assert_eq!(asked["label"], "HDR merge");
         assert_eq!(asked["file"], "b-SL-HDR.dng", "the dialog can name what it deletes");
         assert!(m.dng.exists(), "asking changes nothing");
+        assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_some(), "asking does not take the mosaic either");
         assert!(stack(&m).iter().any(|f| f == "b-SL-HDR.dng"));
         assert!(m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap());
         assert_eq!(m.c.history_list("library", 10).unwrap().len(), 1);
@@ -704,6 +727,7 @@ mod tests {
         assert_eq!(done["deleted"], m.dng.to_string_lossy().as_ref());
         assert!(!m.dng.exists(), "deleted for good, not moved to the Recycle Bin");
         assert!(!m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap(), "its row is gone");
+        assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_none(), "and so is its mosaic: the merge is gone, there is nothing to edit");
         assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "and it left the stack");
         let _ = std::fs::remove_dir_all(&m.root);
     }
@@ -844,6 +868,12 @@ mod tests {
         if let Ok(keep) = std::env::var("STORYLIGHT_KEEP_PROBLEMS") {
             let _ = std::fs::copy(&image, keep);
         }
+        // The merge made its mosaic (#626 4c): regions to edit, kept under the merge's id.
+        let row = cat.hdr_mosaic_get("test-merge-1").unwrap().expect("the merge kept a mosaic");
+        let mosaic = storylight_pipeline::hdr_regions::Mosaic::from_parts(&row.meta, &row.regions, &row.label).expect("the stored mosaic reads back");
+        let active = mosaic.active().count();
+        eprintln!("MOSAIC {} tiles, {active} regions, {} bytes of meta, {} of regions, {} of label map", mosaic.tiles, row.meta.len(), row.regions.len(), row.label.len());
+        assert!((1..=40).contains(&active) && mosaic.sources == 3, "{active} regions, {} exposures", mosaic.sources);
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
         let entries = cat.history_list("library", 10).unwrap();
         assert!(entries.iter().any(|e| e.label == "HDR merge"), "{:?}", entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>());

@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 16;
+pub const CURRENT_VERSION: i64 = 17;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -117,6 +117,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         14 => v14_entries(tx),
         15 => v15_ops_history(tx),
         16 => v16_stack_rename(tx),
+        17 => v17_hdr_mosaics(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -983,5 +984,27 @@ fn v16_stack_rename(tx: &Transaction) -> Result<()> {
                'set_piles', 'set_stacks'), '"piles"', '"stacks"'), '"pile"', '"stack"'), 'pile:', 'stack:')"#
         ))?;
     }
+    Ok(())
+}
+
+/// v17 - the mosaic of an HDR merge (#626 4c-2): the regions the Eligibility tab edits.
+///
+/// One row per merge, keyed by the merge's id (the history entry that made it), so undo, backup and
+/// delete cover it with the rest of the catalog. `meta` is what never changes after the merge (the
+/// segmentation's tile statistics and features, as text); `regions` is the part the user's edits change
+/// (their choices, Refine and Recombine), small, so an edit's history entry stays small; `label` is the
+/// tile of every working pixel (u16 little endian). The mosaic is made once and never re-made silently.
+fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS hdr_mosaics (
+          merge TEXT PRIMARY KEY,
+          meta TEXT NOT NULL,
+          regions TEXT NOT NULL,
+          label BLOB NOT NULL,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
+        "#,
+    )?;
     Ok(())
 }

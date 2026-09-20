@@ -28,6 +28,7 @@ pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
 pub const DEVELOP: &str = "develop";
+pub const HDR: &str = "hdr";
 
 /// The `last_change` key of a stack (`stack:<uuid>`).
 pub fn stack_key(uuid: &str) -> String {
@@ -47,6 +48,11 @@ pub fn name_key(grouping_key: &str) -> String {
 /// The `last_change` key of a collection's cover.
 pub fn cover_key(collection: &str) -> String {
     format!("cover:{}", pathkey::canon(collection))
+}
+
+/// The `last_change` key of an HDR merge's mosaic (`hdr:<merge>`).
+pub fn hdr_key(merge: &str) -> String {
+    format!("hdr:{merge}")
 }
 
 /// A stack's own name, set alongside the grouping's name.
@@ -76,6 +82,9 @@ pub enum Op {
     /// Some of a photo's develop settings (only the keys listed). A `null`
     /// value removes the key.
     SetDevelop { path: String, keys: Map<String, Value> },
+    /// The regions of an HDR merge's mosaic (#626 4c-2), as their text: the user's choices, Refine and
+    /// Recombine. The tiles and their statistics never change, so an edit's record stays small.
+    SetHdrRegions { merge: String, regions: String },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
 }
@@ -147,6 +156,8 @@ pub enum Fact {
     Cover { collection: String, cover: Option<String> },
     /// This photo's whole develop edit, now `edit`.
     Develop { path: String, edit: Map<String, Value> },
+    /// This HDR merge's regions changed (an edit, an undo or a redo).
+    HdrRegions { merge: String },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -224,6 +235,17 @@ impl Op {
                     tx.stack_set_name(&want.uuid, want.name.as_deref())?;
                 }
                 Ok(Op::SetName { scope: scope.clone(), key: key.clone(), name: before, stack: stack_before })
+            }
+            Op::SetHdrRegions { merge, regions } => {
+                // A merge with no mosaic (undone and deleted, or never made) cannot be edited: that is a conflict.
+                let Some(before) = tx.hdr_regions_of(merge)? else {
+                    return Err(Conflict { paths: vec![hdr_key(merge)] }.into());
+                };
+                if before == *regions {
+                    return Ok(Op::none());
+                }
+                tx.set_hdr_regions(merge, regions)?;
+                Ok(Op::SetHdrRegions { merge: merge.clone(), regions: before })
             }
             Op::SetCover { collection, cover } => {
                 let before = tx.cover_of(collection)?;
@@ -343,6 +365,7 @@ impl Op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
+                Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
                 Op::SetStacks { stacks, remove, .. } => {
                     let mut uuids: Vec<&String> = stacks.iter().map(|p| &p.uuid).chain(remove).collect();
                     uuids.sort();
@@ -401,6 +424,7 @@ impl Op {
             (Op::SetCover { collection: c, cover: v }, Op::SetCover { collection: d, cover: w }) => {
                 pathkey::canon(c) == pathkey::canon(d) && v == w
             }
+            (Op::SetHdrRegions { merge: m, regions: r }, Op::SetHdrRegions { merge: n, regions: t }) => m == n && r == t,
             (
                 Op::SetStacks { collection: c, stacks: p, remove: r, .. },
                 Op::SetStacks { collection: d, stacks: q, remove: s, .. },
@@ -481,6 +505,7 @@ impl Op {
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
                 }
+                Op::SetHdrRegions { merge, .. } => out.push(Fact::HdrRegions { merge: merge.clone() }),
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
