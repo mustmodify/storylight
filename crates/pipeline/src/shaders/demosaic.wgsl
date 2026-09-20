@@ -20,7 +20,10 @@
 
 struct DemosaicParams {
     wb: vec4<f32>,          // premultiplied gains (wr, 1.0, wb, 0); normalized on CPU
-    black_range: vec4<f32>, // x = black level, y = 1.0 / range
+    // x = black level, y = 1.0 / range, z = 1.0 when the mosaic holds half floats
+    // (a float raw such as an HDR merge: each 16-bit texel is an f16 bit pattern
+    // read back with `unpack2x16float`), 0.0 for the usual integer samples.
+    black_range: vec4<f32>,
     cfa_dims: vec4<u32>,    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
     // Camera RGB -> linear sRGB, one row per 16-byte slot (w unused). Identity
     // when the camera has no known profile. Applied AFTER white balance, which
@@ -55,9 +58,14 @@ struct DemosaicParams {
 // exactly, and the parity test would have to be loosened to hide it.
 @group(0) @binding(3) var<storage, read> look: array<f32>;
 
+// One mosaic sample as a number: the integer, or the half float it holds.
+fn sample_value(v: u32) -> f32 {
+    return select(f32(v), unpack2x16float(v).x, dp.black_range.z > 0.5);
+}
+
 fn norm_at(base: vec2<u32>, off: vec2<u32>) -> f32 {
     let v = textureLoad(bayer, vec2<i32>(base + off), 0).x;
-    return max((f32(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
 }
 
 fn mul3(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -236,7 +244,7 @@ fn site(p: vec2<i32>) -> f32 {
     var q = abs(p);
     q = select(q, 2 * (size - vec2<i32>(1)) - q, q >= size);
     let v = textureLoad(bayer, q, 0).x;
-    return max((f32(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
 }
 
 // Full-resolution demosaic of `dp.window`, Malvar-He-Cutler: each missing

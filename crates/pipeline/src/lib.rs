@@ -700,7 +700,7 @@ pub fn profile_names(available: std::collections::HashMap<String, std::path::Pat
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DemosaicUniform {
     wb: [f32; 4],          // premultiplied gains (wr, 1.0, wb, 0)
-    black_range: [f32; 4], // x = black level, y = 1.0 / range
+    black_range: [f32; 4], // x = black level, y = 1.0 / range, z = 1 when the mosaic holds half floats
     cfa_dims: [u32; 4],    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
     cam_to_srgb: [[f32; 4]; 3], // camera RGB -> linear sRGB, row-per-slot
     cam_to_pp: [[f32; 4]; 3],   // the look path: camera RGB -> reference space
@@ -2431,7 +2431,10 @@ impl Viewport {
         // borrows above) so it costs a move, not a 93 MB clone.
         let bayer: Vec<u16> = match raw.data {
             RawImageData::Integer(d) => d,
-            RawImageData::Float(d) => d.iter().map(|f| *f as u16).collect(),
+            // A merged float DNG: half floats (11 bits of precision at any
+            // brightness, up to 65504), so the mosaic stays 16 bits a site on the GPU
+            // and the demosaic reads it back (`black_range.z`).
+            RawImageData::Float(d) => d.iter().map(|f| half::f16::from_f32(*f).to_bits()).collect(),
         };
         Ok(DecodedRaw {
             bayer,
@@ -3298,7 +3301,9 @@ fn demosaic_uniform(
     let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
     let (_, mut u) = pack_look(profile);
     u.wb = [wr, 1.0, wb_, 0.0];
-    u.black_range = [black, 1.0 / range, 0.0, 0.0];
+    // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
+    let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
+    u.black_range = [black, 1.0 / range, float, 0.0];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
 }

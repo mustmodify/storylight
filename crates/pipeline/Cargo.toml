@@ -15,6 +15,8 @@ rayon = "1"
 raw-window-handle = "0.6"
 # The lensfun lens-profile reader (src/lensfun.rs, #604); the version the catalog crate pins.
 quick-xml = "0.41"
+# A float raw (an HDR merge) reaches the GPU as half floats (lib.rs `finish_raw`).
+half = { version = "2", features = ["bytemuck"] }
 # JPEG/PNG/TIFF decode for the non-raw develop path.
 image = "0.25"
 # Only for examples/decode_contention.rs, to compare the allocators (#575).
@@ -32,7 +34,6 @@ version = "0.61"
 features = ["Win32_Foundation", "Win32_System_Threading"]
 
 [dev-dependencies]
-half = { version = "2", features = ["bytemuck"] }
 walkdir = "2"
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
