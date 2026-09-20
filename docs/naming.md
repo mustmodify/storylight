@@ -156,3 +156,4 @@ branch. JW's changes go in §5.
 | `write_new` | writes a file without overwriting (numbered suffix) | ingest | 619b7d4 (wt/export) |
 | `develop_photo` | decodes a photo and applies its edit, ready to render | app | 9cb917b (wt/export) |
 | `export_photo` | exports one photo to the export folder | app | eb74b2c (wt/export) |
+| `lensfun_folder` | the setting for the folder holding the lensfun lens database, which the user downloads (JW item 171: "a is fine, provide link"); Settings label "Lensfun folder — where you put the lensfun lens database" with the download link; DOM id `lensfun-folder`, like `export_folder`. Named by the Tech Lead: JW said "correct" to leaving this leaf to the Tech Lead | ingest (Settings) | not built (#604) |
