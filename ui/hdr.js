@@ -68,6 +68,32 @@ const HDR_WORDS = {
   noEv: "exposure unknown",
   noBracket: "This bracket is not in the open stack.",
   title: (n) => `HDR merge: ${n}`,
+  // The Eligibility tab (4c): which exposures each region of the picture may use.
+  eligHelp: "Each region of the picture says which exposures it may use. Click the picture to pick a region, then say what each exposure may do there.",
+  eligOpening: "Preparing the Draft\u2026",
+  eligOpeningStep: (done, total) => `step ${done} of ${total}`,
+  eligNone: "This merge has no regions to edit.",
+  eligFailed: (why) => `The Draft could not be made: ${why}`,
+  eligPick: "No region picked yet.",
+  eligRegion: (id) => `Region ${id}`,
+  eligShare: (v) => `${hdrPercent(v)} of the picture`,
+  eligTiles: (n) => (n === 1 ? "1 tile" : `${n} tiles`),
+  eligUsable: "usable here",
+  eligReasons: { clipped: (p) => `${p}% too bright`, crushed: (p) => `${p}% too dark`, moved: (p) => `${p}% moved` },
+  eligChoices: [
+    { id: "auto", name: "Auto", hint: "Let the merge decide where this exposure counts" },
+    { id: "include", name: "Include", hint: "Make sure this exposure counts here, where it is usable" },
+    { id: "exclude", name: "Exclude", hint: "Do not use this exposure here" },
+  ],
+  eligBaseOnly: "Use Base only",
+  eligBaseOnlyTitle: "Leave out every exposure but the Base in this region",
+  eligRefine: "Refine",
+  eligRefineTitle: "Split this region into parts to choose for separately",
+  eligRefineOne: "A region of one tile has nothing to split along",
+  eligRecombine: "Recombine",
+  eligRecombineTitle: "Put the parts of the region this came from back together",
+  eligOutOfRange: "Pick a region by clicking the picture.",
+  eligWarned: (why) => why,
 };
 
 /// The work area is narrower than this (px) and the exposures go in a row above the picture
@@ -121,6 +147,10 @@ const hdrState = {
   // The camera's own HDR JPG of the bracket, if it has one (a finished picture: role "result").
   camera: null,
 };
+
+/// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
+const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, selected: null, note: "", sources: 0 });
+hdrState.elig = hdrNewElig();
 
 const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
 
@@ -180,6 +210,14 @@ function hdrRenderMain() {
   const host = $("hdr-main");
   const m = hdrState.merge;
   const merged = m.status === "done" && m.result;
+  const elig = hdrState.elig;
+  if (hdrState.tab === "elig" && merged && elig.image) {
+    host.classList.remove("compare");
+    host.innerHTML = `<img class="hdr-draft" alt="Draft" draggable="false" src="${esc(thumbSrc(elig.image, 1600))}">`;
+    hdrFitImages(host);
+    host.querySelector("img").onclick = (ev) => hdrEligPick(ev);
+    return;
+  }
   host.classList.toggle("compare", !!merged && hdrState.view === "compare" && !!hdrState.camera);
   if (merged && hdrState.view === "problems" && m.problems && m.problems.image) {
     host.innerHTML = `<img alt="Problems" draggable="false" src="${esc(thumbSrc(m.problems.image, 1024))}">`;
@@ -225,7 +263,8 @@ function hdrRenderSide() {
   const t = HDR_WORDS.tabs.find((x) => x.id === hdrState.tab) || HDR_WORDS.tabs[0];
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
-      const later = x.id !== "auto";
+      const merged = hdrState.merge.status === "done" && !!hdrState.merge.by;
+      const later = x.id === "contrib" || (x.id === "elig" && !merged);
       return `<button type="button" role="tab" class="hdr-tab${x.id === t.id ? " active" : ""}" data-tab="${x.id}" aria-selected="${x.id === t.id}"
                 ${later ? ` disabled title="${esc(HDR_WORDS.later)}"` : ` title="${esc(x.hint)}"`}>${esc(x.name)}</button>`;
     })
@@ -234,9 +273,20 @@ function hdrRenderSide() {
     b.onclick = () => {
       hdrState.tab = b.dataset.tab;
       hdrRenderSide();
+      hdrRenderMain();
+      if (hdrState.tab === "elig") hdrEligOpen();
     };
   });
   const m = hdrState.merge;
+  if (hdrState.tab === "elig") {
+    $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${hdrEligHtml()}`;
+    hdrEligWire();
+    const go = $("hdr-merge");
+    go.disabled = m.status === "running" || m.status === "done";
+    go.title = HDR_WORDS.mergeTitle;
+    $("hdr-merge-note").textContent = "";
+    return;
+  }
   let body = `<p>${esc(HDR_WORDS.automaticHelp)}</p>`;
   if (m.status === "running") {
     const total = Math.max(m.total, 1);
@@ -263,6 +313,213 @@ function hdrRenderSide() {
   go.title = HDR_WORDS.mergeTitle;
   $("hdr-merge-note").textContent = m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
 }
+
+// ------------------------------------------------------------------ the Eligibility tab (4c)
+
+/// The label of exposure `i` (its offset from the Base and its file).
+function hdrEligSource(i) {
+  const s = hdrState.sources[i];
+  return s ? { name: hdrOffsetLabel(s.offset), file: s.filename, base: !!s.base } : { name: `Exposure ${i + 1}`, file: "", base: false };
+}
+
+/// Why an exposure is not usable in a region: the shares that are over the engine's limits.
+function hdrEligReasons(stat, limits) {
+  const out = [];
+  for (const k of ["clipped", "crushed", "moved"]) {
+    if (stat[k] >= limits[k]) out.push(HDR_WORDS.eligReasons[k](stat[k]));
+  }
+  return out;
+}
+
+function hdrEligRegionHtml(r, sel) {
+  const elig = hdrState.elig;
+  const head = `<div class="hdr-reg-head"><b>${esc(HDR_WORDS.eligRegion(r.id))}</b><span>${esc(HDR_WORDS.eligShare(r.area))} \u00b7 ${esc(HDR_WORDS.eligTiles(r.tiles))}</span></div>`;
+  if (!sel) return `<button type="button" class="hdr-reg" data-region="${r.id}">${head}</button>`;
+  const rows = r.choice
+    .map((c, i) => {
+      const src = hdrEligSource(i);
+      const reasons = r.usable[i] ? [HDR_WORDS.eligUsable] : hdrEligReasons(r.stat[i], elig.limits);
+      const buttons = HDR_WORDS.eligChoices
+        .map((o) => `<button type="button" class="hdr-choice${o.id === c ? " active" : ""}" data-source="${i}" data-choice="${o.id}" title="${esc(o.hint)}">${esc(o.name)}</button>`)
+        .join("");
+      return `<li class="hdr-src-row${r.usable[i] ? "" : " off"}"><div><b>${esc(src.name)}</b>${src.base ? ` <i class="hdr-base-tag">${esc(HDR_WORDS.base)}</i>` : ""}<span class="hdr-why">${esc(reasons.join(", "))}</span></div><div class="hdr-choices">${buttons}</div></li>`;
+    })
+    .join("");
+  const baseIdx = hdrState.sources.findIndex((s) => s.base);
+  const canSplit = r.tiles > 1;
+  const parent = r.parent;
+  return `<div class="hdr-reg selected" data-region="${r.id}">${head}<ul class="hdr-src-rows">${rows}</ul>
+    <div class="hdr-reg-actions">
+      <button type="button" id="hdr-base-only" class="btn"${baseIdx < 0 ? " disabled" : ""} title="${esc(HDR_WORDS.eligBaseOnlyTitle)}">${esc(HDR_WORDS.eligBaseOnly)}</button>
+      <button type="button" id="hdr-refine" class="btn"${canSplit ? "" : " disabled"} title="${esc(canSplit ? HDR_WORDS.eligRefineTitle : HDR_WORDS.eligRefineOne)}">${esc(HDR_WORDS.eligRefine)}</button>
+      ${parent != null ? `<button type="button" id="hdr-recombine" class="btn" data-parent="${parent}" title="${esc(HDR_WORDS.eligRecombineTitle)}">${esc(HDR_WORDS.eligRecombine)}</button>` : ""}
+    </div></div>`;
+}
+
+function hdrEligHtml() {
+  const e = hdrState.elig;
+  const m = hdrState.merge;
+  if (!(m.status === "done" && m.by)) return `<p>${esc(HDR_WORDS.later)}</p>`;
+  if (e.status === "opening") {
+    const total = Math.max(e.total, 1);
+    return `<p class="hdr-status"><b>${esc(HDR_WORDS.eligOpening)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.done, total), total))}</p><progress max="${total}" value="${Math.min(e.done, total)}"></progress>`;
+  }
+  if (e.status === "failed") return `<p class="hdr-status failed">${esc(e.note)}</p>`;
+  if (e.status !== "ready") return `<p>${esc(HDR_WORDS.eligHelp)}</p>`;
+  const active = e.regions.filter((r) => r.active);
+  if (!active.length) return `<p>${esc(HDR_WORDS.eligNone)}</p>`;
+  const list = active.map((r) => hdrEligRegionHtml(r, r.id === e.selected)).join("");
+  return `<p>${esc(HDR_WORDS.eligHelp)}</p>${e.selected == null ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
+}
+
+function hdrEligWire() {
+  const panel = $("hdr-panel");
+  const e = hdrState.elig;
+  panel.querySelectorAll(".hdr-reg[data-region]").forEach((b) => {
+    if (b.classList.contains("selected")) return;
+    b.onclick = () => hdrEligSelect(Number(b.dataset.region));
+  });
+  panel.querySelectorAll(".hdr-choice").forEach((b) => {
+    b.onclick = () => hdrEligEdit({ region: e.selected, source: Number(b.dataset.source), choice: b.dataset.choice });
+  });
+  const baseOnly = $("hdr-base-only");
+  if (baseOnly) {
+    baseOnly.onclick = async () => {
+      const base = hdrState.sources.findIndex((s) => s.base);
+      const r = e.regions.find((x) => x.id === e.selected);
+      if (!r || base < 0) return;
+      // the Base is wanted, every other exposure not: each its own step in the history, so each can be undone
+      await hdrEligEdit({ region: r.id, source: base, choice: "include" });
+      for (let i = 0; i < r.choice.length; i++) if (i !== base) await hdrEligEdit({ region: r.id, source: i, choice: "exclude" });
+    };
+  }
+  const refine = $("hdr-refine");
+  if (refine) refine.onclick = () => hdrEligEdit({ region: e.selected, refine: true });
+  const recombine = $("hdr-recombine");
+  if (recombine) recombine.onclick = () => hdrEligEdit({ region: Number(recombine.dataset.parent), recombine: true });
+}
+
+/// Which region is under a click on the Draft: the coarse map the backend sent, in the picture's own box.
+function hdrEligPick(ev) {
+  const e = hdrState.elig;
+  const img = ev.currentTarget;
+  if (!e.map || !img) return;
+  const box = img.getBoundingClientRect();
+  const fx = (ev.clientX - box.left) / Math.max(box.width, 1);
+  const fy = (ev.clientY - box.top) / Math.max(box.height, 1);
+  if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) return;
+  const id = e.map.ids[Math.floor(fy * e.map.h) * e.map.w + Math.floor(fx * e.map.w)];
+  if (id !== 65535) hdrEligSelect(id);
+}
+
+async function hdrEligSelect(id) {
+  const e = hdrState.elig;
+  e.selected = id;
+  e.note = "";
+  hdrRenderSide();
+  await hdrEligRender();
+}
+
+/// Open the merge's mosaic: the Draft is made by a task (the exposures are read again), then the regions and the picture.
+async function hdrEligOpen() {
+  const m = hdrState.merge;
+  const e = hdrState.elig;
+  if (!(m.status === "done" && m.by)) return;
+  if (e.merge === m.by && (e.status === "ready" || e.status === "opening")) return hdrRenderSide();
+  Object.assign(e, hdrNewElig(), { merge: m.by, status: "opening" });
+  hdrRenderSide();
+  try {
+    const r = await Bus.request("hdr.mosaic.open", { merge: m.by });
+    if (hdrState.elig !== e || e.merge !== m.by) return;
+    if (r && r.ready) return hdrEligLoad();
+    e.task = r && r.task != null ? r.task : null;
+  } catch (err) {
+    Object.assign(e, { status: "failed", note: HDR_WORDS.eligFailed(String((err && err.message) || err)) });
+    hdrRenderSide();
+  }
+}
+
+/// The regions and the picture, from the backend.
+async function hdrEligLoad() {
+  const e = hdrState.elig;
+  if (!e.merge) return;
+  const merge = e.merge;
+  try {
+    const g = await Bus.request("hdr.mosaic.get", { merge });
+    if (hdrState.elig !== e || e.merge !== merge) return;
+    e.regions = (g && g.regions) || [];
+    e.sources = (g && g.sources) || 0;
+    if (g && g.limits) e.limits = g.limits;
+    if (g && g.map) {
+      const bin = atob(g.map.ids);
+      const ids = new Uint16Array(g.map.w * g.map.h);
+      for (let i = 0; i < ids.length; i++) ids[i] = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+      e.map = { w: g.map.w, h: g.map.h, ids };
+    }
+    // a pick that was refined away is no longer a region
+    if (e.selected != null && !e.regions.some((r) => r.id === e.selected && r.active)) e.selected = null;
+    e.status = "ready";
+    await hdrEligRender();
+  } catch (err) {
+    Object.assign(e, { status: "failed", note: HDR_WORDS.eligFailed(String((err && err.message) || err)) });
+    hdrRenderSide();
+  }
+}
+
+async function hdrEligRender() {
+  const e = hdrState.elig;
+  if (!e.merge || e.status !== "ready") return;
+  const merge = e.merge;
+  try {
+    const payload = { merge };
+    if (e.selected != null) payload.selected = e.selected;
+    const r = await Bus.request("hdr.mosaic.render", payload);
+    if (hdrState.elig !== e || e.merge !== merge) return;
+    e.image = r && r.image ? r.image : null;
+  } catch (err) {
+    e.note = HDR_WORDS.eligFailed(String((err && err.message) || err));
+  }
+  hdrRenderSide();
+  hdrRenderMain();
+}
+
+/// One edit of the mosaic (`hdr.region.set`). The fact it publishes repaints the tab; a refusal or a
+/// warning says why here.
+async function hdrEligEdit(change) {
+  const e = hdrState.elig;
+  if (!e.merge) return;
+  e.note = "";
+  try {
+    const r = await Bus.request("hdr.region.set", { merge: e.merge, ...change });
+    if (r && r.warning) e.note = HDR_WORDS.eligWarned(r.warning);
+  } catch (err) {
+    e.note = String((err && err.message) || err);
+  }
+  hdrRenderSide();
+}
+
+Bus.on("hdr.regions.changed", (p) => {
+  const e = hdrState.elig;
+  if (p && e.merge && p.merge === e.merge && e.status === "ready") hdrEligLoad();
+});
+Bus.on("task/progress", (p) => {
+  const e = hdrState.elig;
+  if (!p || e.status !== "opening" || p.id !== e.task) return;
+  e.done = p.done;
+  e.total = p.total;
+  hdrRenderSide();
+});
+Bus.on("task/done", (p) => {
+  const e = hdrState.elig;
+  if (!p || e.status !== "opening" || p.id !== e.task) return;
+  hdrEligLoad();
+});
+Bus.on("task/error", (p) => {
+  const e = hdrState.elig;
+  if (!p || e.status !== "opening" || p.id !== e.task) return;
+  Object.assign(e, { status: "failed", note: p.detail === "cancelled" ? HDR_WORDS.cancelled : HDR_WORDS.eligFailed(String(p.detail || "")) });
+  hdrRenderSide();
+});
 
 /// Ask for the merge of the open bracket and follow its task.
 async function hdrStartMerge() {
@@ -358,6 +615,7 @@ function hdrOpen(bracketId) {
   hdrState.sources = sources;
   hdrState.shown = (sources.find((s) => s.base) || sources[0]).path;
   hdrState.tab = "auto";
+  hdrState.elig = hdrNewElig();
   // Opening a bracket starts from before any merge; one still running keeps running.
   if (hdrState.merge.status !== "running") hdrState.merge = hdrNewMerge();
   hdrState.view = "photo";
