@@ -164,7 +164,21 @@ pub fn develop_photo(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Developed, Failure> {
-    let mut developed = develop_with(cat, src, cancel, &mut |vp| match long_edge {
+    develop_photo_as(cat, src, long_edge, cancel, progress, true)
+}
+
+/// [`develop_photo`], with the stored edit left off when `with_edit` is false: the photo as an
+/// untouched one of its kind (a raw gets its capture sharpening and colour noise reduction), for
+/// a before/after (`histogram_get`, #623).
+pub fn develop_photo_as(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    with_edit: bool,
+) -> Result<Developed, Failure> {
+    let mut developed = develop_with(cat, src, cancel, with_edit, &mut |vp| match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
         _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
     })?;
@@ -178,22 +192,23 @@ pub fn develop_photo(
 /// `Viewport::export_window_rgb8`), the full-resolution pixels of that part with the stored edit.
 /// Larger than `max_edge` on its long side, it is shrunk to that. #636.
 pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<Developed, Failure> {
-    let mut developed = develop_with(cat, src, cancel, &mut |vp| vp.export_window_rgb8(win))?;
+    let mut developed = develop_with(cat, src, cancel, true, &mut |vp| vp.export_window_rgb8(win))?;
     if developed.image.w.max(developed.image.h) > max_edge {
         developed.image = shrink(developed.image, max_edge).map_err(|e| failed(format!("{e:#}")))?;
     }
     Ok(developed)
 }
 
-/// The decode, the engine and the stored edit, then `draw` on the engine; what both
-/// [`develop_photo`] and [`develop_window`] do before they differ.
+/// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`
+/// on the engine; what [`develop_photo_as`] and [`develop_window`] do before they differ.
 fn develop_with(
     cat: &Catalog,
     src: &str,
     cancel: &CancelFlag,
+    with_edit: bool,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
-    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let edit = if with_edit { crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default() } else { Default::default() };
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);

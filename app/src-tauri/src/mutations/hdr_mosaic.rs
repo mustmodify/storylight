@@ -1,0 +1,299 @@
+//! `hdr.mosaic.open`, `hdr.mosaic.get`, `hdr.mosaic.render`: what the Eligibility tab reads (#626 4c-3).
+//! The edits are `hdr.region.set` (hdr_region.rs); the engine is `storylight_pipeline::hdr_regions`.
+//!
+//! - **open** `{ "merge": <id> }`: gets the merge's Draft ready. The Draft is the exposures binned to a
+//!   quarter of the frame, which takes the merge's own engine again over the raws (the aligned, graded
+//!   exposures are not kept: they are tens of MB each, and the engine is deterministic, so the recipe
+//!   is enough), so it is a task, answered with its id (`task/done` when ready); already ready, it
+//!   answers `{ "ready": true }`. One Draft is kept, the last merge opened.
+//! - **get** `{ "merge": <id> }`: the mosaic as the tab shows it: each region's tiles, share of the
+//!   picture, choices, which exposures are usable there and their shares clipped, crushed and moved,
+//!   and a coarse map of which region every part of the picture is in (for clicks).
+//! - **render** `{ "merge": <id>, "selected"?: <region id> }`: the Draft under the mosaic's choices, as a
+//!   JPEG file beside the recipe (the screen shows pictures over `thumb://`, never data URLs), the
+//!   selected region outlined. About 90 ms for a bracket of three at 2048 wide.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+use storylight_pipeline::hdr;
+use storylight_pipeline::hdr_regions::{Draft, Mosaic, CLIPPED_MAX, CRUSHED_MAX, MOVED_MAX};
+use storylight_pipeline::CancelFlag;
+
+use crate::commands::{Ctx, Run};
+use crate::tasks;
+
+pub const OPEN: &str = "hdr.mosaic.open";
+pub const GET: &str = "hdr.mosaic.get";
+pub const RENDER: &str = "hdr.mosaic.render";
+
+/// The Draft of the merge last opened, and the picture last rendered for it (deleted when the next replaces it).
+static DRAFT: Mutex<Option<(String, Arc<Draft>)>> = Mutex::new(None);
+static RENDERED: Mutex<Option<PathBuf>> = Mutex::new(None);
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// How coarse the map of regions is: this many cells across (the height follows the picture).
+const MAP_CELLS: usize = 160;
+
+fn merge_of(payload: &Value) -> Result<String, String> {
+    payload.get("merge").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "merge is required (the merge's id)".into())
+}
+
+fn draft_of(merge: &str) -> Option<Arc<Draft>> {
+    DRAFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(m, _)| m == merge).map(|(_, d)| d.clone())
+}
+
+/// The mosaic stored for a merge.
+fn mosaic_of(cat: &storylight_catalog::Catalog, merge: &str) -> Result<Mosaic, String> {
+    let row = cat
+        .hdr_mosaic_get(merge)
+        .map_err(|e| e.to_string())?
+        .ok_or("this merge has no mosaic (it was made before regions existed, or it was undone)")?;
+    Mosaic::from_parts(&row.meta, &row.regions, &row.label)
+}
+
+// ------------------------------------------------------------------------------------------ open
+
+pub fn open(ctx: &Ctx) -> Result<Run, String> {
+    let merge = merge_of(&ctx.msg.payload)?;
+    if draft_of(&merge).is_some() {
+        return Ok(Run::Done(json!({ "ready": true })));
+    }
+    mosaic_of(ctx.cat, &merge)?;
+    let recipe = super::hdr::recipe_json(&merge).ok_or("this merge's recipe is gone, so its Draft cannot be rebuilt")?;
+    let made_by = recipe.get("engine").and_then(Value::as_str).unwrap_or("");
+    let now = format!("{:016x}", hdr::ENGINE_ID);
+    if made_by != now {
+        return Err(format!(
+            "this merge was made by another version of the merge engine ({}), so its Draft would not match its regions: make the merge again",
+            if made_by.is_empty() { "unknown" } else { made_by }
+        ));
+    }
+    let (req, _) = super::hdr::read_recipe(&merge).ok_or("this merge's recipe is gone, so its Draft cannot be rebuilt")?;
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return Err("a Draft is already being made".into());
+    }
+    let spec = tasks::Spec {
+        kind: "hdr-draft",
+        label: "HDR Draft".into(),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: req.files.len() + 9,
+    };
+    let id = tasks::spawn_job_task(spec, move |task| {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                OPENING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done;
+        let cancel = CancelFlag::default();
+        tasks::register_cancel(task, cancel.clone());
+        let mut done = 0usize;
+        let mut frames = Vec::new();
+        for f in &req.files {
+            cancel.check()?;
+            frames.push(super::hdr::load(f)?.0);
+            done += 1;
+            tasks::progress(task, done);
+        }
+        let base = req.files.iter().position(|f| super::hdr::same_file(f, &req.base)).ok_or_else(|| anyhow::anyhow!("the Base is not among the files"))?;
+        let run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| {
+            done += 1;
+            tasks::progress(task, done);
+        })?;
+        cancel.check()?;
+        let draft = Draft::from_run(&run, 4);
+        *DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some((merge.clone(), Arc::new(draft)));
+        Ok(merge.clone())
+    });
+    Ok(Run::Done(json!({ "task": id })))
+}
+
+// -------------------------------------------------------------------------------------------- get
+
+/// The mosaic as the tab shows it.
+pub fn summary(mosaic: &Mosaic) -> Value {
+    let total = (mosaic.w * mosaic.h).max(1) as f64;
+    let regions: Vec<Value> = mosaic
+        .regions
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "parent": r.parent,
+                "active": r.active,
+                "tiles": r.tiles.len(),
+                "area": mosaic.region_px(r) as f64 / total,
+                "choice": r.choice,
+                "usable": (0..mosaic.sources).map(|s| mosaic.region_usable(r, s)).collect::<Vec<_>>(),
+                "stat": (0..mosaic.sources).map(|s| mosaic.region_stat(r, s)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    // which region each cell of a coarse grid is in, as u16 region ids (65535: none), little endian
+    let (mw, mh) = (MAP_CELLS, (MAP_CELLS * mosaic.h / mosaic.w.max(1)).max(1));
+    let cells = mosaic.pixel_regions(mw, mh);
+    let bytes: Vec<u8> = cells
+        .iter()
+        .flat_map(|&i| mosaic.regions.get(i as usize).map_or(u16::MAX, |r| r.id as u16).to_le_bytes())
+        .collect();
+    json!({
+        "sources": mosaic.sources,
+        "working": { "w": mosaic.w, "h": mosaic.h },
+        "limits": {
+            "clipped": (CLIPPED_MAX * 100.0).round(),
+            "crushed": (CRUSHED_MAX * 100.0).round(),
+            "moved": (MOVED_MAX * 100.0).round(),
+        },
+        "regions": regions,
+        "map": { "w": mw, "h": mh, "ids": base64::engine::general_purpose::STANDARD.encode(bytes) },
+    })
+}
+
+pub fn get(ctx: &Ctx) -> Result<Run, String> {
+    let merge = merge_of(&ctx.msg.payload)?;
+    let mosaic = mosaic_of(ctx.cat, &merge)?;
+    let mut v = summary(&mosaic);
+    v["merge"] = json!(merge);
+    v["ready"] = json!(draft_of(&merge).is_some());
+    Ok(Run::Done(v))
+}
+
+// ----------------------------------------------------------------------------------------- render
+
+/// White lines, two pixels wide, round the pixels of the region at index `sel`.
+fn outline(rgb: &mut [u8], w: usize, h: usize, region_of: &[u32], sel: u32) {
+    let mut edge: HashSet<usize> = HashSet::new();
+    for y in 0..h {
+        for x in 0..w {
+            let p = y * w + x;
+            if region_of[p] != sel {
+                continue;
+            }
+            let border = x == 0 || y == 0 || x + 1 == w || y + 1 == h || region_of[p - 1] != sel || region_of[p + 1] != sel || region_of[p - w] != sel || region_of[p + w] != sel;
+            if border {
+                edge.insert(p);
+            }
+        }
+    }
+    for &p in &edge {
+        for q in [p, p + 1, p + w] {
+            if q < w * h {
+                rgb[q * 3..q * 3 + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+    }
+}
+
+pub fn render(ctx: &Ctx) -> Result<Run, String> {
+    let merge = merge_of(&ctx.msg.payload)?;
+    let draft = draft_of(&merge).ok_or("the Draft is not ready: open it first (hdr.mosaic.open)")?;
+    let mosaic = mosaic_of(ctx.cat, &merge)?;
+    let selected = ctx.msg.payload.get("selected").and_then(Value::as_u64).map(|v| v as u32);
+    let t = std::time::Instant::now();
+    let mut rgb = draft.render(&mosaic);
+    if let Some(id) = selected {
+        if let Some(index) = mosaic.regions.iter().position(|r| r.id == id && r.active) {
+            let region_of = mosaic.pixel_regions(draft.w, draft.h);
+            outline(&mut rgb, draft.w, draft.h, &region_of, index as u32);
+        }
+    }
+    let path = super::hdr::recipe_dir().join(format!("{}.draft-{}.jpg", super::hdr::safe_name(&merge), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let img = image::RgbImage::from_raw(draft.w as u32, draft.h as u32, rgb).ok_or("the Draft is the wrong size")?;
+    {
+        let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
+        enc.encode_image(&img).map_err(|e| e.to_string())?;
+    }
+    // the picture before this one is no longer shown
+    if let Some(old) = RENDERED.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
+        let _ = std::fs::remove_file(old);
+    }
+    crate::applog::perf("hdr draft render", t.elapsed().as_secs_f64() * 1000.0, 300.0);
+    Ok(Run::Done(json!({ "image": path, "width": draft.w, "height": draft.h })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use storylight_pipeline::hdr_regions::{Choice, TileStat};
+
+    /// 96x96, a 6x6 grid of tiles, two exposures: the second is crushed in the left half.
+    fn mosaic() -> Mosaic {
+        let (w, h, cols, rows) = (96usize, 96usize, 6usize, 6usize);
+        let label: Vec<u32> = (0..w * h).map(|p| ((p / w) * rows / h * cols + (p % w) * cols / w) as u32).collect();
+        let crushed = TileStat { clipped: 0, crushed: 90, moved: 0 };
+        let stat: Vec<Vec<TileStat>> = (0..36).map(|t| vec![TileStat::default(), if t % 6 < 3 { crushed } else { TileStat::default() }]).collect();
+        let feat: Vec<[f32; 5]> = (0..36).map(|t| [-3.0, 0.0, 0.0, ((t % 6) as f32 + 0.5) * 16.0, ((t / 6) as f32 + 0.5) * 16.0]).collect();
+        Mosaic::build(&label, 36, w, h, stat, feat)
+    }
+
+    #[test]
+    fn the_summary_says_what_the_tab_shows() {
+        let m = mosaic();
+        let v = summary(&m);
+        assert_eq!(v["sources"], json!(2));
+        let regions = v["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 2);
+        let area: f64 = regions.iter().map(|r| r["area"].as_f64().unwrap()).sum();
+        assert!((area - 1.0).abs() < 1e-9, "the regions cover the picture: {area}");
+        let left = regions.iter().find(|r| r["usable"] == json!([true, false])).expect("the region where exposure 2 is crushed");
+        assert_eq!(left["stat"][1]["crushed"], json!(90));
+        assert_eq!(left["choice"], json!(["auto", "auto"]));
+        assert_eq!(left["active"], json!(true));
+        // the map: u16 region ids, the left cell in one region and the right in the other
+        let ids = base64::engine::general_purpose::STANDARD.decode(v["map"]["ids"].as_str().unwrap()).unwrap();
+        let (mw, mh) = (v["map"]["w"].as_u64().unwrap() as usize, v["map"]["h"].as_u64().unwrap() as usize);
+        assert_eq!(ids.len(), 2 * mw * mh);
+        let at = |x: usize, y: usize| u16::from_le_bytes([ids[2 * (y * mw + x)], ids[2 * (y * mw + x) + 1]]);
+        assert_ne!(at(2, mh / 2), at(mw - 3, mh / 2));
+        assert_eq!(at(2, mh / 2) as u64, left["id"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn a_choice_and_a_refine_show_in_the_summary() {
+        let mut m = mosaic();
+        let right = m.regions.iter().find(|r| m.region_usable(r, 1)).unwrap().id;
+        m.set_choice(right, 1, Choice::Exclude).unwrap();
+        m.refine(right).unwrap();
+        let v = summary(&m);
+        let regions = v["regions"].as_array().unwrap();
+        assert!(regions.len() > 3);
+        let parent = regions.iter().find(|r| r["id"] == json!(right)).unwrap();
+        assert_eq!(parent["active"], json!(false));
+        let kids: Vec<&Value> = regions.iter().filter(|r| r["parent"] == json!(right)).collect();
+        assert!(kids.len() >= 2 && kids.iter().all(|k| k["active"] == json!(true) && k["choice"] == json!(["auto", "exclude"])));
+    }
+
+    #[test]
+    fn the_selected_region_is_outlined_and_nothing_else_is() {
+        let m = mosaic();
+        let (w, h) = (32usize, 32usize);
+        let region_of = m.pixel_regions(w, h);
+        let mut rgb = vec![10u8; w * h * 3];
+        outline(&mut rgb, w, h, &region_of, 0);
+        let white = |p: usize| rgb[p * 3..p * 3 + 3] == [255, 255, 255];
+        let left_edge = (0..h).filter(|&y| white(y * w)).count();
+        assert_eq!(left_edge, h, "the picture's own edge is outlined");
+        let centre_of_other = (h / 2) * w + w - 4;
+        assert!(!white(centre_of_other), "inside the other region nothing is drawn");
+        let seam = (0..w).filter(|&x| white((h / 2) * w + x)).count();
+        assert!(seam >= 2, "the seam between the two regions is drawn");
+    }
+
+    #[test]
+    fn a_request_names_the_merge() {
+        assert!(merge_of(&json!({})).is_err());
+        assert!(merge_of(&json!({ "merge": "" })).is_err());
+        assert_eq!(merge_of(&json!({ "merge": "m-1" })).unwrap(), "m-1");
+    }
+}

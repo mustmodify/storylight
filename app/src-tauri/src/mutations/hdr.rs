@@ -87,7 +87,7 @@ pub fn parse(payload: &Value) -> Result<Request, String> {
     })
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     pathkey::canon(&a.to_string_lossy()) == pathkey::canon(&b.to_string_lossy())
 }
 
@@ -167,7 +167,7 @@ enum Mode {
 const STEPS: usize = 10;
 
 /// One frame, read: its pixels and what the merge needs of its header.
-fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMetadata)> {
+pub(super) fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMetadata)> {
     use anyhow::Context;
     let name = base_name(path);
     let facts = storylight_ingest::capture::read_exif(path).with_context(|| format!("{name}: no header facts"))?;
@@ -301,9 +301,23 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
 // redo makes the merge again from its recipe. The recipe is a small JSON file in the app's local
 // data (keyed by the entry's message id), not a catalog row: it holds what the request held.
 
+/// Where the recipes (and what is kept beside them) live.
+pub(super) fn recipe_dir() -> PathBuf {
+    storylight_ingest::localdata::local_data_dir().join("hdr-recipes")
+}
+
+/// A message id as a file name.
+pub(super) fn safe_name(by: &str) -> String {
+    by.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+}
+
 fn recipe_path(by: &str) -> PathBuf {
-    let safe: String = by.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    storylight_ingest::localdata::local_data_dir().join("hdr-recipes").join(format!("{safe}.json"))
+    recipe_dir().join(format!("{}.json", safe_name(by)))
+}
+
+/// The recipe of the merge `by` as it is kept: what the request held, the file, the engine.
+pub(super) fn recipe_json(by: &str) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(recipe_path(by)).ok()?).ok()
 }
 
 /// Where the Problems picture of the merge `by` is kept, beside its recipe.
@@ -348,7 +362,7 @@ fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::
 }
 
 /// The request and the output file the recipe of entry `by` holds.
-fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
+pub(super) fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
     let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).ok()?).ok()?;
     let req = parse(&v).ok()?;
     let file = PathBuf::from(v.get("file")?.as_str()?);
@@ -874,12 +888,58 @@ mod tests {
         let active = mosaic.active().count();
         eprintln!("MOSAIC {} tiles, {active} regions, {} bytes of meta, {} of regions, {} of label map", mosaic.tiles, row.meta.len(), row.regions.len(), row.label.len());
         assert!((1..=40).contains(&active) && mosaic.sources == 3, "{active} regions, {} exposures", mosaic.sources);
+        // The Eligibility tab's reads (#626 4c-3): open the Draft (a task), render it, edit a choice, render again.
+        {
+            use crate::mutations::hdr_mosaic as tab;
+            let ask = |topic: &str, payload: Value| Message::backend(topic, payload);
+            let bus = storylight_bus::bus();
+            let call = |run: fn(&crate::commands::Ctx) -> Result<Run, String>, msg: &Message| -> Value {
+                match run(&crate::commands::Ctx { cat: &cat, msg, bus }).expect("the read answers") {
+                    Run::Done(v) => v,
+                    _ => panic!("a read answers at once"),
+                }
+            };
+            let opened = call(tab::open, &ask(tab::OPEN, json!({ "merge": "test-merge-1" })));
+            let draft_task = opened["task"].as_u64().expect("the Draft is made by a task");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+            loop {
+                let t = tasks::list().into_iter().find(|t| t.id == draft_task).expect("the Draft task is registered");
+                if t.state != "running" {
+                    assert_eq!(t.state, "done", "{}", t.detail);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "the Draft did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert_eq!(call(tab::open, &ask(tab::OPEN, json!({ "merge": "test-merge-1" })))["ready"], json!(true), "opened again at once");
+            let got = call(tab::get, &ask(tab::GET, json!({ "merge": "test-merge-1" })));
+            assert_eq!((got["ready"].clone(), got["sources"].clone()), (json!(true), json!(3)));
+            let first = call(tab::render, &ask(tab::RENDER, json!({ "merge": "test-merge-1" })));
+            let first_path = PathBuf::from(first["image"].as_str().expect("a picture"));
+            let first_bytes = std::fs::read(&first_path).unwrap();
+            eprintln!("DRAFT {}x{}, {} bytes", first["width"], first["height"], first_bytes.len());
+            assert!(first_bytes.len() > 20_000, "a picture, not a stub");
+            // exclude an exposure where another still counts: the Draft changes, and the old picture is replaced
+            let edit = mosaic.active().find_map(|r| (1..mosaic.sources).find(|&s| mosaic.region_usable(r, s) && mosaic.region_usable(r, 0)).map(|s| (r.id, s)));
+            if let Some((region, source)) = edit {
+                let change = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Exclude }, Actor::User);
+                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-1", change).expect("the edit is made");
+                let second = call(tab::render, &ask(tab::RENDER, json!({ "merge": "test-merge-1", "selected": region })));
+                let second_path = PathBuf::from(second["image"].as_str().unwrap());
+                assert_ne!(std::fs::read(&second_path).unwrap(), first_bytes, "excluding an exposure changes the Draft (and outlines the region)");
+                assert!(!first_path.exists(), "the picture before it is gone");
+            }
+        }
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
         let entries = cat.history_list("library", 10).unwrap();
         assert!(entries.iter().any(|e| e.label == "HDR merge"), "{:?}", entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>());
         let stacks = cat.stacks_of(&collection).unwrap();
         let mine = stacks.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a stack");
         assert!(mine.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "{:?}", mine.files);
+
+        // The region edit above is the newest entry: undoing it is plain (nothing is deleted), and the merge is next.
+        assert_eq!(history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).unwrap()["status"], "applied", "the region edit undoes without asking");
+        assert!(dng.exists(), "the merge's file stays");
 
         // Undo (asked, then confirmed): the file is deleted for good and leaves the stack; redo makes it
         // again from the recipe, and the entry is back.

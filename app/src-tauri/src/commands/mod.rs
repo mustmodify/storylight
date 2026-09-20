@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{cover, develop, flag, hdr, hdr_region, history, name, order, stack};
+use crate::mutations::{cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, name, order, stack};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -194,6 +194,7 @@ const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"s
 const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"}}}"#;
 
 const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
+const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"type":"integer","description":"The region's id."},"source":{"type":"integer","description":"The exposure's index (with choice)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"actor":{"type":"string"}},"required":["merge","region"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
 
@@ -356,6 +357,36 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"by":{"type":"string","description":"The id hdr.merge.run answered with."}},"required":["by"]}"#,
         enabled: always,
         run: |c| hdr::get(c.msg),
+        mcp: None,
+    },
+    CommandSpec {
+        id: "hdr.mosaic.open",
+        label: "Open an HDR merge's Draft",
+        menu: &[],
+        bindings: &[],
+        params: HDR_MOSAIC_PARAMS,
+        enabled: always,
+        run: hdr_mosaic::open,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "hdr.mosaic.get",
+        label: "HDR merge's regions",
+        menu: &[],
+        bindings: &[],
+        params: HDR_MOSAIC_PARAMS,
+        enabled: always,
+        run: hdr_mosaic::get,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "hdr.mosaic.render",
+        label: "Render an HDR merge's Draft",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id."},"selected":{"type":"integer","description":"A region to outline."}},"required":["merge"]}"#,
+        enabled: always,
+        run: hdr_mosaic::render,
         mcp: None,
     },
     CommandSpec {
