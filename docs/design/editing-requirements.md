@@ -199,6 +199,7 @@ the evidence; rec 5 should change.
 | M11 | People parts (skin, eyes, lips, hair, clothes), choosing which person. No clean-licence model was found; the face-parsing model's training data is non-commercial. | SHOULD |
 | M12 | AI masks rebuild when a preset or a synced edit is applied to another photo. | SHOULD |
 | M13 | Depth range mask from an AI depth map (Depth Anything V2 Small, Apache-2.0, 50 MB fp16), and Lens Blur from it. | LATER |
+| M14 | Every masking feature gets its Claude tool in the same change that builds it, through the same registry (a command with an `mcp` entry, so command_run reaches it). JW, 2026-09-20, on Claude tools (174): "and probably masking". Todo #623. | MUST |
 
 ## 4. AI editing
 
@@ -222,7 +223,7 @@ the evidence; rec 5 should change.
 
 **What Storylight already has toward it.** Fix it (decided shape, needs the
 model runtime #80), the face model, the semantic tags, the analysis pass, and
-Claude working through the MCP tools (#623).
+Claude working through the MCP tools (#623). JW (174, 2026-09-20): Claude tools cover culling, editing, measuring "and probably masking"; each editing feature here gets its Claude tool as it's built (M14 for masks).
 
 | # | Requirement | Mark |
 |---|---|---|
