@@ -27,6 +27,27 @@ fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
     rendered_key(path, &stored_text(cat, path), long_edge)
 }
 
+/// The longest side of a window picture: past it the window is shrunk (a very large screen at
+/// a low zoom). The GPU's texture side is the hard limit under it.
+const WINDOW_MAX_EDGE: u32 = 4096;
+
+/// `win=x,y,w,h` of a `rendered://` address: fractions of the frame, w and h above zero. None
+/// when it is not four numbers or asks for nothing.
+pub fn parse_window(text: &str) -> Option<[f32; 4]> {
+    let v: Vec<f32> = text.split(',').map(|p| p.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
+    let w: [f32; 4] = v.try_into().ok()?;
+    (w.iter().all(|x| x.is_finite()) && w[2] > 0.0 && w[3] > 0.0 && w[0] < 1.0 && w[1] < 1.0 && w[0] + w[2] > 0.0 && w[1] + w[3] > 0.0)
+        .then_some([w[0].max(0.0), w[1].max(0.0), w[2], w[3]])
+}
+
+/// The full-resolution pixels of the window `win` of the photo (1:1, the stored edit on them),
+/// as a JPEG. Not kept: windows are many and cheap to ask for again (#636).
+pub fn render_window(cat: &Catalog, path: &str, win: [f32; 4]) -> Result<Vec<u8>, String> {
+    let developed = crate::export::develop_window(cat, path, win, WINDOW_MAX_EDGE, &CancelFlag::default()).map_err(|f| f.message())?;
+    let img = developed.image;
+    encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))
+}
+
 /// Trim the rendered-picture folder to `max_bytes` once, on its own low-priority thread (#605): a
 /// chore by every measure, nobody waits on it, and it only touches our own disposable cache. Once
 /// per launch is enough, as for the thumbnails (main.rs). The handle is for the test.
@@ -88,6 +109,32 @@ mod tests {
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    #[test]
+    fn a_window_address_is_four_fractions_that_ask_for_something() {
+        assert_eq!(parse_window("0.1,0.2,0.5,0.25"), Some([0.1, 0.2, 0.5, 0.25]));
+        assert_eq!(parse_window("-0.1,0,0.5,1"), Some([0.0, 0.0, 0.5, 1.0]), "a start before the frame is the frame's edge");
+        for bad in ["", "1,2,3", "a,b,c,d", "0,0,0,1", "0,0,1,-1", "1.0,0,0.5,0.5", "nan,0,1,1", "0,0,1,1,1"] {
+            assert_eq!(parse_window(bad), None, "{bad:?}");
+        }
+    }
+
+    /// #636: a window of a photo is that part of the picture at its own pixels.
+    #[test]
+    fn a_window_is_a_part_of_the_photo_at_its_own_pixels() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_is_a_part_of_the_photo") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let jpeg = render_window(&cat, &a, [0.25, 0.0, 0.5, 0.5]).expect("a window");
+        let img = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100), "half the width and half the height of 400x200, one pixel each");
+        assert!(render_window(&cat, &coll.join("none.png").to_string_lossy(), [0.0, 0.0, 1.0, 1.0]).is_err(), "a missing photo is an error");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The launch sweep takes a folder over its cap down under it, oldest first, and leaves one

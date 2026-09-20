@@ -11,17 +11,19 @@
 // size; a drag pans; Back (Esc, the mouse's side button) zooms out one level before it leaves.
 // A percentage of full resolution shows large and half-transparent for 8 s after the zoom
 // changes, and while the mouse is in the bottom-left quadrant (#624). The rendered picture is
-// 2560 px on its long edge; zoomed past that, the raw is asked for once (a second render, 4096 px,
-// the half-size working image Develop's own full zoom is limited to) and drawn over it.
+// 2560 px on its long edge; zoomed past that, the part in view (and a margin around it) is drawn
+// from the raw at full resolution, one photosite to a pixel, as Develop's 100% window does
+// (#636), and laid over the picture when it arrives.
 
-let fullView = null; // { frames, index, g, level, cx, cy, full, deepAsks } while open
+let fullView = null; // { frames, index, g, level, cx, cy, full, deep, deepAsks, ... } while open
 
 const FV_ZOOM_STEP = 2;     // magnification per click, as Develop's
 const FV_ZOOM_MAX = 3;      // 2x, 4x, 8x of the fitted size
 const FV_RENDER_PX = 2560;  // the rendered picture's long edge (rendered.rs LONG_EDGE)
-const FV_DEEP_PX = 4096;    // the deeper render: the half-size working image of a 45 MP raw
+const FV_DEEP_MARGIN = 0.2; // the full-resolution window reaches this far past the view, each way
 const FV_DRAG_PX = 4;       // a press that moves less than this is a click
 let FV_PCT_MS = 8000;       // how long the percentage stays after a zoom (a test shortens it)
+let FV_DEEP_MS = 180;       // how long the view rests before the full-resolution window is asked for
 
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
 /// stack's own; hidden ones (a Lightroom-merged DNG, a flag the filter hides) are skipped.
@@ -39,6 +41,9 @@ function fullViewStepTarget(index, delta, count) {
 
 /// The rendered picture's address: the same origin form as `thumbSrc`, long edge by `px`.
 const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
+
+/// The full-resolution window `win` (x, y, w, h as fractions of the picture) of a photo, at 1:1.
+const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
 
 const fullViewIsOpen = () => !!fullView;
 
@@ -100,6 +105,26 @@ function fullViewFullSize(dims, edit) {
 /// for. `fullLong` is the photo's own long edge (Infinity when unknown).
 const fullViewNeedsDeep = (shownLongDevicePx, fullLong) => shownLongDevicePx > FV_RENDER_PX && fullLong > FV_RENDER_PX;
 
+/// What the window shows of the picture, as fractions (x, y, w, h), for a transform from
+/// `fullViewTransform`.
+function fullViewVisible(t, vw, vh) {
+  const w = Math.min(1, vw / (t.s * t.fw)), h = Math.min(1, vh / (t.s * t.fh));
+  return [t.cx - w / 2, t.cy - h / 2, w, h];
+}
+
+/// The part to draw at full resolution for a view: the view and `FV_DEEP_MARGIN` of it beyond each
+/// side (so a short pan stays covered), kept inside the picture.
+function fullViewDeepWindow(vis) {
+  const mx = vis[2] * FV_DEEP_MARGIN, my = vis[3] * FV_DEEP_MARGIN;
+  const x0 = Math.max(0, vis[0] - mx), y0 = Math.max(0, vis[1] - my);
+  const x1 = Math.min(1, vis[0] + vis[2] + mx), y1 = Math.min(1, vis[1] + vis[3] + my);
+  return [x0, y0, x1 - x0, y1 - y0];
+}
+
+/// Whether the window `have` takes in all of `vis` (a small slack for rounding).
+const fullViewCovers = (have, vis) =>
+  !!have && have[0] <= vis[0] + 1e-4 && have[1] <= vis[1] + 1e-4 && have[0] + have[2] >= vis[0] + vis[2] - 1e-4 && have[1] + have[3] >= vis[1] + vis[3] - 1e-4;
+
 // ---- the sheet -------------------------------------------------------------------------
 
 function fullViewEl() {
@@ -129,8 +154,8 @@ function fullViewEl() {
     pic.classList.remove("shown");
   });
   const deep = el.querySelector(".fv-deep");
-  deep.addEventListener("load", () => deep.classList.add("shown"));
-  deep.addEventListener("error", () => deep.classList.remove("shown"));
+  deep.style.inset = "auto"; // placed by fullViewApply, over the part of the picture it was drawn for
+  deep.style.objectFit = "fill";
   el.addEventListener("pointerdown", fullViewPointerDown);
   el.addEventListener("pointermove", fullViewPointerMove);
   el.addEventListener("pointerup", fullViewPointerUp);
@@ -145,7 +170,7 @@ function fullViewOpen(path, g) {
   const frames = fullViewFrames(g);
   const index = frames.findIndex((f) => f.path === path);
   if (index < 0) return false;
-  fullView = { frames, index, g, level: 0, cx: 0.5, cy: 0.5, full: null, deepAsks: 0 };
+  fullView = { frames, index, g, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0 };
   fullViewEl().hidden = false;
   document.body.classList.add("fullview-open");
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
@@ -173,14 +198,11 @@ function fullViewShow() {
   const f = frames[index];
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic");
-  const deep = el.querySelector(".fv-deep");
+  fullViewDeepReset();
   pic.classList.remove("shown");
-  deep.classList.remove("shown");
-  deep.removeAttribute("src");
   fullView.level = 0;
   fullView.cx = fullView.cy = 0.5;
   fullView.full = null;
-  fullView.deepAsks = 0;
   el.querySelector(".fv-thumb").src = thumbSrc(f.path, 1024);
   pic.src = renderedSrc(f.path);
   el.querySelector(".fv-name").textContent = f.filename || f.path.split(/[\\/]/).pop();
@@ -225,21 +247,77 @@ function fullViewApply(showPct) {
   const pct = el.querySelector(".fv-pct");
   pct.textContent = label;
   if (label && showPct) fullViewPctShow();
-  if (fullView.level > 0) {
-    const longDevice = Math.max(widthDevice, t.s * t.fh * dpr);
-    const fullLong = fullView.full ? Math.max(fullView.full.w, fullView.full.h) : Infinity;
-    if (fullViewNeedsDeep(longDevice, fullLong)) fullViewAskDeep();
+  const longDevice = Math.max(widthDevice, t.s * t.fh * dpr);
+  const fullLong = fullView.full ? Math.max(fullView.full.w, fullView.full.h) : Infinity;
+  const vis = fullViewVisible(t, vw, vh);
+  fullViewDeepPlace();
+  if (fullView.level > 0 && fullViewNeedsDeep(longDevice, fullLong)) {
+    if (!fullViewCovers(fullView.deep, vis)) fullViewDeepSchedule();
+  } else {
+    fullViewDeepReset(); // fitted, or nothing finer to show: the rendered picture alone
   }
 }
 
-/// The raw, once per photo shown: the deeper render goes over the rendered picture as it loads.
-/// The picture scaled up shows meanwhile.
+/// Lay the full-resolution window over the part of the picture it was drawn for.
+function fullViewDeepPlace() {
+  const deep = fullViewEl().querySelector(".fv-deep");
+  const t = fullView && fullView.t;
+  if (!t || !fullView.deep) return;
+  const w = fullView.deep;
+  deep.style.left = `${t.left + w[0] * t.fw}px`;
+  deep.style.top = `${t.top + w[1] * t.fh}px`;
+  deep.style.width = `${w[2] * t.fw}px`;
+  deep.style.height = `${w[3] * t.fh}px`;
+}
+
+/// Forget the full-resolution window and anything on its way (a new photo, back to fitted).
+function fullViewDeepReset() {
+  if (!fullView) return;
+  clearTimeout(fullView.deepTimer);
+  fullView.deepTimer = null;
+  fullView.deepSeq++;
+  fullView.deep = null;
+  fullView.deepAsks = 0;
+  fullView.deepUrl = "";
+  const deep = fullViewEl().querySelector(".fv-deep");
+  deep.classList.remove("shown");
+  deep.removeAttribute("src");
+}
+
+/// Ask for the window once the view has rested a moment: a pan or a run of clicks makes one
+/// request, not one per step.
+function fullViewDeepSchedule() {
+  if (!fullView) return;
+  clearTimeout(fullView.deepTimer);
+  fullView.deepTimer = setTimeout(fullViewAskDeep, FV_DEEP_MS);
+}
+
+/// Draw the part in view at full resolution, from the raw: the window and a margin of it, one
+/// photosite to a pixel. The rendered picture, scaled up, shows meanwhile; the old window stays
+/// until the new one has arrived.
 function fullViewAskDeep() {
-  if (!fullView || fullView.deepAsks > 0) return;
-  fullView.deepAsks++;
+  if (!fullView || !fullView.t) return;
+  fullView.deepTimer = null;
+  const el = fullViewEl();
+  const vis = fullViewVisible(fullView.t, el.clientWidth, el.clientHeight);
+  if (fullViewCovers(fullView.deep, vis)) return;
+  const win = fullViewDeepWindow(vis);
   const path = fullView.frames[fullView.index].path;
+  const url = renderedWindowSrc(path, win);
+  fullView.deepAsks++;
+  fullView.deepUrl = url;
+  const seq = ++fullView.deepSeq;
   slog(`full-view zoom past ${FV_RENDER_PX} px: asking for the raw, ${path.split(/[\\/]/).pop()}`);
-  fullViewEl().querySelector(".fv-deep").src = renderedSrc(path, FV_DEEP_PX);
+  const img = new Image();
+  img.onload = () => {
+    if (!fullView || fullView.deepSeq !== seq) return; // the view moved on, or another photo
+    const deep = el.querySelector(".fv-deep");
+    fullView.deep = win;
+    deep.src = url;
+    deep.classList.add("shown");
+    fullViewDeepPlace();
+  };
+  img.src = url;
 }
 
 // The percentage: on for FV_PCT_MS after a change, held on while the mouse is in the
@@ -362,6 +440,7 @@ function fullViewFlag(flag) {
 function fullViewClose(focus = true) {
   if (!fullView) return;
   const { frames, index } = fullView;
+  fullViewDeepReset();
   fullView = null;
   fullViewDrag = null;
   fullViewPctHeld = false;
@@ -369,11 +448,9 @@ function fullViewClose(focus = true) {
   const el = document.getElementById("fullview");
   if (el) {
     el.hidden = true;
-    for (const cls of [".fv-pic", ".fv-deep"]) {
-      const img = el.querySelector(cls);
-      img.removeAttribute("src");
-      img.classList.remove("shown");
-    }
+    const pic = el.querySelector(".fv-pic");
+    pic.removeAttribute("src");
+    pic.classList.remove("shown");
     el.classList.remove("fv-zoomed");
     el.querySelector(".fv-pct").classList.remove("on");
     el.querySelector(".fv-stage").style.transform = "";
