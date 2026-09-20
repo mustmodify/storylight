@@ -108,8 +108,13 @@ Eight files.
 
 28 raws from different kinds of shoot: sunrise, night, fireworks, indoor
 concerts and ceremonies, portraits, prom, waterfalls, snow, birds, safari,
-flowers, sunset. For each one: start from zeroed, then press **Auto** in the
-Basic panel once. Nothing else. Export as `<raw> auto.jpg` to `C-auto`.
+flowers, sunset. For each one: start from zeroed **with Profile Corrections on**
+(as JW's own zeroed export of _T1A7407 had it; Storylight's lens correction,
+#604, matches it), then press **Auto** in the Basic panel once. Nothing else.
+If it's easy, also export a second copy with Auto White Balance and then Auto,
+as `<raw> auto wb auto.jpg`: data for the separate Auto WB button. JW's own
+names `<raw> auto slider.jpg` and `<raw> auto wb auto slider.jpg` (his
+_T1A7407 example, 2026-09-20) are fine too. Export as `<raw> auto.jpg` to `C-auto`.
 
 | Folder under E:\Photography | Raws |
 |---|---|
