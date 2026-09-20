@@ -30,9 +30,11 @@ them come after your four priorities.
   - No watermark.
   - Export to the batch's folder below, with the file name given (Lightroom's
     "Custom Name" with the raw's name plus the text after it).
-- **All folders are under** `C:\Users\jw\storylight-wt\_pictures\lr-export\`
-  (where your earlier exports are). Make the subfolders `A-blacks`, `A-sliders`,
-  `B-lens`, `C-auto`, `D-detail`, `E-demosaic` and `F-hdr`.
+- **Everything goes in one folder**, `C:\Users\jw\storylight-wt\_pictures\lr-export\`
+  (where your earlier exports are), with no subfolders (JW, 2026-09-20). The
+  end of each file name says which batch it belongs to (`blacks -20`,
+  `lens on`, `auto`, `sharpening 80`, `nodetail`, ...). Where a batch below
+  says "Folder X", read it as this one folder.
 - **"Zeroed"** below means: profile Adobe Standard; White Balance As Shot;
   Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity,
   Dehaze, Vibrance and Saturation all 0; tone curve linear; no crop.
