@@ -15,12 +15,19 @@
 //! Request payload: `{ "path", "before": {edit}, "after": {edit}, "actor"? }`.
 //! Every change, including an undo or redo, publishes [`CHANGED`]
 //! `{ path, edit }` with the photo's whole edit, which Develop applies.
+//!
+//! The same command also takes several photos at once (#623, for an assistant):
+//! `{ "paths": [..], "settings": {..}, "mode": "set" | "add", "actor"? }`. The settings
+//! given are put on each photo (or, in `add` mode, added to each photo's own value and
+//! kept inside the slider's range), as one change: one entry in the library history,
+//! one undo, and all or nothing (an unknown setting or a missing photo changes none).
 
 use serde_json::{json, Map, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, Op};
+use storylight_catalog::{pathkey, Actor, Catalog, Op, SeqId};
 
 use super::history;
+use crate::commands::{Change, Ctx, Run};
 
 pub const TOPIC: &str = "develop.set";
 pub const CHANGED: &str = "develop.changed";
@@ -56,6 +63,35 @@ pub fn is_edited(params: &str, is_raw: bool) -> bool {
     in_effect(stored, is_raw) != in_effect(crate::DevelopEdit::default(), is_raw)
 }
 
+/// A stored edit as Develop shows it, for a reader (`develop_get`): every setting with its
+/// value, the capture defaults of a raw filled in where the edit leaves a Detail setting
+/// unset, and `changed`: just the settings that make the picture differ from an untouched
+/// photo of this kind (a stage that is off, like a vignette's spread with no shading, is
+/// not a change). The edit as a whole is `edited` when `changed` is not empty.
+pub fn as_shown(params: &str, is_raw: bool) -> (Map<String, Value>, Map<String, Value>) {
+    let stored: Value = serde_json::from_str(params).unwrap_or(Value::Null);
+    let shown_of = |v: &Value| -> Map<String, Value> {
+        let edit: crate::DevelopEdit = serde_json::from_value(v.clone()).unwrap_or_default();
+        let mut m = normalize(v);
+        m.insert("sharpen_amount".into(), json!(crate::sharpen_amount_for(&edit, is_raw)));
+        m.insert("sharpen_radius".into(), json!(edit.sharpen_radius.unwrap_or(1.0)));
+        m.insert("noise_color".into(), json!(crate::noise_color_for(&edit, is_raw)));
+        m
+    };
+    let shown = shown_of(&stored);
+    let effect = |v: &Value| match in_effect(serde_json::from_value(v.clone()).unwrap_or_default(), is_raw) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    let (mine, plain) = (effect(&stored), effect(&Value::Null));
+    let changed = mine
+        .iter()
+        .filter(|(k, v)| plain.get(*k) != Some(*v))
+        .filter_map(|(k, _)| shown.get(k).map(|v| (k.clone(), v.clone())))
+        .collect();
+    (shown, changed)
+}
+
 /// An edit with every setting that changes nothing set to one fixed value, so
 /// two edits that make the same picture compare equal.
 fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
@@ -89,6 +125,150 @@ fn edit_from(payload: &Value, key: &str, may_be_absent: bool) -> Result<Map<Stri
             serde_json::from_value::<crate::DevelopEdit>(v.clone()).map_err(|e| format!("{key} is not an edit: {e}"))?;
             Ok(normalize(v))
         }
+    }
+}
+
+/// The command's receiver: one photo's gesture (`path`, `before`, `after`) or the same
+/// settings on several photos (`paths`, `settings`).
+pub fn run(c: &Ctx) -> Result<Run, String> {
+    if c.msg.payload.get("paths").is_some() {
+        many(&c.msg.payload)
+    } else {
+        handle(c.cat, c.msg).map(Run::Done)
+    }
+}
+
+/// A slider's range, in the units Develop shows. None for a setting that is not a plain
+/// number slider (the crop insets, quarter-turns, the flips, the profile).
+pub fn range_of(key: &str) -> Option<(f64, f64)> {
+    Some(match key {
+        "exposure" => (-5.0, 5.0),
+        "sharpen_amount" => (0.0, 150.0),
+        "sharpen_radius" => (0.5, 3.0),
+        "sharpen_masking" | "noise_luminance" | "noise_color" | "vignette_midpoint" | "vignette_feather" => (0.0, 100.0),
+        "straighten" => (-45.0, 45.0),
+        "contrast" | "temp" | "tint" | "highlights" | "shadows" | "whites" | "blacks" | "texture" | "clarity" | "dehaze"
+        | "encrisp" | "vibrance" | "saturation" | "curve_highlights" | "curve_lights" | "curve_darks" | "curve_shadows"
+        | "vignette_amount" | "vignette_roundness" => (-100.0, 100.0),
+        _ => return None,
+    })
+}
+
+/// Every setting of a request is a known name and a value of its type, or the whole
+/// request is refused by naming each bad one. (One bad field must not make a merged edit
+/// fail to read: it would come back as all defaults and reset every slider.)
+pub fn check_settings(settings: &Map<String, Value>) -> Result<(), String> {
+    let known = normalize(&Value::Null);
+    let bad: Vec<String> = settings
+        .iter()
+        .filter_map(|(k, v)| {
+            if !known.contains_key(k) {
+                Some(format!("{k} (not a Develop setting)"))
+            } else if serde_json::from_value::<crate::DevelopEdit>(json!({ k: v })).is_err() {
+                Some(format!("{k} (wrong type: {v})"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = known.keys().map(String::as_str).collect();
+    Err(format!("Not applied: {}. Develop settings are: {}.", bad.join(", "), names.join(", ")))
+}
+
+/// What a photo's setting is now, as a number, the way Develop would show it: a raw's
+/// sharpening and colour noise reduction that the edit leaves unset are the capture defaults.
+fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
+    let edit: crate::DevelopEdit = serde_json::from_value(stored.clone()).unwrap_or_default();
+    match key {
+        "sharpen_amount" => crate::sharpen_amount_for(&edit, is_raw) as f64,
+        "noise_color" => crate::noise_color_for(&edit, is_raw) as f64,
+        "sharpen_radius" => edit.sharpen_radius.unwrap_or(1.0) as f64,
+        _ => normalize(stored).get(key).and_then(Value::as_f64).unwrap_or(0.0),
+    }
+}
+
+/// Several photos, one change.
+fn many(payload: &Value) -> Result<Run, String> {
+    let paths: Vec<String> = payload
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .ok_or("paths is required (a list of photo paths)")?;
+    let settings = payload
+        .get("settings")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+        .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?
+        .clone();
+    let add = match payload.get("mode").and_then(Value::as_str) {
+        None | Some("set") => false,
+        Some("add") => true,
+        Some(other) => return Err(format!("mode is \"set\" or \"add\", not \"{other}\".")),
+    };
+    check_settings(&settings)?;
+    if add {
+        for (k, v) in &settings {
+            if range_of(k).is_none() {
+                return Err(format!("Not applied: {k} (not a slider, so it cannot be added to; use mode \"set\")."));
+            }
+            if !v.is_number() {
+                return Err(format!("Not applied: {k} (add needs a number, got {v})."));
+            }
+        }
+    }
+    let actor = super::actor_of(payload);
+    let seq = SeqId::or_new(payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
+    let n = paths.len();
+    let names: Vec<String> = settings.keys().cloned().collect();
+    let label_names = names.clone();
+    Ok(Run::Ops(Change {
+        build: Box::new(move |tx| {
+            let mut ops = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for path in &paths {
+                let key = pathkey::canon(path);
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                if !tx.photo_exists(path)? {
+                    anyhow::bail!("Not applied: {path} is not in the catalog.");
+                }
+                let stored = tx.develop_params(path)?.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
+                let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
+                let mut keys = Map::new();
+                for (k, v) in &settings {
+                    let given = if add {
+                        let (lo, hi) = range_of(k).expect("checked above");
+                        json!((current_number(&stored, k, is_raw) + v.as_f64().unwrap_or(0.0)).clamp(lo, hi))
+                    } else {
+                        v.clone()
+                    };
+                    // Through DevelopEdit, so the stored number has the f32 rounding every other edit has.
+                    keys.insert(k.clone(), normalize(&json!({ k: given })).get(k).cloned().unwrap_or(Value::Null));
+                }
+                ops.push(Op::SetDevelop { path: key, keys });
+            }
+            Ok(ops)
+        }),
+        scope: history::LIBRARY.into(),
+        actor,
+        seq,
+        cause: "update",
+        label: Box::new(move |d| label_many(&label_names, d.facts.len(), actor)),
+        reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" } }))),
+    }))
+}
+
+/// "Exposure on 8 photos", "Claude: Exposure, Temp on 1 photo".
+fn label_many(keys: &[String], n: usize, actor: Actor) -> String {
+    let what = format!("{} on {} photo{}", label(keys), n, if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
     }
 }
 

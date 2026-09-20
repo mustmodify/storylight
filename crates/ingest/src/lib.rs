@@ -614,15 +614,23 @@ pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec
 /// with the frame's size and the crop's top-left corner (what [`preview_crop_jpeg`]
 /// returns, from a preview a caller holds: Winnow's press-and-hold zoom, #579).
 pub fn crop_jpeg(rgb: &image::RgbImage, cx: f32, cy: f32, size: u32) -> Result<(Vec<u8>, (u32, u32), (u32, u32))> {
+    let (crop, dims, corner) = crop_rgb(rgb, cx, cy, size);
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+    Ok((out, dims, corner))
+}
+
+/// [`crop_jpeg`]'s crop as pixels: the square, the frame's size and the square's top-left
+/// corner. Several crops of the same fractions from different frames can then be laid
+/// side by side (`crop_get` with `filenames`, #623).
+pub fn crop_rgb(rgb: &image::RgbImage, cx: f32, cy: f32, size: u32) -> (image::RgbImage, (u32, u32), (u32, u32)) {
     let (w, h) = (rgb.width(), rgb.height());
     // Not `clamp`: it panics when a tiny image is under the 64 px floor.
     let side = size.max(64).min(w.min(h));
     let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
     let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
     let crop = image::imageops::crop_imm(rgb, left, top, side, side).to_image();
-    let mut out = Vec::new();
-    image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
-    Ok((out, (w, h), (left, top)))
+    (crop, (w, h), (left, top))
 }
 
 /// The frame's embedded preview at full size (a CR3's is ~45 MP), upright, as
@@ -3561,5 +3569,24 @@ mod crop_tests {
         let (jpeg, _, _) = crop_jpeg(&rgb, 0.5, 0.5, 5000).unwrap();
         assert_eq!(image::load_from_memory(&jpeg).unwrap().height(), 300);
         assert!(crop_jpeg(&rgb, 0.5, 0.5, 10).is_ok());
+    }
+
+    /// #623: the same fractions on frames of different sizes crop the same part of each
+    /// picture. The pattern's red is the x position and green the y, as fractions of the
+    /// frame, so the crop's pixels say where in the frame it came from.
+    #[test]
+    fn the_same_fractions_crop_the_same_part_of_frames_of_any_size() {
+        let pattern = |w: u32, h: u32| {
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 0]))
+        };
+        for (w, h) in [(400u32, 300u32), (800, 600), (1200, 600)] {
+            let (crop, dims, (left, top)) = crop_rgb(&pattern(w, h), 0.25, 0.75, 64);
+            assert_eq!(dims, (w, h));
+            assert_eq!((crop.width(), crop.height()), (64, 64));
+            let centre = crop.get_pixel(32, 32);
+            let (want_r, want_g) = (255.0 * 0.25, 255.0 * 0.75);
+            assert!((centre[0] as f32 - want_r).abs() <= 255.0 * 1.5 / w as f32 + 1.0, "{w}x{h}: red {} at {left},{top}", centre[0]);
+            assert!((centre[1] as f32 - want_g).abs() <= 255.0 * 1.5 / h as f32 + 1.0, "{w}x{h}: green {}", centre[1]);
+        }
     }
 }
