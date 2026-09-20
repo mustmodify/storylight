@@ -3300,12 +3300,29 @@ fn demosaic_uniform(
     let wb_ = if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 };
     let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
     let (_, mut u) = pack_look(profile);
-    u.wb = [wr, 1.0, wb_, 0.0];
+    let gain = baseline_gain(raw);
+    u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
     u.black_range = [black, 1.0 / range, float, 0.0];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
+}
+
+/// The gain a float raw's `BaselineExposure` (DNG tag 50730, in stops) asks for, as `rawread`
+/// leaves the tag in `dng_tags`. A merged DNG is written divided by the merge's ceiling and says
+/// by how much (`hdr::baseline_exposure`), so Develop and the CPU path read it back. Only a float
+/// raw: an integer raw's baseline is already in the default look (base_tone.rs), and applying a
+/// converted DNG's tag too would count it twice.
+fn baseline_gain(raw: &rawler::RawImage) -> f32 {
+    if !matches!(raw.data, rawler::RawImageData::Float(_)) {
+        return 1.0;
+    }
+    raw.dng_tags
+        .get(&50730)
+        .and_then(|v| v.get_f32(0).ok().flatten())
+        .filter(|s| s.is_finite())
+        .map_or(1.0, |s| 2f32.powf(s.clamp(-16.0, 16.0)))
 }
 
 /// (R, B) offsets within the top-left 2×2 Bayer quad, derived from the CFA
@@ -3489,10 +3506,11 @@ pub fn demosaic_half_with(
     // White balance from camera as-shot multipliers, normalized to green.
     let wb = raw.wb_coeffs;
     let g = if wb[1].is_finite() && wb[1] > 0.0 { wb[1] } else { 1.0 };
+    let gain = baseline_gain(raw);
     let (wr, wg, wb_) = (
-        if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 },
-        1.0,
-        if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 },
+        if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 } * gain,
+        gain,
+        if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 } * gain,
     );
 
     // CFA pattern offsets for R and B within the 2x2 quad, derived the same way
