@@ -945,6 +945,30 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
 /// Per-frame quality for named frames: acceptability score + its issue breakdown,
 /// plus the ranking sub-scores and composite. Answers "is this specific frame
 /// sharp/usable?" before a frame is added to a selection.
+/// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
+/// order asked. A name that is not in the collection refuses the whole call.
+fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() {
+        return Err("filenames is required (one or more photo filenames in the collection).".into());
+    }
+    let missing: Vec<&str> = filenames.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+    if !missing.is_empty() {
+        return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
+    }
+    let photos: Vec<Value> = filenames
+        .iter()
+        .filter_map(|name| frame_file(&dir, name).map(|p| (name, p)))
+        .map(|(name, p)| {
+            let path = p.to_string_lossy().into_owned();
+            let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
+            let (settings, changed) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
+            json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed })
+        })
+        .collect();
+    serde_json::to_string_pretty(&json!({ "photos": photos })).map(text_reply).map_err(|e| e.to_string())
+}
+
 fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() {
@@ -1531,39 +1555,57 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let filename = text("filename").ok_or("filename is required.")?;
-            let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
-            let path = file.to_string_lossy().into_owned();
             let settings = args
                 .and_then(|a| a.get("settings"))
                 .and_then(Value::as_object)
                 .filter(|m| !m.is_empty())
                 .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?;
+            let mode = text("mode").unwrap_or("set");
+            if !matches!(mode, "set" | "add") {
+                return Err(format!("mode is \"set\" or \"add\", not \"{mode}\"."));
+            }
+            // Several photos: one change, one undo step in the library history, all or nothing.
+            if args.and_then(|a| a.get("filenames")).is_some() {
+                if text("filename").is_some() {
+                    return Err("Pass filename (one photo) or filenames (several), not both.".into());
+                }
+                let names = strings("filenames");
+                if names.is_empty() {
+                    return Err("filenames is a list of photos in the collection (see frame_list).".into());
+                }
+                let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+                if !missing.is_empty() {
+                    return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+                }
+                let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+                let reply = bus_request(
+                    crate::mutations::develop::TOPIC,
+                    json!({ "paths": paths, "settings": settings, "mode": mode, "actor": Actor::Assistant }),
+                )?;
+                let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+                let keys: Vec<&str> = settings.keys().map(String::as_str).collect();
+                return Ok(text_reply(if changed == 0 {
+                    format!("Nothing changed: {} photo(s) already had those settings.", names.len())
+                } else {
+                    format!(
+                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                        if mode == "add" { "Added to" } else { "Set" },
+                        keys.join(", "),
+                        names.len()
+                    )
+                }));
+            }
+            if mode == "add" {
+                return Err("mode \"add\" works on filenames (a list, even of one photo).".into());
+            }
+            let filename = text("filename").ok_or("filename (one photo) or filenames (several) is required.")?;
+            let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+            let path = file.to_string_lossy().into_owned();
             // The photo's edit as the catalog holds it, with the given settings
             // on top. Both go through the same normalisation Develop uses, so a
-            // setting that is not one (or has the wrong type) drops out and is
-            // named instead of being silently ignored.
-            // Each setting on its own: a known name and a value of its type. One
-            // bad field must not make the whole merged edit fail to read (it
-            // would come back as all defaults and reset every slider), so every
-            // bad one is refused by name before anything is merged.
-            let known = crate::mutations::develop::normalize(&Value::Null);
-            let bad: Vec<String> = settings
-                .iter()
-                .filter_map(|(k, v)| {
-                    if !known.contains_key(k) {
-                        Some(format!("{k} (not a Develop setting)"))
-                    } else if serde_json::from_value::<crate::DevelopEdit>(json!({ k: v })).is_err() {
-                        Some(format!("{k} (wrong type: {v})"))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if !bad.is_empty() {
-                let names: Vec<&str> = known.keys().map(String::as_str).collect();
-                return Err(format!("Not applied: {}. Develop settings are: {}.", bad.join(", "), names.join(", ")));
-            }
+            // setting that is not one (or has the wrong type) is named and
+            // refused instead of being silently ignored (check_settings).
+            crate::mutations::develop::check_settings(settings)?;
             let stored: Value = ctx
                 .catalog
                 .develop_get(&path)
@@ -1735,6 +1777,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             frame_metrics_get(&ctx.catalog, id, &names)
                         }
                     }
+                    None => Err("collection_id is required (see collection_list).".into()),
+                },
+                Some("develop_get") => match text("collection_id") {
+                    Some(id) => develop_get(&ctx.catalog, id, &strings("filenames")),
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
@@ -2485,6 +2531,62 @@ mod tests {
         let tools = listed_tools();
         let schema = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").unwrap().to_string();
         assert!(schema.contains("temp") && schema.contains("dehaze") && !schema.contains("temperature"), "{schema}");
+
+        // develop_get: the settings a photo has, defaults filled in, and the ones that differ (#623)
+        let got = |names: Value| -> (Value, bool) {
+            let (t, e) = call(&ctx, "develop_get", json!({"collection_id": cid, "filenames": names}));
+            (serde_json::from_str(&t).unwrap_or(Value::String(t)), e)
+        };
+        let (g, e) = got(json!(["c.jpg"]));
+        assert!(!e, "develop_get failed: {g}");
+        let c = &g["photos"][0];
+        assert_eq!(c["filename"], "c.jpg");
+        assert_eq!(c["edited"], false, "an unedited photo: {c}");
+        assert_eq!(c["settings"]["exposure"], 0.0, "defaults are filled in: {c}");
+        assert_eq!(c["changed"], json!({}), "nothing differs from the defaults: {c}");
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.5, "contrast": 10}}));
+        assert!(!e);
+        let (g, _) = got(json!(["d.jpg", "c.jpg"]));
+        assert_eq!(g["photos"][0]["filename"], "d.jpg", "in the order asked: {g}");
+        assert_eq!(g["photos"][0]["edited"], true);
+        assert_eq!(g["photos"][0]["settings"]["exposure"], 0.5);
+        assert_eq!(g["photos"][0]["changed"], json!({"exposure": 0.5, "contrast": 10.0}), "only what differs: {g}");
+        assert_eq!(g["photos"][1]["edited"], false);
+        let (t, e) = call(&ctx, "develop_get", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"]}));
+        assert!(e && t.contains("nope.jpg"), "a missing photo is named and nothing is returned: {t}");
+        assert!(call(&ctx, "develop_get", json!({"collection_id": cid, "filenames": []})).1, "filenames is required");
+
+        // develop_set on many photos: one library history step, all or nothing, and an add mode (#623)
+        let value = |name: &str, key: &str| -> f64 {
+            let p = coll.join(name).to_string_lossy().into_owned();
+            let j = cat.develop_get(&p).unwrap().map(|(j, _)| j).unwrap_or_default();
+            serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get(key).and_then(Value::as_f64)).unwrap_or(0.0)
+        };
+        let library = || cat.history_list(crate::mutations::history::LIBRARY, 500).unwrap().len();
+        let steps_before = library();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 0.3, "temp": 5}}));
+        assert!(!e, "develop_set on two photos failed: {t}");
+        assert!((value("b.jpg", "exposure") - 0.3).abs() < 1e-6 && (value("c.jpg", "exposure") - 0.3).abs() < 1e-6 && value("c.jpg", "temp") == 5.0, "both written");
+        assert_eq!(library(), steps_before + 1, "one step in the library history for the batch");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "nope.jpg"], "settings": {"exposure": 2}}));
+        assert!(e && t.contains("nope.jpg"), "a missing photo refuses the call: {t}");
+        assert!((value("b.jpg", "exposure") - 0.3).abs() < 1e-6, "and changes nothing");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 2, "wibble": 1}}));
+        assert!(e && t.contains("wibble"), "an unknown setting refuses the call: {t}");
+        assert!((value("c.jpg", "exposure") - 0.3).abs() < 1e-6 && library() == steps_before + 1, "and changes nothing");
+        let (t, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e, "{t}");
+        assert!(value("b.jpg", "exposure") == 0.0 && value("c.jpg", "exposure") == 0.0 && value("c.jpg", "temp") == 0.0, "one undo takes the whole batch back");
+        // add: relative to each photo's own value, clamped to the slider's range
+        call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 4.9}}));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 0.3}, "mode": "add"}));
+        assert!(!e, "add failed: {t}");
+        assert_eq!(value("b.jpg", "exposure"), 5.0, "4.9 + 0.3 stops at the slider's end");
+        assert!((value("c.jpg", "exposure") - 0.3).abs() < 1e-6, "an unedited photo adds to the default");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg"], "settings": {"crop_left": 0.1}, "mode": "add"}));
+        assert!(e && t.contains("crop_left"), "add is for sliders: {t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg"], "filename": "c.jpg", "settings": {"exposure": 1}}));
+        assert!(e, "filename or filenames, not both: {t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
