@@ -10,6 +10,7 @@ pub mod base_tone;
 pub mod color;
 pub mod dcp;
 pub mod hdr;
+pub mod lens;
 pub mod lensfun;
 mod cancel;
 pub mod rawread;
@@ -253,12 +254,14 @@ struct FrameGeometry {
     flip_h: bool,
     flip_v: bool,
     orientation: u32,
+    /// The lens correction the shader applies last, on the oriented coordinate.
+    lens: Option<lens::LensCorrection>,
 }
 
 impl FrameGeometry {
     /// `aspect` is the image's display aspect and `orientation` the composed
     /// one, exactly as `render` hands them to the shader.
-    fn new(p: &PipelineParams, aspect: f32, orientation: u32) -> Self {
+    fn new(p: &PipelineParams, aspect: f32, orientation: u32, lens: Option<lens::LensCorrection>) -> Self {
         let th = p.straighten.to_radians();
         FrameGeometry {
             crop: p.effective_crop(aspect),
@@ -269,6 +272,7 @@ impl FrameGeometry {
             flip_h: p.flip_h,
             flip_v: p.flip_v,
             orientation,
+            lens,
         }
     }
 
@@ -290,7 +294,7 @@ impl FrameGeometry {
             uv[1] = 1.0 - uv[1];
         }
         let [x, y] = uv;
-        match self.orientation {
+        let oriented = match self.orientation {
             2 => [1.0 - x, y],
             3 => [1.0 - x, 1.0 - y],
             4 => [x, 1.0 - y],
@@ -299,15 +303,27 @@ impl FrameGeometry {
             7 => [1.0 - y, 1.0 - x],
             8 => [1.0 - y, x],
             _ => [x, y],
+        };
+        match &self.lens {
+            Some(l) => l.source_uv(oriented),
+            None => oriented,
         }
     }
 
     /// The part of the working image (origin + size, 0..1) a frame-space
-    /// window shows: the bounding box of its corners, which for a straightened
+    /// window shows: the bounding box of its border, which for a straightened
     /// photo includes the slivers the rotation brings in at the sides.
     fn image_rect(&self, win: [f32; 4]) -> [f32; 4] {
         let [x, y, w, h] = win;
-        let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|t| self.to_image(t));
+        // A lens correction bends the window's straight edges, so an edge's middle
+        // can reach further than its corners: probe along the border then.
+        let steps = if self.lens.is_some() { 16 } else { 1 };
+        let mut border = Vec::new();
+        for i in 0..=steps {
+            let f = i as f32 / steps as f32;
+            border.extend([[x + w * f, y], [x + w * f, y + h], [x, y + h * f], [x + w, y + h * f]]);
+        }
+        let corners: Vec<[f32; 2]> = border.into_iter().map(|t| self.to_image(t)).collect();
         let lo = |i: usize| corners.iter().map(|c| c[i]).fold(f32::INFINITY, f32::min).clamp(0.0, 1.0);
         let hi = |i: usize| corners.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max).clamp(0.0, 1.0);
         [lo(0), lo(1), hi(0) - lo(0), hi(1) - lo(1)]
@@ -1241,8 +1257,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// fifteen vec4s.
-const PARAMS_FLOATS: usize = 60;
+/// twenty vec4s (the last five are the lens correction, `lens::LensCorrection::rows`).
+const PARAMS_FLOATS: usize = 80;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -1584,6 +1600,10 @@ pub struct Viewport {
     preview_dims: Option<(u32, u32)>,
     show_preview: bool,
     pub params: PipelineParams,
+    /// The lens profile's correction for the open photo (#604); a property of
+    /// the photo, not an edit, so it is not in `params`. The caller sets it after
+    /// each open ([`Viewport::set_lens_correction`]); an open clears it.
+    lens: Option<lens::LensCorrection>,
     /// The zoom trail's panes (view state, not an edit). Empty = one pane
     /// showing the whole frame. Laid out by the UI (`develop.js`), which also
     /// hit-tests clicks against them.
@@ -1786,6 +1806,7 @@ impl Viewport {
             preview_dims: None,
             show_preview: false,
             params: PipelineParams::default(),
+            lens: None,
             panes: Vec::new(),
             adapter_info,
             is_software,
@@ -2010,6 +2031,7 @@ impl Viewport {
     /// Also resets edits, since they belong to the image that just left.
     pub fn clear(&mut self) {
         self.image = None;
+        self.lens = None;
         self.detail = None;
         self.detail_refused = None;
         self.denoise_refused = false;
@@ -2664,6 +2686,7 @@ impl Viewport {
                 ],
             })
         });
+        self.lens = None;
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -2760,6 +2783,7 @@ impl Viewport {
                 ],
             })
         });
+        self.lens = None;
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -2958,7 +2982,7 @@ impl Viewport {
         if !previewing {
             self.ensure_denoised();
         }
-        let geometry = FrameGeometry::new(&self.params, img_aspect, orient as u32);
+        let geometry = FrameGeometry::new(&self.params, img_aspect, orient as u32, self.lens);
         // Each pane is one draw for its picture and, if labelled, one for the
         // label band under it: (viewport px, letterbox scale, uniform).
         let mut draws: Vec<([f32; 4], (f32, f32), PaneUniform)> = Vec::new();
@@ -3067,6 +3091,13 @@ impl Viewport {
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
     }
 
+    /// Set the lens correction for the open photo (#604), from the profile its
+    /// lens matched ([`lens::LensCorrection::new`]); None for no correction.
+    /// An open clears it, so call this after each one.
+    pub fn set_lens_correction(&mut self, lens: Option<lens::LensCorrection>) {
+        self.lens = lens;
+    }
+
     /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
     /// `sx`/`sy` (letterbox scale) and the zoom rows only matter to the
     /// display shader, but writing them here too costs nothing and keeps one
@@ -3116,7 +3147,7 @@ impl Viewport {
                     | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
-        let data: [f32; PARAMS_FLOATS] = [
+        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -3149,6 +3180,10 @@ impl Viewport {
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
         ];
+        // The lens rows go after the array: the preview is the camera's own
+        // finished JPEG, which a profile must not touch.
+        let mut data = [data.as_slice(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
+        data.resize(PARAMS_FLOATS, 0.0);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
 
@@ -3495,6 +3530,7 @@ pub fn demosaic_half_with(
 mod tests {
     use super::*;
 
+    mod lens_correction;
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
@@ -6057,25 +6093,42 @@ mod tests {
     #[test]
     fn a_pane_window_maps_to_the_image_area_it_shows() {
         let p = PipelineParams::default();
-        let plain = FrameGeometry::new(&p, 1.5, 1);
+        let plain = FrameGeometry::new(&p, 1.5, 1, None);
         assert!(close(plain.image_rect([0.25, 0.25, 0.5, 0.5]), [0.25, 0.25, 0.5, 0.5]));
 
         // Orientation 6 (90° CW): display x runs down the stored image, and
         // display y runs back along it.
-        let turned = FrameGeometry::new(&p, 1.0 / 1.5, 6);
+        let turned = FrameGeometry::new(&p, 1.0 / 1.5, 6, None);
         let r = turned.image_rect([0.1, 0.2, 0.3, 0.4]);
         assert!(close(r, [0.2, 0.6, 0.4, 0.3]), "{r:?}");
 
         // Cropped to the right half: the whole frame is that half.
         let cropped = PipelineParams { crop_x: 0.5, crop_w: 0.5, ..PipelineParams::default() };
-        let r = FrameGeometry::new(&cropped, 1.5, 1).image_rect([0.0, 0.0, 1.0, 1.0]);
+        let r = FrameGeometry::new(&cropped, 1.5, 1, None).image_rect([0.0, 0.0, 1.0, 1.0]);
         assert!(close(r, [0.5, 0.0, 0.5, 1.0]), "{r:?}");
 
         // A straightened photo shows a little more than the window's own
         // rectangle, never less.
         let tilted = PipelineParams { straighten: 10.0, ..PipelineParams::default() };
-        let r = FrameGeometry::new(&tilted, 1.5, 1).image_rect([0.4, 0.4, 0.2, 0.2]);
+        let r = FrameGeometry::new(&tilted, 1.5, 1, None).image_rect([0.4, 0.4, 0.2, 0.2]);
         assert!(r[2] > 0.2 * 0.5 && r[0] < 0.5 && r[0] + r[2] > 0.5, "{r:?}");
+    }
+
+    /// #604: a pane at the frame's left edge, once a barrel lens is corrected, reads
+    /// the source further in than the window's own rectangle, and the full-frame
+    /// pane still reads all of it.
+    #[test]
+    fn a_lens_correction_moves_the_part_of_the_image_a_pane_reads() {
+        use crate::lensfun::{Correction, DistModel, Distortion};
+        let d = Distortion { focal: 24.0, model: DistModel::Poly5, k: [-0.06, 0.0, 0.0] };
+        let lens = lens::LensCorrection::new(&Correction { distortion: Some(d), ..Correction::default() }, 1.0, 1.0, 1.5);
+        let p = PipelineParams::default();
+        let plain = FrameGeometry::new(&p, 1.5, 1, None).image_rect([0.0, 0.4, 0.1, 0.2]);
+        let bent = FrameGeometry::new(&p, 1.5, 1, lens).image_rect([0.0, 0.4, 0.1, 0.2]);
+        assert!(plain[0] < 1e-6, "{plain:?}");
+        assert!(bent[0] > 0.05, "the edge of a barrel-corrected frame reads inside the source: {bent:?}");
+        let whole = FrameGeometry::new(&p, 1.5, 1, lens).image_rect([0.0, 0.0, 1.0, 1.0]);
+        assert!(whole[0] > 0.0 && whole[0] + whole[2] < 1.0, "a barrel correction leaves the source's rim unread: {whole:?}");
     }
 
     #[test]

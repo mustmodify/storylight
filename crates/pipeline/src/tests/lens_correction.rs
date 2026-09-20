@@ -1,0 +1,223 @@
+//! #604: a lens profile's corrections in the display shader, measured on pictures
+//! built to have what the lens would add.
+
+use super::*;
+use crate::lens::{undistorted_radius, LensCorrection};
+use crate::lensfun::{Correction, DistModel, Distortion};
+
+const W: u32 = 1200;
+const H: u32 = 800;
+const ASPECT: f32 = 1.5;
+
+/// Normalised radius vector (1 at half the shorter side) of pixel `(x, y)` of the
+/// `W`x`H` frame: the same units `LensCorrection` works in on a 1:1 crop.
+fn norm(x: f32, y: f32) -> [f32; 2] {
+    [(x / W as f32 - 0.5) * 2.0 * ASPECT, (y / H as f32 - 0.5) * 2.0]
+}
+
+/// A picture of straight vertical lines at the given undistorted positions
+/// (normalised x), as a lens with `lens` distortion would have drawn them: dark
+/// 6 px lines on white.
+fn bent_lines(lens: &Distortion, lines: &[f32]) -> DecodedImage {
+    let mut px = vec![255u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let n = norm(x as f32 + 0.5, y as f32 + 0.5);
+            let rd = n[0].hypot(n[1]).max(1e-6);
+            let k = undistorted_radius(lens, rd) / rd;
+            let xu = n[0] * k;
+            // 3 px either side, in the units of x
+            let half = 3.0 * 2.0 * ASPECT / W as f32;
+            let dark = lines.iter().any(|l| (xu - l).abs() < half);
+            let i = ((y * W + x) * 4) as usize;
+            if dark {
+                px[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    DecodedImage {
+        samples: Samples::Rgba8(px),
+        w: W,
+        h: H,
+        full_w: W,
+        full_h: H,
+        orientation: 1,
+        decode_ms: 0.0,
+    }
+}
+
+/// How far (px) the line near `x_expected` wanders from straight, over the rows
+/// from 5 % to 95 % of the height: the darkness-weighted centre of the line in a
+/// `window` px either side, row by row.
+fn wander(img: &ExportImage, x_expected: f32, window: i32) -> f32 {
+    let mut centres = Vec::new();
+    for row in (H / 20..H - H / 20).step_by(10) {
+        let (mut sum, mut weight) = (0.0f32, 0.0f32);
+        let lo = (x_expected as i32 - window).max(0) as u32;
+        let hi = ((x_expected as i32 + window) as u32).min(img.w - 1);
+        for x in lo..=hi {
+            let i = ((row * img.w + x) * 3) as usize;
+            let dark = 255.0 - img.rgb[i + 1] as f32;
+            sum += dark * x as f32;
+            weight += dark;
+        }
+        if weight > 0.0 {
+            centres.push(sum / weight);
+        }
+    }
+    // A line that leaves the window has wandered further than the window is wide.
+    if centres.len() < 40 {
+        return f32::INFINITY;
+    }
+    let (lo, hi) = centres.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(*c), h.max(*c)));
+    hi - lo
+}
+
+fn render_lines(lens: Option<LensCorrection>, d: &Distortion, lines: &[f32]) -> Option<ExportImage> {
+    let Ok(mut vp) = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm) else {
+        eprintln!("skipping: no GPU adapter");
+        return None;
+    };
+    vp.load_decoded_image(&bent_lines(d, lines)).expect("load");
+    vp.set_lens_correction(lens);
+    Some(vp.export_fit_rgb8(W).expect("render"))
+}
+
+/// A barrel lens bows the straight lines near the frame's edge by dozens of
+/// pixels; with its profile on they come out straight to within a pixel.
+#[test]
+fn a_distorted_lines_picture_comes_out_straight_with_the_profile_on() {
+    let d = Distortion { focal: 24.0, model: DistModel::Poly5, k: [-0.06, 0.0, 0.0] };
+    let lines = [-1.2f32, -0.6, 0.6, 1.2];
+    let profile = Correction { distortion: Some(d), ..Correction::default() };
+    let lens = LensCorrection::new(&profile, 1.0, 1.0, ASPECT).unwrap();
+    assert_eq!(lens.zoom, 1.0, "a barrel correction needs no enlargement");
+
+    let Some(plain) = render_lines(None, &d, &lines) else { return };
+    let x_of = |l: f32| (0.5 + l / (2.0 * ASPECT)) * W as f32;
+    let outer = wander(&plain, x_of(1.2), 150);
+    assert!(outer > 20.0, "without the profile the outer line bows by {outer} px; the measure is blind");
+
+    let fixed = render_lines(Some(lens), &d, &lines).expect("same GPU");
+    for l in lines {
+        let w = wander(&fixed, x_of(l), 30);
+        assert!(w <= 1.0, "the line at {l} wanders {w} px with the profile on");
+    }
+}
+
+/// A pincushion lens would leave empty corners once corrected; the enlargement
+/// that fills them keeps the lines straight.
+#[test]
+fn a_pincushion_profile_fills_the_frame_and_keeps_the_lines_straight() {
+    let d = Distortion { focal: 24.0, model: DistModel::Poly5, k: [0.05, 0.0, 0.0] };
+    let lines = [-0.8f32, -0.3, 0.3, 0.8];
+    let profile = Correction { distortion: Some(d), ..Correction::default() };
+    let lens = LensCorrection::new(&profile, 1.0, 1.0, ASPECT).unwrap();
+    assert!(lens.zoom > 1.0, "zoom {}", lens.zoom);
+    let Some(fixed) = render_lines(Some(lens), &d, &lines) else { return };
+    // The enlargement moves the line at L to z * L.
+    let x_of = |l: f32| (0.5 + lens.zoom * l / (2.0 * ASPECT)) * W as f32;
+    for l in lines {
+        let w = wander(&fixed, x_of(l), 30);
+        assert!(w <= 1.0, "the line at {l} wanders {w} px");
+    }
+    // No empty corner: the corner pixel is the picture's white, not the background.
+    let corner = ((H - 2) * fixed.w + (W - 2)) as usize * 3;
+    assert!(fixed.rgb[corner..corner + 3].iter().all(|v| *v > 200), "{:?}", &fixed.rgb[corner..corner + 3]);
+}
+
+fn srgb8(linear: f32) -> u8 {
+    let l = linear.clamp(0.0, 1.0);
+    let e = if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    (e * 255.0).round() as u8
+}
+
+fn level(img: &ExportImage, x: u32, y: u32) -> f32 {
+    let i = ((y * img.w + x) * 3) as usize;
+    (img.rgb[i] as f32 + img.rgb[i + 1] as f32 + img.rgb[i + 2] as f32) / 3.0
+}
+
+/// A flat grey wall shot through a lens that darkens the corners comes out flat:
+/// corner to centre within 3 display levels.
+#[test]
+fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
+    use crate::lensfun::Vignetting;
+    let v = Vignetting { focal: 24.0, aperture: 2.8, distance: 1000.0, k: [-0.5, 0.1, 0.0] };
+    let profile = Correction { vignetting: Some(v), ..Correction::default() };
+    let lens = LensCorrection::new(&profile, 1.0, 1.0, ASPECT).unwrap();
+    let mut px = vec![255u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let src = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32];
+            // The wall's true brightness over the gain that undoes the falloff.
+            let linear = 0.4 / lens.vignette_gain(src);
+            let i = ((y * W + x) * 4) as usize;
+            px[i..i + 3].fill(srgb8(linear));
+        }
+    }
+    let img = DecodedImage { samples: Samples::Rgba8(px), w: W, h: H, full_w: W, full_h: H, orientation: 1, decode_ms: 0.0 };
+    let render = |lens: Option<LensCorrection>| {
+        let mut vp = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        vp.load_decoded_image(&img).expect("load");
+        vp.set_lens_correction(lens);
+        Some(vp.export_fit_rgb8(W).expect("render"))
+    };
+    let Some(plain) = render(None) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let gap = |i: &ExportImage| level(i, W / 2, H / 2) - level(i, 4, 4);
+    assert!(gap(&plain) > 15.0, "without the profile the corner is {} levels darker; the measure is blind", gap(&plain));
+    let fixed = render(Some(lens)).expect("same GPU");
+    assert!(gap(&fixed).abs() <= 3.0, "with the profile on the corner is {} levels off the centre", gap(&fixed));
+}
+
+/// The red and blue edges of a white band, which a lens with lateral CA draws
+/// apart, meet again: their crossings within 0.5 px of green's.
+#[test]
+fn a_colour_fringe_closes_with_the_profile_on() {
+    use crate::lensfun::Tca;
+    let tca = Tca { focal: 24.0, red: [1.01, 0.0, 0.0], blue: [0.99, 0.0, 0.0] };
+    let scales = [tca.red[0], 1.0, tca.blue[0]];
+    let mut px = vec![255u8; (W * H * 4) as usize];
+    let half = 10.0 * 2.0 * ASPECT / W as f32;
+    for y in 0..H {
+        for x in 0..W {
+            let n = norm(x as f32 + 0.5, y as f32 + 0.5);
+            let i = ((y * W + x) * 4) as usize;
+            for (c, s) in scales.iter().enumerate() {
+                // Each colour sees the band's scene position through its own scale.
+                px[i + c] = if (n[0] / s - 1.0).abs() < half { 255 } else { 0 };
+            }
+        }
+    }
+    let img = DecodedImage { samples: Samples::Rgba8(px), w: W, h: H, full_w: W, full_h: H, orientation: 1, decode_ms: 0.0 };
+    let render = |lens: Option<LensCorrection>| {
+        let mut vp = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        vp.load_decoded_image(&img).expect("load");
+        vp.set_lens_correction(lens);
+        Some(vp.export_fit_rgb8(W).expect("render"))
+    };
+    // Where channel `c` crosses half brightness going up, near the band's left edge.
+    let crossing = |i: &ExportImage, c: usize| -> f32 {
+        let row = H / 2;
+        let at = |x: u32| i.rgb[((row * i.w + x) * 3) as usize + c] as f32;
+        let (lo, hi) = (950u32, 1030u32);
+        for x in lo..hi {
+            if at(x) < 127.5 && at(x + 1) >= 127.5 {
+                return x as f32 + (127.5 - at(x)) / (at(x + 1) - at(x));
+            }
+        }
+        f32::NAN
+    };
+    let Some(plain) = render(None) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let spread = |i: &ExportImage| (crossing(i, 0) - crossing(i, 1)).abs().max((crossing(i, 2) - crossing(i, 1)).abs());
+    assert!(spread(&plain) > 2.0, "without the profile the fringe is {} px; the measure is blind", spread(&plain));
+    let profile = Correction { tca: Some(tca), ..Correction::default() };
+    let lens = LensCorrection::new(&profile, 1.0, 1.0, ASPECT).unwrap();
+    let fixed = render(Some(lens)).expect("same GPU");
+    assert!(spread(&fixed) <= 0.5, "with the profile on the fringe is {} px", spread(&fixed));
+}

@@ -263,6 +263,51 @@ fn label_band(pos: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
     return bg;
 }
 
+// Lens correction (#604; lens.rs is the same maths on the CPU). Everything is in
+// the texture's own coordinates, with radii in half-shorter-side units (1 at half
+// the shorter side) times `lens_geom.x`.
+fn lens_units() -> vec2<f32> {
+    let aspect = max(params.lens_geom.z, 1e-3);
+    return select(vec2<f32>(1.0, 1.0 / aspect), vec2<f32>(aspect, 1.0), aspect >= 1.0) * 2.0;
+}
+
+// `g(r)` of `Rd = r * g(r)`: the distortion model in `lens_dist`.
+fn lens_distortion_gain(r: f32) -> f32 {
+    let kind = i32(params.lens_dist.x);
+    let k = params.lens_dist.yzw;
+    let r2 = r * r;
+    if (kind == 1) { return 1.0 - k.x + k.x * r2; }
+    if (kind == 2) { return 1.0 + k.x * r2 + k.y * r2 * r2; }
+    if (kind == 3) { return k.x * r * r2 + k.y * r2 + k.z * r + 1.0 - k.x - k.y - k.z; }
+    return 1.0;
+}
+
+// Where the output pixel at `suv` reads the source: the green channel, or red or
+// blue through their own radial scale `scale` (v, c, b) when `tca`.
+fn lens_read(suv: vec2<f32>, tca: bool, scale: vec3<f32>) -> vec2<f32> {
+    let u = lens_units() * params.lens_geom.x;
+    var n = (suv - vec2<f32>(0.5)) * u / max(params.lens_geom.y, 1e-3);
+    if (tca) {
+        let r = length(n);
+        n = n * (scale.x + scale.y * r + scale.z * r * r);
+    }
+    if ((i32(params.lens_geom.w) & 4) != 0) {
+        n = n * lens_distortion_gain(length(n));
+    }
+    return vec2<f32>(0.5) + n / u;
+}
+
+// What the source pixel at `src` is multiplied by to undo the lens's falloff:
+// radius 1 at the frame's corner.
+fn lens_vignette_gain(src: vec2<f32>) -> f32 {
+    let u = lens_units();
+    let d = (src - vec2<f32>(0.5)) * u;
+    let r2 = dot(d, d) / max(dot(u, u) * 0.25, 1e-6);
+    let k = params.lens_vig.xyz;
+    let falloff = 1.0 + k.x * r2 + k.y * r2 * r2 + k.z * r2 * r2 * r2;
+    return 1.0 / max(falloff, 0.05);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
@@ -330,6 +375,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
     }
 
+    // Lens correction: the pixel is read where the lens put it. Red and blue read
+    // at their own radial scale when the profile has lateral CA; the source
+    // pixel is lifted by the lens's falloff.
+    let lens_bits = i32(params.lens_geom.w);
+    let suv_out = suv;
+    var vgain = 1.0;
+    if (lens_bits != 0) {
+        suv = lens_read(suv_out, false, vec3<f32>(1.0, 0.0, 0.0));
+        if ((lens_bits & 2) != 0) { vgain = lens_vignette_gain(suv); }
+    }
+
     // How many mip levels the screen shrinks the picture by: the level
     // `sample_raw`'s `textureSample` draws the pixel from. Texture and Clarity
     // read their blur this many levels above their own (see `view_lod`).
@@ -343,7 +399,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Zoomed in, the window `sample_raw` reads is already denoised (the
     // denoise pass), and sharpening's taps read the same pixels, so it crisps
     // the picture rather than the grain.
-    let raw = sample_raw(suv);
+    var raw = sample_raw(suv);
+    if ((lens_bits & 1) != 0) {
+        raw = vec3<f32>(
+            sample_raw(lens_read(suv_out, true, params.lens_tca_r.xyz)).r,
+            raw.g,
+            sample_raw(lens_read(suv_out, true, params.lens_tca_b.xyz)).b);
+    }
+    raw = raw * vgain;
     var c = graded_color(raw, suv);
     let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
