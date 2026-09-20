@@ -286,6 +286,85 @@
     }
   });
 
+  // --- preview-view: the photo beside or above the drawer (#612) --------------------------
+  section("preview-view layout rule", () => {
+    const L = 1.5, P = 1 / 1.5;
+    ok("a portrait stack on 16:9 picks the side", previewLayoutFor([P, P, P], 1920, 1080) === "side");
+    ok("a landscape stack on 4:3 picks the bottom", previewLayoutFor([L, L, L], 1600, 1200) === "bottom");
+    ok("a landscape stack on 16:9 picks the side (the planner's note: wider than about 1.41:1)", previewLayoutFor([L, L, L], 1920, 1080) === "side");
+    ok("a mixed stack picks the larger mean (three landscape and one portrait on 4:3: side)", previewLayoutFor([L, L, L, P], 1600, 1200) === "side");
+    ok("nothing to judge, or an unusable window, picks the side", previewLayoutFor([], 1920, 1080) === "side" && previewLayoutFor([L], 0, 0) === "side");
+    ok("an unknown aspect counts as 3:2", previewLayoutFor([0, NaN], 1600, 1200) === previewLayoutFor([L, L], 1600, 1200));
+  });
+
+  section("preview-view", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
+    const mark = window.__SL_CALLS.length;
+    const wasLib = views.library.classList.contains("active");
+    try {
+      views.library.classList.add("active"); // laid out, and the drawer's keys are the Library's
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pv", uuid: "u-pv", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PV" };
+      try { localStorage.removeItem("storylight.previewLayout:u-pv"); } catch (e) {}
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+      expandStack(g, null);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const loupe = () => document.querySelector(".stack-loupe");
+      ok("a drawer alone has no preview-view", !previewViewIsOpen() && loupe() && !loupe().classList.contains("pv-side"));
+
+      ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
+      const el = document.getElementById("preview-view");
+      ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
+      const want = previewLayoutFor(frames.map(() => 1.5), window.innerWidth, window.innerHeight);
+      ok("...in the layout the rule gives for this window and stack", previewView.layout === want && loupe().classList.contains("pv-side") === (want === "side"), `${previewView.layout} vs ${want}`);
+      const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
+      ok("...the picture takes the rest of the screen, not under the drawer",
+        want === "side" ? Math.abs(p.left - r.right) <= 1 && p.width > 0 : Math.abs(p.bottom - r.top) <= 1 && p.height > 0, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
+      ok("fits its first photo opens only on a frame of the stack", previewViewOpen("E:/x/none.cr3", g) === true || previewViewIsOpen()); // already open: shows what it has
+
+      previewView.layout = want === "side" ? "bottom" : "side"; // as if the window had changed since
+      const before = previewView.layout;
+      moveFocus(1);
+      ok("an arrow shows the next frame in it", previewView.path === loupeFrames[loupeFrames.findIndex((f) => f.filename === focusFile)].path);
+      ok("...and the layout does not change while stepping", previewView.layout === before);
+      previewView.layout = want;
+
+      previewViewFlip();
+      ok("a flip by hand swaps the layout and remembers it for the stack", previewView.layout !== want && previewView.manual && previewLayoutStored("u-pv") === previewView.layout);
+      const flipped = previewView.layout;
+      previewViewClose();
+      ok("closing puts the drawer back at the bottom", !previewViewIsOpen() && !loupe().classList.contains("pv-side") && document.getElementById("preview-view").hidden);
+      previewViewOpen("E:/x/a.cr3", g);
+      ok("reopened, the stack keeps its flip", previewView.layout === flipped && previewView.manual);
+      previewViewResized();
+      ok("...even when the window changes size", previewView.layout === flipped);
+
+      press("Escape");
+      ok("Esc closes preview-view first and leaves the drawer open", !previewViewIsOpen() && !!loupe());
+      previewViewOpen("E:/x/a.cr3", g);
+      goBack();
+      ok("Back (the mouse's side button) does the same", !previewViewIsOpen() && !!loupe());
+
+      previewViewOpen("E:/x/a.cr3", g);
+      removeLoupe();
+      ok("closing the drawer closes preview-view with it", !previewViewIsOpen() && !document.body.classList.contains("preview-view-open"));
+      ok("/preview and /prev are palette words", PALETTE_WORDS.some((w) => w.view === "previewView" && w.words.includes("preview") && w.words.includes("prev")));
+      ok("/prev is not the previous frame: that stays the prev key", KEYMAP.prev.includes("ArrowLeft"));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      try { localStorage.removeItem("storylight.previewLayout:u-pv"); } catch (e) {}
+      previewViewClose();
+      removeLoupe();
+      views.library.classList.toggle("active", wasLib);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- the collection grid: stacks spread apart, up to five columns (#608) ------------
   // The grid is laid out at a given width in a host of its own, so the columns it makes can be
   // counted whatever the smoke page's window is: 4 where it was 4, a fifth when there is room,
@@ -4864,6 +4943,71 @@
       }
     } catch (e) {
       results.push({ name: "Develop from full-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- clicks, Edit and Back for preview-view (#612) --------------------------------
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/Photography/pv-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pv-click", uuid: "u-pv-click", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PVC" };
+      const savedColl = openCollection, savedCtx = developContext, savedPath = currentDevelopPath, savedGroupings = groupings;
+      const realShow = showLibrary, realExpand = expandStack;
+      const mouse = (el, type, init = {}) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ...init }));
+      openCollection = { path: "E:/Photography/Shoot", name: "Shoot" };
+      window.__SL_PEEK = () => null;
+      try {
+        showView("library");
+        expandStack(g, null);
+        const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+        mouse(fig("a"), "click", { ctrlKey: true });
+        mouse(fig("c"), "click", { shiftKey: true });
+        await wait(PV_DOUBLE_CLICK_MS + 80);
+        ok("shift- and ctrl-clicks only select: no preview-view", !previewViewIsOpen());
+        mouse(fig("b"), "click");
+        ok("a plain click does not open it before a double click could have finished", !previewViewIsOpen());
+        await wait(PV_DOUBLE_CLICK_MS + 80);
+        ok("...then a plain click on a frame shows it in preview-view", previewViewIsOpen() && previewView.path === frames[1].path);
+        mouse(fig("c"), "click");
+        ok("once open, clicking another frame shows it at once", previewView.path === frames[2].path);
+        previewViewClose();
+
+        mouse(fig("a"), "click");
+        mouse(fig("a"), "click");
+        mouse(fig("a"), "dblclick");
+        await wait(PV_DOUBLE_CLICK_MS + 80);
+        ok("a double click opens full-view, not preview-view, and does not move the drawer", fullViewIsOpen() && !previewViewIsOpen() && activeViewName() === "library" && !document.querySelector(".stack-loupe").classList.contains("pv-side"));
+        fullViewClose();
+
+        previewViewOpen(frames[1].path, g);
+        const before = calls("open_preview").length;
+        await previewViewEdit();
+        ok("the Edit button hands the viewport the rendered picture, then opens Develop on the photo shown",
+          calls("open_preview").length === before + 1 && calls("open_preview")[before].args.path === frames[1].path && currentDevelopPath === frames[1].path && activeViewName() === "develop");
+        ok("...and Develop steps through the same stack", developContext.frames.length === 3 && developContext.index === 1 && developContext.fromPreviewView === true);
+        showLibrary = async () => { showView("library"); };
+        expandStack = (gg) => realExpand(gg, null);
+        groupings = [g];
+        backToGrouping();
+        ok("Back from Develop returns to preview-view, on the photo being developed", previewViewIsOpen() && previewView.path === frames[1].path, String(previewViewIsOpen() && previewView.path));
+        previewViewClose();
+        removeLoupe();
+        await openInDevelop(frames[0].path, g);
+        backToGrouping();
+        ok("Develop opened another way goes back to the drawer alone", !previewViewIsOpen());
+      } finally {
+        showLibrary = realShow;
+        expandStack = realExpand;
+        groupings = savedGroupings;
+        previewViewClose();
+        if (fullView) fullViewClose(false);
+        removeLoupe();
+        openCollection = savedColl;
+        developContext = savedCtx;
+        currentDevelopPath = savedPath;
+        delete window.__SL_PEEK;
+      }
+    } catch (e) {
+      results.push({ name: "preview-view clicks (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------

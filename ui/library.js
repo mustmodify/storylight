@@ -2450,6 +2450,7 @@ function wireFrameFigures(g, panel) {
 
     fig.addEventListener("click", (ev) => {
       ev.preventDefault();
+      let plain = false;
       if (ev.shiftKey && frameAnchor) {
         // Range from the anchor to here, in displayed order.
         const a = order.indexOf(frameAnchor);
@@ -2465,16 +2466,20 @@ function wireFrameFigures(g, panel) {
       } else {
         frameSelection = new Set([file]);
         frameAnchor = file;
+        plain = true;
       }
       focusFile = file;
       noteStackFocus();
       paintFrameSelection(panel);
+      // A plain click shows the photo in preview-view (#612); shift and ctrl only select.
+      if (plain) previewViewClick(fig.dataset.path, g);
     });
 
     // A double click opens full-view on the frame (#605); a middle click goes straight to
     // Develop. The middle button's default (WebView2's autoscroll) is cancelled on press.
     fig.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
+      previewViewCancelOpen(); // the first click's pending open: this is full-view's
       fullViewOpen(fig.dataset.path, g);
     });
     fig.addEventListener("mousedown", (ev) => {
@@ -2639,6 +2644,7 @@ function scheduleAttention() {
 }
 
 function removeLoupe() {
+  previewViewClose();
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   const gg = document.querySelector(".groupings");
   if (gg) gg.classList.remove("receding");
@@ -2651,6 +2657,7 @@ function removeLoupe() {
 }
 
 function closeLoupe() {
+  previewViewClose();
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
@@ -2788,6 +2795,7 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
+  placePreviewView(); // the drawer's side or bottom decides the room the frames have
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
   if (winnowLayout(grid)) return;
   grid.classList.remove("winnow");
@@ -3530,6 +3538,7 @@ function moveFocus(delta) {
   winnowShowFocus(); // Winnow: the arrows cross page edges
   const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
   if (fig) fig.scrollIntoView({ block: "nearest" });
+  previewViewFollow(); // an open preview-view shows the frame the cursor is on
 }
 
 /// A short note near the bottom of the window for a key that had nothing to act on;
@@ -3580,7 +3589,7 @@ function editFocused() {
   const g = openLoupeG || groupings.find((x) => x.key === openGrouping);
   if (!g) return;
   const target = focusFile ? g.frames.find((f) => f.filename === focusFile) : g.frames[0];
-  if (target) openInDevelop(target.path, g);
+  if (target) openInDevelop(target.path, g, { fromPreviewView: previewViewIsOpen() });
 }
 
 // Keyboard for the open loupe: arrows move the focus cursor, bindings from
@@ -3622,6 +3631,7 @@ window.addEventListener("keydown", (e) => {
     if (menuOpen) return;
     e.preventDefault();
     if (act === "back" && winnowLeave()) return;
+    if (previewViewIsOpen()) { previewViewClose(); return; } // one level out: preview-view, then the drawer
     closeLoupe();
   }
 });
@@ -4417,7 +4427,7 @@ function updateGroupingMergeBar() {
 // the stack without returning to the grid each time.
 let developContext = null;
 
-async function openInDevelop(path, grouping, { fromFullView = false } = {}) {
+async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -4428,6 +4438,7 @@ async function openInDevelop(path, grouping, { fromFullView = false } = {}) {
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
       fromFullView, // Back returns to full-view on the photo being developed (#605)
+      fromPreviewView, // ...or to preview-view (#612)
     };
   } else {
     // A photo opened on its own gets its own one-frame context: its title, Info
@@ -4625,6 +4636,7 @@ function backToGrouping() {
     paintFrameSelection(panel);
   }
   if (developContext.fromFullView) fullViewOpen(cur.path, g);
+  else if (developContext.fromPreviewView) previewViewOpen(cur.path, g);
 }
 
 /// Leave Develop for the whole collection (the Collection crumb) — no stack
@@ -4719,6 +4731,7 @@ function goBack() {
   if (headerMenuOpen()) { closeHeaderMenus(); return; }
   if (fullViewIsOpen()) { fullViewClose(); return; }
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+  if (previewViewIsOpen() && views.library.classList.contains("active")) { previewViewClose(); return; }
   if (views.hdr.classList.contains("active")) { hdrClose(); return; }
   if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).

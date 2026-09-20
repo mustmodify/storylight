@@ -235,6 +235,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "previewView") {
+    const g = paletteOpenStack();
+    const ok = views.library.classList.contains("active") && !!g;
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? "show the focused photo beside the stack" : "open a stack first" }],
+      plan: ok ? { run: () => previewViewOpen(paletteFullTarget(g), g), what: "preview-view", word } : need("open a stack first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "full") {
     const g = paletteOpenStack();
     const ok = views.library.classList.contains("active") && !!g;
