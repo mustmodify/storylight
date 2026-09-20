@@ -1293,7 +1293,7 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
-  $("confirm-hdr-undo").checked = settings.hdr_confirm_undo !== false;
+  $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("export-folder").value = settings.export_folder || "";
   updateTmplPreview();
   refreshClaudeStatus();
@@ -1483,7 +1483,7 @@ $("settings-save").onclick = async () => {
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
-    hdr_confirm_undo: $("confirm-hdr-undo").checked,
+    hdr_confirm_undo: $("hdr-confirm-undo").checked,
     export_folder: $("export-folder").value.trim(),
   };
   // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused

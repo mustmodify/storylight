@@ -4733,7 +4733,7 @@ window.addEventListener("keydown", (e) => {
     // The crop tool is the innermost thing open: develop.js closes it (this handler runs first).
     if (cropToolOn) return;
     e.preventDefault();
-    backToGrouping();
+    goBack(); // the same order as the side button: one zoom level out first (#613)
   }
 });
 
@@ -5568,11 +5568,12 @@ function paletteOpenStack() {
 function paletteTargets(forSearch = false) {
   const develop = views.develop.classList.contains("active");
   if (develop && !forSearch) {
-    return currentDevelopPath ? [{ filename: currentDevelopPath.split(/[\/]/).pop(), path: currentDevelopPath }] : [];
+    return currentDevelopPath ? [{ filename: currentDevelopPath.split(/[\\/]/).pop(), path: currentDevelopPath }] : [];
   }
   if (!develop && !views.library.classList.contains("active")) return [];
-  if (!develop && paletteOpenStack()) return paletteOpenStack().frames.map((f) => ({ filename: f.filename, path: f.path }));
-  return groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+  // Only what the filter leaves on screen: a match must name a photo you can see (#591).
+  if (!develop && paletteOpenStack()) return paletteOpenStack().frames.filter((f) => framePasses(f.path)).map((f) => ({ filename: f.filename, path: f.path }));
+  return visibleStacks(groupings, flagFilter).flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
 }
 
 /// What "." names, as the keyboard sees it and not expanded: in Develop the open photo;

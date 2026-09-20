@@ -36,8 +36,9 @@ pub const LIBRARY: &str = "library";
 pub enum Outcome {
     /// Nothing to undo (or redo) in this scope.
     Nothing,
-    /// Stepped; these things are now true.
-    Applied { label: String, facts: Vec<Fact> },
+    /// Stepped; these things are now true. `msg_id` is the entry that was stepped (the message
+    /// that made it), so a caller that looked at the top entry first can check it is the one.
+    Applied { label: String, facts: Vec<Fact>, msg_id: String },
     /// These targets changed since the entry was recorded; the entry was
     /// dropped.
     Conflict { label: String, paths: Vec<String> },
@@ -82,10 +83,12 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     }
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
-        Outcome::Applied { label, facts } => {
+        Outcome::Applied { label, facts, msg_id } => {
             crate::commands::publish_facts(&facts, &msg.id, actor, cause);
             let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
-            if let Some(e) = &hdr {
+            // The entry peeked at above is the one that was stepped, or another command got in
+            // between and the file is not this step's to delete.
+            if let Some(e) = hdr.as_ref().filter(|e| e.msg_id == msg_id) {
                 if let Some(file) = super::hdr::delete_output(cat, &e.msg_id) {
                     reply["deleted"] = json!(file.to_string_lossy());
                 }
@@ -229,7 +232,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
             }
         }
         tx.history_set_state(e.id, !redo)?;
-        Ok(Outcome::Applied { label: e.label, facts })
+        Ok(Outcome::Applied { label: e.label, facts, msg_id: e.msg_id })
     });
     match tried {
         Err(err) => match err.downcast::<Dropped>() {

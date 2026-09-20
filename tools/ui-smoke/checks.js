@@ -999,6 +999,26 @@
       // zoom and it stuck.
       ptr("dblclick", 750, 500);
       ok("(zoomed, for the next two checks)", zoomCentres.length === 1);
+      // Esc in Develop is Back (#613): it goes through goBack(), so a zoomed Develop steps out one
+      // level first, as the side button does, and only an unzoomed one leaves.
+      {
+        const savedCtxEsc = developContext;
+        developContext = { collection: { name: "Shoot", path: "E:/Photography/Shoot" }, key: "k", title: "t", frames: [{ path: "E:/a.cr3", filename: "a.cr3" }], index: 0 };
+        const realBack = backToGrouping;
+        let left = 0;
+        backToGrouping = () => { left++; };
+        const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        try {
+          const levels = zoomCentres.length;
+          esc();
+          ok("Esc in a zoomed Develop steps out one zoom level and stays", zoomCentres.length === levels - 1 && left === 0, `levels ${levels} -> ${zoomCentres.length}, left ${left}`);
+          esc();
+          ok("...and Esc in an unzoomed Develop leaves it, once", zoomCentres.length === 0 && left === 1, `levels ${zoomCentres.length}, left ${left}`);
+        } finally {
+          backToGrouping = realBack;
+          developContext = savedCtxEsc;
+        }
+      }
       const savedCtx = developContext;
       developContext = {
         collection: { name: "Shoot", path: "E:/Photography/Shoot" },
@@ -1983,6 +2003,60 @@
       r.key("Enter");
       ok("with a stack open /survey (the alias) toggles Winnow", winnowOn() !== was, `${was} -> ${winnowOn()}`);
       if (winnowOn()) winnowToggle(false);
+    } finally { r.done(); }
+  });
+
+  section("/back goes out one level, as Esc and the side button do (#613)", () => {
+    const r = paletteRig();
+    try {
+      expandStack(groupings[0], null);
+      ok("a stack is open", openGrouping === "k1");
+      r.open("back");
+      r.key("Enter");
+      ok("/back closes the open stack", openGrouping === null && !r.isOpen(), String(openGrouping));
+      r.open("back now");
+      r.key("Enter");
+      ok("/back takes nothing after it", /takes nothing/.test(r.status()), r.status());
+    } finally { r.done(); }
+  });
+
+  section("a search or a target names only what the filter leaves on screen", () => {
+    const r = paletteRig();
+    try {
+      flagMap["e:/x/_t1a9001.cr3"] = -1;
+      flagFilter = "keep";
+      r.open("s 9001");
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      flagFilter = "all";
+      r.type("s 9001");
+      ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
+      expandStack(groupings[0], null);
+      flagMap["e:/x/_t1a5812.cr3"] = -1;
+      flagFilter = "picks";
+      ok("in an open stack the same rule holds", paletteTargets().length === 0, String(paletteTargets().length));
+    } finally { r.done(); }
+  });
+
+  section("in Develop the open photo is named by the file name of a Windows path", () => {
+    const r = paletteRig();
+    const saved = currentDevelopPath;
+    try {
+      for (const el of Object.values(views)) el.classList.remove("active");
+      views.develop.classList.add("active");
+      currentDevelopPath = "E:\\shoot\\_T1A5811.CR3";
+      const t = paletteTargets();
+      ok("the file name is what follows the last backslash", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
+    } finally { currentDevelopPath = saved; r.done(); }
+  });
+
+  section("/back is Back: what Esc and the side button do (#613)", () => {
+    const r = paletteRig();
+    try {
+      expandStack(groupings[0], null);
+      ok("(a stack is open)", !!document.querySelector(".stack-loupe"));
+      r.open("back");
+      r.key("Enter");
+      ok("/back closes the open stack, as Back does", openGrouping === null && !!document.querySelector(".stack-loupe.leaving"), `${openGrouping} ${r.status()}`);
     } finally { r.done(); }
   });
 
