@@ -91,6 +91,7 @@ const CANNED = {
     verify_after_copy: true,
     store_lightroom_sidecars: true,
     export_folder: "",
+    lensfun_folder: "",
   },
   library_collections: [],
   library_flags: {},

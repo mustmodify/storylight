@@ -16,6 +16,7 @@ mod mutations;
 mod previews;
 mod ingest_cmds;
 mod landing;
+mod lens;
 mod library_cmds;
 mod render;
 mod tasks;
@@ -753,7 +754,7 @@ async fn open_image(
     let t = std::time::Instant::now();
     let cat = app.state::<CatalogState>().0.clone();
     let pool = app.state::<decodes::DecodePool>().inner().clone();
-    let (edit, decoded, from_store) = open_decode(cat, pool, path.clone(), profile, my_gen).await?;
+    let (edit, decoded, from_store) = open_decode(cat.clone(), pool, path.clone(), profile, my_gen).await?;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
         return Err(SUPERSEDED.into());
@@ -767,11 +768,21 @@ async fn open_image(
     // zooms out (view state, not edit); the UI mirrors both on this reply
     // (noteProfile).
     let is_raw = matches!(decoded, storylight_pipeline::Decoded::Raw(_));
+    // The lens correction, for a raw only: a JPEG or TIFF is often corrected in
+    // camera already. Off the async thread, since the first one reads the
+    // database from the user's lensfun folder.
+    let lens = if is_raw {
+        let (cat, p) = (cat.clone(), path.clone());
+        tokio::task::spawn_blocking(move || lens::profile_for(&cat, &p)).await.ok().flatten()
+    } else {
+        None
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Load {
         gen: my_gen,
         path: path.clone(),
         decoded,
+        lens,
         edit: edit.clone().unwrap_or_default(),
         sent: std::time::Instant::now(),
         reply: tx,
@@ -1865,6 +1876,15 @@ fn main() {
                 timing::init();
                 timing::configure(&devtools::settings(&catalog));
                 app.manage(UiScreen(screen));
+                // Read the lensfun database (if a folder is set) before the first open
+                // needs it: a startup chore, at below-normal priority.
+                {
+                    let catalog = catalog.clone();
+                    let _ = std::thread::Builder::new().name("lensfun-warm".into()).spawn(move || {
+                        storylight_pipeline::lower_current_thread_priority();
+                        lens::warm(&catalog);
+                    });
+                }
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");

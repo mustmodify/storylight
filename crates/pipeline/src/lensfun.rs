@@ -87,6 +87,15 @@ pub struct LensDb {
     compat: HashMap<String, Vec<String>>,
 }
 
+/// The correction a photo's lens gets on its camera body: what the Viewport turns
+/// into shader rows once it knows the picture's shape ([`crate::lens::LensCorrection`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensProfile {
+    pub correction: Correction,
+    pub lens_crop: f32,
+    pub camera_crop: f32,
+}
+
 /// What a lens does at one focal length, aperture and focus distance.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Correction {
@@ -142,6 +151,11 @@ impl LensDb {
     /// and sensor size. Names compare ignoring case, spaces and punctuation, so
     /// EXIF's "RF15-35mm F2.8 L IS USM" meets lensfun's "RF 15-35mm f/2.8L IS USM".
     pub fn find_lens(&self, camera_model: &str, lens_model: &str) -> Option<&Lens> {
+        self.find(camera_model, lens_model).map(|(_, lens)| lens)
+    }
+
+    /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
+    pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
         let cam_key = name_key(camera_model);
         let camera = self.cameras.iter().find(|c| name_key(&c.model) == cam_key || name_key(&format!("{} {}", c.maker, c.model)) == cam_key)?;
         let lens_key = name_key(lens_model);
@@ -158,6 +172,18 @@ impl LensDb {
                 let bare = |k: &str| k.strip_prefix(maker.as_str()).unwrap_or(k).to_string();
                 bare(&name_key(&l.model)) == bare(&lens_key)
             })
+            .map(|lens| (camera, lens))
+    }
+
+    /// The correction for a photo: the lens matched from its EXIF camera and lens
+    /// names, at its focal length and aperture. The focus distance is not in the
+    /// catalog's camera facts, so vignetting takes the farthest calibrated
+    /// distance (lensfun writes infinity as 1000 m).
+    pub fn profile_for(&self, camera_model: &str, lens_model: &str, focal: f32, aperture: f32) -> Option<LensProfile> {
+        let (camera, lens) = self.find(camera_model, lens_model)?;
+        let correction = lens.at(focal, aperture, 1000.0);
+        (correction.distortion.is_some() || correction.tca.is_some() || correction.vignetting.is_some())
+            .then_some(LensProfile { correction, lens_crop: lens.crop, camera_crop: camera.crop })
     }
 
     /// Whether `lens` can be used on `camera`: its mount is the camera's, or one
@@ -614,6 +640,19 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error() {
         assert!(LensDb::load_dir(Path::new("C:/definitely/not/here")).is_err());
+    }
+
+    #[test]
+    fn a_photos_profile_is_its_lens_at_its_focal_length_with_both_crop_factors() {
+        let db = db();
+        let p = db.profile_for("Canon EOS R5", "RF15-35mm F2.8 L IS USM", 25.0, 2.8).unwrap();
+        assert_eq!((p.lens_crop, p.camera_crop), (1.0, 1.0));
+        assert!((p.correction.distortion.unwrap().k[0] - 0.015).abs() < 1e-6, "{p:?}");
+        assert!(p.correction.vignetting.is_some());
+        let on_crop_body = db.profile_for("Canon EOS R7", "RF15-35mm F2.8 L IS USM", 25.0, 2.8).unwrap();
+        assert_eq!((on_crop_body.lens_crop, on_crop_body.camera_crop), (1.0, 1.6));
+        assert!(db.profile_for("Canon EOS R5", "RF 28-70mm F2 L USM", 50.0, 2.0).is_none(), "a lens the database lacks");
+        assert!(db.profile_for("Canon EOS R99", "RF15-35mm F2.8 L IS USM", 25.0, 2.8).is_none(), "a camera it lacks");
     }
 
     /// A look at a real lensfun database, for whoever has one: not run by default.
