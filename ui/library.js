@@ -1089,6 +1089,7 @@ async function reorderTo(next) {
   const prev = groupings;
   groupings = next;
   groupingsCache.set(path, groupings);
+  sortKeys.collection = "hand"; // the order just made is the one to show
   renderCollectionLive();
   if (scanActive) {
     heldOrders.set(heldKey(path), next.map((g) => g.frames.map((f) => f.filename)));
@@ -1127,6 +1128,7 @@ async function enterCollection(c, focusFrame) {
   showView("library");
   openCollection = c;
   openGrouping = null;
+  sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
   qualityScores = {};
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
@@ -2033,6 +2035,7 @@ function renderCollection(keepLoupe = false) {
   // a frame dragged out of the open drawer onto another stack shouldn't close
   // the drawer it was dragged out of).
   if (!keepLoupe) removeLoupe();
+  const openMenu = document.querySelector(".hmenu .hcard:not([hidden])")?.parentElement.dataset.menu;
   const shown = visibleStacks(groupings, flagFilter);
   const head = `
     <div class="collection-head">
@@ -2049,21 +2052,19 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
-        <span class="frame-only">${flagFilterHtml()}</span>
+        ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
+        ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
+        ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
+          distance: groupingParams.max_distance,
+          word: similarityWord(groupingParams.max_distance),
+          total: groupings.length,
+          drafts: groupings.filter((g) => !g.is_stack).length,
+          kept: groupings.filter((g) => g.is_stack).length,
+        }), "frame-only")}
+        ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
         <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
                 title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
-        <label class="frame-only" style="display:flex;gap:8px;align-items:center;color:var(--dim)"
-               title="How alike frames must look to land in the same draft stack">
-          Similarity
-          <input type="range" id="similarity" min="8" max="32" step="1"
-                 value="${groupingParams.max_distance}" style="width:150px">
-          <span id="similarity-label" style="color:var(--text);min-width:52px">${
-            similarityWord(groupingParams.max_distance)
-          }</span>
-        </label>
         <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
-        <button class="btn frame-only" id="reset-groupings" title="Forget merges, splits and kept stacks — back to fresh drafts">Reset to drafts</button>
-        <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
     </div>`;
 
@@ -2116,15 +2117,20 @@ function renderCollection(keepLoupe = false) {
     enterCollection(c);
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
-  // The flag filter (#82). Delegated on the group so the three buttons share
-  // one listener and a re-render re-wires in one line.
-  const pf = $("picks-first");
-  if (pf) pf.onclick = togglePicksFirst;
-  const ff = $("flag-filter");
-  if (ff) ff.onclick = (e) => {
-    const b = e.target.closest("[data-filter]");
-    if (b) setFlagFilter(b.dataset.filter);
+  // The header's cards (#593): the flag filter (#82), the sort and the rest.
+  wireHeaderMenus($("library-body"));
+  $("card-filter").onchange = () => {
+    const letters = [...$("card-filter").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
+    setFlagFilter(filterForLetters(letters));
   };
+  $("card-sort").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
+  if (openMenu) {
+    const card = $(`card-${openMenu}`);
+    if (card) {
+      card.hidden = false;
+      $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
+    }
+  }
   const aa = $("auto-advance");
   if (aa) aa.onclick = () => {
     autoAdvance = !autoAdvance;
@@ -2275,19 +2281,25 @@ function rankFrames(frames) {
   return { frames: ordered, winner: w != null ? ordered[0].filename : null };
 }
 
-// How the open stack orders its frames: "time" (capture order, the default),
-// "rating" (best-first by rank_score) or "flag" (normal photos first, then
-// picks, then rejects, capture order inside each: the ones still to decide come
-// first). g.frames is always in capture order.
-let loupeSort = "time";
-try { const s = localStorage.getItem("loupeSort"); loupeSort = s === "rating" || s === "flag" ? s : "time"; } catch (e) {}
-function flagFirst(frames) {
-  const group = (f) => { const v = flagOf(f.path); return v === 0 ? 0 : v === 1 ? 1 : 2; };
-  return frames.map((f, i) => ({ f, i, g: group(f) })).sort((a, b) => a.g - b.g || a.i - b.i).map((x) => x.f);
+// How the collection's stacks and the open stack's frames are ordered (ui/sort.js): a screen
+// opens on its default (the collection by shoot time, a stack picks first) and the Sort card
+// changes it for as long as that screen stays. Display only: dragging a stack is what saves
+// an order, and switches the collection to "hand".
+const sortKeys = { ...SORT_DEFAULTS };
+/// Sort the collection ("collection") or the open stack ("stack") by `key`.
+function setSortKey(which, key) {
+  if (sortKeys[which] === key) return;
+  sortKeys[which] = key;
+  slog(`sort ${which}: ${key}`);
+  if (which === "stack") {
+    reorderOpenDrawer();
+  } else {
+    renderCollectionLive(!!document.querySelector(".stack-loupe"));
+  }
 }
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
-  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : loupeSort === "flag" ? flagFirst(frames) : frames;
+  const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
   // Tuck a bracket's other frames behind its base, unless the user opened it.
   // A bracket whose base is not in this stack (it was split) stays as it is.
   const bases = new Set();
@@ -2930,6 +2942,7 @@ function expandStack(g0, stackEl) {
   removeLoupe();
   openGrouping = g.key;
   openLoupeG = g;
+  sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
   publishOpenStack(g.frames);
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
@@ -2971,11 +2984,7 @@ function expandStack(g0, stackEl) {
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
       <button class="sort-btn winnow-btn" data-act="winnow"></button>
       <span class="winnow-nav" hidden></span>
-      <span class="sort-picker" title="Order the photos">
-        <button class="sort-btn" data-sort="time">Time</button>
-        <button class="sort-btn" data-sort="rating">Rating</button>
-        <button class="sort-btn" data-sort="flag" title="Photos not flagged yet first, then picks, then rejects">Flag</button>
-      </span>
+      ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
       <span class="size-picker">
         <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
         <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
@@ -2992,16 +3001,8 @@ function expandStack(g0, stackEl) {
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
-  const sortBtns = loupe.querySelectorAll(".sort-btn");
-  const paintSort = () => sortBtns.forEach((b) => b.classList.toggle("on", b.dataset.sort === loupeSort));
-  sortBtns.forEach((b) => b.onclick = () => {
-    if (loupeSort === b.dataset.sort) return;
-    loupeSort = b.dataset.sort;
-    try { localStorage.setItem("loupeSort", loupeSort); } catch (e) {}
-    paintSort();
-    reorderOpenDrawer();
-  });
-  paintSort();
+  wireHeaderMenus(loupe);
+  loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
   const sizeBtns = loupe.querySelectorAll(".size-btn");
   const paintSize = () => sizeBtns.forEach((b) => b.classList.toggle("on", b.dataset.size === loupeSize));
   sizeBtns.forEach((b) => b.onclick = () => {
@@ -3092,11 +3093,6 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 //
 // Session state, not persisted: a filter you forgot you left on is a bug
 // report ("half my photos are missing"), and re-applying it is one click.
-const FLAG_FILTERS = [
-  ["All", "all"],
-  ["Picks only", "picks"],
-  ["Hide rejects", "keep"],
-];
 /// The filter is a set of flags to show, any of pick (p), normal (n), reject (r) (#592).
 /// The three buttons are presets of it; the palette's /show can ask for the others. It is
 /// kept as the letters of its flags, with the presets under their button names.
@@ -3108,13 +3104,6 @@ const filterForLetters = (letters) => {
   const l = ["p", "n", "r"].filter((c) => String(letters).includes(c)).join("") || "pnr";
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
-
-/// What a filter with no button of its own shows, in words: "Showing: rejected".
-function flagFilterNote(filter) {
-  if (FILTER_LETTERS[filter]) return "";
-  const names = { p: "picked", n: "normal", r: "rejected" };
-  return `Showing: ${[...(filter || "")].map((c) => names[c]).join(", ")}`;
-}
 
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
@@ -3132,6 +3121,9 @@ const framePassesFilter = (filter, path) => {
 /// winner of the frames that pass, so a rejected cover is never shown under a filter
 /// (display only: nothing saved changes).
 function visibleStacks(list, filter = flagFilter) {
+  return sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf);
+}
+function filterStacks(list, filter) {
   if (filter === "all") return list;
   const out = [];
   for (const g of list) {
@@ -3145,57 +3137,18 @@ function visibleStacks(list, filter = flagFilter) {
 /// Does one frame survive the current filter?
 const framePasses = (path) => framePassesFilter(flagFilter, path);
 
-function flagFilterHtml() {
-  return `<div class="flag-filter" id="flag-filter" role="group" aria-label="Filter by flag">${FLAG_FILTERS.map(
-    ([label, v]) =>
-      `<button type="button" data-filter="${v}" class="${v === flagFilter ? "on" : ""}">${esc(label)}</button>`
-  ).join("")}</div><span id="flag-filter-note" class="flag-filter-note">${esc(flagFilterNote(flagFilter))}</span><button type="button" id="picks-first" class="flag-toggle${picksFirst ? " on" : ""}" title="Show the stacks with picks first, then the ones with normal photos, then the all-rejected ones">Picks first</button>`;
-}
-
-/// "Picks first": the grid shows stacks with at least one pick, then stacks with
-/// normal photos, then all-rejected stacks, capture order inside each group, and
-/// dims the all-rejected ones. Display only (CSS order, not the saved order); a
-/// toggle while JW decides whether it should be automatic. Session state like
-/// the filter.
-let picksFirst = false;
-function applyPicksFirst() {
-  const byKey = new Map(groupings.map((g, i) => [g.key, [g, i]]));
-  document.querySelectorAll("#library-body .grouping").forEach((n) => {
-    const e = byKey.get(n.dataset.key);
-    if (!e) return;
-    const [g, i] = e;
-    const c = stackFlagCounts(g);
-    const allRejected = g.frames.length > 0 && c.rej === g.frames.length;
-    n.classList.toggle("all-rejected", picksFirst && allRejected);
-    n.style.order = picksFirst ? String((c.pick > 0 ? 0 : c.normal > 0 ? 1 : 2) * 1000000 + i) : "";
-  });
-}
-
-function togglePicksFirst() {
-  picksFirst = !picksFirst;
-  $("picks-first")?.classList.toggle("on", picksFirst);
-  applyPicksFirst();
-  slog(`picks first: ${picksFirst ? "on" : "off"}`);
-}
-
 function setFlagFilter(v) {
   flagFilter = v;
-  document.querySelectorAll("#flag-filter [data-filter]").forEach((b) => {
-    b.classList.toggle("on", b.dataset.filter === v);
-  });
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
   renderCollectionLive(!!document.querySelector(".stack-loupe"));
   reorderOpenDrawer();
   applyFlagFilter();
-  const note = $("flag-filter-note");
-  if (note) note.textContent = flagFilterNote(v);
-  const label = FLAG_FILTERS.find(([, k]) => k === v);
-  slog(`flag filter: ${label ? label[0] : v}`);
+  slog(`flag filter: ${FILTER_LETTERS[v] || v}`);
 }
 
 /// Apply the current filter to whatever is on screen — the collection grid and
 /// any open drawer. Called after every flag change so a frame you just rejected
-/// leaves the view immediately under "Hide rejects".
+/// leaves the view immediately when rejects are filtered out.
 function applyFlagFilter() {
   // The header and an open drawer say what is shown, not what is there (#591).
   paintShownCount();
@@ -3297,7 +3250,7 @@ async function applyFlag(flag) {
 // finding it silently on next launch is a bug report.
 let autoAdvance = false;
 
-/// Step to the next frame that is still VISIBLE. With "Hide rejects" on,
+/// Step to the next frame that is still VISIBLE. With rejects filtered out,
 /// rejecting the focused frame makes it vanish, and every frame between here
 /// and the next keeper may be hidden too — landing on one of those would
 /// strand the cursor somewhere nobody can see. Stops at the end of the stack
@@ -3382,7 +3335,6 @@ function paintGridFlags() {
     }
     holder.innerHTML = pick ? `<b class="pick">⚑</b>` : `<b class="rej">✕</b>`;
   });
-  applyPicksFirst();
 }
 
 /// Flag every frame in the given grouping keys (default: the grid selection) as
@@ -4744,6 +4696,7 @@ tabs.library.onclick = () => showLibrary();
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
 function goBack() {
+  if (headerMenuOpen()) { closeHeaderMenus(); return; }
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (views.hdr.classList.contains("active")) { hdrClose(); return; }
   if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
