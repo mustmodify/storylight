@@ -179,7 +179,7 @@ strength, per-stack and per-frame behaviour something real to drive now.
 
 Its Sky and Subject without a model are weak heuristics: skip those.
 
-**One conflict to settle.** masking.md rec 5 says AI masks become ordinary
+**Settled (JW 178 left it to the Tech Lead):** computed masks; masking.md rec 5 now says so. It used to say AI masks become ordinary
 vector shapes. masking-trial.md and LightCraft both store the computed mask
 instead, because vectorising hair and foliage loses too much. The second has
 the evidence; rec 5 should change.
@@ -273,7 +273,10 @@ talk about editing:
 2. ~~Masking order: range masks first (masking.md rec 2), or a brush first?~~
    **Answered 2026-09-20 (177):** "range (i often use sky / inverted sky),
    gradient, radial gradient, plants / object". The order is in §3, "JW's order".
-3. AI masks are stored as computed masks, not turned into shapes (M7)?
+3. ~~AI masks are stored as computed masks, not turned into shapes (M7)?~~
+   **Answered 2026-09-20 (178):** "determine what works best I'm not qualified
+   to answer". Tech Lead's decision: computed masks, as M7 says. masking.md
+   rec 5 is rewritten to match, with the reasons and what would reverse it.
 4. Which Auto sliders you want (A6 settles it per user, or pick a default
    set)?
 5. ~~AI denoise (E3): wanted, and where in the order?~~ **Answered 2026-09-20 (176):**
