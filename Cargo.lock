@@ -5347,6 +5347,7 @@ dependencies = [
  "raw-window-handle",
  "rawler",
  "rayon",
+ "serde",
  "serde_json",
  "storylight-ingest",
  "storylight-library",
