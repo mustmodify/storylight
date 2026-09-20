@@ -615,4 +615,30 @@ mod tests {
     fn a_missing_folder_is_an_error() {
         assert!(LensDb::load_dir(Path::new("C:/definitely/not/here")).is_err());
     }
+
+    /// A look at a real lensfun database, for whoever has one: not run by default.
+    /// `STORYLIGHT_LENSFUN_DIR=<data/db> cargo test -p storylight-pipeline --lib
+    /// the_real_database -- --ignored --nocapture`. Read-only; nothing is copied.
+    #[test]
+    #[ignore = "needs a lensfun database folder in STORYLIGHT_LENSFUN_DIR"]
+    fn the_real_database_finds_the_lenses_on_an_r5() {
+        let Some(dir) = std::env::var_os("STORYLIGHT_LENSFUN_DIR") else {
+            eprintln!("STORYLIGHT_LENSFUN_DIR is not set");
+            return;
+        };
+        let (db, skipped) = LensDb::load_dir(Path::new(&dir)).expect("read the folder");
+        eprintln!("{} lenses, {} files skipped {skipped:?}", db.lens_count(), skipped.len());
+        for exif in ["RF15-35mm F2.8 L IS USM", "RF100-500mm F4.5-7.1 L IS USM +RF2x", "RF100-500mm F4.5-7.1 L IS USM", "RF24-105mm F4 L IS USM", "EF70-200mm f/4L IS USM", "EF70-200mm f/4L USM"] {
+            match db.find_lens("Canon EOS R5", exif) {
+                Some(l) => eprintln!(
+                    "{exif}: {} (crop {}, {} distortion, {} tca, {} vignetting)",
+                    l.model, l.crop, l.distortion.len(), l.tca.len(), l.vignetting.len()
+                ),
+                None => eprintln!("{exif}: no match"),
+            }
+        }
+        for l in db.lenses.iter().filter(|l| l.model.contains("70-200") && l.model.contains("4") && l.maker.contains("Canon")) {
+            eprintln!("candidate: {} mounts {:?} crop {} dist {} tca {} vig {}", l.model, l.mounts, l.crop, l.distortion.len(), l.tca.len(), l.vignetting.len());
+        }
+    }
 }

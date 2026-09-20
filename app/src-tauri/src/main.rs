@@ -1938,6 +1938,7 @@ fn main() {
             library_cmds::library_flags,
             library_cmds::library_dims,
             library_cmds::library_brackets,
+            library_cmds::library_search,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
             library_cmds::library_quality,

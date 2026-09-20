@@ -53,6 +53,17 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // Lens correction (#604; lens.rs `LensCorrection::rows`; all zero = none).
+    // x: distortion model (0 none, 1 poly3, 2 poly5, 3 ptlens), yzw: its k.
+    lens_dist: vec4<f32>,
+    // x: radius scale (lens crop over camera crop), y: zoom (>= 1), z: frame
+    // aspect (w/h of the texture), w: bits 1 TCA, 2 vignetting, 4 distortion.
+    lens_geom: vec4<f32>,
+    // Red and blue channel radial scale v + c*r + b*r^2, as (v, c, b, unused).
+    lens_tca_r: vec4<f32>,
+    lens_tca_b: vec4<f32>,
+    // Vignetting k1, k2, k3 (unused w).
+    lens_vig: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
