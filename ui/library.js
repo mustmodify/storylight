@@ -3402,6 +3402,8 @@ if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
   paintGridFlags();
   applyFlagFilter();
   paintDevelopFlag();
+  fullViewPaintFlag(); // a flag changed by undo or Claude shows on the big photo too (#614)
+  previewViewPaintFlag();
 });
 
 // Undo / redo for the library (JW, 2026-08-23): one history for the library,
