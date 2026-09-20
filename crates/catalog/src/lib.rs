@@ -1376,7 +1376,7 @@ impl Catalog {
         use serde_json::json;
         let canon = pathkey::canon_grouping_key;
         let mut conn = self.writer();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // #630
 
         // What would change, read first so the copy can be made before any write.
         let names: Vec<(String, String, f64)> = tx
@@ -1746,7 +1746,7 @@ impl Catalog {
         let new_prefix = pathkey::dir_prefix(new_path);
 
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // #630
         tx.execute(
             "UPDATE collections SET path=?2 WHERE path=?1",
             params![old_path, new_path],
@@ -1978,7 +1978,10 @@ impl Catalog {
     /// re-entrant-lock deadlock unrepresentable.
     pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
         let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        // IMMEDIATE: take the write lock at BEGIN, where the busy timeout waits for it. A
+        // deferred transaction takes it at its first write, and when that comes after a read
+        // SQLite gives up at once (BUSY, no waiting) rather than risk a deadlock (#630).
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ctx = CatalogTx { tx };
         let out = f(&ctx)?;
         ctx.tx.commit()?;
@@ -4037,8 +4040,11 @@ mod tests {
             let (cat, done) = (cat.clone(), done.clone());
             let new = stacks_of_5(1);
             std::thread::spawn(move || {
-                cat.replace_draft_stacks("c:/bench/shoot", &new).unwrap();
+                // `done` is set whatever the replace did: a writer that failed must end the
+                // reader's loop below (and fail at the join), not leave it spinning (#630).
+                let r = cat.replace_draft_stacks("c:/bench/shoot", &new);
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.unwrap();
             })
         };
         let mut seen_old = 0;
@@ -4170,6 +4176,30 @@ mod tests {
         assert!(!cp.ended());
         drop(std::sync::Arc::try_unwrap(cat).ok().expect("the only owner"));
         assert!(cp.ended(), "dropping the catalog joined the thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #630: a write that finds the database write-locked by another connection waits for it
+    /// (the busy timeout) instead of failing at once with "database is locked", even when the
+    /// transaction has read first. A bulk setup under load hit that failure after 0.5-2.5 s.
+    #[test]
+    fn a_write_waits_for_another_connections_write_lock_instead_of_failing() {
+        let (cat, dir) = bulk_catalog("busy-wait", 10);
+        let other = rusqlite::Connection::open(dir.join("t.slcat")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let t = std::time::Instant::now();
+        let r = cat.transaction(|tx| {
+            let n: i64 = tx.tx.query_row("SELECT count(*) FROM photos", [], |r| r.get(0))?;
+            tx.tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('t630', ?1)", [n.to_string()])?;
+            Ok(n)
+        });
+        release.join().unwrap();
+        assert_eq!(r.expect("the write waited for the other connection's lock"), 10);
+        assert!(t.elapsed() >= std::time::Duration::from_millis(300), "it really did wait: {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
