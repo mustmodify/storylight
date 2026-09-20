@@ -27,10 +27,16 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 15;
+pub const CURRENT_VERSION: i64 = 16;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
+    migrate_to(conn, db_path, CURRENT_VERSION)
+}
+
+/// Bring `conn` up to `target` (at most [`CURRENT_VERSION`]): the ladder up to
+/// a past version, so a test can build the catalog an older build left behind.
+pub fn migrate_to(conn: &mut Connection, db_path: &std::path::Path, target: i64) -> Result<()> {
     let have = read_version(conn)?;
     if have > CURRENT_VERSION {
         bail!(
@@ -39,7 +45,7 @@ pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
              Update Storylight rather than letting an older build write to it."
         );
     }
-    if have == CURRENT_VERSION {
+    if have >= target {
         return Ok(());
     }
 
@@ -56,7 +62,7 @@ pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
         }
     }
 
-    for v in (have + 1)..=CURRENT_VERSION {
+    for v in (have + 1)..=target {
         let tx = conn.transaction()?;
         apply(&tx, v).with_context(|| format!("applying schema migration v{v}"))?;
         tx.execute(
@@ -110,6 +116,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         13 => v13_history(tx),
         14 => v14_entries(tx),
         15 => v15_ops_history(tx),
+        16 => v16_stack_rename(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -900,4 +907,81 @@ fn has_column(tx: &Transaction, table: &str, column: &str) -> Result<bool> {
         )
         .optional()?
         .unwrap_or(false))
+}
+
+/// v16 — pile becomes stack (#590): one word for the concept.
+///
+/// The `piles` table is `stacks`, the kind strings in `entries` say 'stack', and
+/// what the history and the last-change marks stored about stacks says it too, so
+/// a catalog written by an earlier build keeps its kept stacks, their members and
+/// its undo. The older steps still spell the old word: they build what that build
+/// had, and this step turns it into what this one expects.
+///
+/// `entries` has its kinds in CHECK constraints, which SQLite cannot alter, so it
+/// is rebuilt (through a temporary table: renaming it would make SQLite check the
+/// triggers that name it while it is missing). The triggers and the index on
+/// `piles` are recreated under the new names.
+fn v16_stack_rename(tx: &Transaction) -> Result<()> {
+    let attached = |table: &str| -> Result<Vec<(String, String, String)>> {
+        let mut st = tx.prepare(
+            "SELECT type, name, sql FROM sqlite_master
+             WHERE tbl_name=?1 AND type IN ('trigger','index') AND sql IS NOT NULL",
+        )?;
+        let rows = st.query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    };
+    let on_piles = attached("piles")?;
+    let on_entries = attached("entries")?;
+    for (kind, name, _) in &on_piles {
+        tx.execute_batch(&format!("DROP {kind} {name}"))?;
+    }
+    tx.execute_batch(
+        r#"
+        CREATE TEMP TABLE entries_keep AS
+          SELECT parent_kind, parent_id, child_kind, child_id, position, created_at, updated_at FROM entries;
+        DROP TABLE entries;
+        CREATE TABLE entries (
+          parent_kind TEXT NOT NULL CHECK (parent_kind IN ('collection','stack')),
+          parent_id INTEGER NOT NULL,
+          child_kind TEXT NOT NULL CHECK (child_kind IN ('stack','photo')),
+          child_id INTEGER NOT NULL,
+          position INTEGER,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          UNIQUE (child_kind, child_id));
+        INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position, created_at, updated_at)
+          SELECT CASE parent_kind WHEN 'pile' THEN 'stack' ELSE parent_kind END, parent_id,
+                 CASE child_kind WHEN 'pile' THEN 'stack' ELSE child_kind END, child_id,
+                 position, created_at, updated_at
+          FROM entries_keep;
+        DROP TABLE entries_keep;
+        ALTER TABLE piles RENAME TO stacks;
+        "#,
+    )?;
+    for (_, _, sql) in &on_entries {
+        tx.execute_batch(sql)?;
+    }
+    for (_, name, sql) in &on_piles {
+        let renamed = sql.replace(name.as_str(), &name.replace("piles", "stacks"));
+        tx.execute_batch(&renamed.replace("piles", "stacks").replace("'pile'", "'stack'"))?;
+    }
+    // What was stored about stacks: the marks of the last change, and the history
+    // (topic, label and the ops, which spell the old word as `set_piles`, the
+    // `piles` list, a `pile` element and `pile:<uuid>` keys).
+    tx.execute_batch(
+        r#"
+        UPDATE last_change SET path = 'stack:' || substr(path, 6) WHERE path LIKE 'pile:%';
+        UPDATE last_change SET field = 'stack' WHERE field = 'pile';
+        UPDATE history SET label = replace(replace(label, 'piles', 'stacks'), 'pile', 'stack')
+          WHERE topic LIKE 'pile.%';
+        UPDATE history SET topic = 'stack.' || substr(topic, 6) WHERE topic LIKE 'pile.%';
+        "#,
+    )?;
+    for col in ["op", "inverse", "prev"] {
+        tx.execute_batch(&format!(
+            r#"UPDATE history SET {col} = replace(replace(replace(replace({col},
+               'set_piles', 'set_stacks'), '"piles"', '"stacks"'), '"pile"', '"stack"'), 'pile:', 'stack:')"#
+        ))?;
+    }
+    Ok(())
 }

@@ -65,7 +65,7 @@ Each crate is a subsystem with its own architecture note:
 | `pipeline` | raw decode → GPU image pipeline → native viewport; the Develop engine | @docs/architecture/pipeline.md |
 | `ingest` | card detection, event grouping, verified import | @docs/architecture/ingest.md |
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
-| `library` | collections, similarity grouping, manual piles, quality scoring | @docs/architecture/library.md |
+| `library` | collections, similarity grouping, manual stacks, quality scoring | @docs/architecture/library.md |
 | `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
 | `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
@@ -117,29 +117,29 @@ Source anchors: pipeline @crates/pipeline/src/lib.rs · ingest
 
 Two nouns dominate and are worth internalising before reading code:
 
-- **The hierarchy is catalog → collection → pile → image.** A *collection* is
-  one imported shoot (a folder on disk). A *pile* is a run of visually similar
-  frames inside it, drawn as a pile of prints. **The catalog is a tree of
-  positioned elements** (schema v14 `entries`, JW 2026-08-29): every pile sits
-  under its collection, and every photo under its pile or loose under the
+- **The hierarchy is catalog → collection → stack → image.** A *collection* is
+  one imported shoot (a folder on disk). A *stack* is a run of visually similar
+  frames inside it, drawn as a stack of prints. **The catalog is a tree of
+  positioned elements** (schema v14 `entries`, JW 2026-08-29): every stack sits
+  under its collection, and every photo under its stack or loose under the
   collection, each with a `position` among its parent's children — the order
-  the user dragged the grid into (#131/#140). Piles carry a `draft` flag: a
-  **draft pile** (`draft=1`) is the clustering algorithm's suggestion —
-  disposable, a re-cluster may replace it — and a **kept pile** (`draft=0`) is
+  the user dragged the grid into (#131/#140). Stacks carry a `draft` flag: a
+  **draft stack** (`draft=1`) is the clustering algorithm's suggestion —
+  disposable, a re-cluster may replace it — and a **kept stack** (`draft=0`) is
   one the user has curated (named, merged, split, carved), which re-clustering
   never touches. Any user edit promotes a draft to kept. **Membership is
-  exclusive** — a photo has one entry — so a merge is just "this pile = the
-  union" and the sources give up those frames. A photo is *in a pile*, *loose*
+  exclusive** — a photo has one entry — so a merge is just "this stack = the
+  union" and the sources give up those frames. A photo is *in a stack*, *loose*
   (placed in the collection: a single, or dissolved/dragged out by the user), or
-  has *no entry* (not grouped yet). Opening a collection **reads** its piles (no
+  has *no entry* (not grouped yet). Opening a collection **reads** its stacks (no
   re-cluster); clustering is **incremental** (it groups only photos with no
   entry), and grouping is complete when every photo has one. An *image* is one
   file. "Library" is the UI
   name for the catalog. (In code and in catalog scopes the older word `grouping`
-  survives for compatibility — read `Grouping`/`grouping` as "pile".)
+  survives for compatibility — read `Grouping`/`grouping` as "stack".)
 - **Events vs scenes are different things at different scales.** An *event*
   (import screen) is a whole shoot, split by hour-scale time gaps — the unit you
-  name and import once. A *scene/pile* (library) is a subdivision within it,
+  name and import once. A *scene/stack* (library) is a subdivision within it,
   split by minute-scale gaps plus visual similarity. Never share one threshold
   between them. Full reasoning: @docs/SPEC.md §L-5.9a.
 
@@ -158,13 +158,13 @@ The old JSON ledger migrates automatically on first run.
    verified by a background re-read), and recorded in the catalog. Originals are
    never modified; a card is never written to.
 2. **Library** (@docs/architecture/library.md): a collection's frames are
-   clustered into draft piles by a two-pass similarity algorithm — streamed
-   live to the screen while the scan runs (@docs/async.md). Clicking a pile
+   clustered into draft stacks by a two-pass similarity algorithm — streamed
+   live to the screen while the scan runs (@docs/async.md). Clicking a stack
    opens a **drawer** (a bottom sheet, not a full-screen swap — the collection
    grid stays visible and interactive above it, since dragging a photo out of
    the drawer onto another stack is a core move) where you flag picks/rejects
    (P/X/U), rubber-band-select (drag over empty space; shift adds; ctrl
-   toggles one), name (which keeps a draft), merge, split, and carve piles; a
+   toggles one), name (which keeps a draft), merge, split, and carve stacks; a
    "Check sharpness" pass scores each frame 0–4 (0 worst, 4 best). Key bindings are a lookup
    table (`KEYMAP` in `ui/library.js`), overridable and persisted to the
    catalog, not hard-coded.
@@ -204,7 +204,7 @@ The old JSON ledger migrates automatically on first run.
   filters matched to Lightroom's defaults on one frame; grouping uses a
   hand-rolled descriptor, not the CLIP embedding the spec envisions, and its
   pass-2 merge can transitively chain a whole slowly-drifting session into
-  one pile (@docs/concerns.md).
+  one stack (@docs/concerns.md).
 
 The authoritative, continuously-updated list of gaps is the end of
 @docs/app.md.

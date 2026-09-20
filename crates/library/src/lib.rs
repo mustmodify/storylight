@@ -86,12 +86,12 @@ pub struct Grouping {
     /// Deterministic seed for the stack's scatter angles, so a grouping looks
     /// the same every time it is drawn instead of reshuffling on each render.
     pub seed: u32,
-    /// True when this grouping is a user-made manual pile (so the UI can offer
+    /// True when this grouping is a user-made manual stack (so the UI can offer
     /// to dissolve it back into automatic clustering).
     #[serde(default)]
-    pub is_pile: bool,
-    /// The persisted pile's stable id, when this grouping was read back from the
-    /// catalog (the handle `update_pile_images` addresses). `None` for a
+    pub is_stack: bool,
+    /// The persisted stack's stable id, when this grouping was read back from the
+    /// catalog (the handle `update_stack_images` addresses). `None` for a
     /// grouping produced fresh by a clustering pass, before it is persisted.
     #[serde(default)]
     pub uuid: Option<String>,
@@ -268,7 +268,7 @@ fn distance(a: &Signature, b: &Signature) -> f32 {
 }
 
 /// Running mean of a set of signatures, used as a grouping's representative so
-/// membership is judged against the whole pile rather than the last frame.
+/// membership is judged against the whole stack rather than the last frame.
 fn centroid(sigs: &[Signature]) -> Signature {
     if sigs.is_empty() {
         return Signature::default();
@@ -403,7 +403,7 @@ fn cached_record_in(dir: &Path, p: &Path, path: &str, mtime_secs: u64, size: u64
     let mut decoded = true;
     let sig = known.unwrap_or_else(|| {
         // Thumbnail only, not the full analysis::measure: the user is waiting for
-        // these piles, and measuring everything doubles a cold frame's decode time
+        // these stacks, and measuring everything doubles a cold frame's decode time
         // (443 -> 884 ms on a CR3, #165). Sharpness and stats share one later decode.
         match storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX).ok().and_then(|b| signature(&b)) {
             Some(s) => s,
@@ -940,7 +940,7 @@ fn fingerprint_in(cache: &Path, p: &Path) -> Option<(Frame, Signature)> {
 /// "really really close images, but no more than 12 ... even 10 here is too many
 /// so maybe I should have said 8", #580). A ceiling, not a chunk size: a run that
 /// outgrows it is cut where the look changes most ([`split_run`]), not at the cap,
-/// and a pile of true duplicates (everything within [`IDENTICAL`] of its centroid)
+/// and a stack of true duplicates (everything within [`IDENTICAL`] of its centroid)
 /// may exceed it. The user can still merge stacks by hand. It counts pictures: an
 /// exposure bracket (3 raws and a JPG) is one.
 pub const MAX_STACK: usize = 8;
@@ -948,7 +948,7 @@ pub const MAX_STACK: usize = 8;
 /// Cut a run of pictures over [`MAX_STACK`] into parts of at most that many, each
 /// time at the step where the look changes most (the largest distance between
 /// neighbours; the step nearest the middle among equals, so a uniform drift halves),
-/// until every part fits or is a pile of true duplicates, which stays whole.
+/// until every part fits or is a stack of true duplicates, which stays whole.
 fn split_run(run: Vec<Unit>) -> Vec<Vec<Unit>> {
     let sigs: Vec<Signature> = run.iter().map(|u| u.rep).collect();
     let c = centroid(&sigs);
@@ -1067,7 +1067,7 @@ fn cluster_with_reps_at(
                 if apart > params.gap_secs {
                     false
                 } else {
-                    // Close to the pile as a whole, or very close to the frame
+                    // Close to the stack as a whole, or very close to the frame
                     // just before it (a burst) — either is enough, so one odd
                     // frame cannot split a run, but a drift cannot chain.
                     distance(&centroid(sigs), &unit.rep) <= threshold || distance(&prev.rep, &unit.rep) <= neighbour
@@ -1088,7 +1088,7 @@ fn cluster_with_reps_at(
 
     // --- pass 2: merge lookalike runs that are near each other in time ----
     // This is what lets a stack hold non-consecutive frames: you turn away and
-    // come back to the same subject, and both runs land in one pile.
+    // come back to the same subject, and both runs land in one stack.
     let cents: Vec<Signature> = run_sigs.iter().map(|s| centroid(s)).collect();
     let mut parent: Vec<usize> = (0..runs.len()).collect();
     let mut size: Vec<usize> = runs.iter().map(|r| r.len()).collect(); // by root
@@ -1152,14 +1152,14 @@ fn cluster_with_reps_at(
 
 /// Rebuild a `Grouping` for display from frames read back out of the catalog
 /// (the Open path — no clustering). Uses the same key/seed/start/end derivation
-/// as a fresh clustering pass, so a pile's identity, name-matching, and scatter
+/// as a fresh clustering pass, so a stack's identity, name-matching, and scatter
 /// are identical whether it was just clustered or read from storage. `frames`
 /// are sorted by capture time here. Returns `None` for an empty set.
 pub fn grouping_from_stored(
     dir: &str,
     mut frames: Vec<Frame>,
     name: Option<String>,
-    is_pile: bool,
+    is_stack: bool,
     uuid: Option<String>,
 ) -> Option<Grouping> {
     if frames.is_empty() {
@@ -1168,7 +1168,7 @@ pub fn grouping_from_stored(
     frames.sort_by(|a, b| a.epoch.cmp(&b.epoch).then(a.filename.cmp(&b.filename)));
     let mut g = build_grouping(dir, frames.into_iter().map(|f| (f, 0u64)).collect());
     g.name = name;
-    g.is_pile = is_pile;
+    g.is_stack = is_stack;
     g.uuid = uuid;
     Some(g)
 }
@@ -1178,7 +1178,7 @@ fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
     let first = frames.first().expect("non-empty grouping");
     let last = frames.last().unwrap();
     let key = grouping_key(dir, &first.filename);
-    // Seed the scatter from the key so the pile looks identical every render.
+    // Seed the scatter from the key so the stack looks identical every render.
     let seed = u32::from_le_bytes(blake3::hash(key.as_bytes()).as_bytes()[..4].try_into().unwrap());
     Grouping {
         anchor_file: first.filename.clone(),
@@ -1187,7 +1187,7 @@ fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
         count: frames.len(),
         name: None,
         seed,
-        is_pile: false,
+        is_stack: false,
         uuid: None,
         key,
         frames,
@@ -1274,11 +1274,11 @@ pub fn split_grouping(groupings: Vec<Grouping>, key: &str, filename: &str, dir: 
 }
 
 /// Pull a set of files out of whatever groupings currently hold them and form
-/// them into one new grouping — the mechanism behind "create new pile" and
+/// them into one new grouping — the mechanism behind "create new stack" and
 /// dragging frames together. Files not present are ignored; a grouping emptied
 /// by the extraction is dropped, and one left with a hole simply keeps its
 /// remaining frames (a grouping may already be non-contiguous).
-pub fn extract_pile(
+pub fn extract_stack(
     groupings: Vec<Grouping>,
     files: &[String],
     name: Option<String>,
@@ -1298,12 +1298,12 @@ pub fn extract_pile(
             // Rebuild so key/anchor/times reflect the remaining frames. If the
             // grouping had a name and still starts where it did, decorate() will
             // re-apply it; otherwise a carved remainder becomes unnamed.
-            let was_pile = g.is_pile;
+            let was_stack = g.is_stack;
             let mut r = build_grouping(dir, keep.into_iter().map(|f| (f, 0)).collect());
             r.name = g.name;
-            // A pile untouched by this extraction stays a pile across later
-            // passes; only the freshly pulled set below is newly a pile.
-            r.is_pile = was_pile;
+            // A stack untouched by this extraction stays a stack across later
+            // passes; only the freshly pulled set below is newly a stack.
+            r.is_stack = was_stack;
             rest.push(r);
         }
     }
@@ -1311,10 +1311,10 @@ pub fn extract_pile(
     if !pulled.is_empty() {
         pulled.sort_by_key(|f| f.epoch);
         pulled.dedup_by(|a, b| a.filename == b.filename);
-        let mut pile = build_grouping(dir, pulled.into_iter().map(|f| (f, 0)).collect());
-        pile.name = name;
-        pile.is_pile = true;
-        rest.push(pile);
+        let mut stack = build_grouping(dir, pulled.into_iter().map(|f| (f, 0)).collect());
+        stack.name = name;
+        stack.is_stack = true;
+        rest.push(stack);
     }
 
     rest.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
@@ -1322,7 +1322,7 @@ pub fn extract_pile(
 }
 
 /// Apply stored grouping names. Only overrides when a name is stored, so a name
-/// already set on a manual pile is preserved.
+/// already set on a manual stack is preserved.
 pub fn decorate(groupings: &mut [Grouping], names: &std::collections::BTreeMap<String, String>) {
     for g in groupings.iter_mut() {
         if let Some(n) = names.get(&g.key) {
@@ -1867,29 +1867,29 @@ mod rank_tests {
         Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch) })
     }
 
-    /// In a pile, lowered lids held across the burst are a pose (no cost);
+    /// In a stack, lowered lids held across the burst are a pose (no cost);
     /// lowered lids on one frame between open-eyed ones are a blink. Out of
-    /// any pile, a bowed head with lowered lids looks down and a level one is
+    /// any stack, a bowed head with lowered lids looks down and a level one is
     /// closed.
     #[test]
-    fn a_pile_tells_a_blink_from_a_held_look_and_a_lone_frame_uses_the_head_tilt() {
+    fn a_stack_tells_a_blink_from_a_held_look_and_a_lone_frame_uses_the_head_tilt() {
         let open = || with_face(frame(500.0), face(500.0, eyes(0.1)), true);
         let shut = |pitch: f32| with_face(frame(500.0), face(500.0, eyes_pitched(0.8, pitch)), true);
         let mut measured = std::collections::BTreeMap::new();
-        // Pile A: a blink at a3, open eyes either side.
+        // Stack A: a blink at a3, open eyes either side.
         for (n, m) in [("a1", open()), ("a2", open()), ("a3", shut(0.0)), ("a4", open()), ("a5", open())] {
             measured.insert(n.to_string(), m);
         }
-        // Pile B: lids lowered on every frame for three seconds, head level.
+        // Stack B: lids lowered on every frame for three seconds, head level.
         for n in ["b1", "b2", "b3", "b4"] {
             measured.insert(n.to_string(), shut(0.0));
         }
-        // In no pile: one bowed head, one level.
+        // In no stack: one bowed head, one level.
         measured.insert("c_down".into(), shut(HEAD_DOWN));
         measured.insert("c_level".into(), shut(0.0));
         let t = |n: &str, s: i64| (n.to_string(), Some(1000 + s));
-        let piles = vec![vec![t("a1", 0), t("a2", 0), t("a3", 1), t("a4", 1), t("a5", 2)], vec![t("b1", 0), t("b2", 1), t("b3", 2), t("b4", 3)]];
-        let q = quality_in_piles(&measured, &piles);
+        let stacks = vec![vec![t("a1", 0), t("a2", 0), t("a3", 1), t("a4", 1), t("a5", 2)], vec![t("b1", 0), t("b2", 1), t("b3", 2), t("b4", 3)]];
+        let q = quality_in_stacks(&measured, &stacks);
         let closed = |n: &str| q[n].issues.iter().any(|i| i.kind == "eyes-closed");
         let open_rank = q["a1"].rank_score;
         assert!(closed("a3") && q["a3"].rank_score < open_rank - 1.0, "a blink costs: {:?}", q["a3"]);
@@ -1899,8 +1899,8 @@ mod rank_tests {
         }
         assert!(!closed("c_down") && q["c_down"].rank_score == open_rank, "alone, a bowed head looks down");
         assert!(closed("c_level"), "alone, a level head with lowered lids has closed eyes");
-        // Without the piles every lowered-lid frame on a level head is closed.
-        let alone = quality_in_piles(&measured, &[]);
+        // Without the stacks every lowered-lid frame on a level head is closed.
+        let alone = quality_in_stacks(&measured, &[]);
         assert!(["a3", "b1", "b2", "b3", "b4", "c_level"].iter().all(|n| alone[*n].issues.iter().any(|i| i.kind == "eyes-closed")));
     }
 
@@ -2257,26 +2257,26 @@ pub fn put_subjects_probe(path: &str, s: subjects::Subjects) -> bool {
 }
 
 /// Overall quality for every frame in a collection: the worst issue wins.
-/// Every frame is judged alone; [`collection_quality_in_piles`] weighs closed
+/// Every frame is judged alone; [`collection_quality_in_stacks`] weighs closed
 /// eyes against the frames beside them.
 pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
-    collection_quality_in_piles(dir, &[], &FrameHooks::NONE)
+    collection_quality_in_stacks(dir, &[], &FrameHooks::NONE)
 }
 
-/// One frame of a pile, for judging it in its burst: its file name and its
+/// One frame of a stack, for judging it in its burst: its file name and its
 /// capture time, unix seconds (`None` until the catalog has read it).
-pub type PileFrame = (String, Option<i64>);
+pub type StackFrame = (String, Option<i64>);
 
-/// As [`collection_quality`], with the collection's `piles`: a frame in a pile
-/// is judged in its burst (the pile's frames a second or less apart,
+/// As [`collection_quality`], with the collection's `stacks`: a frame in a stack
+/// is judged in its burst (the stack's frames a second or less apart,
 /// [`rubric::face::burst_at`]), so lowered lids held across the burst are a
-/// pose and a brief blink is penalised; a frame in no pile, or with no
+/// pose and a brief blink is penalised; a frame in no stack, or with no
 /// neighbours, is judged alone. Runs `hooks` around each frame measured. Runs
 /// on the chore pool. The burst reads only
 /// what the frames' records hold: no decode beyond the per-frame one.
-pub fn collection_quality_in_piles(
+pub fn collection_quality_in_stacks(
     dir: &str,
-    piles: &[Vec<PileFrame>],
+    stacks: &[Vec<StackFrame>],
     hooks: &FrameHooks,
 ) -> std::collections::BTreeMap<String, FrameQuality> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -2296,19 +2296,19 @@ pub fn collection_quality_in_piles(
             })
             .collect()
     });
-    quality_in_piles(&measured, piles)
+    quality_in_stacks(&measured, stacks)
 }
 
-/// Each measured frame's quality, judged in its burst when one of `piles`
-/// holds it (see [`collection_quality_in_piles`]).
-fn quality_in_piles(
+/// Each measured frame's quality, judged in its burst when one of `stacks`
+/// holds it (see [`collection_quality_in_stacks`]).
+fn quality_in_stacks(
     measured: &std::collections::BTreeMap<String, analysis::Measured>,
-    piles: &[Vec<PileFrame>],
+    stacks: &[Vec<StackFrame>],
 ) -> std::collections::BTreeMap<String, FrameQuality> {
     let mut bursts = std::collections::HashMap::new();
-    for pile in piles {
+    for stack in stacks {
         let frames: Vec<(&str, Option<i64>, &analysis::Measured)> =
-            pile.iter().filter_map(|(name, t)| measured.get(name).map(|m| (name.as_str(), *t, m))).collect();
+            stack.iter().filter_map(|(name, t)| measured.get(name).map(|m| (name.as_str(), *t, m))).collect();
         let found = bursts_of(&frames.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>());
         for (f, burst) in frames.iter().zip(found) {
             bursts.insert(f.0.to_string(), burst);
@@ -2339,57 +2339,57 @@ pub fn measure_frame(path: &Path) -> Measured {
 
 /// One run of the quality chore over a collection, fed one measured frame at a
 /// time by whoever runs the jobs (the work queue's workers). It hands back each
-/// frame's quality as soon as it is final: a pile's frames together when the
-/// last of them is recorded (a burst is judged from the pile's own records, so
-/// that is the same answer [`collection_quality_in_piles`] gives), a frame in no
-/// pile alone.
+/// frame's quality as soon as it is final: a stack's frames together when the
+/// last of them is recorded (a burst is judged from the stack's own records, so
+/// that is the same answer [`collection_quality_in_stacks`] gives), a frame in no
+/// stack alone.
 pub struct QualityPass {
     measured: std::collections::BTreeMap<String, Measured>,
-    piles: Vec<Vec<PileFrame>>,
-    pile_of: std::collections::HashMap<String, usize>,
+    stacks: Vec<Vec<StackFrame>>,
+    stack_of: std::collections::HashMap<String, usize>,
     waiting: Vec<usize>,
     total: usize,
 }
 
 impl QualityPass {
     /// A pass over the media files directly under `dir`, with the collection's
-    /// `piles`. Also returns the files to measure, in name order.
-    pub fn new(dir: &str, piles: &[Vec<PileFrame>]) -> (QualityPass, Vec<PathBuf>) {
+    /// `stacks`. Also returns the files to measure, in name order.
+    pub fn new(dir: &str, stacks: &[Vec<StackFrame>]) -> (QualityPass, Vec<PathBuf>) {
         let files = media_under(dir, &Default::default());
         let names: std::collections::HashSet<String> =
             files.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        let mut pile_of = std::collections::HashMap::new();
+        let mut stack_of = std::collections::HashMap::new();
         let mut waiting = Vec::new();
-        for (i, pile) in piles.iter().enumerate() {
-            let here: std::collections::HashSet<&String> = pile.iter().map(|(n, _)| n).filter(|n| names.contains(*n)).collect();
+        for (i, stack) in stacks.iter().enumerate() {
+            let here: std::collections::HashSet<&String> = stack.iter().map(|(n, _)| n).filter(|n| names.contains(*n)).collect();
             for n in &here {
-                pile_of.insert((*n).clone(), i);
+                stack_of.insert((*n).clone(), i);
             }
             waiting.push(here.len());
         }
         let total = files.len();
-        (QualityPass { measured: Default::default(), piles: piles.to_vec(), pile_of, waiting, total }, files)
+        (QualityPass { measured: Default::default(), stacks: stacks.to_vec(), stack_of, waiting, total }, files)
     }
 
     /// Record the measurement of the frame called `name`; returns the frames whose
-    /// quality is now final (none, one, or a whole pile). A frame recorded twice
+    /// quality is now final (none, one, or a whole stack). A frame recorded twice
     /// changes nothing.
     pub fn record(&mut self, name: &str, m: Measured) -> std::collections::BTreeMap<String, FrameQuality> {
         if self.measured.contains_key(name) {
             return Default::default();
         }
         self.measured.insert(name.to_string(), m);
-        let Some(&p) = self.pile_of.get(name) else {
+        let Some(&p) = self.stack_of.get(name) else {
             let alone = std::iter::once((name.to_string(), self.measured[name].clone())).collect();
-            return quality_in_piles(&alone, &[]);
+            return quality_in_stacks(&alone, &[]);
         };
         self.waiting[p] = self.waiting[p].saturating_sub(1);
         if self.waiting[p] > 0 {
             return Default::default();
         }
-        let of_pile: std::collections::BTreeMap<String, Measured> =
-            self.piles[p].iter().filter_map(|(n, _)| self.measured.get(n).map(|m| (n.clone(), m.clone()))).collect();
-        quality_in_piles(&of_pile, std::slice::from_ref(&self.piles[p]))
+        let of_stack: std::collections::BTreeMap<String, Measured> =
+            self.stacks[p].iter().filter_map(|(n, _)| self.measured.get(n).map(|m| (n.clone(), m.clone()))).collect();
+        quality_in_stacks(&of_stack, std::slice::from_ref(&self.stacks[p]))
     }
 
     /// How many frames have been recorded, and how many there are.
@@ -2402,7 +2402,7 @@ impl QualityPass {
     }
 }
 
-/// Each frame's place in its burst. `frames` are one pile's, in capture order
+/// Each frame's place in its burst. `frames` are one stack's, in capture order
 /// or not: each its capture time and record. They are put in capture order
 /// (a stable sort, so frames within the same second keep the order given, the
 /// camera's numbering) and each judged face's lids read from the record.
@@ -2449,11 +2449,11 @@ pub(crate) fn measure_many(paths: &[PathBuf], detect: bool) -> Vec<analysis::Mea
     out.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().map(Option::unwrap_or_default).collect()
 }
 
-/// The rank and acceptability of one pile's frames, each judged in its burst:
+/// The rank and acceptability of one stack's frames, each judged in its burst:
 /// for each of `frames` (full paths with capture times, unix seconds), in the
 /// order given, [`rank_breakdown`]'s five numbers and [`frame_issues`]' issues.
 /// Reads the stored records only (no detection), like those two.
-pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
+pub fn rank_stack(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
     let paths: Vec<PathBuf> = frames.iter().map(|(p, _)| PathBuf::from(p)).collect();
     let ms = measure_many(&paths, false);
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
@@ -2902,7 +2902,7 @@ mod frame_hook_tests {
         assert_eq!(image_stats_under_with(&dir, &none, &hooks).len(), 3);
         seen("stats");
         reset();
-        assert_eq!(collection_quality_in_piles(&dir, &[], &hooks).len(), 3);
+        assert_eq!(collection_quality_in_stacks(&dir, &[], &hooks).len(), 3);
         seen("quality");
         reset();
         assert_eq!(analyse_folder_with(&dir, &hooks), 3);
@@ -2932,38 +2932,38 @@ mod quality_pass_tests {
         p.file_name().unwrap().to_string_lossy().into_owned()
     }
 
-    /// #45 B2: a pile's frames come out together when its last frame is recorded,
-    /// a frame in no pile comes out alone, and what comes out is what the whole
+    /// #45 B2: a stack's frames come out together when its last frame is recorded,
+    /// a frame in no stack comes out alone, and what comes out is what the whole
     /// collection run gives.
     #[test]
-    fn a_pass_hands_out_a_pile_with_its_last_frame_and_agrees_with_the_whole_run() {
+    fn a_pass_hands_out_a_stack_with_its_last_frame_and_agrees_with_the_whole_run() {
         let dir = three_frames("quality-pass");
         let mut names: Vec<String> = media_under(&dir, &Default::default()).iter().map(|p| name_of(p)).collect();
         names.sort();
         assert_eq!(names.len(), 3);
-        let piles = vec![vec![(names[0].clone(), Some(100)), (names[2].clone(), Some(101))]];
+        let stacks = vec![vec![(names[0].clone(), Some(100)), (names[2].clone(), Some(101))]];
 
-        let (mut pass, todo) = QualityPass::new(&dir, &piles);
+        let (mut pass, todo) = QualityPass::new(&dir, &stacks);
         assert_eq!(todo.len(), 3);
         let m = |n: &str| measure_frame(&Path::new(&dir).join(n));
 
         let mut out = std::collections::BTreeMap::new();
-        assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the pile waits for its second frame");
+        assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the stack waits for its second frame");
         assert_eq!(pass.progress(), (1, 3));
         assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the same frame again");
         assert_eq!(pass.progress(), (1, 3), "...is not counted twice, so the pass can't end early");
         assert!(!pass.is_done());
         let alone = pass.record(&names[1], m(&names[1]));
-        assert_eq!(alone.keys().collect::<Vec<_>>(), [&names[1]], "a frame in no pile comes out alone");
+        assert_eq!(alone.keys().collect::<Vec<_>>(), [&names[1]], "a frame in no stack comes out alone");
         out.extend(alone);
         assert!(!pass.is_done());
-        let pile = pass.record(&names[2], m(&names[2]));
-        assert_eq!(pile.keys().collect::<Vec<_>>(), [&names[0], &names[2]], "the pile comes out whole with its last frame");
-        out.extend(pile);
+        let stack = pass.record(&names[2], m(&names[2]));
+        assert_eq!(stack.keys().collect::<Vec<_>>(), [&names[0], &names[2]], "the stack comes out whole with its last frame");
+        out.extend(stack);
         assert!(pass.is_done());
         assert!(pass.record(&names[0], m(&names[0])).is_empty(), "a frame recorded twice changes nothing");
 
-        let whole = collection_quality_in_piles(&dir, &piles, &FrameHooks::NONE);
+        let whole = collection_quality_in_stacks(&dir, &stacks, &FrameHooks::NONE);
         assert_eq!(out.len(), whole.len());
         for (n, q) in &whole {
             let got = &out[n];

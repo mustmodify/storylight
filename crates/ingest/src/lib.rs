@@ -1821,13 +1821,13 @@ pub struct Ledger {
     pub grouping_merges: Vec<Vec<String>>,
     #[serde(default)]
     pub grouping_splits: Vec<(String, String)>,
-    /// Manual piles: authoritative sets of frames the user has carved out or
+    /// Manual stacks: authoritative sets of frames the user has carved out or
     /// gathered, applied after automatic clustering. This is the mechanism
-    /// behind "create new pile" and drag-to-gather-frames, and unlike merges /
-    /// splits (which reference fragile auto keys) a pile is defined by the
+    /// behind "create new stack" and drag-to-gather-frames, and unlike merges /
+    /// splits (which reference fragile auto keys) a stack is defined by the
     /// filenames it contains, so it survives re-clustering.
     #[serde(default)]
-    pub grouping_piles: Vec<GroupingPile>,
+    pub grouping_stacks: Vec<GroupingStack>,
     /// Collections registered in the library that did not come from a card
     /// import — folders the user added directly, or new collections carved out
     /// of an existing one. Stored as {path, name}.
@@ -1843,7 +1843,7 @@ pub struct Ledger {
     /// Pick/reject flags per photo, keyed by lowercased absolute path.
     /// `1` = pick, `-1` = reject; an absent entry is unflagged. Keyed by path
     /// (not grouping) so a flag survives re-clustering and follows the photo if
-    /// it moves between piles.
+    /// it moves between stacks.
     #[serde(default)]
     pub flags: BTreeMap<String, i8>,
     #[serde(default)]
@@ -1858,10 +1858,10 @@ pub struct RegisteredCollection {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct GroupingPile {
+pub struct GroupingStack {
     /// Lowercased collection folder path.
     pub collection: String,
-    /// Filenames in this pile.
+    /// Filenames in this stack.
     pub files: Vec<String>,
     pub name: Option<String>,
 }

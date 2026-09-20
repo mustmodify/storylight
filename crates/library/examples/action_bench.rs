@@ -6,13 +6,13 @@
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example action_bench -- \
-//!       <folder> [--n 60] [--pile 12] [--act-at 3] [--workers W] [--reps 3]
+//!       <folder> [--n 60] [--stack 12] [--act-at 3] [--workers W] [--reps 3]
 //!       [--load N] [--max-secs 300] [--only inline|parallel|queued]
 //!
 //! Reads the first `--n` media files of `<folder>` in name order (read-only).
 //! A chore pass over all of them is queued at `Collection` and served by the
 //! workers (lowest priority); `--act-at` seconds in, the action asks for
-//! `--pile` frames from the middle. Each run has cold caches in a throwaway
+//! `--stack` frames from the middle. Each run has cold caches in a throwaway
 //! folder (never the app's). `--load N` runs N busy threads at normal priority
 //! beside the workers. The table gives the action's wait, median (min-max).
 //! `--only` runs one way alone (and its warm-up), so an outside sampler can read
@@ -40,7 +40,7 @@ use storylight_library::work::{Job, Lane, Want, WorkQueue, Workers};
 /// action's wait in seconds (from asking to the ranks in hand).
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
-    /// `rank_pile` on the caller's thread: frames one after another.
+    /// `rank_stack` on the caller's thread: frames one after another.
     Inline,
     /// The caller measures the frames itself, on `workers` threads of its own at
     /// normal priority, then ranks.
@@ -49,7 +49,7 @@ enum Way {
     Queued,
 }
 
-fn run(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, act_at: f64, way: Way) -> f64 {
+fn run(files: &[PathBuf], stack: &std::ops::Range<usize>, workers: usize, act_at: f64, way: Way) -> f64 {
     let q = WorkQueue::new();
     let done: Arc<(Mutex<HashSet<String>>, Condvar)> = Arc::new((Mutex::new(HashSet::new()), Condvar::new()));
     let w = {
@@ -65,7 +65,7 @@ fn run(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, act_at:
         q.push(Job { photo: p.to_string_lossy().into_owned(), collection: "bench".into(), want, lane: Lane::Collection, order: i as u64 });
     }
     std::thread::sleep(Duration::from_secs_f64(act_at));
-    let stack: Vec<(String, Option<i64>)> = pile.clone().map(|i| (files[i].to_string_lossy().into_owned(), None)).collect();
+    let stack: Vec<(String, Option<i64>)> = stack.clone().map(|i| (files[i].to_string_lossy().into_owned(), None)).collect();
     let t = Instant::now();
     if way == Way::InlineParallel {
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -88,7 +88,7 @@ fn run(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, act_at:
             have = done.1.wait_timeout(have, Duration::from_millis(200)).unwrap().0;
         }
     }
-    let ranked = lib::rank_pile(&stack); // inline: decodes what is missing, reads the rest
+    let ranked = lib::rank_stack(&stack); // inline: decodes what is missing, reads the rest
     assert_eq!(ranked.len(), stack.len());
     let wait = t.elapsed().as_secs_f64();
     q.close();
@@ -103,15 +103,15 @@ fn spread(v: &mut [f64]) -> String {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let dir = args.next().expect("usage: action_bench <folder> [--n 60] [--pile 12] [--act-at 3] [--workers W] [--reps 3] [--load N] [--max-secs 300]");
-    let (mut n, mut pile_len, mut act_at, mut workers, mut reps, mut load, mut max_secs) =
+    let dir = args.next().expect("usage: action_bench <folder> [--n 60] [--stack 12] [--act-at 3] [--workers W] [--reps 3] [--load N] [--max-secs 300]");
+    let (mut n, mut stack_len, mut act_at, mut workers, mut reps, mut load, mut max_secs) =
         (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize, 0usize, 300u64);
     let mut only: Option<String> = None;
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
             "--n" => n = next().parse().unwrap(),
-            "--pile" => pile_len = next().parse().unwrap(),
+            "--stack" => stack_len = next().parse().unwrap(),
             "--act-at" => act_at = next().parse().unwrap(),
             "--workers" => workers = next().parse().unwrap(),
             "--reps" => reps = next().parse().unwrap(),
@@ -133,11 +133,11 @@ fn main() {
     files.sort();
     files.truncate(n);
     let n = files.len();
-    let start = n.saturating_sub(pile_len) / 2;
-    let pile = start..(start + pile_len).min(n);
+    let start = n.saturating_sub(stack_len) / 2;
+    let stack = start..(start + stack_len).min(n);
     println!(
         "{n} frames from {dir}; the action asks for frames {}..{} {act_at} s into the chore pass; {workers} workers at lowest priority",
-        pile.start, pile.end
+        stack.start, stack.end
     );
     let stop = Arc::new(AtomicBool::new(false));
     let spinners: Vec<_> = (0..load)
@@ -161,7 +161,7 @@ fn main() {
         let cache = root.join(format!("cache{k}"));
         std::fs::create_dir_all(&cache).unwrap();
         let _cache = storylight_ingest::localdata::redirect_local_data(&cache); // cold, and never JW's
-        run(&files, &pile, workers, act_at, way)
+        run(&files, &stack, workers, act_at, way)
     };
     let way_of = |name: &str| match name {
         "inline" => Way::Inline,

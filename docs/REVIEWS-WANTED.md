@@ -22,7 +22,7 @@ Code first; docs-only merges are lower priority.
 ## Code
 
 - `2bceff6`..the commit adding this line (wt/facerank, facerank builder sessions): the judged face's sharpness replaces the frame's in the rank; an eyes grade (MediaPipe Face Mesh + Blendshapes, new `crates/vision/src/facemesh.rs`) caps it, issue `eyes-closed`; RT-DETR optional (`ModelSet`, `TileTrigger`, `persons_searched`); head pitch stored; `RULES_VERSION` 2 (one re-measure per frame). Look hardest at `subjects.rs` (`measure_timed` eye pass, `open_pair`), `rank_parts`, the face crop in `facemesh.rs`. Not tried in the app.
-- `5043928`..the commit adding this line (wt/facerank part 2, facerank builder): eyes judged in the burst (JW: "use burst and head tilt"): `rubric::face::{burst_at, eyes_call}`, `rank_parts_in` / `issues_in`, `collection_quality_in_piles` + `library_quality` reading the catalog's piles and capture times, `rank_pile` in MCP `stack_rank_get`. Look hardest at `burst_at`'s walk, the capture-time lookup by canonical path in `library_cmds.rs` / `mcp.rs`, and that single-frame views stay per frame. `rank_pile` has no test of its own. Not tried in the app.
+- `5043928`..the commit adding this line (wt/facerank part 2, facerank builder): eyes judged in the burst (JW: "use burst and head tilt"): `rubric::face::{burst_at, eyes_call}`, `rank_parts_in` / `issues_in`, `collection_quality_in_stacks` + `library_quality` reading the catalog's stacks and capture times, `rank_stack` in MCP `stack_rank_get`. Look hardest at `burst_at`'s walk, the capture-time lookup by canonical path in `library_cmds.rs` / `mcp.rs`, and that single-frame views stay per frame. `rank_stack` has no test of its own. Not tried in the app.
 
 ## Reviewed, findings being fixed
 
@@ -67,7 +67,7 @@ Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authorin
 - A big JPEG costs ~55 ms of GPU time per NR drag frame.
 - The histogram shows the image before NR.
 
-`47e99c8` + `e7dcb26` (zoom-ui, pile order) were reviewed, and the findings are fixed. Notes left:
+`47e99c8` + `e7dcb26` (zoom-ui, stack order) were reviewed, and the findings are fixed. Notes left:
 - The drop-zone hit test is untested.
 - There is no keyboard way to reorder.
 

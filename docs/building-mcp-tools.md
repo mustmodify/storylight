@@ -64,8 +64,8 @@ or `count` plus `offset`, and say in the reply how to fetch the rest.
 | `collection_row(cat, uuid)` / `collection_dir(cat, uuid)` (mcp.rs) | a collection's `(folder, name)` / folder |
 | `collection_media(dir)` (mcp.rs) | its media files, filename order |
 | `cat.collections_with_ids()` | `(uuid, path, name)` for every collection |
-| `cat.pile_by_uuid(uuid)` | `Option<PileDetail>`: `uuid`, `name`, `collection_name`, `files`, `paths` |
-| `cat.collection_row_for_uuid(uuid)` + `cat.piles_with_ids(row)` | a collection's piles: `(uuid, name, files)` |
+| `cat.stack_by_uuid(uuid)` | `Option<StackDetail>`: `uuid`, `name`, `collection_name`, `files`, `paths` |
+| `cat.collection_row_for_uuid(uuid)` + `cat.stacks_with_ids(row)` | a collection's stacks: `(uuid, name, files)` |
 | `cat.flags_under(dir)` | lowercased path -> flag (-1 / 0 / 1) |
 | `cat.analysis_under(dir)` | `(path, exif_json, stats_json)`; `tags_for(exif, stats)` (mcp.rs) derives tags |
 | `cat.dims_under(dir)` | display-oriented `(width, height)` |

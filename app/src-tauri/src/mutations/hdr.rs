@@ -10,9 +10,9 @@
 //! The merge works in memory and writes the DNG only when it has finished, so a cancelled or
 //! failed merge leaves nothing behind. When it has written the file the job registers it in
 //! the collection (the collection scan finds a new file like any other), and one step on the
-//! command lane ([`FINISH`], which is not a command: the same shape as `pile.reset`'s steps)
+//! command lane ([`FINISH`], which is not a command: the same shape as `stack.reset`'s steps)
 //! puts it in the stack the bracket's Base is in and records ONE library history entry,
-//! "HDR merge" (the stack's `pile.*` facts are the proof for any screen showing it). A Base that
+//! "HDR merge" (the stack's `stack.*` facts are the proof for any screen showing it). A Base that
 //! is in no stack records no entry, so that merge cannot be undone: its file stays.
 //!
 //! One merge at a time: three frames of 45 MP are about a gigabyte, and a second request while
@@ -24,11 +24,11 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, PileSnap};
+use storylight_catalog::{pathkey, Actor, Catalog, StackSnap};
 use storylight_pipeline::hdr::{self, Src};
 use storylight_pipeline::CancelFlag;
 
-use super::{history, pile};
+use super::{history, stack};
 use crate::commands::Run;
 use crate::tasks;
 
@@ -393,10 +393,10 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let kinds = cat
         .transaction(|tx| {
             let row = tx.collection_row(&coll)?;
-            let Some(uuid) = tx.piles_holding(row, &[base.to_string()])?.into_iter().next() else {
+            let Some(uuid) = tx.stacks_holding(row, &[base.to_string()])?.into_iter().next() else {
                 return Ok(None);
             };
-            let mut now: PileSnap = pile::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
+            let mut now: StackSnap = stack::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
             // The collection scan that registered the file usually grouped it with its own bracket
             // already (same capture time); if not, put it in.
             let mut ungrouped = Vec::new();
@@ -405,8 +405,8 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
                 let mut images = now.files.clone();
                 images.push(file.to_string());
                 ungrouped = tx.without_entry(row, &[file.to_string()])?;
-                tx.update_pile(Some(&uuid), Some(&images), actor, Some(&coll))?;
-                now = pile::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
+                tx.update_stack(Some(&uuid), Some(&images), actor, Some(&coll))?;
+                now = stack::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
             }
             // The merge is ONE step whichever way the file got into the stack: undo takes it out
             // (and, in the history's own handler, deletes the file); the step before is the same
@@ -414,8 +414,8 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
             let mut before = now.clone();
             before.files.retain(|f| f != file);
             let (before, after) = (vec![before], vec![now]);
-            let kinds = pile::kinds_of(&before, &after);
-            let (forward, inverse) = pile::ops_of(&coll, &before, &after, ungrouped);
+            let kinds = stack::kinds_of(&before, &after);
+            let (forward, inverse) = stack::ops_of(&coll, &before, &after, ungrouped);
             history::record(
                 tx,
                 &history::Entry { scope: history::LIBRARY, msg_id: by, topic: TOPIC, actor, label: "HDR merge".into() },
@@ -426,7 +426,7 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
         })
         .map_err(|e| e.to_string())?;
     if let Some(kinds) = kinds {
-        pile::publish(collection, by, "update", &kinds);
+        stack::publish(collection, by, "update", &kinds);
     }
     Ok(Value::Null)
 }
@@ -441,8 +441,8 @@ fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, 
     let marked = cat
         .transaction(|tx| {
             let row = tx.collection_row(coll)?;
-            let Some(uuid) = tx.piles_holding(row, &[base.to_string()])?.into_iter().next() else { return Ok(None) };
-            let grouped = pile::snaps(tx, &[uuid.clone()])?.first().is_some_and(|p| p.files.iter().any(|f| f == file));
+            let Some(uuid) = tx.stacks_holding(row, &[base.to_string()])?.into_iter().next() else { return Ok(None) };
+            let grouped = stack::snaps(tx, &[uuid.clone()])?.first().is_some_and(|p| p.files.iter().any(|f| f == file));
             if !grouped {
                 return Ok(None);
             }
@@ -456,7 +456,7 @@ fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, 
         })
         .map_err(|e| e.to_string())?;
     if let Some(uuid) = marked {
-        pile::publish(&pathkey::canon_keep_case(coll), by, "redo", &storylight_catalog::PileKinds { changed: vec![uuid], ..Default::default() });
+        stack::publish(&pathkey::canon_keep_case(coll), by, "redo", &storylight_catalog::StackKinds { changed: vec![uuid], ..Default::default() });
         return Ok(json!({ "status": "applied" }));
     }
     match history::step(cat, scope, true, actor).map_err(|e| e.to_string())? {
@@ -525,8 +525,8 @@ mod tests {
         Message::backend(FINISH, json!({ "collection": COLL, "base": "b.cr3", "file": file, "by": "m-hdr-1" }))
     }
 
-    fn pile_files(c: &Catalog) -> Vec<String> {
-        c.piles_of(COLL).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
+    fn stack_files(c: &Catalog) -> Vec<String> {
+        c.stacks_of(COLL).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
     }
 
     /// The step after the merge: the new file joins the stack its Base is in (when the scan has not
@@ -541,9 +541,9 @@ mod tests {
             if already_grouped {
                 files.push("b-SL-HDR.dng".into()); // the collection scan grouped it by capture time
             }
-            c.replace_draft_piles(COLL, &[storylight_catalog::NewDraftPile { name: None, files }]).unwrap();
+            c.replace_draft_stacks(COLL, &[storylight_catalog::NewDraftStack { name: None, files }]).unwrap();
             assert_eq!(finish(&c, &finish_msg("b-SL-HDR.dng")).unwrap(), Value::Null);
-            assert!(pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "in the Base's stack: {:?}", pile_files(&c));
+            assert!(stack_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "in the Base's stack: {:?}", stack_files(&c));
             let entries = c.history_list("library", 10).unwrap();
             assert_eq!(entries.iter().map(|e| (e.label.as_str(), e.topic.as_str())).collect::<Vec<_>>(), vec![("HDR merge", TOPIC)], "one entry, {already_grouped}");
 
@@ -551,11 +551,11 @@ mod tests {
             assert!(matches!(undone, history::Outcome::Applied { ref label, .. } if label == "HDR merge"), "{undone:?}");
             // The step says which entry it stepped, so the caller deleting that entry's file can check.
             assert!(matches!(&undone, history::Outcome::Applied { msg_id, .. } if *msg_id == entries[0].msg_id), "{undone:?}");
-            assert!(!pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "undo takes it out of the stack");
-            assert_eq!(pile_files(&c).len(), 3, "and leaves the exposures where they were");
+            assert!(!stack_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "undo takes it out of the stack");
+            assert_eq!(stack_files(&c).len(), 3, "and leaves the exposures where they were");
             let redone = history::step(&c, history::LIBRARY, true, Actor::User).unwrap();
             assert!(matches!(redone, history::Outcome::Applied { .. }), "{redone:?}");
-            assert!(pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "redo puts it back");
+            assert!(stack_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "redo puts it back");
         }
     }
 
@@ -582,7 +582,7 @@ mod tests {
     /// A Base that is in no stack leaves nothing to record: the step is quiet, not an error.
     #[test]
     fn a_base_in_no_stack_records_nothing() {
-        let c = cat("nopile");
+        let c = cat("nostack");
         c.collection_add(COLL, "Shoot", "registered").unwrap();
         assert_eq!(finish(&c, &finish_msg("b-SL-HDR.dng")).unwrap(), Value::Null);
         assert!(c.history_list("library", 10).unwrap().is_empty());
@@ -606,9 +606,9 @@ mod tests {
         let c = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap().0;
         let coll = dir.to_string_lossy().replace('\\', "/");
         c.collection_add(&coll, "Shoot", "registered").unwrap();
-        c.replace_draft_piles(
+        c.replace_draft_stacks(
             &coll,
-            &[storylight_catalog::NewDraftPile { name: None, files: ["a.cr3", "b.cr3", "c.cr3"].map(String::from).to_vec() }],
+            &[storylight_catalog::NewDraftStack { name: None, files: ["a.cr3", "b.cr3", "c.cr3"].map(String::from).to_vec() }],
         )
         .unwrap();
         let dng = dir.join("b-SL-HDR.dng");
@@ -631,7 +631,7 @@ mod tests {
     /// The files of the stack the merge's Base is in.
     fn stack(m: &Merged) -> Vec<String> {
         let coll = m.dng.parent().unwrap().to_string_lossy().replace('\\', "/");
-        m.c.piles_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
+        m.c.stacks_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
     }
 
     fn undo_msg(confirmed: Option<bool>) -> Message {
@@ -719,10 +719,10 @@ mod tests {
             std::fs::write(&m.dng, b"a merged picture, again").unwrap();
             m.c.set_flag(&pathkey::from_path(&m.dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
             if scan_grouped_it {
-                let uuid = m.c.piles_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).unwrap().uuid;
+                let uuid = m.c.stacks_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).unwrap().uuid;
                 let mut images = stack(&m);
                 images.push("b-SL-HDR.dng".into());
-                m.c.transaction(|tx| tx.update_pile(Some(&uuid), Some(&images), Actor::Algorithm, Some(&coll)).map(|_| ())).unwrap();
+                m.c.transaction(|tx| tx.update_stack(Some(&uuid), Some(&images), Actor::Algorithm, Some(&coll)).map(|_| ())).unwrap();
             }
             let end = Message::backend(
                 FINISH,
@@ -808,8 +808,8 @@ mod tests {
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
         let entries = cat.history_list("library", 10).unwrap();
         assert!(entries.iter().any(|e| e.label == "HDR merge"), "{:?}", entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>());
-        let piles = cat.piles_of(&collection).unwrap();
-        let mine = piles.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a pile");
+        let stacks = cat.stacks_of(&collection).unwrap();
+        let mine = stacks.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a stack");
         assert!(mine.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "{:?}", mine.files);
 
         // Undo (asked, then confirmed): the file is deleted for good and leaves the stack; redo makes it
@@ -833,7 +833,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(dng.exists(), "made again");
-        let again = cat.piles_of(&collection).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == names[0])).unwrap();
+        let again = cat.stacks_of(&collection).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == names[0])).unwrap();
         assert!(again.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "back in its stack: {:?}", again.files);
         assert_eq!(cat.transaction(|tx| tx.history_undo_next("library")).unwrap().map(|e| e.label), Some("HDR merge".to_string()));
         let _ = std::fs::remove_dir_all(&root);

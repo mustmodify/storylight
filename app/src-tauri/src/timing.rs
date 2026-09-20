@@ -311,7 +311,7 @@ mod tests {
         let ev = |name, at| LogEvent { name, at };
         Timed {
             id: id.into(),
-            command: "pile.set".into(),
+            command: "stack.set".into(),
             origin,
             ok: true,
             initiated_at: 100.0,
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(r.stamps.len(), 11, "seven bus events and four UI events; the unknown name is ignored");
         let painted = r.stamps.last().unwrap();
         assert_eq!((painted.log_event.as_str(), painted.at), ("ui_painted", 100.062));
-        assert_eq!((r.command.as_str(), r.origin.as_str(), r.ok, r.size), ("pile.set", "frontend", true, Some(2)));
+        assert_eq!((r.command.as_str(), r.origin.as_str(), r.ok, r.size), ("stack.set", "frontend", true, Some(2)));
 
         // The UI half first, then the bus's.
         assert!(m.ui(ui("b"), now).is_none());

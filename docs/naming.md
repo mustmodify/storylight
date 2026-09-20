@@ -92,7 +92,7 @@ available, and rename that one, which is not always the newest.
 
 | Name | For | JW's ruling |
 |---|---|---|
-| **stack** (pile retired) | a run of near-duplicate frames grouped in a collection | item 150, 2026-09-13: "stack it is" / "stack everywhere". The reason to remember: P is Pick, so the key is S for stack (#589). The rename everywhere is #590 |
+| **stack** (stack retired) | a run of near-duplicate frames grouped in a collection | item 150, 2026-09-13: "stack it is" / "stack everywhere". The reason to remember: P is Pick, so the key is S for stack (#589). The rename everywhere is #590 |
 | **debug build** | the unoptimised build (Cargo profile `dev`) | item 137, 2026-09-13 (§3) |
 | **Developer mode** | the setting that shows the `<dev>` tab (and, with #586, the build in the title bar) | kept, item 137 |
 | **Winnow**, `/winnow` | the view of a stack's frames side by side, in pages, with hold-to-zoom (#579) | item 128, 2026-09-12: "ok go for it". "Survey is actually a terrible name for this... that's Lightroom's word"; "pick" and "cull" ruled out (they clash with the flag and the culling workflow) |
@@ -156,3 +156,4 @@ branch. JW's changes go in §5.
 | `write_new` | writes a file without overwriting (numbered suffix) | ingest | 619b7d4 (wt/export) |
 | `develop_photo` | decodes a photo and applies its edit, ready to render | app | 9cb917b (wt/export) |
 | `export_photo` | exports one photo to the export folder | app | eb74b2c (wt/export) |
+| `lensfun_folder` | the setting for the folder holding the lensfun lens database, which the user downloads (JW item 171: "a is fine, provide link"); Settings label "Lensfun folder — where you put the lensfun lens database" with the download link; DOM id `lensfun-folder`, like `export_folder`. Named by the Tech Lead: JW said "correct" to leaving this leaf to the Tech Lead | ingest (Settings) | not built (#604) |

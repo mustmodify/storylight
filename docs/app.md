@@ -41,24 +41,24 @@ data store (SPEC L-5.1's `.slcat` — built; see
 and JW uses both words interchangeably in conversation, so the UI commits to
 "Library" and only internals say "catalog".
 
-The hierarchy is **library → collection → pile → image**:
+The hierarchy is **library → collection → stack → image**:
 
 | Level | What it is | Where it comes from |
 |---|---|---|
 | Collection | one imported shoot | a folder on disk + an import record |
-| Pile | a run of visually similar frames | drafts from clustering; kept piles from naming / carving by hand |
+| Stack | a run of visually similar frames | drafts from clustering; kept stacks from naming / carving by hand |
 | Image | one file | — |
 
-**All piles are persisted rows** with a `draft` flag. A **draft pile**
+**All stacks are persisted rows** with a `draft` flag. A **draft stack**
 (`draft=1`) is the algorithm's suggestion — disposable, a re-cluster may replace
-it. A **kept pile** (`draft=0`) is a user decision — merge/carve/split/name — and
+it. A **kept stack** (`draft=0`) is a user decision — merge/carve/split/name — and
 re-clustering never touches it. Any edit promotes a draft to kept. Since schema
 v14 the catalog is a tree of positioned elements (`entries`,
-docs/architecture/data.md): a photo is in one pile, loose in the collection
+docs/architecture/data.md): a photo is in one stack, loose in the collection
 (placed: a single, or dissolved/dragged out), or has no entry yet (not
-grouped). Opening a collection *reads* its piles (no re-cluster); clustering is
+grouped). Opening a collection *reads* its stacks (no re-cluster); clustering is
 incremental (groups only photos with no entry). Every membership edit is
-`update_pile`; the grid's order is `pile.order.set`. (Code and catalog scopes still
+`update_stack`; the grid's order is `stack.order.set`. (Code and catalog scopes still
 say `grouping` for compatibility.)
 
 ## Views
@@ -80,9 +80,9 @@ accent colour. The line wraps inside the dropdown's fixed width.
 The landing screen: a **packed, gap-filling grid** (packery-style, done natively
 with CSS grid dense-flow — no library). In priority order — an Import tile,
 recent **collections** (a crossfading slideshow cover with a strip of **square**
-per-scene nominee chips over its lower edge), kept **piles** (the same
+per-scene nominee chips over its lower edge), kept **stacks** (the same
 scattered-prints render as the catalog, via the shared `stackSheets`;
-single-image piles are skipped — a pile of one reads as a stray photo), and
+single-image stacks are skipped — a stack of one reads as a stray photo), and
 **filler** photos (plain 1×1 tiles that plug gaps and carry the layout to the
 bottom edge).
 
@@ -106,14 +106,14 @@ small tiles stay square, and the dense grid re-packs itself.
 
 Because every footprint is a small integer and 1×1 fillers plug the gaps,
 `grid-auto-flow: dense` composes tightly. Fillers are drawn from the collections'
-and piles' **own frames** (recent photos first, then per-scene nominees, then
+and stacks' **own frames** (recent photos first, then per-scene nominees, then
 samples — so a fresh catalog with no develop history still fills), skipping
 frames already on screen as a cover/chip, and each is **verified to load before
 it is drawn** (a broken/missing thumbnail never lands in the grid). A dense-pack
 simulation (`packHeight`) sizes the filler count to complete a flush rectangle
-and at least fill the viewport. Collections and piles are never dropped to fit;
+and at least fill the viewport. Collections and stacks are never dropped to fit;
 the page scrolls if the essentials overrun. Hovering a stack scrubs between three
-of its frames, each at the angle it holds in the pile. `home_data` refetches on
+of its frames, each at the angle it holds in the stack. `home_data` refetches on
 every visit (cached layout paints instantly first); the count histogram is
 fetched alongside and the tiles re-size to their real bins when it lands. Resize
 is **debounced** — the `1fr` columns stretch fluidly during a drag, so the grid
@@ -249,13 +249,13 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)
 
-Lists collections from the catalog, then clusters one into **draft piles**.
+Lists collections from the catalog, then clusters one into **draft stacks**.
 
 Opening a collection never blocks: the scan runs on the isolated index pool and
-**streams partial results** — piles form, slide, and merge on screen while
+**streams partial results** — stacks form, slide, and merge on screen while
 fingerprinting continues (adaptively: a warm re-open renders once with no
-intermediate flash; a new pile is placed where capture order puts it, before the
-later piles already on screen, not at the end, and the view follows it only when
+intermediate flash; a new stack is placed where capture order puts it, before the
+later stacks already on screen, not at the end, and the view follows it only when
 it is the latest; #225), with a progress bar,
 **a collection an import is filling is not scanned as a whole (#559):** the
 header reads "importing N of M", each `photo.added` fact appends its photos at
@@ -269,7 +269,7 @@ in the Tasks button. Full design: [async.md](async.md).
 
 Clustering is two passes, and the shape matters — the first attempt chained each
 frame to its immediate predecessor and fragmented a 678-frame concert into 251
-piles, because one twitchy frame severs a run permanently and a difference hash
+stacks, because one twitchy frame severs a run permanently and a difference hash
 on a dim stage is noisy enough for that to happen constantly.
 
 1. Each frame gets a **signature**: a 64-bit difference hash (structure) plus a
@@ -288,25 +288,25 @@ on a dim stage is noisy enough for that to happen constantly.
 the oak-chorus concert (before #580, with one reach for centroid and neighbour):
 threshold 12 → 229 groupings, 22 → 78 (the default then), 30 → 11.
 
-Groupings render as piles of prints. Scatter angles are seeded from the grouping
-key via xorshift so a pile looks **identical on every render** rather than
+Groupings render as stacks of prints. Scatter angles are seeded from the grouping
+key via xorshift so a stack looks **identical on every render** rather than
 reshuffling as you scroll; the top sheet sits at exactly 0°.
 
-Users can name a pile (naming a draft **promotes it to a kept pile**), drag one
+Users can name a stack (naming a draft **promotes it to a kept stack**), drag one
 stack onto another to gather them (a dragged member of a checkbox selection
 brings the selection with it), and shift-click a frame to split there. All of it
 persists in the catalog and is re-applied on rescan — splits before merges,
-since a split can create the anchor a merge refers to. A dissolved pile or a
-frame dragged out stays apart: grouping never re-piles a photo the user placed.
+since a split can create the anchor a merge refers to. A dissolved stack or a
+frame dragged out stays apart: grouping never re-stacks a photo the user placed.
 
 **Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
 another card, or into the gap beside it, shows an insertion bar and moves it
 there; its middle still merges (`dropZoneAt`). A drop sends the collection's
-whole new order as one undoable `pile.order.set` request, and the order persists
+whole new order as one undoable `stack.order.set` request, and the order persists
 per collection. The grid shows placed elements by position, then never-placed
-ones by capture time (new piles are appended; JW), then photos grouping
+ones by capture time (new stacks are appended; JW), then photos grouping
 hasn't reached yet. After a reorder, an edit stays where it happens: a stack
-made from loose photos takes their place, a dissolved pile's photos take its
+made from loose photos takes their place, a dissolved stack's photos take its
 place. While the grouping scan is still running, a reorder is held in the UI
 (per collection, re-applied to each partial) and sent when the scan finishes —
 no entry is made for a photo grouping hasn't handled (JW).
@@ -317,7 +317,7 @@ interactive (scrollable, a real drop target), above it. Dragging a frame out
 of the drawer onto another stack keeps the drawer open: the frame flies
 (Solitaire-style arc-and-tumble, `fly-ghost`/`@keyframes fly-ghost`) to its
 new home and the drawer's remaining on-screen frames slide to fill the gap
-(a FLIP animation played only when actually visible, so a 1000-frame pile doesn't
+(a FLIP animation played only when actually visible, so a 1000-frame stack doesn't
 animate what nobody can see). A focus cursor moves with the arrow keys
 (Up/Down by a grid row); **P picks, X rejects, U clears, C pins the
 collection's cover** — acting on the multi-selection when there is one
@@ -333,12 +333,12 @@ yet — see @TODO.md. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from
 Develop's viewport — see `viewport_wndproc` — since that view's photo area
 isn't part of the DOM at all); double-click or Enter opens Develop. Frames
-drag into piles from here too.
+drag into stacks from here too.
 
 **On the collection grid itself** (drawer closed): P/X/U and a right-click menu
-flag every frame in the selected cards, and rubber-band select spans piles and
+flag every frame in the selected cards, and rubber-band select spans stacks and
 single photos together (`applyGridFlag`/`showGridMenu`/`paintGridFlags` — a card
-shows ⚑/✕ for a single, pick/reject counts for a pile). Clicking a **single-image
+shows ⚑/✕ for a single, pick/reject counts for a stack). Clicking a **single-image
 card opens Develop directly** rather than an empty drawer; single photos are
 deliberately not nameable. Collection/tile **dates come from EXIF capture time**
 (`captured_range_under`), not mtime, so a copied folder no longer redates itself
@@ -354,7 +354,7 @@ MCP `photo_search`; neither blocks anything on screen.
 The **assistant (MCP) surface** over the library now spans the cull cycle,
 alongside `photo_search`/`collection_list`/`sheet_list`/`sheet_get`:
 `frame_list` (enumerate a collection's frames with flag + camera-fact tags),
-`frame_metrics_get` and `stack_rank_get` (per-frame quality, and a pile ordered
+`frame_metrics_get` and `stack_rank_get` (per-frame quality, and a stack ordered
 best-first — both reuse the library's existing `rank_score`/acceptability scoring,
 @docs/design/best-of-stack.md; `frame_metrics_get` opens with a grade histogram),
 and `frame_render` (export orientation-corrected, web-sized JPEGs from the raws
@@ -362,13 +362,13 @@ as the camera renders them, without Develop edits, never enlarged: a source
 smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
-with an optional `min_score` check). `sheet_get` shows a pile, chosen
+with an optional `min_score` check). `sheet_get` shows a stack, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + an origin id that is only carried: it never chains writes or groups undo;
-@docs/design/task-system.md §5). `pile_set` (make, change, rename or dissolve a stack)
-lets an assistant reorganise stacks through the same `pile.set` and
-`pile.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
+@docs/design/task-system.md §5). `stack_set` (make, change, rename or dissolve a stack)
+lets an assistant reorganise stacks through the same `stack.set` and
+`stack.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
@@ -556,7 +556,7 @@ Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
 `Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload); a
 non-raw splits the same way into `decode_rgb_image` and `load_decoded_image`.
 **The wanted list** (decodes.rs, @docs/design/wanted-list-decodes.md): the UI
-reports where Develop is (`attention/set`: the open photo, its pile, where it
+reports where Develop is (`attention/set`: the open photo, its stack, where it
 sits in it) and every open sets the same position. `next_to_decode` turns the
 position and what is already decoded into the photos worth decoding, best first:
 the open photo, then +1, -1, +2, -2, then two ahead for every one behind, as far
@@ -571,7 +571,7 @@ returns, which for a mapped read is the end of the decompress. A decode an open
 is waiting for starts at once even then, on one decode over the worker count
 (never two: while that place is held the newest open waits for a decode to
 end). `open_image` awaits only the open photo's decode (a store hit at once),
-so arrow-stepping through a pile is
+so arrow-stepping through a stack is
 near-instant (~30–60 ms) instead of paying the full decode each time; a cold
 jump to an un-neighboured frame still pays ~800 ms. The open photo is read the
 way rawler maps the file (no read stop point); every other entry is read in
@@ -597,7 +597,7 @@ GPU readback is too costly to do on every frame of a drag.
 A header tab beside Develop that lists every value Storylight measures or
 derives about the open photo, graded or not, as `name | value (unit) | grade`
 in collapsible sections. The photo is the one Develop has open
-(`developContext`; the arrow keys step the same pile) shown as a plain 1024 px
+(`developContext`; the arrow keys step the same stack) shown as a plain 1024 px
 thumbnail, and the panel reuses Develop's card styling. Going back to Develop
 opens the frame Analysis stepped to.
 
@@ -694,10 +694,10 @@ any is the whole penalty, with more each costs less; the issue says how many
 of the faces blinked). Lowered lids
 are told apart by the burst (`rubric::face::burst_at`): the collection's
 quality pass (`library_quality`, a job per photo on the work queue, #45 Phase B
-slice B2) and MCP `stack_rank_get` judge each pile's frames
+slice B2) and MCP `stack_rank_get` judge each stack's frames
 with their capture times, and lids lowered for 3 frames in a row or more
 (each within a second of the last) are a held pose, not penalised, while a
-shorter run beside open eyes is a blink. A frame in no pile or with no
+shorter run beside open eyes is a blink. A frame in no stack or with no
 neighbours, and every single-frame view (Analysis, `frame_metrics_get`,
 `frame_issues`), is judged alone: lowered lids on a head bowed 8 degrees or
 more (`Eyes.pitch`) look down, otherwise they are closed. A frame with
@@ -764,7 +764,7 @@ show. The raw numbers come from two places:
 - **The raw check chore** (`raw_check_collection`, started when the quality pass
   ends (`work.rs`) after it scores a collection, one per collection at a time, the
   `rawcheck` task): only frames the preview flags (blown grade under 4); a
-  preview-clean frame is taken as raw-clean and never decoded. Per pile
+  preview-clean frame is taken as raw-clean and never decoded. Per stack
   (from the catalog) and per run at the same exposure (EV at ISO 100 from the
   stored EXIF, within a third of a stop, so a bracket's frames are never mixed;
   a frame without EXIF is on its own), the worst preview is checked first. A
@@ -814,7 +814,7 @@ program).
 
 | What | Where |
 |---|---|
-| Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
+| Everything persistent (names, merges, splits, imports, flags, stacks, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
 | Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
@@ -849,13 +849,13 @@ of here — this list is what's built but incomplete or approximate.
   (Picks only / Hide rejects) exists, but there is no auto-advance culling mode
   and no export — the cull → deliver loop is open at the deliver end.
 - Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
-  later stays in separate piles. The descriptor is hand-rolled, not the CLIP
+  later stays in separate stacks. The descriptor is hand-rolled, not the CLIP
   embedding SPEC L-5.9b calls for.
 - Thumbnail cache never evicts.
 - No split for a *collection*, only for events and groupings.
 - Quality is sharpness-only so far (a composite Issue model is in place; exposure/eyes/composition are future one-line additions). Absolute VoL thresholds want recalibration across more collections; sensor noise inflates VoL.
 - New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
-- Frame drag-to-stack "moves" via a union pile; built without live testing.
+- Frame drag-to-stack "moves" via a union stack; built without live testing.
 - Library state is in memory: reopening the app returns to Home.
 - **Auto-tags are camera-fact + develop-state only.** On opening a collection,
   two background passes read each frame once and store the results: a metadata

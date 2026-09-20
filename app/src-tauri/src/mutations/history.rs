@@ -29,7 +29,7 @@ use super::{develop, flag};
 
 pub const UNDO: &str = "history.undo";
 pub const REDO: &str = "history.redo";
-/// The library's history scope: flags, piles (stacking, names, order) and covers.
+/// The library's history scope: flags, stacks (stacking, names, order) and covers.
 pub const LIBRARY: &str = "library";
 
 #[derive(Debug, PartialEq)]
@@ -96,7 +96,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             for fact in &facts {
                 match fact {
                     Fact::Flags(changes) => reply["changes"] = json!(changes),
-                    Fact::Piles { collection, .. } | Fact::Cover { collection, .. } => {
+                    Fact::Stacks { collection, .. } | Fact::Cover { collection, .. } => {
                         reply["collection"] = json!(collection)
                     }
                     Fact::Develop { path, edit } => {
@@ -267,7 +267,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mutations::{cover, name, order, pile};
+    use crate::mutations::{cover, name, order, stack};
     use storylight_catalog::Catalog;
 
     fn cat(name: &str) -> Catalog {
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost() {
-        let (c, x, _y) = two_piles("pile-moved-undo");
+        let (c, x, _y) = two_stacks("stack-moved-undo");
         edit(&c, "m1", Some(&x), None); // dissolve X = {a, b, c}
         move_out(&c, "a.cr3");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
@@ -368,8 +368,8 @@ mod tests {
     }
 
     #[test]
-    fn redoing_a_new_pile_after_a_member_moved_is_a_conflict_not_a_ghost() {
-        let (c, _x, _y) = two_piles("pile-moved-redo");
+    fn redoing_a_new_stack_after_a_member_moved_is_a_conflict_not_a_ghost() {
+        let (c, _x, _y) = two_stacks("stack-moved-redo");
         edit(&c, "m1", None, Some(&["b.cr3", "d.cr3"]));
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
         move_out(&c, "b.cr3");
@@ -420,11 +420,11 @@ mod tests {
             tx.history_push(&storylight_catalog::NewHistory {
                 scope: LIBRARY.into(),
                 msg_id: "m2".into(),
-                topic: pile::TOPIC.into(),
+                topic: stack::TOPIC.into(),
                 actor: "user".into(),
-                label: "Pile edit".into(),
-                op: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
-                inverse: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
+                label: "Stack edit".into(),
+                op: r#"{"op":"set_stacks","collection":"C:/nowhere","stacks":[],"remove":[],"ungroup":[]}"#.into(),
+                inverse: r#"{"op":"set_stacks","collection":"C:/nowhere","stacks":[],"remove":[],"ungroup":[]}"#.into(),
                 prev: "[]".into(),
             })?;
             Ok(())
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(flag_of(&c, A), -1);
     }
 
-    // --- pile edits ---------------------------------------------------------
+    // --- stack edits ---------------------------------------------------------
 
     const COLL: &str = "e:/photography/shoot";
 
@@ -496,68 +496,68 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A collection with two draft piles X = {a,b,c} and Y = {d,e}.
-    fn two_piles(name: &str) -> (Catalog, String, String) {
+    /// A collection with two draft stacks X = {a,b,c} and Y = {d,e}.
+    fn two_stacks(name: &str) -> (Catalog, String, String) {
         let c = cat(name);
         c.collection_add(COLL, "Shoot", "import").unwrap();
-        c.replace_draft_piles(
+        c.replace_draft_stacks(
             COLL,
             &[
-                storylight_catalog::NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) },
-                storylight_catalog::NewDraftPile { name: None, files: files(&["d.cr3", "e.cr3"]) },
+                storylight_catalog::NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) },
+                storylight_catalog::NewDraftStack { name: None, files: files(&["d.cr3", "e.cr3"]) },
             ],
         )
         .unwrap();
-        let p = c.piles_of(COLL).unwrap();
+        let p = c.stacks_of(COLL).unwrap();
         (c, p[0].uuid.clone(), p[1].uuid.clone())
     }
 
-    /// (uuid, files, draft) per pile, sorted — the observable pile state.
+    /// (uuid, files, draft) per stack, sorted — the observable stack state.
     fn state(c: &Catalog) -> Vec<(String, Vec<String>, bool)> {
-        let mut v: Vec<_> = c.piles_of(COLL).unwrap().into_iter().map(|p| (p.uuid, p.files, p.draft)).collect();
+        let mut v: Vec<_> = c.stacks_of(COLL).unwrap().into_iter().map(|p| (p.uuid, p.files, p.draft)).collect();
         v.sort();
         v
     }
 
     fn edit(c: &Catalog, id: &str, uuid: Option<&str>, images: Option<&[&str]>) -> Option<String> {
         let images = images.map(files);
-        pile::update(c, id, COLL, uuid, images.as_deref(), Actor::User).unwrap()
+        stack::update(c, id, COLL, uuid, images.as_deref(), Actor::User).unwrap()
     }
 
     /// A stack made from the partial results of a first scan takes photos
     /// grouping hasn't handled. Undoing it returns them to that state (no
-    /// entry), not to loose, so the next scan still groups them; redo stacks
+    /// entry), not to loose, so the next scan still groups them; redo history
     /// them again.
     #[test]
     fn undoing_a_mid_scan_stack_leaves_its_photos_for_the_scan() {
-        let c = cat("pile-midscan");
+        let c = cat("stack-midscan");
         c.collection_add(COLL, "Shoot", "import").unwrap();
         let new = edit(&c, "m1", None, Some(&["a.cr3", "b.cr3"])).unwrap();
         assert!(c.entered_files(COLL).unwrap().contains("a.cr3"), "stacked: placed");
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
-        assert!(c.piles_of(COLL).unwrap().is_empty());
+        assert!(c.stacks_of(COLL).unwrap().is_empty());
         assert!(c.entered_files(COLL).unwrap().is_empty(), "back to not grouped, so the scan groups them");
 
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
         assert_eq!(state(&c), [(new, files(&["a.cr3", "b.cr3"]), false)]);
     }
 
-    /// A reorder places the collection's piles; undo puts back the positions
+    /// A reorder places the collection's stacks; undo puts back the positions
     /// exactly (never placed again), and redo replays it.
     #[test]
     fn a_reorder_undoes_to_unplaced_and_redoes() {
         use storylight_catalog::Element;
-        let (c, x, y) = two_piles("pile-order");
+        let (c, x, y) = two_stacks("stack-order");
         let positions = || c.positions_of(COLL).unwrap();
         let unplaced = positions();
         assert!(unplaced.iter().all(|(_, p)| p.is_none()), "nothing placed yet");
 
-        assert!(order::set(&c, "m1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap());
+        assert!(order::set(&c, "m1", COLL, &[Element::Stack(y.clone()), Element::Stack(x.clone())], Actor::User).unwrap());
         let placed = positions();
-        let pos = |u: &str| placed.iter().find(|(e, _)| *e == Element::Pile(u.into())).unwrap().1.unwrap();
+        let pos = |u: &str| placed.iter().find(|(e, _)| *e == Element::Stack(u.into())).unwrap().1.unwrap();
         assert!(pos(&y) < pos(&x), "y now comes first");
-        assert!(!order::set(&c, "m2", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap(),
+        assert!(!order::set(&c, "m2", COLL, &[Element::Stack(y.clone()), Element::Stack(x.clone())], Actor::User).unwrap(),
             "the same order again changes nothing");
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
@@ -566,57 +566,57 @@ mod tests {
         assert_eq!(positions(), placed);
     }
 
-    /// After a reorder, what the user does in place stays in place: a dissolved pile's
-    /// photos take its position, and a pile stacked from loose photos takes theirs,
+    /// After a reorder, what the user does in place stays in place: a dissolved stack's
+    /// photos take its position, and a stack stacked from loose photos takes theirs,
     /// rather than going to the end.
     #[test]
     fn edits_after_a_reorder_stay_where_they_happen() {
         use storylight_catalog::Element;
-        let (c, x, y) = two_piles("pile-order-inplace");
-        order::set(&c, "m1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        let (c, x, y) = two_stacks("stack-order-inplace");
+        order::set(&c, "m1", COLL, &[Element::Stack(y.clone()), Element::Stack(x.clone())], Actor::User).unwrap();
         let pos = |el: Element| c.positions_of(COLL).unwrap().into_iter().find(|(e, _)| *e == el).and_then(|(_, p)| p);
-        let x_at = pos(Element::Pile(x.clone())).unwrap();
+        let x_at = pos(Element::Stack(x.clone())).unwrap();
 
         edit(&c, "m2", Some(&x), None); // dissolve x
-        assert_eq!(pos(Element::Photo("a.cr3".into())), Some(x_at), "a dissolved photo stays where its pile was");
+        assert_eq!(pos(Element::Photo("a.cr3".into())), Some(x_at), "a dissolved photo stays where its stack was");
         assert_eq!(
             [pos(Element::Photo("b.cr3".into())), pos(Element::Photo("c.cr3".into()))],
             [Some(x_at + 1), Some(x_at + 2)],
-            "...its pile-mates just after it, in the pile's order (no ties)"
+            "...its stack-mates just after it, in the stack's order (no ties)"
         );
 
         let z = edit(&c, "m3", None, Some(&["a.cr3", "b.cr3"])).unwrap();
-        assert_eq!(pos(Element::Pile(z)), Some(x_at), "a pile stacked from those photos stays there too");
-        assert!(pos(Element::Pile(y)).unwrap() < x_at, "and the order around it is unchanged");
+        assert_eq!(pos(Element::Stack(z)), Some(x_at), "a stack stacked from those photos stays there too");
+        assert!(pos(Element::Stack(y)).unwrap() < x_at, "and the order around it is unchanged");
     }
 
-    /// Dissolving a pile leaves its photos loose: placed, so grouping leaves
+    /// Dissolving a stack leaves its photos loose: placed, so grouping leaves
     /// them apart (JW, 2026-08-29).
     #[test]
     fn a_dissolve_leaves_its_photos_loose() {
-        let (c, x, _y) = two_piles("pile-dissolve-loose");
+        let (c, x, _y) = two_stacks("stack-dissolve-loose");
         edit(&c, "m1", Some(&x), None);
         let placed = c.entered_files(COLL).unwrap();
         assert!(["a.cr3", "b.cr3", "c.cr3"].iter().all(|f| placed.contains(*f)), "still placed: {placed:?}");
     }
 
     #[test]
-    fn a_merge_undoes_to_both_piles_with_their_own_ids_and_redoes() {
-        let (c, x, _y) = two_piles("pile-merge");
+    fn a_merge_undoes_to_both_stacks_with_their_own_ids_and_redoes() {
+        let (c, x, _y) = two_stacks("stack-merge");
         let start = state(&c);
         edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3", "e.cr3"]));
         let merged = state(&c);
         assert_eq!(merged.len(), 1);
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
-        assert_eq!(state(&c), start, "undo restores both piles, same uuids, still drafts");
+        assert_eq!(state(&c), start, "undo restores both stacks, same uuids, still drafts");
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
         assert_eq!(state(&c), merged);
     }
 
     #[test]
-    fn a_dissolved_pile_comes_back_as_itself() {
-        let (c, x, _y) = two_piles("pile-dissolve");
+    fn a_dissolved_stack_comes_back_as_itself() {
+        let (c, x, _y) = two_stacks("stack-dissolve");
         let start = state(&c);
         edit(&c, "m1", Some(&x), None);
         assert_eq!(state(&c).len(), 1);
@@ -625,8 +625,8 @@ mod tests {
     }
 
     #[test]
-    fn carving_a_new_pile_undoes_by_removing_it() {
-        let (c, _x, _y) = two_piles("pile-carve");
+    fn carving_a_new_stack_undoes_by_removing_it() {
+        let (c, _x, _y) = two_stacks("stack-carve");
         let start = state(&c);
         let new = edit(&c, "m1", None, Some(&["b.cr3", "d.cr3"])).unwrap();
         assert!(state(&c).iter().any(|(u, _, _)| *u == new));
@@ -636,11 +636,11 @@ mod tests {
 
     #[test]
     fn a_recluster_after_an_edit_blocks_its_undo() {
-        let (c, x, _y) = two_piles("pile-recluster");
+        let (c, x, _y) = two_stacks("stack-recluster");
         // Keep X with one frame fewer, then re-cluster (drafts rebuilt; X is kept).
         edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3"]));
         c.transaction(|tx| {
-            tx.update_pile(Some(&x), Some(&files(&["a.cr3"])), Actor::User, None)?;
+            tx.update_stack(Some(&x), Some(&files(&["a.cr3"])), Actor::User, None)?;
             Ok(())
         })
         .unwrap();
@@ -650,28 +650,28 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_undoes_both_the_grouping_name_and_the_piles_own_name() {
-        let (c, x, _y) = two_piles("rename");
+    fn a_rename_undoes_both_the_grouping_name_and_the_stacks_own_name() {
+        let (c, x, _y) = two_stacks("rename");
         let k = format!("{COLL}|a.cr3");
-        let pile_name = |c: &Catalog| c.transaction(|tx| Ok(tx.pile_snap(&x)?.unwrap().name)).unwrap();
+        let stack_name = |c: &Catalog| c.transaction(|tx| Ok(tx.stack_snap(&x)?.unwrap().name)).unwrap();
         let stored = |c: &Catalog| c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap();
 
         assert!(name::rename(&c, "n1", &k, Some("Sunset"), Actor::User).unwrap());
         assert!(name::rename(&c, "n2", &k, Some("Golden hour"), Actor::User).unwrap());
         assert!(!name::rename(&c, "n3", &k, Some("Golden hour"), Actor::User).unwrap(), "same name = no step");
-        assert_eq!((stored(&c), pile_name(&c)), (Some("Golden hour".into()), Some("Golden hour".into())));
+        assert_eq!((stored(&c), stack_name(&c)), (Some("Golden hour".into()), Some("Golden hour".into())));
 
         step(&c, LIBRARY, false, Actor::User).unwrap();
-        assert_eq!((stored(&c), pile_name(&c)), (Some("Sunset".into()), Some("Sunset".into())));
+        assert_eq!((stored(&c), stack_name(&c)), (Some("Sunset".into()), Some("Sunset".into())));
         step(&c, LIBRARY, false, Actor::User).unwrap();
-        assert_eq!((stored(&c), pile_name(&c)), (None, None));
+        assert_eq!((stored(&c), stack_name(&c)), (None, None));
         step(&c, LIBRARY, true, Actor::User).unwrap();
         assert_eq!(stored(&c), Some("Sunset".into()));
     }
 
     #[test]
     fn a_rename_made_outside_the_history_blocks_undo() {
-        let (c, _x, _y) = two_piles("rename-conflict");
+        let (c, _x, _y) = two_stacks("rename-conflict");
         let k = format!("{COLL}|a.cr3");
         name::rename(&c, "n1", &k, Some("Sunset"), Actor::User).unwrap();
         c.transaction(|tx| tx.set_name(name::SCOPE, &k, Some("Hand edited"))).unwrap();
@@ -680,17 +680,17 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_to_drafts_undoes_back_to_every_kept_pile() {
-        let (c, x, y) = two_piles("reset");
-        // The user keeps both piles (a merge of X with one of Y's frames).
+    fn a_reset_to_drafts_undoes_back_to_every_kept_stack() {
+        let (c, x, y) = two_stacks("reset");
+        // The user keeps both stacks (a merge of X with one of Y's frames).
         edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]));
         let curated = state(&c);
-        // Reset: every pile goes, the algorithm re-clusters into new drafts.
-        let msg = storylight_bus::Message::backend(pile::RESET, serde_json::json!({ "path": COLL }));
+        // Reset: every stack goes, the algorithm re-clusters into new drafts.
+        let msg = storylight_bus::Message::backend(stack::RESET, serde_json::json!({ "path": COLL }));
         let fresh = |c: &Catalog, _p: &str, _params: Option<&Value>| -> Result<Value, String> {
-            c.replace_draft_piles(
+            c.replace_draft_stacks(
                 COLL,
-                &[storylight_catalog::NewDraftPile { name: None, files: files(&["a.cr3", "e.cr3"]) }],
+                &[storylight_catalog::NewDraftStack { name: None, files: files(&["a.cr3", "e.cr3"]) }],
             )
             .map_err(|e| e.to_string())?;
             Ok(Value::Null)
@@ -699,15 +699,15 @@ mod tests {
         let c = std::sync::Arc::new(c);
         let bus = storylight_bus::Bus::new();
         let lane_cat = c.clone();
-        let _lane = bus.receive_lane(&[pile::RESET_BEGIN, pile::RESET_FINISH], move |m| match m.topic.as_str() {
-            pile::RESET_BEGIN => pile::reset_begin(&lane_cat, m),
-            _ => pile::reset_finish(&lane_cat, m),
+        let _lane = bus.receive_lane(&[stack::RESET_BEGIN, stack::RESET_FINISH], move |m| match m.topic.as_str() {
+            stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
+            _ => stack::reset_finish(&lane_cat, m),
         });
-        pile::handle_reset(&bus, &c, &msg, &fresh).unwrap();
-        assert!(state(&c).iter().all(|(u, _, _)| *u != x && *u != y), "reset replaced every pile");
+        stack::handle_reset(&bus, &c, &msg, &fresh).unwrap();
+        assert!(state(&c).iter().all(|(u, _, _)| *u != x && *u != y), "reset replaced every stack");
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
-        assert_eq!(state(&c), curated, "one undo brings the curated piles back, same uuids");
+        assert_eq!(state(&c), curated, "one undo brings the curated stacks back, same uuids");
     }
 
     // --- Develop: one history per photo ------------------------------------
@@ -773,7 +773,7 @@ mod tests {
 
     #[test]
     fn a_cover_pin_undoes_and_redoes() {
-        let (c, _x, _y) = two_piles("cover");
+        let (c, _x, _y) = two_stacks("cover");
         let cover_now = |c: &Catalog| c.transaction(|tx| tx.cover_of(COLL)).unwrap();
         let f1 = format!("{COLL}/a.cr3");
         let f2 = format!("{COLL}/d.cr3");
@@ -793,17 +793,17 @@ mod tests {
     #[test]
     fn a_state_change_outside_the_history_is_a_conflict_for_cover_and_order() {
         use storylight_catalog::Element;
-        let (c, x, y) = two_piles("outside-state");
+        let (c, x, y) = two_stacks("outside-state");
         let f1 = format!("{COLL}/a.cr3");
         cover::set(&c, "c1", COLL, Some(&f1), Actor::User).unwrap();
         c.transaction(|tx| tx.set_cover(COLL, Some(&format!("{COLL}/d.cr3")))).unwrap();
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
         assert_eq!(c.transaction(|tx| tx.cover_of(COLL)).unwrap(), Some(format!("{COLL}/d.cr3")), "the newer pin stands");
 
-        order::set(&c, "o1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        order::set(&c, "o1", COLL, &[Element::Stack(y.clone()), Element::Stack(x.clone())], Actor::User).unwrap();
         c.transaction(|tx| {
             let coll = tx.collection_row(COLL)?;
-            tx.set_positions(coll, &[(Element::Pile(x.clone()), Some(1)), (Element::Pile(y.clone()), Some(2))])
+            tx.set_positions(coll, &[(Element::Stack(x.clone()), Some(1)), (Element::Stack(y.clone()), Some(2))])
         })
         .unwrap();
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
@@ -815,7 +815,7 @@ mod tests {
     #[test]
     fn every_kind_of_change_undoes_and_redoes_through_the_one_step() {
         use storylight_catalog::Element;
-        let (c, x, y) = two_piles("every-kind");
+        let (c, x, y) = two_stacks("every-kind");
         let k = format!("{COLL}|a.cr3");
         let snapshot = |c: &Catalog| {
             (
@@ -830,7 +830,7 @@ mod tests {
         let start = snapshot(&c);
         set(&c, "e1", &[&format!("{COLL}/a.cr3")], 1);
         edit(&c, "e2", Some(&x), Some(&["a.cr3", "b.cr3"]));
-        order::set(&c, "e3", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        order::set(&c, "e3", COLL, &[Element::Stack(y.clone()), Element::Stack(x.clone())], Actor::User).unwrap();
         name::rename(&c, "e4", &k, Some("Sunset"), Actor::User).unwrap();
         cover::set(&c, "e5", COLL, Some(&format!("{COLL}/d.cr3")), Actor::User).unwrap();
         let end = snapshot(&c);
@@ -850,8 +850,8 @@ mod tests {
     }
 
     #[test]
-    fn flags_and_pile_edits_share_one_history() {
-        let (c, x, _y) = two_piles("pile-mixed");
+    fn flags_and_stack_edits_share_one_history() {
+        let (c, x, _y) = two_stacks("stack-mixed");
         let start = state(&c);
         set(&c, "f1", &[A], 1);
         edit(&c, "p1", Some(&x), None);

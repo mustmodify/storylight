@@ -59,13 +59,13 @@ it once — that is what Storylight is for — then:
 
 - Don't open hundreds of files. **Survey with contact sheets:** `sheet_get` with
   a `collection_id` and a `stride` shows every Nth frame of the shoot on one
-  numbered sheet; with a `stack_id` it shows one pile. Pick finalists from those,
+  numbered sheet; with a `stack_id` it shows one stack. Pick finalists from those,
   then export only the finalists.
 - **Cull near-duplicate bursts** — keep the single best of each run of similar
-  frames. Storylight's piles are those runs, and `stack_rank_get` orders a pile
+  frames. Storylight's stacks are those runs, and `stack_rank_get` orders a stack
   best-first; `frame_metrics_get` checks a specific frame before you keep it.
-- The piles are also a natural source of **album sections** (one per pile, or
-  "the best of each pile") — a suggestion, not a template.
+- The stacks are also a natural source of **album sections** (one per stack, or
+  "the best of each stack") — a suggestion, not a template.
 
 ## 3. Building the page
 

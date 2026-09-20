@@ -1,19 +1,19 @@
-//! `pile.name.set` — name (or clear the name of) a grouping: a pile or a single.
+//! `stack.name.set` — name (or clear the name of) a grouping: a stack or a single.
 //!
 //! Request payload: `{ "key": "<collection dir>|<anchor filename>", "name":
 //! "…" (empty clears), "actor"?: "user" }`. The name lives in two places — the
-//! `names` table keyed by grouping key, and, when the anchor is in a pile, that
-//! pile's own `name` (the home screen reads it). Both old values are recorded,
-//! so an undo puts both back. Publishes `pile.changed` for the collection.
+//! `names` table keyed by grouping key, and, when the anchor is in a stack, that
+//! stack's own `name` (the home screen reads it). Both old values are recorded,
+//! so an undo puts both back. Publishes `stack.changed` for the collection.
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops::PileName, Actor, Catalog, Op, SeqId};
+use storylight_catalog::{ops::StackName, Actor, Catalog, Op, SeqId};
 
 use super::history;
 use crate::commands::{apply_change, Change, Run};
 
-pub const TOPIC: &str = "pile.name.set";
+pub const TOPIC: &str = "stack.name.set";
 /// The `names` table scope groupings are named in (library_cmds' SCOPE).
 pub const SCOPE: &str = "grouping";
 
@@ -28,21 +28,21 @@ pub fn run(msg: &Message) -> Result<Run, String> {
     Ok(Run::Ops(change(k, name, super::actor_of(&msg.payload))))
 }
 
-/// The change: the grouping's stored name, and the name of the pile its anchor
-/// sits in (found inside the transaction, so it is the pile as it is now).
+/// The change: the grouping's stored name, and the name of the stack its anchor
+/// sits in (found inside the transaction, so it is the stack as it is now).
 fn change(key: String, name: Option<String>, actor: Actor) -> Change {
     let (k, n, shown) = (key.clone(), name.clone(), name.clone());
     Change {
         build: Box::new(move |tx| {
-            let pile = match k.rsplit_once('|') {
-                Some((dir, anchor)) => tx.pile_by_member(dir, anchor)?,
+            let stack = match k.rsplit_once('|') {
+                Some((dir, anchor)) => tx.stack_by_member(dir, anchor)?,
                 None => None,
             };
             Ok(vec![Op::SetName {
                 scope: SCOPE.into(),
                 key: k,
                 name: n.clone(),
-                pile: pile.map(|(uuid, _)| PileName { uuid, name: n }),
+                stack: stack.map(|(uuid, _)| StackName { uuid, name: n }),
             }])
         }),
         scope: history::LIBRARY.into(),

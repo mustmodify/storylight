@@ -29,7 +29,7 @@
 //! Call [`canon`]. Building a key by hand is how #7 happened, and building a
 //! match prefix by hand is how #8 happened: `…/Concert` matched `…/Concert2`,
 //! so flags bled between sibling collections and "Reset" on one wiped the
-//! other's piles. [`dir_prefix`] owns the separator rule now.
+//! other's stacks. [`dir_prefix`] owns the separator rule now.
 //!
 //! Stored keys are migrated to this form by schema v3 (see `schema.rs`).
 

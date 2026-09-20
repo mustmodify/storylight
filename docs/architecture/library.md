@@ -10,7 +10,7 @@ collection" operation.
 ## Grouping: two passes, and why
 
 The naive approach — chain each frame to its predecessor — fragmented a
-678-frame concert into 251 piles, because one twitchy frame severs a run
+678-frame concert into 251 stacks, because one twitchy frame severs a run
 permanently and a difference hash on a dim stage is noisy enough for that to
 happen constantly. So `scan_collection` does:
 
@@ -27,7 +27,7 @@ happen constantly. So `scan_collection` does:
    then holds more than `MAX_STACK` (8) pictures (a bracket counts as one) is cut
    where the look changes most (`split_run`: the largest step between
    neighbours, the one nearest the middle among equals), recursively, until
-   every part fits; a pile of true duplicates (all within `IDENTICAL`, 4, of its
+   every part fits; a stack of true duplicates (all within `IDENTICAL`, 4, of its
    centroid) stays whole. The cap used to be 12 and cut a run at the cap, so a
    stack's edge fell wherever the count ran out.
 3. **Pass 2** unions runs whose centroids look alike and sit within a few gaps
@@ -48,38 +48,38 @@ cap, 21% of the oak-chorus concert's.
 This is a hand-rolled descriptor, not the CLIP embedding the spec wants
 (@docs/SPEC.md §L-5.9b); that is the eventual upgrade.
 
-## Piles: persisted rows, read on open (#62, v14)
+## Stacks: persisted rows, read on open (#62, v14)
 
-Automatic grouping is a starting point; the user reshapes it. **All piles are
+Automatic grouping is a starting point; the user reshapes it. **All stacks are
 persisted rows** with a `draft` flag — draft (algorithm) vs kept (user); any
-user edit promotes draft→kept — and since schema v14 pile membership is the
+user edit promotes draft→kept — and since schema v14 stack membership is the
 `entries` tree (docs/architecture/data.md). Opening a collection **reads** these
-back (`Catalog::piles_of` → `read_piles` in the shell, ordered by `arrange`:
+back (`Catalog::stacks_of` → `read_stacks` in the shell, ordered by `arrange`:
 placed elements by position, then never-placed ones by capture time, then
 photos with no entry) and shows them with no clustering. If every media file
 in the folder has an entry, grouping is complete and no scan runs
 (`completed_grouping`); otherwise `library_scan_progress` runs an
 **incremental** pass — `scan_collection_into` skips photos that have an entry,
 so it fingerprints and clusters only the ungrouped and **appends** their
-drafts (`add_draft_piles`, which takes only photos still without an entry,
-checked in its own transaction), never disturbing existing piles. Every file
-the scan listed at its start gets an entry (loose if it isn't piled), so the
-next visit skips it; a pile the user stacked from the partial results takes in
-the rest of its cluster (`grow_piles_made_mid_scan`). Details: docs/async.md,
+drafts (`add_draft_stacks`, which takes only photos still without an entry,
+checked in its own transaction), never disturbing existing stacks. Every file
+the scan listed at its start gets an entry (loose if it isn't stacked), so the
+next visit skips it; a stack the user stacked from the partial results takes in
+the rest of its cluster (`grow_stacks_made_mid_scan`). Details: docs/async.md,
 "Grouping is complete when every photo has an entry".
 
-Every pile edit — merge, carve, drag-between, drag-to-unpile, dissolve, and
-promoting a named draft — is the one call `Catalog::update_pile(uuid, images,
-actor, collection)` (via the `pile.set` request, which also records it for
+Every stack edit — merge, carve, drag-between, drag-to-unstack, dissolve, and
+promoting a named draft — is the one call `Catalog::update_stack(uuid, images,
+actor, collection)` (via the `stack.set` request, which also records it for
 undo — @docs/design/messaging.md), enforcing
-**exclusive membership**: setting a pile's members pulls those filenames out of
-every other pile in the collection and deletes an emptied one, so a merge is
-just "survivor = the union". A frame taken out of a pile (dissolved, dragged
+**exclusive membership**: setting a stack's members pulls those filenames out of
+every other stack in the collection and deletes an emptied one, so a merge is
+just "survivor = the union". A frame taken out of a stack (dissolved, dragged
 out) becomes a *loose* entry of the collection, shown as a singleton, and
 grouping leaves it there. `actor` (User/Algorithm/Import) sets the draft flag. The legacy
-`names`/`merges`/`splits` + `extract_pile` path still exists for the initial
-decorate but is being superseded by the pile rows; `Grouping.uuid` is the handle
-the UI passes back, `Grouping.is_pile` (= not draft) offers "dissolve".
+`names`/`merges`/`splits` + `extract_stack` path still exists for the initial
+decorate but is being superseded by the stack rows; `Grouping.uuid` is the handle
+the UI passes back, `Grouping.is_stack` (= not draft) offers "dissolve".
 
 While a scan runs, a user edit **preempts** it: `library_pause_background`
 publishes `{path, paused}` on the message bus topic `control/pause`; each scan
@@ -149,7 +149,7 @@ judged from it equals the one judged at measure time.
 **Blown area in the raw** (@crates/library/src/rawclip.rs,
 @crates/library/src/rawcheck.rs): the clipped photosites on the raw's sensor
 plane, counted by the raw check chore (frames the preview flags, worst per
-pile and exposure first, siblings inferred) or from Develop's own decode, and
+stack and exposure first, siblings inferred) or from Develop's own decode, and
 stored as `Measured.raw_blown`. Measurement stays measurement:
 `rawcheck::blown_for_scoring` chooses the raw's numbers when there are any,
 else the preview's, for the blown rubric, the issue and the rank. Details in
@@ -201,13 +201,13 @@ pass — run on this crate's dedicated `index_pool` (rayon, cores/2−1 threads)
 via `install()`, so they never contend with foreground raw decode on the global
 pool. `scan_collection_into` streams each fingerprinted frame into a
 `ScanBuffer`, and `cluster_items` is a pure function over any snapshot of it —
-which is what lets the app cluster-and-show partial piles live during a scan.
+which is what lets the app cluster-and-show partial stacks live during a scan.
 The full model (and the Lightroom research behind it): @docs/async.md.
 
 ## Known gaps
 
 - Collections are folders + catalog rows; there is no collection *split*, only
-  event and pile splits (@docs/architecture/data.md).
+  event and stack splits (@docs/architecture/data.md).
 - Grouping's pass-2 merge only reaches ~8 minutes in time.
 - Library view state is in memory; reopening lands on Home (@ui/main.js
   `showHome` at startup), not the collection you had open.

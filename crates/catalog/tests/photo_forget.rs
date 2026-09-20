@@ -1,8 +1,8 @@
-//! A recycled file has to leave its collection (#314): its pile, its row, and the
+//! A recycled file has to leave its collection (#314): its stack, its row, and the
 //! collection's cover if it was the cover. Left in the catalog it stayed as a tile
 //! with no picture until the next rescan.
 
-use storylight_catalog::{Catalog, NewDraftPile};
+use storylight_catalog::{Catalog, NewDraftStack};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("storylight-forget-test-{name}-{}", std::process::id()));
@@ -20,11 +20,11 @@ const COLL: &str = "e:/photography/shoot";
 fn seeded(name: &str) -> Catalog {
     let (cat, _) = Catalog::open_at(&tmp(name), None, None).unwrap();
     cat.collection_add(COLL, "Shoot", "import").unwrap();
-    cat.replace_draft_piles(
+    cat.replace_draft_stacks(
         COLL,
         &[
-            NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) },
-            NewDraftPile { name: None, files: files(&["d.cr3"]) },
+            NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) },
+            NewDraftStack { name: None, files: files(&["d.cr3"]) },
         ],
     )
     .unwrap();
@@ -32,16 +32,16 @@ fn seeded(name: &str) -> Catalog {
 }
 
 #[test]
-fn a_recycled_file_leaves_its_pile_and_its_collection() {
-    let cat = seeded("pile");
+fn a_recycled_file_leaves_its_stack_and_its_collection() {
+    let cat = seeded("stack");
     let path = |f: &str| format!("{COLL}/{f}");
     assert!(cat.photo_exists(&path("a.cr3")).unwrap());
 
     cat.photo_forget(&path("a.cr3")).unwrap();
 
-    let piles = cat.piles_of(COLL).unwrap();
-    assert_eq!(piles.len(), 2);
-    assert_eq!(piles[0].files, files(&["b.cr3", "c.cr3"]), "the pile keeps the others");
+    let stacks = cat.stacks_of(COLL).unwrap();
+    assert_eq!(stacks.len(), 2);
+    assert_eq!(stacks[0].files, files(&["b.cr3", "c.cr3"]), "the stack keeps the others");
     assert!(!cat.photo_exists(&path("a.cr3")).unwrap(), "its row is gone");
     let still_listed: Vec<String> = cat.images_of(COLL).unwrap().into_iter().map(|i| i.filename).collect();
     assert!(!still_listed.contains(&"a.cr3".to_string()), "and the collection no longer lists it: {still_listed:?}");
@@ -49,12 +49,12 @@ fn a_recycled_file_leaves_its_pile_and_its_collection() {
 }
 
 #[test]
-fn forgetting_the_only_member_drops_the_pile() {
+fn forgetting_the_only_member_drops_the_stack() {
     let cat = seeded("alone");
     cat.photo_forget(&format!("{COLL}/d.cr3")).unwrap();
-    let piles = cat.piles_of(COLL).unwrap();
-    assert_eq!(piles.len(), 1, "the pile of one went with its file");
-    assert_eq!(piles[0].files, files(&["a.cr3", "b.cr3", "c.cr3"]));
+    let stacks = cat.stacks_of(COLL).unwrap();
+    assert_eq!(stacks.len(), 1, "the stack of one went with its file");
+    assert_eq!(stacks[0].files, files(&["a.cr3", "b.cr3", "c.cr3"]));
 }
 
 #[test]

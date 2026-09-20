@@ -564,8 +564,8 @@ reasonable when it was added. Nobody reviewed them together. A trace on
 2026-08-23 found that opening a collection for the first time decodes the
 same embedded JPEG **three, probably four times** per frame: thumbnail and
 fingerprint, sharpness, image stats, and the rank score's differently-spelled
-thumbnail lookup. It also found that sidecars are parsed twice before piles
-are shown, the heaviest pass starts before the piles you are waiting for, and
+thumbnail lookup. It also found that sidecars are parsed twice before stacks
+are shown, the heaviest pass starts before the stacks you are waiting for, and
 the grouping scan overwrites the EXIF capture date with the file's modified
 time. The trace and the fix plan are in TODO #165.
 
@@ -643,15 +643,15 @@ So:
   waits, and replies are never dropped by the bus (TODO #169). A reply missing
   for 10 s is logged; for 60 s, the request fails and is logged as an error.
   It is (b) when the UI holds nothing on that promise: it paints at once,
-  repaints from the fact (`photo.flag.changed`, `pile.changed`, ...), and uses
+  repaints from the fact (`photo.flag.changed`, `stack.changed`, ...), and uses
   the promise only to put the paint back and say why when the request fails
   (`sendFlag`, `renameGrouping`, `setCoverFromFrame`, `sendOrder` in
   ui/library.js). A screen skips the facts its own in-flight request caused by
   comparing the fact's `by` with the ids it sent. An `await Bus.request(...)`
   is (c) and needs the same justification as `Bus::call`; today that is
-  `pile.set` and `pile.reset`, whose reply carries the groupings the screen
+  `stack.set` and `stack.reset`, whose reply carries the groupings the screen
   needs next. They stay awaited until the facts carry the groupings (JW,
-  2026-09-12: "keeping pile edits waiting for now").
+  2026-09-12: "keeping stack edits waiting for now").
 - **"It's faster without messaging" must be measured, not assumed.** JW,
   2026-08-29: "the objection 'this will take less time if we do not use
   messaging' must be tested thoroughly. Much was done under that flag but
@@ -716,8 +716,8 @@ data whose `apply` returns the Op that reverses it. Design:
   (`photo.flag.set {flag: null}`). An MCP tool is the id with dots as
   underscores (`photo_flag_set`) and the query tools have the same shape
   (`frame_list`): noun first, verb last. Facts are
-  `resource[.property].added|changed|removed` (`pile.added`, `pile.removed`,
-  `pile.changed`; the others still use `changed`). Jobs keep their own topics
+  `resource[.property].added|changed|removed` (`stack.added`, `stack.removed`,
+  `stack.changed`; the others still use `changed`). Jobs keep their own topics
   (`scan/start`, `scan/done`, `task/progress`); they are not commands. Tests
   enforce the id and tool-name rules.
 - **A command's `run` answers with the change it asks for**, as `Run::Ops`
@@ -727,7 +727,7 @@ data whose `apply` returns the Op that reverses it. Design:
   publishes the facts and replies. A change that changes nothing records nothing
   and publishes nothing. A command that has to apply its own change (it needs
   the groupings back, or records less than it writes) answers `Run::Done` and
-  calls `history::record` itself; today `pile.set`, `pile.reset`, `develop.set`
+  calls `history::record` itself; today `stack.set`, `stack.reset`, `develop.set`
   and `history.undo|redo`. Undo and redo are one function, `history::step`: it
   checks that each target's `last_change` message id is still the one the
   entry recorded, applies the stored Op, and requires the Op that comes back to

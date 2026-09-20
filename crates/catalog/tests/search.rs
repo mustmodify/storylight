@@ -25,7 +25,7 @@ fn it_matches_filenames_collection_names_and_stack_names() {
     cat.collection_add("e:/photography/2026/harbour", "Harbour", "import").unwrap();
     cat.photo_add(&[photo("e:/photography/2026/zoo", "_T1A5811.CR3"), photo("e:/photography/2026/harbour", "IMG_0001.CR3")])
         .unwrap();
-    cat.pile_create("e:/photography/2026/harbour", &["img_0001.cr3".to_string()], Some("Zoo trip ferry")).unwrap();
+    cat.stack_create("e:/photography/2026/harbour", &["img_0001.cr3".to_string()], Some("Zoo trip ferry")).unwrap();
 
     let hits = cat.search("zoo", 20).unwrap();
     let kinds: Vec<(SearchKind, &str)> = hits.iter().map(|h| (h.kind, h.name.as_str())).collect();

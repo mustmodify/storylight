@@ -25,7 +25,7 @@ const ALL_TABLES: &[&str] = &[
     "names",
     "merges",
     "splits",
-    "piles",
+    "stacks",
     "entries",
     "recents",
     "develop_edits",
@@ -298,7 +298,7 @@ fn placing_a_photo_never_counts_as_editing_it() {
         .unwrap();
     cat.place_loose("E:/Photos/Shoot", &["a.cr3".to_string()]).unwrap();
     cat.transaction(|tx| {
-        tx.update_pile(None, Some(&["A.CR3".to_string()]), storylight_catalog::Actor::User, Some("E:/Photos/Shoot"))
+        tx.update_stack(None, Some(&["A.CR3".to_string()]), storylight_catalog::Actor::User, Some("E:/Photos/Shoot"))
             .map(|_| ())
     })
     .unwrap();

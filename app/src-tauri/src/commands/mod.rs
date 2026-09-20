@@ -21,14 +21,14 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{cover, develop, flag, hdr, history, name, order, pile};
+use crate::mutations::{cover, develop, flag, hdr, history, name, order, stack};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
     pub cat: &'a Catalog,
     pub msg: &'a Message,
     /// The bus the command runs on; a command that needs its own lane steps
-    /// (`pile.reset`) sends them through it.
+    /// (`stack.reset`) sends them through it.
     pub bus: &'a storylight_bus::Bus,
 }
 
@@ -61,7 +61,7 @@ pub enum Run {
     /// record what changed in the history, publish the facts, and reply.
     Ops(Change),
     /// The command already made (and recorded) its own change, or changed
-    /// nothing; this is its reply. `pile.set` and `pile.reset` (their reply
+    /// nothing; this is its reply. `stack.set` and `stack.reset` (their reply
     /// carries the new groupings), `develop.set` (it writes the whole edit and
     /// records only the settings the gesture changed) and `history.undo|redo`
     /// (they step the history themselves) answer this way.
@@ -77,7 +77,7 @@ pub struct Change {
     pub scope: String,
     pub actor: Actor,
     pub seq: SeqId,
-    /// Why the change was made, as pile facts say it (`update`, `order`).
+    /// Why the change was made, as stack facts say it (`update`, `order`).
     pub cause: &'static str,
     /// The history label, once the change is known ("Pick 3 frames").
     pub label: Box<dyn FnOnce(&Done) -> String>,
@@ -136,12 +136,12 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
 }
 
 /// Publish what a change made true, each fact on its own topic. `by` is the
-/// request's id; `cause` says why a pile changed (`update`, `order`, `undo`).
+/// request's id; `cause` says why a stack changed (`update`, `order`, `undo`).
 pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
     for fact in facts {
         match fact {
             Fact::Flags(changes) => flag::publish_changed(changes, by, actor),
-            Fact::Piles { collection, kinds } => pile::publish(collection, by, cause, kinds),
+            Fact::Stacks { collection, kinds } => stack::publish(collection, by, cause, kinds),
             Fact::Develop { path, edit } => develop::publish_changed(path, edit),
             Fact::Cover { collection, cover } => cover::publish_changed(collection, cover.as_deref()),
         }
@@ -184,10 +184,10 @@ fn always(_: &Ctx) -> Result<(), String> {
 }
 
 const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
-const PILE_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The pile; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the pile."},"actor":{"type":"string"}},"required":["path"]}"#;
-const PILE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The grouping key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
-const PILE_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"pile\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
-const PILE_RESET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"params":{"type":"object","description":"Grouping parameters."},"actor":{"type":"string"}},"required":["path"]}"#;
+const STACK_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The stack; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the stack."},"actor":{"type":"string"}},"required":["path"]}"#;
+const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The grouping key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
+const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
+const STACK_RESET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"params":{"type":"object","description":"Grouping parameters."},"actor":{"type":"string"}},"required":["path"]}"#;
 const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string"},"cover":{"type":["string","null"],"description":"The frame path to pin; empty or null unpins."},"actor":{"type":"string"}},"required":["collection"]}"#;
 const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"actor":{"type":"string"}},"required":["path","before","after"]}"#;
 const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"}}}"#;
@@ -200,8 +200,8 @@ const FLAG_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
-const PILE_AGENT: Agent = Agent {
-    about: "Make, change or dissolve a stack (pile). Without stack_id: make a new stack from `filenames` of one collection (collection_id), optionally named. With stack_id: change that stack - `filenames` replaces the whole membership, or add_filenames / remove_filenames adjust it, merge_stacks folds other stacks of the same collection into it (they disappear), `name` renames it (an empty name clears it). With stack_id and dissolve: true: dissolve the stack, its frames become unstacked (no photo is deleted, moved or changed). A frame is in one stack at most, so frames leave the stack they were in. Membership changes in one call are ONE undoable step in the library history (a name change is a second step), tagged as from the assistant ('Claude: ...'); undo with history_undo or Ctrl+Z. An empty result is refused - dissolve instead. Changes the user's library - use it when they asked you to organise their stacks.",
+const STACK_AGENT: Agent = Agent {
+    about: "Make, change or dissolve a stack. Without stack_id: make a new stack from `filenames` of one collection (collection_id), optionally named. With stack_id: change that stack - `filenames` replaces the whole membership, or add_filenames / remove_filenames adjust it, merge_stacks folds other stacks of the same collection into it (they disappear), `name` renames it (an empty name clears it). With stack_id and dissolve: true: dissolve the stack, its frames become unstacked (no photo is deleted, moved or changed). A frame is in one stack at most, so frames leave the stack they were in. Membership changes in one call are ONE undoable step in the library history (a name change is a second step), tagged as from the assistant ('Claude: ...'); undo with history_undo or Ctrl+Z. An empty result is refused - dissolve instead. Changes the user's library - use it when they asked you to organise their stacks.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"To make a new stack: the collection's id from collection_list (a uuid)."},"stack_id":{"type":"string","description":"To change or dissolve a stack: its id from sheet_list (a uuid)."},"filenames":{"type":"array","description":"The frames of a new stack; with stack_id, the whole new membership.","items":{"type":"string"}},"add_filenames":{"type":"array","description":"Frames to add.","items":{"type":"string"}},"remove_filenames":{"type":"array","description":"Frames to take out (they become unstacked).","items":{"type":"string"}},"merge_stacks":{"type":"array","description":"Other stack ids (same collection) whose frames join this one; those stacks cease to exist.","items":{"type":"string"}},"name":{"type":"string","description":"The stack's name; with stack_id an empty string clears it."},"dissolve":{"type":"boolean","description":"With stack_id: dissolve the stack."}},"additionalProperties":false}"#,
 };
 
@@ -216,7 +216,7 @@ const REDO_AGENT: Agent = Agent {
 };
 
 const NAME_AGENT: Agent = Agent {
-    about: "Name a stack (pile), or clear its name with an empty string. One undoable step in the library history, tagged as from the assistant. Changes the user's library - use it when they asked you to name their stacks.",
+    about: "Name a stack, or clear its name with an empty string. One undoable step in the library history, tagged as from the assistant. Changes the user's library - use it when they asked you to name their stacks.",
     params: r#"{"type":"object","properties":{"stack_id":{"type":"string","description":"The stack's id from sheet_list (a uuid)."},"name":{"type":"string","description":"The name; an empty string clears it."}},"required":["stack_id","name"],"additionalProperties":false}"#,
 };
 
@@ -257,47 +257,47 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(FLAG_AGENT),
     },
     CommandSpec {
-        id: "pile.set",
+        id: "stack.set",
         label: "Edit stack",
         menu: &[],
         bindings: &[],
-        params: PILE_SET_PARAMS,
+        params: STACK_SET_PARAMS,
         enabled: always,
-        run: |c| pile::handle(c.cat, c.msg, &crate::mutations::read_piles).map(Run::Done),
-        mcp: Some(PILE_AGENT),
+        run: |c| stack::handle(c.cat, c.msg, &crate::mutations::read_stacks).map(Run::Done),
+        mcp: Some(STACK_AGENT),
     },
     CommandSpec {
-        id: "pile.name.set",
+        id: "stack.name.set",
         label: "Name stack",
         menu: &[],
         bindings: &[],
-        params: PILE_NAME_PARAMS,
+        params: STACK_NAME_PARAMS,
         enabled: always,
         run: |c| name::run(c.msg),
         mcp: Some(NAME_AGENT),
     },
     CommandSpec {
-        id: "pile.order.set",
+        id: "stack.order.set",
         label: "Reorder",
         menu: &[],
         bindings: &[],
-        params: PILE_ORDER_PARAMS,
+        params: STACK_ORDER_PARAMS,
         enabled: always,
         run: |c| order::run(c.msg),
         mcp: Some(ORDER_AGENT),
     },
     CommandSpec {
-        id: "pile.reset",
+        id: "stack.reset",
         label: "Reset to drafts",
         menu: &[],
         bindings: &[],
-        params: PILE_RESET_PARAMS,
+        params: STACK_RESET_PARAMS,
         enabled: always,
-        run: |c| pile::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
+        run: |c| stack::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
         mcp: Some(RESET_AGENT),
     },
     CommandSpec {
-        id: "pile.cover.set",
+        id: "stack.cover.set",
         label: "Set collection cover",
         menu: &[],
         bindings: &[Binding { action: "cover", label: "Set as collection cover", keys: &["c"], params: "{}" }],
@@ -430,26 +430,26 @@ pub fn init(cat: Arc<Catalog>) {
 /// so they must be served in the order they were sent. With a receiver each, an
 /// undo sent right after an edit could be served first, find nothing to undo,
 /// and the edit would commit after it (audit MSG-2). The cost is that a long
-/// command (`pile.reset` re-clusters a collection) holds the others for its
+/// command (`stack.reset` re-clusters a collection) holds the others for its
 /// duration.
 pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
-    // `pile.reset` is the one command off the lane: its re-cluster takes
-    // seconds. It sends the lane its two quick steps (pile::RESET_BEGIN and
+    // `stack.reset` is the one command off the lane: its re-cluster takes
+    // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "pile.reset").collect();
-    ids.extend([pile::RESET_BEGIN, pile::RESET_FINISH, hdr::FINISH]);
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
     hdr::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
-        pile::RESET_BEGIN => pile::reset_begin(&lane_cat, m),
-        pile::RESET_FINISH => pile::reset_finish(&lane_cat, m),
+        stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
+        stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
         },
     });
-    let reset = find("pile.reset").expect("pile.reset is a command");
+    let reset = find("stack.reset").expect("stack.reset is a command");
     receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
     receivers
 }
@@ -476,6 +476,33 @@ mod tests {
             assert!(seen.insert(c.id), "'{}' appears twice", c.id);
         }
         assert!(!well_named("flag/set") && !well_named("photo.flag") && !well_named("photo.Flag.set"));
+    }
+
+    /// One word for the concept (#590): the UI and the command descriptions say "stack",
+    /// never the old word. (Words that merely contain it, like "compile", are fine.)
+    #[test]
+    fn nothing_the_user_or_the_assistant_reads_says_the_old_word() {
+        let old = ["pi", "le"].concat();
+        let says_it = |text: &str| {
+            let lower = text.to_lowercase();
+            lower.match_indices(&old).any(|(i, _)| !lower[..i].ends_with("com"))
+        };
+        for c in COMMANDS {
+            let agent = c.mcp.as_ref().map_or(String::new(), |m| format!("{} {}", m.about, m.params));
+            assert!(
+                !says_it(c.id) && !says_it(c.label) && !says_it(c.params) && !says_it(&agent),
+                "command {} says the old word",
+                c.id
+            );
+        }
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        for entry in std::fs::read_dir(&ui).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().map_or(false, |e| e == "js" || e == "html") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                assert!(!says_it(&text), "{} says the old word", p.display());
+            }
+        }
     }
 
     /// Every request the UI sends names a command, and so has a receiver.
@@ -527,7 +554,7 @@ mod tests {
         names.extend(COMMANDS.iter().filter(|c| c.mcp.is_some()).map(|c| tool_name(c.id)));
         let bad: Vec<&String> = names.iter().filter(|n| !tool_well_named(n)).collect();
         assert!(bad.is_empty(), "tool names off the rule: {bad:?}");
-        for retired in ["update_frame", "create_pile", "update_pile", "delete_pile", "undo", "redo"] {
+        for retired in ["update_frame", "create_stack", "update_stack", "delete_stack", "undo", "redo"] {
             assert!(!names.iter().any(|n| n == retired), "{retired} was retired");
         }
         let mut sorted = names.clone();
@@ -541,7 +568,7 @@ mod tests {
         assert_eq!(tool_name("photo.flag.set"), "photo_flag_set");
         let c = for_tool("history_undo").expect("history.undo is offered to agents");
         assert_eq!(c.id, "history.undo");
-        assert!(for_tool("pile_nonesuch").is_none(), "only a command with an agent face is a tool");
+        assert!(for_tool("stack_nonesuch").is_none(), "only a command with an agent face is a tool");
         assert_eq!(for_tool("develop_set").unwrap().id, "develop.set");
         assert!(for_tool("undo").is_none());
         for c in COMMANDS.iter().filter(|c| c.mcp.is_some()) {
@@ -609,7 +636,7 @@ mod tests {
         }
     }
 
-    /// `pile.reset` re-clusters for seconds. That must not hold the lane: a flag
+    /// `stack.reset` re-clusters for seconds. That must not hold the lane: a flag
     /// sent while the scan runs is answered before the scan ends, and the reset
     /// is still one undoable step that restores what it removed.
     #[test]
@@ -625,9 +652,9 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let slow_cat = cat.clone();
-        // The real pile.reset runs `mutations::scan`; this stands in with a scan that waits.
+        // The real stack.reset runs `mutations::scan`; this stands in with a scan that waits.
         let _slow = bus.receive("test.reset.slow", move |m| {
-            pile::handle_reset(bus, &slow_cat, m, &|_, _, _| {
+            stack::handle_reset(bus, &slow_cat, m, &|_, _, _| {
                 started_tx.send(()).unwrap();
                 released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20)).map_err(|e| e.to_string())?;
                 Ok(Value::Null)

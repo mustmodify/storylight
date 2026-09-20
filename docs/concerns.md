@@ -36,7 +36,7 @@ picture* rather than ours — it's a different image (different colour science,
 different crop). That fights the app's fidelity premise, and no amount of
 polishing the swap removes the geometry shift. Measured felt latency was ~300 ms
 (capped) but with a pop+shift; decode-ahead gives ~30–60 ms for the common case
-(stepping a pile) with **zero** pop/shift because the "preview" is our own render,
+(stepping a stack) with **zero** pop/shift because the "preview" is our own render,
 pre-decoded.
 
 **What a revisit should do differently:** preview **our own render**, not the
@@ -51,12 +51,12 @@ preview image, then swap" is deliberately left **dormant** in the tree —
 mechanism and only changes the *source* (our render, not the embedded JPEG). This
 is JW's "accumulate preview images" idea.
 
-**Why deferred:** decode-ahead already makes the dominant workflow (open a pile,
+**Why deferred:** decode-ahead already makes the dominant workflow (open a stack,
 step through it) instant, so the remaining gap (cold arbitrary opens) isn't
 pressing. Revisit when it is — or when the local model / export work is touching
 that pipeline anyway.
 
-**Since #355 (2026-09-13):** the cold jump from a pile drawer to Develop is no longer
+**Since #355 (2026-09-13):** the cold jump from a stack drawer to Develop is no longer
 cold: after a 400 ms pause on a frame in the drawer the Library says so
 (`attention/set`, screen `stack`, a three-frame window), and the wanted list decodes
 that frame and its neighbours. In the app log, `open_image <file> — store hit` marks an
@@ -64,7 +64,7 @@ open that found its decode ready; a `decode <file> N ms` line without it is a co
 
 ---
 
-## 2026-08-09 — Pass-2 grouping can transitively chain a whole session into one pile
+## 2026-08-09 — Pass-2 grouping can transitively chain a whole session into one stack
 
 **What was seen:** In "Craggy Sunset June 23, 2026", `_T1A5247.CR3` (19:48:59)
 and `_T1A5302.JPG` (19:57:42) — 59 frames, 9 minutes apart — ended up in the
@@ -79,7 +79,7 @@ other. Pass 2 (`cluster_items`, `crates/library/src/lib.rs`) unions any two
 via union-find. Across a sunset, light drifts gradually, so each run tends to
 look like its immediate time-neighbours even though the two ends of a long
 sequence don't look alike at all. The chain — run1~run2, run2~run3, … —
-transitively merges the entire 9-minute, 59-frame sequence into one pile, the
+transitively merges the entire 9-minute, 59-frame sequence into one stack, the
 same mechanism that's *supposed* to let "turn away and come back to the same
 subject" land in one stack.
 

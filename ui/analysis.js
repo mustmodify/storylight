@@ -188,7 +188,7 @@ function renderAnalysis() {
     });
 }
 
-/// Step to the previous or next frame of the same pile Develop is in. Develop's
+/// Step to the previous or next frame of the same stack Develop is in. Develop's
 /// own photo is brought up to date when the user goes back to it
 /// (`syncDevelopToContext`), so stepping here costs no GPU open.
 function stepAnalysis(delta) {

@@ -85,11 +85,11 @@ cheap; a bare decision can only be overturned by authority.
 JW (and photographers generally) use these interchangeably. The code
 standardizes on the **bold** one — match it in code, tests, and MCP tools.
 
-- **pile** — also *stack*. A run of visually similar frames inside a collection.
+- **stack** — also *stack*. A run of visually similar frames inside a collection.
   (Legacy note: the code and some catalog scopes still carry the older word
-  *grouping* for compatibility — read it as "pile".)
+  *grouping* for compatibility — read it as "stack".)
 - **entry** — an element's place in the catalog tree (schema v14): its parent
-  (a collection or a pile) and its *position* there. A photo is *in a pile*,
+  (a collection or a stack) and its *position* there. A photo is *in a stack*,
   *loose* (placed directly in the collection), or has *no entry* (grouping
   hasn't reached it). *Placed* means it has a position from the user's drag.
 - **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
@@ -97,14 +97,14 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
   view currently flattens them (@TODO.md #61).
 - **catalog** — the whole library's SQLite store (`catalog.slcat`), one per
   library; the UI calls it *Library*. This is the container *above* collections,
-  not a synonym for one — the hierarchy is **catalog → collection → pile →
+  not a synonym for one — the hierarchy is **catalog → collection → stack →
   image**.
 - **image** — also *picture*, *photo*. One file. (The catalog table is named
   `photos` for historical reasons; the unit is an image.)
 - **easel** — in Develop, the area you are working in right now: the zoomed
   view that fills most of the screen (JW, 2026-08-23; a darkroom's easel is
   where the print is made). Not *canvas* (an HTML element), *loupe* (already
-  the pile drawer, `.stack-loupe`), *focus* (keyboard and lens) or *viewport*
+  the stack drawer, `.stack-loupe`), *focus* (keyboard and lens) or *viewport*
   (the whole native window the easel sits in).
 - **context** — the zoomed-out panes in the strip beside the easel, each
   outlining the part of the picture the next level shows.
@@ -206,7 +206,7 @@ are:
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
   decode + the GPU image pipeline that is the Develop engine), `ingest` (getting
   photos off a card safely), `catalog` (the SQLite state store + XMP sidecars),
-  `library` (grouping a shoot into piles, culling, quality scoring), `metrics`
+  `library` (grouping a shoot into stacks, culling, quality scoring), `metrics`
   (system-health sensing), `bus` (the message bus — a broadcast/subscribe
   transport both the core and the UI ride), and `cli` (`slcli`, the same core
   driven headlessly).
@@ -245,8 +245,8 @@ touches it; skip it unless you're building an album.
   background job (a setting), preserves capture times, never writes to the card, and won't delete an
   original it hasn't confirmed. This discipline was hardened by an adversarial
   code review that found (and we fixed) real data-loss bugs.
-- **Similarity grouping**: a two-pass clustering that turns a shoot into piles
-  of like frames (draft piles; naming one keeps it), tuned against a real
+- **Similarity grouping**: a two-pass clustering that turns a shoot into stacks
+  of like frames (draft stacks; naming one keeps it), tuned against a real
   678-frame concert.
 - **Sharpness/quality scoring**: 0–4 per frame (0 worst, 4 best — the same
   report-card score the system-health metrics use, where 4 is an A and 0 an F),
@@ -258,7 +258,7 @@ touches it; skip it unless you're building an album.
   persist per photo in the catalog and mirror to LR-compatible XMP sidecars.
 - **Background work never gets in the way**: index passes run on an isolated
   thread pool, keep running when you navigate away, stream partial results
-  (piles form on screen mid-scan), and are all visible in the header Tasks
+  (stacks form on screen mid-scan), and are all visible in the header Tasks
   button. The design and the Lightroom research behind it: @docs/async.md.
 - **A message bus** (`crates/bus`) carries "what's happening in the system" as
   broadcast/subscribe messages — alive only, no replay — that both Rust code and
@@ -266,7 +266,7 @@ touches it; skip it unless you're building an album.
   message" model (@docs/design/task-system.md §3); the grouping scan and task
   registry are the first producers, and converting the rest of the actions to it
   (then the throttle) is what's next. @docs/async.md "The message bus".
-- **Culling basics**: click a pile to open a **drawer** (a bottom sheet — the
+- **Culling basics**: click a stack to open a **drawer** (a bottom sheet — the
   collection grid stays visible and interactive above it, so dragging a photo
   out onto another stack works), arrow keys to move, P/X/U to pick/reject/
   clear, C to pin the collection's cover — flags persist and reach XMP.
@@ -412,7 +412,7 @@ shaped like a REST API, not like a remote procedure call:
 
 - **Noun first, verb last** (`resource[_property]_verb`), the verb from the
   small fixed list in docs/design/commands-and-ops.md §3.3a:
-  `collection_list`, `sheet_get`, `frame_list`, `photo_flag_set`, `pile_set`.
+  `collection_list`, `sheet_get`, `frame_list`, `photo_flag_set`, `stack_set`.
   The noun is the resource; the verb is what you are doing to it. Not
   `sheet_for_stack` or `do_grouping_scan`, and not verb-first (`list_frames`).
 - **Address resources by their public id — the `uuid`, never the rowid.**

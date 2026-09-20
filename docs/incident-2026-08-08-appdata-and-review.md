@@ -42,7 +42,7 @@ from earlier in the session, before the incident:
 1. **Launching the app from the agent shell all day** is what created the
    two-universes situation in the first place. Every `./target/debug/
    storylight.exe` run from a Claude Bash tool wrote to the virtualized
-   AppData. All of JW's in-app work that day (flags, piles, the migration
+   AppData. All of JW's in-app work that day (flags, stacks, the migration
    itself) landed in the virtual universe, guaranteeing that his own first
    Start-menu launch would look empty.
 2. **Agent-side "verification" reads were also virtualized.** When the agent

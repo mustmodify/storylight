@@ -151,13 +151,13 @@ fn history_scope(
     }
 }
 
-// ------------------------------------------------------------- pile writes
+// ------------------------------------------------------------- stack writes
 //
-// Assistant pile edits (TODO #55b) send exactly the requests the culling UI
-// sends — `pile.set` and `pile.name.set` — tagged `actor: assistant`. So each is
+// Assistant stack edits (TODO #55b) send exactly the requests the culling UI
+// sends — `stack.set` and `stack.name.set` — tagged `actor: assistant`. So each is
 // one step in the library history ("Claude: …"), undoable by Ctrl+Z or the
 // `history_undo` tool, and every screen showing the collection repaints from the
-// `pile.changed` fact. Nothing here writes the catalog directly.
+// `stack.changed` fact. Nothing here writes the catalog directly.
 
 fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
     storylight_bus::bus().call(
@@ -166,11 +166,11 @@ fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
     )
 }
 
-/// Name (or clear the name of) the pile `uuid` in `dir`. The name is keyed by
-/// the grouping key the UI shows the pile under, so it is looked up rather
+/// Name (or clear the name of) the stack `uuid` in `dir`. The name is keyed by
+/// the grouping key the UI shows the stack under, so it is looked up rather
 /// than built here.
-fn name_pile(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), String> {
-    let groupings = crate::library_cmds::read_piles(cat, dir)?;
+fn name_stack(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), String> {
+    let groupings = crate::library_cmds::read_stacks(cat, dir)?;
     let key = groupings
         .iter()
         .find(|g| g.uuid.as_deref() == Some(uuid))
@@ -183,13 +183,13 @@ fn name_pile(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), Str
     Ok(())
 }
 
-/// A pile's collection folder, from its first member.
-fn pile_dir(pile: &storylight_catalog::PileDetail) -> Result<String, String> {
-    pile.paths
+/// A stack's collection folder, from its first member.
+fn stack_dir(stack: &storylight_catalog::StackDetail) -> Result<String, String> {
+    stack.paths
         .first()
         .and_then(|p| pathkey::parent(p))
         .map(str::to_string)
-        .ok_or_else(|| format!("Stack {} has no frames.", pile.uuid))
+        .ok_or_else(|| format!("Stack {} has no frames.", stack.uuid))
 }
 
 fn check_members(dir: &str, names: &[String]) -> Result<(), String> {
@@ -205,19 +205,19 @@ fn check_members(dir: &str, names: &[String]) -> Result<(), String> {
     }
 }
 
-fn create_pile(cat: &Catalog, collection_id: &str, filenames: &[String], name: Option<&str>) -> Result<Value, String> {
+fn create_stack(cat: &Catalog, collection_id: &str, filenames: &[String], name: Option<&str>) -> Result<Value, String> {
     if filenames.is_empty() {
         return Err("filenames is required: the frames that make up the new stack.".into());
     }
     let dir = collection_dir(cat, collection_id)?;
     check_members(&dir, filenames)?;
     let reply = bus_request(
-        crate::mutations::pile::TOPIC,
+        crate::mutations::stack::TOPIC,
         json!({ "path": dir, "uuid": Value::Null, "images": filenames, "actor": Actor::Assistant }),
     )?;
-    let uuid = reply.get("uuid").and_then(Value::as_str).ok_or("the pile request returned no stack id")?.to_string();
+    let uuid = reply.get("uuid").and_then(Value::as_str).ok_or("the stack request returned no stack id")?.to_string();
     if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
-        name_pile(cat, &dir, &uuid, n)?;
+        name_stack(cat, &dir, &uuid, n)?;
     }
     Ok(text_reply(format!(
         "Created stack {uuid} with {} frame(s){}. Frames were taken out of any stack they were in \
@@ -227,11 +227,11 @@ fn create_pile(cat: &Catalog, collection_id: &str, filenames: &[String], name: O
     )))
 }
 
-/// Change a pile's members and/or name. Membership is computed here as one new
+/// Change a stack's members and/or name. Membership is computed here as one new
 /// set — (replace, or current) + add + merged stacks − remove — and sent as one
 /// request, so the whole edit is one undo step.
 #[allow(clippy::too_many_arguments)]
-fn update_pile(
+fn update_stack(
     cat: &Catalog,
     stack_id: &str,
     replace: Option<Vec<String>>,
@@ -240,10 +240,10 @@ fn update_pile(
     merge_stacks: &[String],
     name: Option<&str>,
 ) -> Result<Value, String> {
-    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
-    let dir = pile_dir(&pile)?;
+    let dir = stack_dir(&stack)?;
     let membership_change =
         replace.is_some() || !add.is_empty() || !remove.is_empty() || !merge_stacks.is_empty();
     if !membership_change && name.is_none() {
@@ -252,16 +252,16 @@ fn update_pile(
 
     let mut summary = Vec::new();
     if membership_change {
-        let mut set: Vec<String> = replace.unwrap_or_else(|| pile.files.clone());
+        let mut set: Vec<String> = replace.unwrap_or_else(|| stack.files.clone());
         let mut merged = 0;
         for other in merge_stacks {
             if other == stack_id {
                 continue;
             }
-            let Some(o) = cat.pile_by_uuid(other).map_err(|e| e.to_string())? else {
+            let Some(o) = cat.stack_by_uuid(other).map_err(|e| e.to_string())? else {
                 return Err(format!("No stack with id {other} to merge. Use sheet_list."));
             };
-            if pile_dir(&o)? != dir {
+            if stack_dir(&o)? != dir {
                 return Err(format!("Stack {other} is in a different collection; stacks only merge within one."));
             }
             set.extend(o.files);
@@ -272,20 +272,20 @@ fn update_pile(
         set.sort();
         set.dedup();
         if set.is_empty() {
-            return Err("That would leave the stack empty. To dissolve it, use pile_set with dissolve: true.".into());
+            return Err("That would leave the stack empty. To dissolve it, use stack_set with dissolve: true.".into());
         }
         check_members(&dir, &set)?;
         bus_request(
-            crate::mutations::pile::TOPIC,
+            crate::mutations::stack::TOPIC,
             json!({ "path": dir, "uuid": stack_id, "images": set, "actor": Actor::Assistant }),
         )?;
-        summary.push(format!("now {} frame(s) (was {})", set.len(), pile.files.len()));
+        summary.push(format!("now {} frame(s) (was {})", set.len(), stack.files.len()));
         if merged > 0 {
             summary.push(format!("merged {merged} stack(s) in - they no longer exist"));
         }
     }
     if let Some(n) = name {
-        name_pile(cat, &dir, stack_id, n)?;
+        name_stack(cat, &dir, stack_id, n)?;
         summary.push(if n.trim().is_empty() { "name cleared".into() } else { format!("named \"{}\"", n.trim()) });
     }
     Ok(text_reply(format!(
@@ -294,19 +294,19 @@ fn update_pile(
     )))
 }
 
-fn delete_pile(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
-    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
+    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
-    let dir = pile_dir(&pile)?;
+    let dir = stack_dir(&stack)?;
     bus_request(
-        crate::mutations::pile::TOPIC,
+        crate::mutations::stack::TOPIC,
         json!({ "path": dir, "uuid": stack_id, "images": Value::Null, "actor": Actor::Assistant }),
     )?;
     Ok(text_reply(format!(
         "Dissolved stack {stack_id}: its {} frame(s) are now unstacked (no photo is deleted or changed). \
          One undoable step in the library history.",
-        pile.files.len()
+        stack.files.len()
     )))
 }
 
@@ -417,7 +417,7 @@ fn collection_list(cat: &Catalog) -> Result<Value, String> {
     let mut unopened = 0;
     for (uuid, path, name) in rows {
         let s = cat.photo_summary_in(&path).map_err(|e| e.to_string())?;
-        let (stacks, singles) = cat.pile_counts(&uuid).map_err(|e| e.to_string())?;
+        let (stacks, singles) = cat.stack_counts(&uuid).map_err(|e| e.to_string())?;
         if s.photos == 0 {
             unopened += 1;
         }
@@ -471,17 +471,17 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     let Some(row) = cat.collection_row_for_uuid(collection_id).map_err(|e| e.to_string())? else {
         return Err(format!("No collection with id {collection_id}. Use collection_list."));
     };
-    let piles = cat.piles_with_ids(row).map_err(|e| e.to_string())?;
+    let stacks = cat.stacks_with_ids(row).map_err(|e| e.to_string())?;
     // Frames in no stack: a dissolved stack leaves its frames loose, and grouping
     // does not take them back. They have no stack_id, so list the filenames;
-    // pile_set with collection_id + filenames stacks them again.
+    // stack_set with collection_id + filenames stacks them again.
     let mut loose: Vec<String> = collection_dir(cat, collection_id)
         .and_then(|dir| cat.images_of(&dir).map_err(|e| e.to_string()))
         .unwrap_or_default()
         .into_iter()
         .map(|i| i.filename)
         .collect();
-    if piles.is_empty() && loose.is_empty() {
+    if stacks.is_empty() && loose.is_empty() {
         return Ok(text_reply(
             "No stacks in this collection yet, so there are no sheets. Open the collection in Storylight once so the grouping pass can build its stacks."
                 .into(),
@@ -491,17 +491,17 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     // last frame, so a stack can be tied back to a place in the shoot; single
     // frames are counted, not listed one per line (a skill-only cull found 17
     // of 39 "stacks" were singles, burying the real ones).
-    let mut piles: Vec<(String, Option<String>, Vec<String>)> = piles
+    let mut stacks: Vec<(String, Option<String>, Vec<String>)> = stacks
         .into_iter()
         .map(|(u, n, mut f)| {
             f.sort();
             (u, n, f)
         })
         .collect();
-    piles.sort_by(|a, b| a.2.first().cmp(&b.2.first()));
-    let piled: std::collections::HashSet<String> =
-        piles.iter().flat_map(|p| p.2.iter().map(|f| f.to_ascii_lowercase())).collect();
-    let (multi, singles): (Vec<_>, Vec<_>) = piles.into_iter().partition(|p| p.2.len() > 1);
+    stacks.sort_by(|a, b| a.2.first().cmp(&b.2.first()));
+    let stacked: std::collections::HashSet<String> =
+        stacks.iter().flat_map(|p| p.2.iter().map(|f| f.to_ascii_lowercase())).collect();
+    let (multi, singles): (Vec<_>, Vec<_>) = stacks.into_iter().partition(|p| p.2.len() > 1);
     let mut out = format!(
         "{} stack(s) for collection {collection_id}, in shoot order (+ {} single frame(s) below):\n\
          stack_id | name | frames | first - last\n",
@@ -523,7 +523,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
             out.push_str(&format!("{uuid} | {}\n", files.first().map(String::as_str).unwrap_or("")));
         }
     }
-    loose.retain(|f| !piled.contains(&f.to_ascii_lowercase()));
+    loose.retain(|f| !stacked.contains(&f.to_ascii_lowercase()));
     loose.sort();
     if multi.is_empty() && singles.is_empty() {
         out.push_str(
@@ -534,7 +534,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     if !loose.is_empty() {
         out.push_str(&format!(
             "\n{} unstacked frame(s), in no stack and with no stack_id (a dissolved stack leaves its frames here); \
-             make a stack of them with pile_set (collection_id + filenames): {}\n",
+             make a stack of them with stack_set (collection_id + filenames): {}\n",
             loose.len(),
             loose.join(", ")
         ));
@@ -698,7 +698,7 @@ fn photo_search(
     Ok(text_reply(out))
 }
 
-/// Which frames a contact sheet shows. A kept or draft pile is the original
+/// Which frames a contact sheet shows. A kept or draft stack is the original
 /// case; the other two cover a folder that was never clustered, a hand-picked
 /// selection, and "every Nth frame across the shoot" — the look-over an assistant
 /// otherwise builds with hand-rolled montage scripts (TODO #153).
@@ -741,22 +741,22 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     let count = count.clamp(1, SHEET_MAX_TILES);
 
     // Resolve the source to (paths, title, how-to-get-the-next-page). Paging is
-    // by `offset` in every mode: into the pile / the filename list, or — for a
+    // by `offset` in every mode: into the stack / the filename list, or — for a
     // sample — the index of the first sampled frame.
     let (paths, title, total, more): (Vec<String>, String, usize, Option<usize>) = match source {
         SheetSource::Stack(id) => {
-            let Some(pile) = cat.pile_by_uuid(&id).map_err(|e| e.to_string())? else {
+            let Some(stack) = cat.stack_by_uuid(&id).map_err(|e| e.to_string())? else {
                 return Err(format!("No stack with id {id}. Use sheet_list."));
             };
-            if pile.paths.is_empty() {
+            if stack.paths.is_empty() {
                 return Err(format!("Stack {id} has no frames."));
             }
-            let total = pile.paths.len();
-            let page: Vec<String> = pile.paths.into_iter().skip(offset).take(count).collect();
+            let total = stack.paths.len();
+            let page: Vec<String> = stack.paths.into_iter().skip(offset).take(count).collect();
             let title = format!(
                 "{} - {} ({total} frames)",
-                pile.collection_name,
-                pile.name.unwrap_or_else(|| String::from("unnamed stack")),
+                stack.collection_name,
+                stack.name.unwrap_or_else(|| String::from("unnamed stack")),
             );
             let next = offset + page.len();
             (page, title, total, (next < total).then_some(next))
@@ -854,13 +854,13 @@ fn ordinal(n: usize) -> String {
 /// drawer's trophy/auto-order use); the sharpness read is disk-cached, so a warm
 /// collection is fast and a cold one costs one preview decode per frame.
 fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, String> {
-    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
-    if pile.paths.is_empty() {
+    if stack.paths.is_empty() {
         return Err(format!("Stack {stack_id} has no frames."));
     }
-    let flags = pathkey::parent(&pile.paths[0])
+    let flags = pathkey::parent(&stack.paths[0])
         .map(|dir| cat.flags_under(dir).unwrap_or_default())
         .unwrap_or_default();
 
@@ -874,16 +874,16 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         accept: f32,
         flag: i8,
     }
-    // Each frame is judged in its burst (the pile's frames with their capture
+    // Each frame is judged in its burst (the stack's frames with their capture
     // times), as the app's own ranking does.
-    let times: std::collections::HashMap<String, Option<i64>> = pathkey::parent(&pile.paths[0])
+    let times: std::collections::HashMap<String, Option<i64>> = pathkey::parent(&stack.paths[0])
         .map(|dir| cat.images_of(dir).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect())
         .unwrap_or_default();
     let frames: Vec<(String, Option<i64>)> =
-        pile.paths.iter().map(|path| (path.clone(), times.get(&pathkey::canon(path)).copied().flatten())).collect();
-    let mut rows: Vec<Row> = storylight_library::rank_pile(&frames)
+        stack.paths.iter().map(|path| (path.clone(), times.get(&pathkey::canon(path)).copied().flatten())).collect();
+    let mut rows: Vec<Row> = storylight_library::rank_stack(&frames)
         .into_iter()
-        .zip(pile.paths.iter().zip(pile.files.iter()))
+        .zip(stack.paths.iter().zip(stack.files.iter()))
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
             let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
             let flag = flag_in(&flags, path);
@@ -902,8 +902,8 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
     let total = rows.len();
     let mut out = format!(
         "{} - {} ({total} frames), ranked best-first\n\n# | frame | rank (grade) | sharp exp con col | accept | flag\n",
-        pile.collection_name,
-        pile.name.clone().unwrap_or_else(|| String::from("unnamed stack")),
+        stack.collection_name,
+        stack.name.clone().unwrap_or_else(|| String::from("unnamed stack")),
     );
     // Scores this close are noise, not a verdict (a cull saw 3.77 vs 3.75 and
     // 3.15 vs 3.15 decide "winners"): mark every frame within RANK_TIE of the
@@ -1438,9 +1438,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let seq = SeqId::or_new(text("sequence_id").and_then(SeqId::parse));
             update_frame(&ctx.catalog, id, &names, flag, seq, &[])
         }
-        "pile.set" => match (text("stack_id"), args.and_then(|a| a.get("dissolve")).and_then(Value::as_bool)) {
-            (Some(id), Some(true)) => delete_pile(&ctx.catalog, id),
-            (Some(id), _) => update_pile(
+        "stack.set" => match (text("stack_id"), args.and_then(|a| a.get("dissolve")).and_then(Value::as_bool)) {
+            (Some(id), Some(true)) => delete_stack(&ctx.catalog, id),
+            (Some(id), _) => update_stack(
                 &ctx.catalog,
                 id,
                 args.and_then(|a| a.get("filenames")).map(|_| strings("filenames")),
@@ -1451,23 +1451,23 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             ),
             (None, Some(true)) => Err("dissolve needs a stack_id (see sheet_list).".into()),
             (None, _) => match text("collection_id") {
-                Some(id) => create_pile(&ctx.catalog, id, &strings("filenames"), text("name")),
+                Some(id) => create_stack(&ctx.catalog, id, &strings("filenames"), text("name")),
                 None => Err("collection_id is required to make a stack (see collection_list); to change one, pass stack_id (see sheet_list).".into()),
             },
         },
-        "pile.name.set" => {
+        "stack.name.set" => {
             let id = text("stack_id").ok_or("stack_id is required (see sheet_list).")?;
             let name = text("name").ok_or("name is required (an empty string clears it).")?;
-            let Some(pile) = ctx.catalog.pile_by_uuid(id).map_err(|e| e.to_string())? else {
+            let Some(stack) = ctx.catalog.stack_by_uuid(id).map_err(|e| e.to_string())? else {
                 return Err(format!("No stack with id {id}. Use sheet_list."));
             };
-            name_pile(&ctx.catalog, &pile_dir(&pile)?, id, name)?;
+            name_stack(&ctx.catalog, &stack_dir(&stack)?, id, name)?;
             Ok(text_reply(format!(
                 "Stack {id}: {}. One undoable step in the library history.",
                 if name.trim().is_empty() { "name cleared".to_string() } else { format!("named \"{}\"", name.trim()) }
             )))
         }
-        "pile.order.set" => {
+        "stack.order.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let items = args
                 .and_then(|a| a.get("order"))
@@ -1476,10 +1476,10 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let mut order = Vec::with_capacity(items.len());
             for item in items {
                 if let Some(u) = item.get("stack_id").and_then(Value::as_str) {
-                    if ctx.catalog.pile_by_uuid(u).map_err(|e| e.to_string())?.is_none() {
+                    if ctx.catalog.stack_by_uuid(u).map_err(|e| e.to_string())?.is_none() {
                         return Err(format!("No stack with id {u}. Use sheet_list."));
                     }
-                    order.push(json!({ "pile": u }));
+                    order.push(json!({ "stack": u }));
                 } else if let Some(f) = item.get("filename").and_then(Value::as_str) {
                     check_members(&dir, &[f.to_string()])?;
                     order.push(json!({ "photo": f }));
@@ -1496,7 +1496,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 order.len()
             )))
         }
-        "pile.cover.set" => {
+        "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = match args.and_then(|a| a.get("filename")) {
                 None => return Err("filename is required: a frame to show, or null to unpin.".into()),
@@ -1519,10 +1519,10 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 None => "Unpinned the collection's cover: its tile is back to the automatic pick. One undoable step.".to_string(),
             }))
         }
-        "pile.reset" => {
+        "stack.reset" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             bus_request(
-                crate::mutations::pile::RESET,
+                crate::mutations::stack::RESET,
                 json!({ "path": dir, "actor": Actor::Assistant }),
             )?;
             Ok(text_reply(
@@ -1983,7 +1983,7 @@ mod tests {
 
         // Run here, not as its own #[test]: the bus is process-global, and the
         // no-argument `history_undo` above must not reach receivers registered below.
-        assistant_pile_edits_round_trip_through_history();
+        assistant_stack_edits_round_trip_through_history();
     }
 
     #[test]
@@ -2331,8 +2331,8 @@ mod tests {
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
     /// each an assistant-attributed library-history step, and `undo` walks it
     /// back — against a temp catalog with the real mutation receivers.
-    fn assistant_pile_edits_round_trip_through_history() {
-        let root = std::env::temp_dir().join(format!("sl-mcp-piles-{}", std::process::id()));
+    fn assistant_stack_edits_round_trip_through_history() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-stacks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
@@ -2345,110 +2345,110 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         crate::commands::init(cat.clone());
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
-        let piles = || cat.piles_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
+        let stacks = || cat.stacks_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 
-        let (t, e) = call(&ctx, "pile_set", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
-        assert!(!e, "pile_set (make) failed: {t}");
-        let (t, e) = call(&ctx, "pile_set", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
+        let (t, e) = call(&ctx, "stack_set", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
+        assert!(!e, "stack_set (make) failed: {t}");
+        let (t, e) = call(&ctx, "stack_set", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
         assert!(!e, "{t}");
-        assert_eq!(piles().len(), 2);
-        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
-        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        assert_eq!(stacks().len(), 2);
+        let ab = stacks().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = stacks().into_iter().find(|p| p.2.len() == 1).unwrap().0;
 
-        // Merge c in and add d, in one call -> one pile of four.
-        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "merge_stacks": [c], "add_filenames": ["d.jpg"]}));
-        assert!(!e, "pile_set (change) failed: {t}");
-        assert_eq!(piles().len(), 1);
-        assert_eq!(piles()[0].2.len(), 4);
+        // Merge c in and add d, in one call -> one stack of four.
+        let (t, e) = call(&ctx, "stack_set", json!({"stack_id": ab, "merge_stacks": [c], "add_filenames": ["d.jpg"]}));
+        assert!(!e, "stack_set (change) failed: {t}");
+        assert_eq!(stacks().len(), 1);
+        assert_eq!(stacks()[0].2.len(), 4);
 
-        let (_, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "remove_filenames": ["a.jpg","b.jpg","c.jpg","d.jpg"]}));
-        assert!(e, "emptying a pile must be refused (dissolve it instead)");
+        let (_, e) = call(&ctx, "stack_set", json!({"stack_id": ab, "remove_filenames": ["a.jpg","b.jpg","c.jpg","d.jpg"]}));
+        assert!(e, "emptying a stack must be refused (dissolve it instead)");
 
-        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "name": "Sunset"}));
+        let (t, e) = call(&ctx, "stack_set", json!({"stack_id": ab, "name": "Sunset"}));
         assert!(!e, "rename failed: {t}");
-        assert_eq!(piles()[0].1.as_deref(), Some("Sunset"));
+        assert_eq!(stacks()[0].1.as_deref(), Some("Sunset"));
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(piles()[0].1, None, "undo clears the name again");
+        assert_eq!(stacks()[0].1, None, "undo clears the name again");
 
-        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "dissolve": true}));
+        let (t, e) = call(&ctx, "stack_set", json!({"stack_id": ab, "dissolve": true}));
         assert!(!e, "{t}");
-        assert!(piles().is_empty());
+        assert!(stacks().is_empty());
 
         // The history names the assistant, and undo walks it back step by step.
         let (t, _) = call(&ctx, "history_list", json!({}));
         assert!(t.contains("assistant"), "history should attribute the edits: {t}");
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(piles().len(), 1, "undo restores the dissolved pile");
-        assert_eq!(piles()[0].2.len(), 4);
+        assert_eq!(stacks().len(), 1, "undo restores the dissolved stack");
+        assert_eq!(stacks()[0].2.len(), 4);
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(piles().len(), 2, "undo splits the merge back out");
+        assert_eq!(stacks().len(), 2, "undo splits the merge back out");
 
         // A dissolved stack's frames stay visible: sheet_list lists them as
         // unstacked, and one undo brings the stack back (#563).
-        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
-        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": c, "dissolve": true}));
+        let c = stacks().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        let (t, e) = call(&ctx, "stack_set", json!({"stack_id": c, "dissolve": true}));
         assert!(!e, "{t}");
         let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
         assert!(t.contains("2 unstacked frame(s)") && t.contains("c.jpg, d.jpg"), "dissolved frame is listed beside d: {t}");
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(piles().len(), 2, "undo restores the dissolved stack");
+        assert_eq!(stacks().len(), 2, "undo restores the dissolved stack");
         let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
         assert!(!t.contains("c.jpg, d.jpg"), "c is back in its stack, not loose: {t}");
 
-        // Every stack dissolved: the frames are still listed, with the pile_set hint,
+        // Every stack dissolved: the frames are still listed, with the stack_set hint,
         // not the "no stacks yet" answer of a collection that was never grouped (#571).
-        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
-        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        let ab = stacks().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = stacks().into_iter().find(|p| p.2.len() == 1).unwrap().0;
         for id in [&ab, &c] {
-            let (t, e) = call(&ctx, "pile_set", json!({"stack_id": id, "dissolve": true}));
+            let (t, e) = call(&ctx, "stack_set", json!({"stack_id": id, "dissolve": true}));
             assert!(!e, "{t}");
         }
-        assert!(piles().is_empty());
+        assert!(stacks().is_empty());
         let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
         assert!(
-            t.contains("4 unstacked frame(s)") && t.contains("a.jpg, b.jpg, c.jpg, d.jpg") && t.contains("pile_set"),
+            t.contains("4 unstacked frame(s)") && t.contains("a.jpg, b.jpg, c.jpg, d.jpg") && t.contains("stack_set"),
             "all four dissolved frames are listed: {t}"
         );
         assert!(!t.contains("No stacks in this collection yet"), "{t}");
         call(&ctx, "history_undo", json!({}));
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(piles().len(), 2, "two undos bring both stacks back");
+        assert_eq!(stacks().len(), 2, "two undos bring both stacks back");
 
         // --- the other five commands, as an assistant uses them ---
-        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
-        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
-        let name_of = |u: &str| piles().into_iter().find(|p| p.0 == u).unwrap().1;
+        let ab = stacks().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = stacks().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        let name_of = |u: &str| stacks().into_iter().find(|p| p.0 == u).unwrap().1;
 
-        // pile_name_set
-        let (t, e) = call(&ctx, "pile_name_set", json!({"stack_id": ab, "name": "Dawn"}));
-        assert!(!e, "pile_name_set failed: {t}");
+        // stack_name_set
+        let (t, e) = call(&ctx, "stack_name_set", json!({"stack_id": ab, "name": "Dawn"}));
+        assert!(!e, "stack_name_set failed: {t}");
         assert_eq!(name_of(&ab).as_deref(), Some("Dawn"));
-        let (t, e) = call(&ctx, "pile_name_set", json!({"stack_id": ab, "name": ""}));
+        let (t, e) = call(&ctx, "stack_name_set", json!({"stack_id": ab, "name": ""}));
         assert!(!e && name_of(&ab).is_none(), "an empty name clears it: {t}");
-        assert!(call(&ctx, "pile_name_set", json!({"stack_id": "no-such-stack", "name": "x"})).1, "unknown stack refused");
+        assert!(call(&ctx, "stack_name_set", json!({"stack_id": "no-such-stack", "name": "x"})).1, "unknown stack refused");
 
-        // pile_order_set: c, then ab, then a loose photo
+        // stack_order_set: c, then ab, then a loose photo
         let (t, e) = call(
             &ctx,
-            "pile_order_set",
+            "stack_order_set",
             json!({"collection_id": cid, "order": [{"stack_id": c}, {"stack_id": ab}]}),
         );
-        assert!(!e, "pile_order_set failed: {t}");
+        assert!(!e, "stack_order_set failed: {t}");
         let pos = cat.positions_of(&coll_path).unwrap();
-        let at = |u: &str| pos.iter().find(|(el, _)| *el == storylight_catalog::Element::Pile(u.into())).and_then(|(_, p)| *p);
+        let at = |u: &str| pos.iter().find(|(el, _)| *el == storylight_catalog::Element::Stack(u.into())).and_then(|(_, p)| *p);
         assert!(at(&c).unwrap() < at(&ab).unwrap(), "c is placed before ab: {pos:?}");
-        assert!(call(&ctx, "pile_order_set", json!({"collection_id": cid, "order": [{"nonsense": 1}]})).1, "an entry must name a stack or a file");
-        assert!(call(&ctx, "pile_order_set", json!({"collection_id": cid, "order": [{"stack_id": "no-such-stack"}]})).1);
+        assert!(call(&ctx, "stack_order_set", json!({"collection_id": cid, "order": [{"nonsense": 1}]})).1, "an entry must name a stack or a file");
+        assert!(call(&ctx, "stack_order_set", json!({"collection_id": cid, "order": [{"stack_id": "no-such-stack"}]})).1);
 
-        // pile_cover_set: pin b.jpg, unpin, and a file that is not there
-        let (t, e) = call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": "b.jpg"}));
-        assert!(!e, "pile_cover_set failed: {t}");
+        // stack_cover_set: pin b.jpg, unpin, and a file that is not there
+        let (t, e) = call(&ctx, "stack_cover_set", json!({"collection_id": cid, "filename": "b.jpg"}));
+        assert!(!e, "stack_cover_set failed: {t}");
         let cover = || cat.transaction(|tx| tx.cover_of(&coll_path)).unwrap();
         assert!(cover().is_some_and(|p| p.ends_with("b.jpg")), "{:?}", cover());
-        let (t, e) = call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": null}));
+        let (t, e) = call(&ctx, "stack_cover_set", json!({"collection_id": cid, "filename": null}));
         assert!(!e && cover().is_none(), "null unpins: {t}");
-        assert!(call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": "nope.jpg"})).1);
-        assert!(call(&ctx, "pile_cover_set", json!({"collection_id": cid})).1, "filename must be said, even if null");
+        assert!(call(&ctx, "stack_cover_set", json!({"collection_id": cid, "filename": "nope.jpg"})).1);
+        assert!(call(&ctx, "stack_cover_set", json!({"collection_id": cid})).1, "filename must be said, even if null");
 
         // develop_set: merge the settings given into the photo's edit, one undoable step
         let a_path = coll.join("a.jpg").to_string_lossy().into_owned();
@@ -2486,10 +2486,10 @@ mod tests {
         let schema = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").unwrap().to_string();
         assert!(schema.contains("temp") && schema.contains("dehaze") && !schema.contains("temperature"), "{schema}");
 
-        // pile_reset: forget the kept piles; the history can bring them back
-        let (t, e) = call(&ctx, "pile_reset", json!({"collection_id": cid}));
-        assert!(!e, "pile_reset failed: {t}");
-        assert!(call(&ctx, "pile_reset", json!({"collection_id": "no-such-collection"})).1);
+        // stack_reset: forget the kept stacks; the history can bring them back
+        let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
+        assert!(!e, "stack_reset failed: {t}");
+        assert!(call(&ctx, "stack_reset", json!({"collection_id": "no-such-collection"})).1);
 
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);

@@ -61,7 +61,7 @@ capped stacks into 3 stacks of 4, 20 and 137.
    the build lease (CONTRIBUTING §2).
 2. Delete `fuseBrackets` and its three call sites (`loadBrackets`,
    `renderCollectionLive` ~1095, `renderCollection` ~1553). Keep `loadBrackets`,
-   `bracketMap`, `bracketOf`, `isIgnored`, `pileSheets`' bracket cover,
+   `bracketMap`, `bracketOf`, `isIgnored`, `stackSheets`' bracket cover,
    `drawerFrames`' collapse, the badge, `withBracketMates`.
 3. Fix the two open stack-view review findings noted in hdr-merge.md §7:
    M/L sizes equal S for small stacks; resize bar while full-height saves a
@@ -166,8 +166,8 @@ hdr-merge.md §6).**
    a version and old entries are refreshed. State which.
    **This changes time order for every collection, not just bracketed ones**:
    `Frame.epoch` is what `cluster_items` sorts by and gaps are measured on, so
-   draft piles re-form on the next scan. Accepted (JW, 2026-09-05: "It's ok to
-   reshape draft piles. Camera capture time is better"); no before/after
+   draft stacks re-form on the next scan. Accepted (JW, 2026-09-05: "It's ok to
+   reshape draft stacks. Camera capture time is better"); no before/after
    comparison is required.
 2. **Detect before clustering.** At the top of `cluster_items`, build
    `brackets::Shot`s from the items and call `brackets::detect(&shots, 2, 1.0)`
@@ -181,14 +181,14 @@ hdr-merge.md §6).**
    brackets holds 48 files — that is intended: 12 pictures). The `IDENTICAL`
    escape hatch compares unit signatures (Base to Base). After pass 2, expand
    every unit back to its members before `build_grouping`, sorted by epoch.
-4. **Stored piles.** `apply_stored` (`library_cmds.rs:203`) applies splits,
-   merges and kept piles after clustering. A user split that lands *inside* a
+4. **Stored stacks.** `apply_stored` (`library_cmds.rs:203`) applies splits,
+   merges and kept stacks after clustering. A user split that lands *inside* a
    bracket must not be honoured silently: in `lib::split_grouping` (or a
    wrapper), when the split point falls between two members of one bracket,
    move the whole bracket to the side its Base is on, and log one `applog::proc`
-   line. Existing **draft** piles are re-derived, so they self-heal on the next
-   scan. Existing **kept** piles that split a bracket: leave them (JW makes kept
-   piles by hand; do not rewrite his work), but surface it: the stack tile
+   line. Existing **draft** stacks are re-derived, so they self-heal on the next
+   scan. Existing **kept** stacks that split a bracket: leave them (JW makes kept
+   stacks by hand; do not rewrite his work), but surface it: the stack tile
    shows the badge with a "split" marker (see 6) and the tooltip names the
    other stack.
 5. **Partial snapshots.** `scan_collection_into` (lib.rs:517) clusters live
@@ -201,7 +201,7 @@ hdr-merge.md §6).**
    (`bracketBadge`). Show it on the collection's stack tile when the cover is a
    bracket Base; when the stack holds several brackets show `HDR ×N`. Reuse
    `.bracket-badge` CSS; top-centre like the drawer.
-7. **Remove the UI-side reliance.** `pileSheets` and `drawerFrames` keep
+7. **Remove the UI-side reliance.** `stackSheets` and `drawerFrames` keep
    working from `bracketMap` for display; nothing in the UI should ever regroup.
    `library_brackets` stays as the UI's source of roles (or return the tags as
    part of the grouping payload if that is simpler — one source of truth either
@@ -219,13 +219,13 @@ hdr-merge.md §6).**
 - A split inside a bracket moves the bracket whole (step 4).
 
 **Accept (run it, paste the numbers in the commit/PR).** On Juniper Picnic 91:
-0 of 40 brackets span two stacks (count with a script over the `piles` table or
+0 of 40 brackets span two stacks (count with a script over the `stacks` table or
 the `library_groupings` payload); every stack cover is a Base; stack sizes in
 files are multiples consistent with ≤12 units; a cold first open (delete the
 collection's catalog rows first) groups correctly before the EXIF pass finishes;
 the scan's total time within 10% of before (state both numbers). Known limit,
-not a failure: in an incremental scan (`skip` = files already in a pile) a
-bracket whose members were piled earlier clusters a late-arriving member alone,
+not a failure: in an incremental scan (`skip` = files already in a stack) a
+bracket whose members were stacked earlier clusters a late-arriving member alone,
 as any late file does today; a Reset rescans everything (hdr-wp2-clustering.md
 §2.6).
 

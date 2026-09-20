@@ -161,7 +161,7 @@
     ok("every row reaches both ends and no stretch of its travel is flat", wrong.length === 0, wrong.join("; "));
   });
 
-  // --- the pile drawer's keys belong to the Library (#211) ---------------
+  // --- the stack drawer's keys belong to the Library (#211) ---------------
   // Opening a frame in Develop hides the Library but leaves the drawer in the
   // DOM; its key handler used to act on the drawer's own cursor from Develop.
   section("drawer keys stay in the Library", () => {
@@ -322,7 +322,7 @@
       ok("a two-frame stack lays out S < M < L, not three identical sizes", s < m && m < l, `s=${s} m=${m} l=${l}`);
       ok("...and L stays inside the drawer", l <= 560, `l=${l}`);
 
-      wireLoupeResize(loupe, "pile-x");
+      wireLoupeResize(loupe, "stack-x");
       loupe.classList.add("full");
       const bar = loupe.querySelector(".loupe-resize");
       const ev = (type, y) => bar.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true }));
@@ -332,7 +332,7 @@
       ok("dragging the resize bar while full-height saves nothing", saved === "333", `saved=${saved}`);
     } finally {
       loupeSize = sizeWas;
-      try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:pile-x`); } catch (e) {}
+      try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:stack-x`); } catch (e) {}
       loupe.remove();
     }
   });
@@ -1225,7 +1225,7 @@
     );
   };
 
-  // --- the open pile's "Flag" sort (#561) --------------------------------
+  // --- the open stack's "Flag" sort (#561) --------------------------------
   section("drawer flag sort", () => {
     const savedFlags = { ...flagMap };
     const savedSort = loupeSort;
@@ -1248,13 +1248,13 @@
     }
   });
 
-  // --- "Dissolve pile" on every pile with a uuid (#563) --------------------
-  section("dissolve pile link", () => {
+  // --- "Dissolve stack" on every stack with a uuid (#563) --------------------
+  section("dissolve stack link", () => {
     const savedColl = openCollection, savedKey = openGrouping, savedG = openLoupeG;
     try {
       openCollection = openCollection || { name: "c", path: "E:/x" };
-      const mk = (is_pile, uuid) => ({
-        key: `k${uuid}`, uuid, is_pile, count: 2, start: 0, end: 0,
+      const mk = (is_stack, uuid) => ({
+        key: `k${uuid}`, uuid, is_stack, count: 2, start: 0, end: 0,
         frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
       });
       const shown = (g) => {
@@ -1264,8 +1264,8 @@
         removeLoupe();
         return r;
       };
-      ok("a kept pile offers Dissolve pile", shown(mk(true, "u-kept")));
-      ok("an automatic pile offers it too", shown(mk(false, "u-draft")));
+      ok("a kept stack offers Dissolve stack", shown(mk(true, "u-kept")));
+      ok("an automatic stack offers it too", shown(mk(false, "u-draft")));
       ok("a loose photo (no uuid) does not", !shown({ ...mk(false, null), uuid: null, count: 1, frames: [mk(false, 1).frames[0]] }));
     } finally {
       removeLoupe();
@@ -1273,8 +1273,8 @@
     }
   });
 
-  // --- the pile tile's flag bar, badge and caption (#557) ----------------
-  section("pile flag bar", () => {
+  // --- the stack tile's flag bar, badge and caption (#557) ----------------
+  section("stack flag bar", () => {
     const savedFlags = { ...flagMap };
     const mk = (n, key) => ({
       key, uuid: `u-${key}`, count: n, start: 0, end: 0,
@@ -1317,7 +1317,7 @@
       const e = mk(5, "e");
       flag(e, 0, 0);
       d = tile(e);
-      ok("a pile with nothing flagged is all grey and says 5 normal", JSON.stringify(bar(d)) === '["nm 100"]' && d.querySelector(".count").textContent.trim() === "5 normal");
+      ok("a stack with nothing flagged is all grey and says 5 normal", JSON.stringify(bar(d)) === '["nm 100"]' && d.querySelector(".count").textContent.trim() === "5 normal");
       ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
 
       // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
@@ -1330,7 +1330,7 @@
       const card = holder.querySelector(".grouping");
       ok("flagging every photo turns the badge to a check and the bar green", card.querySelector(".count").textContent.trim() === "✓ 5" &&
         JSON.stringify(bar(card)) === '["pk 100"]', card.querySelector(".count").outerHTML + JSON.stringify(bar(card)));
-      ok("the old corner chips are gone from a pile", !card.querySelector(".stack-flags"));
+      ok("the old corner chips are gone from a stack", !card.querySelector(".stack-flags"));
       holder.innerHTML = saved.html;
       groupings = saved.groupings;
     } finally {
@@ -1366,14 +1366,14 @@
       ok("off: no card is moved or dimmed", order() === "a,b,c,d" && !holder.querySelector(".all-rejected") && [...holder.querySelectorAll(".grouping")].every((n) => n.style.order === ""));
       picksFirst = true;
       applyPicksFirst();
-      ok("on: piles with a pick first, then normal ones, then all-rejected; capture order inside each", order() === "b,d,a,c", order());
+      ok("on: stacks with a pick first, then normal ones, then all-rejected; capture order inside each", order() === "b,d,a,c", order());
       const cardC = holder.querySelector('.grouping[data-key="c"]');
-      ok("on: an all-rejected pile is dimmed to about 40%", cardC.classList.contains("all-rejected") && Math.abs(parseFloat(getComputedStyle(cardC).opacity) - 0.4) < 0.05, getComputedStyle(cardC).opacity);
-      ok("...and no other pile is", holder.querySelectorAll(".all-rejected").length === 1);
-      // A flag change moves a pile: pick one of C's photos and it leaves the bottom group.
+      ok("on: an all-rejected stack is dimmed to about 40%", cardC.classList.contains("all-rejected") && Math.abs(parseFloat(getComputedStyle(cardC).opacity) - 0.4) < 0.05, getComputedStyle(cardC).opacity);
+      ok("...and no other stack is", holder.querySelectorAll(".all-rejected").length === 1);
+      // A flag change moves a stack: pick one of C's photos and it leaves the bottom group.
       flag(C, 1, 1);
       applyPicksFirst();
-      ok("flagging a pick moves the pile up and lifts the dimming", order() === "b,c,d,a" && !cardC.classList.contains("all-rejected"), order());
+      ok("flagging a pick moves the stack up and lifts the dimming", order() === "b,c,d,a" && !cardC.classList.contains("all-rejected"), order());
       ok("the toggle is in the filter row and says Picks first", /Picks first/.test(flagFilterHtml()));
     } finally {
       holder.innerHTML = saved.html;
@@ -1407,8 +1407,8 @@
     collections.pop();
   });
 
-  // --- manual pile order (#131/#140) ---------------------------------------
-  section("pile order", () => {
+  // --- manual stack order (#131/#140) ---------------------------------------
+  section("stack order", () => {
     const G = (key, files, uuid) => ({ key, uuid: uuid || null, frames: files.map((filename) => ({ filename })) });
     const list = [G("a", ["a.cr3", "a2.cr3"], "u-a"), G("b", ["b.cr3"]), G("c", ["c.cr3", "c2.cr3"], "u-c"), G("d", ["d.cr3"])];
     const keys = (l) => l.map((g) => g.key).join("");
@@ -1419,8 +1419,8 @@
     ok("a selection moves together, in its own order", keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)) === "bdac",
       keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)));
 
-    ok("a pile is named by uuid, a loose photo by filename",
-      JSON.stringify(orderElement(list[0])) === '{"pile":"u-a"}' && JSON.stringify(orderElement(list[1])) === '{"photo":"b.cr3"}');
+    ok("a stack is named by uuid, a loose photo by filename",
+      JSON.stringify(orderElement(list[0])) === '{"stack":"u-a"}' && JSON.stringify(orderElement(list[1])) === '{"photo":"b.cr3"}');
     ok("a cluster the scan hasn't stored yet isn't named", orderElement(G("x", ["x1.cr3", "x2.cr3"])) === null);
 
     // A held order re-applied to a fresh partial: the matched groupings take
@@ -1430,7 +1430,7 @@
     ok("a held order survives a partial", keys(applyHeldOrder(fresh, held)) === "CNA", keys(applyHeldOrder(fresh, held)));
   });
 
-  section("pile order drop zones", () => {
+  section("stack order drop zones", () => {
     // Two real cards in a real grid, laid out by the page's own CSS.
     const host = document.createElement("div");
     host.className = "groupings";
@@ -1463,7 +1463,7 @@
     }
   });
 
-  section("pile order request", () => {
+  section("stack order request", () => {
     const savedColl = openCollection, savedGroupings = groupings, savedScan = scanActive;
     try {
       openCollection = { path: "E:/Photography/2026/Shoot", name: "Shoot" };
@@ -1472,22 +1472,22 @@
 
       groupings = list;
       scanActive = true;
-      const n = sent("pile.order.set").length;
+      const n = sent("stack.order.set").length;
       reorderTo([list[1], list[0]]);
       const held = heldOrders.get(heldKey(openCollection.path));
-      ok("while grouping runs, a reorder is held, not sent", sent("pile.order.set").length === n && held && held[0][0] === "b.cr3",
+      ok("while grouping runs, a reorder is held, not sent", sent("stack.order.set").length === n && held && held[0][0] === "b.cr3",
         JSON.stringify(held));
 
       scanActive = false;
       heldOrders.clear();
       groupings = list;
       reorderTo([list[0], list[1]]);
-      ok("dropping a pile where it was sends nothing", sent("pile.order.set").length === n);
+      ok("dropping a stack where it was sends nothing", sent("stack.order.set").length === n);
       reorderTo([list[1], list[0]]);
-      const s = sent("pile.order.set");
+      const s = sent("stack.order.set");
       const last = s.length > n ? s[s.length - 1].args.payload : null;
       ok("once grouping is done, a reorder sends the whole order",
-        last && JSON.stringify(last.order) === '[{"photo":"b.cr3"},{"pile":"u-a"}]' && last.actor === "user",
+        last && JSON.stringify(last.order) === '[{"photo":"b.cr3"},{"stack":"u-a"}]' && last.actor === "user",
         JSON.stringify(last));
     } finally {
       openCollection = savedColl;
@@ -1497,11 +1497,11 @@
     }
   });
 
-  // --- an incremental scan's partial adds to the piles, not replaces them (#322) -----
+  // --- an incremental scan's partial adds to the stacks, not replaces them (#322) -----
   // A re-scan that adds photos streams partials holding only the new ones; the old
-  // piles are still there and must stay in the grid's data (drops, the drawer's
+  // stacks are still there and must stay in the grid's data (drops, the drawer's
   // re-render) until the final read.
-  section("an incremental partial keeps the old piles", () => {
+  section("an incremental partial keeps the old stacks", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, groupings, coll: openCollection, scan: scanActive, gen: scanGen, held: new Map(heldOrders) };
     try {
@@ -1514,9 +1514,9 @@
       heldOrders.clear();
       window.__SL_EMIT("library://scan-partial", { scanId: scanGen, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       const keys = groupings.map((g) => g.key);
-      ok("the old piles are still in the data beside the new cluster, in time order",
+      ok("the old stacks are still in the data beside the new cluster, in time order",
         JSON.stringify(keys) === JSON.stringify(["E:/x|a.cr3", "E:/x|b.cr3", "E:/x|c.cr3"]), JSON.stringify(keys));
-      // The next partial re-clusters the new photos (b joins d): the old piles are
+      // The next partial re-clusters the new photos (b joins d): the old stacks are
       // still not lost, and b is not listed twice.
       window.__SL_EMIT("library://scan-partial", {
         scanId: scanGen,
@@ -1534,9 +1534,9 @@
     }
   });
 
-  // --- a drop on a card whose pile was re-anchored (#319) ----------------------
+  // --- a drop on a card whose stack was re-anchored (#319) ----------------------
   // A streamed partial re-keys a draft stack (its key is its earliest frame) while
-  // the card on screen keeps the old key; the drop must still find the pile by the
+  // the card on screen keeps the old key; the drop must still find the stack by the
   // frames the card holds, and E/Enter must open the drawer's own stack.
   section("re-anchored stacks", () => {
     const saved = { groupings, open: openGrouping, loupeG: openLoupeG, focus: focusFile };
@@ -1548,7 +1548,7 @@
       const card = document.createElement("div");
       card.dataset.key = "E:/x|b.cr3";
       card.__frames = new Set(["b.cr3"]);
-      ok("a card with a stale key resolves to its pile by the frames it holds", groupingOfCard(card) === moved, JSON.stringify(groupingOfCard(card)));
+      ok("a card with a stale key resolves to its stack by the frames it holds", groupingOfCard(card) === moved, JSON.stringify(groupingOfCard(card)));
       card.dataset.key = "E:/x|z.cr3";
       ok("a card whose key is still right resolves by it", groupingOfCard(card) === other);
       card.dataset.key = "gone";
@@ -1846,11 +1846,11 @@
     try {
       r.open("name . golden hour");
       r.key("Enter");
-      ok("name . with no stack open or selected is refused", sent("pile.name.set").length === 0 && /stack/.test(r.status()), r.status());
+      ok("name . with no stack open or selected is refused", sent("stack.name.set").length === 0 && /stack/.test(r.status()), r.status());
       selectedGroupings.add("k1");
       r.type("name . golden hour");
       r.key("Enter");
-      const got = sent("pile.name.set").slice(-1)[0];
+      const got = sent("stack.name.set").slice(-1)[0];
       ok("name . golden hour names the selected stack with the whole rest of the line", !!got && got.args.payload.key === "k1" && got.args.payload.name === "golden hour", got && JSON.stringify(got.args.payload));
       r.open("flag _T1A5812 rej");
       r.key("Enter");
@@ -1859,10 +1859,10 @@
       r.open("flag _T1A5812 zzz");
       r.key("Enter");
       ok("an unknown flag value is refused", /pick, reject or clear/.test(r.status()), r.status());
-      const c0 = sent("pile.cover.set").length;
+      const c0 = sent("stack.cover.set").length;
       r.open("cover . 5813");
       r.key("Enter");
-      const cv = sent("pile.cover.set").slice(c0);
+      const cv = sent("stack.cover.set").slice(c0);
       ok("cover . 5813 pins that photo as the collection's cover", cv.length === 1 && cv[0].args.payload.cover === "E:/x/_T1A5813.CR3" && cv[0].args.payload.collection === "E:/x", JSON.stringify(cv.map((c) => c.args.payload)));
     } finally { r.done(); }
   });
@@ -1933,7 +1933,7 @@
     const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
     const history = JSON.parse('{"type":"object","properties":{"scope":{"type":"string"}}}');
     const none = JSON.parse('{"type":"object","properties":{}}');
-    const schemas = { "photo.flag.set": flag, "history.undo": history, "history.redo": history, "pile.name.set": none, "pile.cover.set": none };
+    const schemas = { "photo.flag.set": flag, "history.undo": history, "history.redo": history, "stack.name.set": none, "stack.cover.set": none };
     const registered = new Set(window.__SL_RECEIVERS);
     for (const e of PALETTE_WORDS) {
       if (!e.command) { ok(`"${e.words[0]}" is a view word and sends nothing`, !!e.view); continue; }
@@ -1950,11 +1950,11 @@
       const rows = r.rows().filter((x) => x.classList.contains("photo"));
       ok("it lists the matching photos with thumbnails", rows.length === 3 && rows.every((x) => x.querySelector("img.palette-thumb")), rows.length);
       ok("...and borders their stacks' tiles as you type", document.querySelector('.grouping[data-key="k1"]').classList.contains("palette-target"));
-      const sent0 = sent("photo.flag.set").length + sent("pile.name.set").length + sent("pile.cover.set").length;
+      const sent0 = sent("photo.flag.set").length + sent("stack.name.set").length + sent("stack.cover.set").length;
       r.type("search 5812");
       r.key("Enter");
       ok("Enter opens the stack, selects the frame and closes", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5812.CR3") && focusFile === "_T1A5812.CR3", `${openGrouping} ${[...frameSelection]} ${focusFile}`);
-      ok("search sent nothing to the backend", sent("photo.flag.set").length + sent("pile.name.set").length + sent("pile.cover.set").length === sent0);
+      ok("search sent nothing to the backend", sent("photo.flag.set").length + sent("stack.name.set").length + sent("stack.cover.set").length === sent0);
       closeLoupe();
       r.open("s 9001");
       r.key("Enter");
@@ -2378,7 +2378,7 @@
       qualityScores = { "e:/x/a.cr3": { score: 1 } };
       body.innerHTML = groupingCardHtml(g);
       paintGridFlags();
-      // The pile tile shows its counts in the caption and a bar (#557); the corner chips are gone.
+      // The stack tile shows its counts in the caption and a bar (#557); the corner chips are gone.
       const shown = () =>
         (body.querySelector(".grouping-cap small")?.textContent || "") +
         ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
@@ -2395,8 +2395,8 @@
     }
   });
 
-  // --- #45 Phase B: scores arrive a pile at a time ------------------------
-  section("a pile's scores arriving mid-pass repaint only that pile's card", () => {
+  // --- #45 Phase B: scores arrive a stack at a time ------------------------
+  section("a stack's scores arriving mid-pass repaint only that stack's card", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, running: qualityRunning.has("E:/x") };
     try {
@@ -2414,8 +2414,8 @@
       const q = { score: 3, rank_score: 3, issues: [] };
       qualityPartial("E:/x", { "a.cr3": q, "b.cr3": q });
       ok("the scores are merged", !!qualityScores["a.cr3"] && !!qualityScores["b.cr3"] && !qualityScores["c.cr3"], Object.keys(qualityScores).join(","));
-      ok("the pile's card was repainted", card("k1").firstElementChild !== first1);
-      ok("...and the other pile's was not touched", card("k2").firstElementChild === first2);
+      ok("the stack's card was repainted", card("k1").firstElementChild !== first1);
+      ok("...and the other stack's was not touched", card("k2").firstElementChild === first2);
       qualityPartial("E:/elsewhere", { "z.cr3": q });
       ok("scores for a collection that isn't open are not kept", !qualityScores["z.cr3"]);
     } finally {
@@ -2480,8 +2480,8 @@
     }
   });
 
-  // --- #310: a pile that grew in place acts on its current frames -------------
-  section("a pile that grew during a scan opens with all of its frames", () => {
+  // --- #310: a stack that grew in place acts on its current frames -------------
+  section("a stack that grew during a scan opens with all of its frames", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, scan: scanActive };
     try {
@@ -2495,7 +2495,7 @@
       body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}</div>`;
       tagGroupingFrames();
       wireGrouping(g1);
-      // The scan finds an earlier frame for the pile: its key (the anchor) changes and it grows;
+      // The scan finds an earlier frame for the stack: its key (the anchor) changes and it grows;
       // only its count badge is touched in place.
       const grown = mk("k-x", ["x", "a", "b"]);
       applyPartialLive([grown]);
@@ -2596,7 +2596,7 @@
     }
   });
 
-  // --- #316: after a drag-out the drawer is the pile that is left -------------
+  // --- #316: after a drag-out the drawer is the stack that is left -------------
   section("a rank repaint after a frame was dragged out does not bring it back", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores };
@@ -2610,8 +2610,8 @@
       tagGroupingFrames();
       expandStack(groupings[0], null);
       const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
-      ok("the drawer opens with the whole pile", shown() === "a.cr3,b.cr3,c.cr3", shown());
-      // c is dragged onto the other pile: the same key stays with the two that are left.
+      ok("the drawer opens with the whole stack", shown() === "a.cr3,b.cr3,c.cr3", shown());
+      // c is dragged onto the other stack: the same key stays with the two that are left.
       groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d", "e"])];
       refreshLoupeAfterMove(["a.cr3", "b.cr3"], [], { left: 0, top: 0, width: 1, height: 1 });
       ok("the drawer shows what is left", shown() === "a.cr3,b.cr3", shown());
@@ -2628,8 +2628,8 @@
     }
   });
 
-  // --- #303: a pile reply is adopted for the collection it was asked for ------
-  section("adoptPiles keeps a reply for its own collection and paints only an open one", () => {
+  // --- #303: a stack reply is adopted for the collection it was asked for ------
+  section("adoptStacks keeps a reply for its own collection and paints only an open one", () => {
     const saved = { coll: openCollection, groupings, scan: scanActive };
     try {
       scanActive = false;
@@ -2637,10 +2637,10 @@
       const gB = { key: "kB", count: 1, frames: [{ filename: "b.cr3", path: "E:/B/b.cr3" }] };
       openCollection = { path: "E:/B", name: "B" };
       groupings = [gB];
-      const here = adoptPiles("E:/A", [gA]);
+      const here = adoptStacks("E:/A", [gA]);
       ok("a reply for another collection is not painted", here === false && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
       ok("...it is remembered for that collection, not for the open one", groupingsCache.get("E:/A")?.[0]?.key === "kA" && !(groupingsCache.get("E:/B") || []).some((g) => g.key === "kA"));
-      ok("a reply for the open collection is adopted", adoptPiles("E:/B", [gB, gA]) === true && groupings.length === 2);
+      ok("a reply for the open collection is adopted", adoptStacks("E:/B", [gB, gA]) === true && groupings.length === 2);
     } finally {
       groupingsCache.delete("E:/A");
       groupingsCache.delete("E:/B");
@@ -2650,8 +2650,8 @@
     }
   });
 
-  // --- #225 (UI half): a new pile lands where capture order puts it ----------
-  section("a pile that arrives mid-scan goes in capture order, not at the end", () => {
+  // --- #225 (UI half): a new stack lands where capture order puts it ----------
+  section("a stack that arrives mid-scan goes in capture order, not at the end", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, scrolled: userScrolled, scroll: autoScrollToEdge };
     try {
@@ -2672,19 +2672,19 @@
 
       // k2 sorts between the two on screen: it goes between them.
       applyPartialLive([g1, g2, g3]);
-      ok("an early pile is inserted before the later ones", order() === "k1,k2,k3", order());
-      ok("...the piles already on screen are the same elements, untouched", card("k1") === c1 && card("k3") === c3);
+      ok("an early stack is inserted before the later ones", order() === "k1,k2,k3", order());
+      ok("...the stacks already on screen are the same elements, untouched", card("k1") === c1 && card("k3") === c3);
       ok("...and the view does not chase it (it is not at the growing edge)", follows === 0, String(follows));
 
       // k4 is after everything: appended, and the view follows it.
       applyPartialLive([g1, g2, g3, g4]);
-      ok("a pile after all the others is appended", order() === "k1,k2,k3,k4", order());
+      ok("a stack after all the others is appended", order() === "k1,k2,k3,k4", order());
       ok("...and the view follows the growing edge", follows === 1, String(follows));
 
       // An arrival before everything lands first.
       const g0 = mk("k0", ["y", "z"]);
       applyPartialLive([g0, g1, g2, g3, g4]);
-      ok("a pile before all the others goes first", order() === "k0,k1,k2,k3,k4", order());
+      ok("a stack before all the others goes first", order() === "k0,k1,k2,k3,k4", order());
     } finally {
       body.innerHTML = saved.html;
       groupings = saved.groupings;
@@ -3037,7 +3037,7 @@
 
     // --- the message log costs nothing until the panel is opened (SHL-28, #376) ---
     // It used to JSON.stringify every payload on arrival and keep 500 of them: 0.4 MB and 0.5 ms
-    // for each pile reply of a big collection, 198 MB held in the worst case.
+    // for each stack reply of a big collection, 198 MB held in the worst case.
     try {
       let early = 0, late = 0;
       window.Bus.publish("test.log.early", { toJSON() { early++; return { big: "early" }; } });
@@ -3317,10 +3317,10 @@
       const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
       ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
       ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
-      eff.querySelector("[data-eff-command]").value = "pile.set";
+      eff.querySelector("[data-eff-command]").value = "stack.set";
       eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
       await wait(20);
-      ok("choosing a command asks for that command", calls("dev_timings").slice(-1)[0].args.command === "pile.set", JSON.stringify(calls("dev_timings").slice(-1)[0].args));
+      ok("choosing a command asks for that command", calls("dev_timings").slice(-1)[0].args.command === "stack.set", JSON.stringify(calls("dev_timings").slice(-1)[0].args));
       view.querySelector("[data-eff-clear]").click();
       await wait(20);
       ok("Clear timings calls the backend", calls("dev_timings_clear").length === 1);
@@ -3383,13 +3383,13 @@
       results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-  // --- a Home pile tile opens its drawer once (#218) ---------------------
-  // enterCollection(c, focusFrame) expanded the focus pile after library_open
+  // --- a Home stack tile opens its drawer once (#218) ---------------------
+  // enterCollection(c, focusFrame) expanded the focus stack after library_open
   // and again after the scan; expandStack toggles, so the second shut the first.
     try {
     const saved = { coll: openCollection, groupings, scan: scanActive, expand: expandStack, canned: { ...window.__SL_CANNED } };
     const g = {
-      key: "k-pile", uuid: "u-pile", count: 2, seed: 1, name: "Pile",
+      key: "k-stack", uuid: "u-stack", count: 2, seed: 1, name: "Stack",
       frames: [{ filename: "a.cr3", path: "E:/Photography/Shoot/a.cr3" }, { filename: "b.cr3", path: "E:/Photography/Shoot/b.cr3" }],
     };
     let expands = 0;
@@ -3399,25 +3399,25 @@
       expandStack = (...a) => { expands++; return saved.expand(...a); };
       await enterCollection({ path: "E:/Photography/Shoot", name: "Shoot", count: 2 }, "a.cr3");
       await wait(50);
-      ok("the focus pile is expanded once, not once per phase", expands === 1, String(expands));
-      ok("...so its drawer is open when the scan ends", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+      ok("the focus stack is expanded once, not once per phase", expands === 1, String(expands));
+      ok("...so its drawer is open when the scan ends", !!document.querySelector(".stack-loupe") && openGrouping === "k-stack",
         `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
 
       // Re-entering a collection whose scan is still running used to ignore the
-      // pile that was asked for and land on the bare grid.
+      // stack that was asked for and land on the bare grid.
       removeLoupe();
       openGrouping = null;
       const reentry = { path: "E:/Photography/Shoot2", name: "Shoot2", count: 2 };
       groupingsCache.set(reentry.path, [g]);
       inflightScans.set(reentry.path, 77);
       await enterCollection(reentry, "b.cr3");
-      ok("re-entering a scanning collection still opens the asked-for pile", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+      ok("re-entering a scanning collection still opens the asked-for stack", !!document.querySelector(".stack-loupe") && openGrouping === "k-stack",
         `openGrouping=${openGrouping}`);
       inflightScans.delete(reentry.path);
       groupingsCache.delete(reentry.path);
 
-      // The same, with no piles known yet: the scan that ends later belongs to the
-      // EARLIER visit, and it must open the pile the later visit asked for (#491).
+      // The same, with no stacks known yet: the scan that ends later belongs to the
+      // EARLIER visit, and it must open the stack the later visit asked for (#491).
       removeLoupe();
       openGrouping = null;
       const slow = { path: "E:/Photography/PF", name: "PF", count: 2 };
@@ -3431,12 +3431,12 @@
       const firstVisit = enterCollection(slow); // not awaited: its scan is running
       await wait(40);
       ok("the first visit's scan is running", inflightScans.has(slow.path));
-      await enterCollection(slow, "b.cr3"); // back again, asking for b's pile
+      await enterCollection(slow, "b.cr3"); // back again, asking for b's stack
       ok("nothing to open yet: the grid", !document.querySelector(".stack-loupe"));
       finishScan([g]);
       await firstVisit;
       await wait(50);
-      ok("when the scan ends, the pile asked for later opens", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+      ok("when the scan ends, the stack asked for later opens", !!document.querySelector(".stack-loupe") && openGrouping === "k-stack",
         `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
       inflightScans.delete(slow.path);
       groupingsCache.delete(slow.path);
@@ -3452,7 +3452,7 @@
       scanActive = saved.scan;
     }
   } catch (e) {
-      results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- HDR merge (WP4 4b): the button asks for hdr.merge.run, the screen follows the task ----
@@ -3724,7 +3724,7 @@
       results.push({ name: "restore a missing folder (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- #312: Esc / Back from Develop returns into the pile ----------------
+    // --- #312: Esc / Back from Develop returns into the stack ----------------
     try {
       const body = document.getElementById("library-body");
       const prevView = activeViewName();
@@ -3736,7 +3736,7 @@
         developContext = { collection: openCollection, key: "k1", title: "P", frames: g1.frames, index: 1 };
         backToGrouping();
         await wait(40);
-        ok("leaving Develop returns into the pile that was being edited", !!document.querySelector(".stack-loupe") && openGrouping === "k1",
+        ok("leaving Develop returns into the stack that was being edited", !!document.querySelector(".stack-loupe") && openGrouping === "k1",
           `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
         ok("...with the frame that was edited focused", !!document.querySelector('.stack-loupe figure[data-file="b.cr3"].focus'), String(focusFile));
       } finally {
@@ -3748,12 +3748,12 @@
         if (prevView && prevView !== "library") showView(prevView);
       }
     } catch (e) {
-      results.push({ name: "back to the pile (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "back to the stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #320: a short drag inside the drawer is cancelled -------------------
     try {
-      const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, silent: window.__SL_BUS_SILENT, inflight: pileRequestsInFlight };
+      const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, silent: window.__SL_BUS_SILENT, inflight: stackRequestsInFlight };
       const host = document.createElement("div");
       host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
       host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">
@@ -3762,14 +3762,14 @@
       document.body.appendChild(host);
       try {
         openCollection = { path: "E:/x", name: "x" };
-        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "pile.set": true }; // a request would hang; counting is enough
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true }; // a request would hang; counting is enough
         const g = { key: "kd", frames: [{ filename: "a.cr3", path: "E:/x/a.cr3" }, { filename: "b.cr3", path: "E:/x/b.cr3" }] };
         const panel = host.querySelector(".frame-panel");
         const [a, b] = [...host.querySelectorAll("figure")];
         for (const f of [a, b]) { f.setPointerCapture = () => {}; f.releasePointerCapture = () => {}; }
         wireFrameDrag(a, g, panel);
-        const pileSets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.set").length;
-        const n0 = pileSets();
+        const stackSets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").length;
+        const n0 = stackSets();
         const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 9, bubbles: true });
         const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
         const [ax, ay] = mid(a);
@@ -3780,13 +3780,13 @@
         a.dispatchEvent(pe("pointermove", bx, by)); // well over 8 px: a drag, onto the neighbour
         a.dispatchEvent(pe("pointerup", bx, by)); // released over the second frame, inside the drawer
         await wait(40);
-        ok("a drag released inside the drawer makes no new pile", pileSets() === n0, `pile.set requests: ${pileSets() - n0}`);
+        ok("a drag released inside the drawer makes no new stack", stackSets() === n0, `stack.set requests: ${stackSets() - n0}`);
         ok("...and leaves no ghost behind", !document.querySelector(".frame-ghost"));
       } finally {
         document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
         host.remove();
         window.__SL_BUS_SILENT = saved.silent;
-        pileRequestsInFlight = saved.inflight;
+        stackRequestsInFlight = saved.inflight;
         openCollection = saved.coll;
         frameSelection = saved.sel;
         frameAnchor = saved.anchor;
@@ -3795,10 +3795,10 @@
       results.push({ name: "short drag in the drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- #303: late pile replies do not paint into the collection now open ----
+    // --- #303: late stack replies do not paint into the collection now open ----
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: pileRequestsInFlight, last: lastPileFact };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: stackRequestsInFlight, last: lastStackFact };
       const mk = (key, file) => ({ key, uuid: `u-${key}`, count: 1, seed: 1, frames: [{ filename: file, path: `E:/${key[1]}/${file}` }] });
       try {
         scanActive = false;
@@ -3806,44 +3806,44 @@
         const gB = mk("kB", "b.cr3");
         openCollection = A;
         groupings = [mk("kA", "a.cr3")];
-        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "pile.set": true };
-        const pending = pileUpdate({ uuid: null, images: ["a.cr3"] });
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true };
+        const pending = stackUpdate({ uuid: null, images: ["a.cr3"] });
         await wait(20);
-        const call = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.set").pop();
+        const call = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
         openCollection = B; // the user moves on before the reply
         groupings = [gB];
-        window.__SL_EMIT("bus://message", { topic: "pile.set/done", reply_to: call.args.id, payload: { groupings: [mk("kA2", "a.cr3")] }, origin: "backend" });
+        window.__SL_EMIT("bus://message", { topic: "stack.set/done", reply_to: call.args.id, payload: { groupings: [mk("kA2", "a.cr3")] }, origin: "backend" });
         await pending;
-        ok("a late pile.set reply for A does not replace B's piles", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
+        ok("a late stack.set reply for A does not replace B's stacks", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
         ok("...it is kept for A and not filed under B", groupingsCache.get("E:/A")?.[0]?.key === "kA2" && !(groupingsCache.get("E:/B") || []).some((g) => g.key === "kA2"));
 
-        // The reload after an undo (a pile fact) is the same: asked for A, answered after B opened.
+        // The reload after an undo (a stack fact) is the same: asked for A, answered after B opened.
         openCollection = A;
         groupings = [mk("kA", "a.cr3")];
-        lastPileFact = { by: null, path: null };
+        lastStackFact = { by: null, path: null };
         let release;
         window.__SL_CANNED.library_open = new Promise((r) => (release = r));
-        const reload = onPileFact({ path: "E:/A", by: "other-1", cause: "undo" });
+        const reload = onStackFact({ path: "E:/A", by: "other-1", cause: "undo" });
         await wait(20);
         openCollection = B;
         groupings = [gB];
         release([mk("kA3", "a.cr3")]);
         await reload;
-        ok("a late reload for A does not replace B's piles either", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
+        ok("a late reload for A does not replace B's stacks either", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
       } finally {
         body.innerHTML = saved.html;
         groupingsCache.delete("E:/A");
         groupingsCache.delete("E:/B");
         window.__SL_BUS_SILENT = saved.silent;
         if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
-        pileRequestsInFlight = saved.inflight;
-        lastPileFact = saved.last;
+        stackRequestsInFlight = saved.inflight;
+        lastStackFact = saved.last;
         openCollection = saved.coll;
         groupings = saved.groupings;
         scanActive = saved.scan;
       }
     } catch (e) {
-      results.push({ name: "late pile replies (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "late stack replies (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #314: a recycled file's tile goes --------------------------------
@@ -3856,12 +3856,12 @@
         openCollection = { path: "E:/x", name: "x" };
         groupings = [mk("k1", ["a", "bad", "c"])];
         undecodable = { "e:/x/bad.cr3": "decoder gap" };
-        // The catalog has dropped the recycled file: the piles it now sends lack it.
+        // The catalog has dropped the recycled file: the stacks it now sends lack it.
         window.__SL_CANNED.library_open = [mk("k1", ["a", "c"])];
         const n0 = window.__SL_CALLS.length;
         await afterRecycle("E:/x/bad.cr3");
-        ok("the piles are read again from the catalog", window.__SL_CALLS.slice(n0).some((c) => c.cmd === "library_open"));
-        ok("the recycled file is no longer in the pile on screen", groupings[0].frames.map((f) => f.filename).join(",") === "a.cr3,c.cr3", JSON.stringify(groupings[0].frames.map((f) => f.filename)));
+        ok("the stacks are read again from the catalog", window.__SL_CALLS.slice(n0).some((c) => c.cmd === "library_open"));
+        ok("the recycled file is no longer in the stack on screen", groupings[0].frames.map((f) => f.filename).join(",") === "a.cr3,c.cr3", JSON.stringify(groupings[0].frames.map((f) => f.filename)));
         ok("...and its undecodable mark is gone", !undecodable["e:/x/bad.cr3"]);
       } finally {
         body.innerHTML = saved.html;
@@ -3928,14 +3928,14 @@
       results.push({ name: "scan ids (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- #584: a pile change from outside (undo) refreshes the open drawer ----
+    // --- #584: a stack change from outside (undo) refreshes the open drawer ----
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, last: lastPileFact, inflight: pileRequestsInFlight, flags: flagMap, scores: qualityScores };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, last: lastStackFact, inflight: stackRequestsInFlight, flags: flagMap, scores: qualityScores };
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       try {
         scanActive = false;
-        pileRequestsInFlight = 0;
+        stackRequestsInFlight = 0;
         flagMap = {};
         qualityScores = {};
         openCollection = { path: "E:/x", name: "x" };
@@ -3944,32 +3944,32 @@
         tagGroupingFrames();
         expandStack(groupings[0], null);
         const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
-        ok("the drawer opens on the first pile", shown() === "a.cr3,b.cr3", shown());
-        // A change to ANOTHER pile leaves the open one, and the user's selection in it, alone.
+        ok("the drawer opens on the first stack", shown() === "a.cr3,b.cr3", shown());
+        // A change to ANOTHER stack leaves the open one, and the user's selection in it, alone.
         frameSelection = new Set(["a.cr3"]);
         window.__SL_CANNED.library_open = [mk("k1", ["a", "b"]), mk("k2", ["c"]), mk("k5", ["d"])];
-        lastPileFact = { by: null, path: null };
-        await onPileFact({ path: "E:/x", by: "undo-0", cause: "undo" });
+        lastStackFact = { by: null, path: null };
+        await onStackFact({ path: "E:/x", by: "undo-0", cause: "undo" });
         ok("a change elsewhere keeps the drawer and its selection", shown() === "a.cr3,b.cr3" && frameSelection.has("a.cr3"), `${shown()} sel=${[...frameSelection]}`);
-        // Ctrl+Z of a drag-out: c is back in the open pile.
+        // Ctrl+Z of a drag-out: c is back in the open stack.
         window.__SL_CANNED.library_open = [mk("k1", ["a", "b", "c"]), mk("k2", ["d"])];
-        lastPileFact = { by: null, path: null };
-        await onPileFact({ path: "E:/x", by: "undo-1", cause: "undo" });
-        ok("an undo that changes the open pile shows in the open drawer", shown() === "a.cr3,b.cr3,c.cr3", shown());
-        ok("...which is now that pile (a rank repaint keeps it)", openLoupeG && openLoupeG.frames.length === 3);
-        // Ctrl+Z of the pile's creation: none of its frames is in a pile with others.
+        lastStackFact = { by: null, path: null };
+        await onStackFact({ path: "E:/x", by: "undo-1", cause: "undo" });
+        ok("an undo that changes the open stack shows in the open drawer", shown() === "a.cr3,b.cr3,c.cr3", shown());
+        ok("...which is now that stack (a rank repaint keeps it)", openLoupeG && openLoupeG.frames.length === 3);
+        // Ctrl+Z of the stack's creation: none of its frames is in a stack with others.
         window.__SL_CANNED.library_open = [mk("k2", ["d"])];
-        lastPileFact = { by: null, path: null };
-        await onPileFact({ path: "E:/x", by: "undo-2", cause: "undo" });
-        ok("when no pile holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown());
+        lastStackFact = { by: null, path: null };
+        await onStackFact({ path: "E:/x", by: "undo-2", cause: "undo" });
+        ok("when no stack holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown());
       } finally {
         removeLoupe();
         body.innerHTML = saved.html;
         openCollection = saved.coll;
         groupings = saved.groupings;
         scanActive = saved.scan;
-        lastPileFact = saved.last;
-        pileRequestsInFlight = saved.inflight;
+        lastStackFact = saved.last;
+        stackRequestsInFlight = saved.inflight;
         flagMap = saved.flags;
         qualityScores = saved.scores;
         groupingsCache.delete("E:/x");
@@ -4005,7 +4005,7 @@
       results.push({ name: "per-collection sharpness (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the piles come before the chores (#165) ---------------------------
+    // --- the stacks come before the chores (#165) ---------------------------
     // Sharpness and stats used to start on entry and share the index pool with
     // the grouping scan the user is waiting on.
     try {
@@ -4034,7 +4034,7 @@
       openCollection = saved.openCollection;
       groupings = saved.groupings;
     } catch (e) {
-      results.push({ name: "piles before chores (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "stacks before chores (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- stepping runs the WHOLE open sequence (review #34) -----------------
@@ -4122,23 +4122,23 @@
     }
 
     // --- the UI says where it is; the backend decides what to decode (#533) --
-    // A step publishes the Develop position (the photo, its pile, where it sits in
+    // A step publishes the Develop position (the photo, its stack, where it sits in
     // it) before it opens the photo, and asks for no decode of a neighbour: which
     // photos are worth decoding, and which decodes to stop, is the backend's call
     // (docs/design/wanted-list-decodes.md).
     try {
       const saved = developContext;
-      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      const stack = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
       developContext = {
         collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
-        frames: pile.map((path) => ({ path })), index: 0,
+        frames: stack.map((path) => ({ path })), index: 0,
       };
       const n0 = window.__SL_CALLS.length;
       await stepDevelop(1);
       const since = window.__SL_CALLS.slice(n0);
       const isPosition = (c) => c.cmd === "bus_publish" && c.args.topic === "attention/set";
       const sent = since.filter(isPosition);
-      const want = { screen: "develop", current: pile[1], sequence: pile, index: 1 };
+      const want = { screen: "develop", current: stack[1], sequence: stack, index: 1 };
       ok("a step publishes attention/set with the Develop position",
         sent.length >= 1 && sent.every((c) => JSON.stringify(c.args.payload) === JSON.stringify(want)),
         JSON.stringify(sent.map((c) => c.args)));
@@ -4530,25 +4530,25 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
-    // --- a Home filler opens in Develop as itself, not under the previous pile (#212) --
+    // --- a Home filler opens in Develop as itself, not under the previous stack (#212) --
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
-      const pileA = { key: "pile-a", name: "Pile A", frames: [{ path: "E:/Photography/pa-1.cr3" }, { path: "E:/Photography/pa-2.cr3" }, { path: "E:/Photography/pa-3.cr3" }] };
+      const stackA = { key: "stack-a", name: "Stack A", frames: [{ path: "E:/Photography/pa-1.cr3" }, { path: "E:/Photography/pa-2.cr3" }, { path: "E:/Photography/pa-3.cr3" }] };
       const coll = { path: "E:/Photography/Shoot", name: "Shoot" };
       const savedColl = openCollection;
       const savedCtx = developContext;
       const savedPath = currentDevelopPath;
       openCollection = coll;
       window.__SL_PEEK = () => null;
-      await openInDevelop("E:/Photography/pa-1.cr3", pileA);
-      ok("a pile opens with its own frames", developContext.frames.length === 3 && developContext.index === 0);
+      await openInDevelop("E:/Photography/pa-1.cr3", stackA);
+      ok("a stack opens with its own frames", developContext.frames.length === 3 && developContext.index === 0);
 
       const filler = "E:/Photography/filler-900.cr3";
       await openInDevelop(filler); // a Home filler tile: no grouping
       ok("a filler gets a context of its own", developContext.frames.length === 1 && developContext.frames[0].path === filler && developContext.index === 0,
         JSON.stringify(developContext.frames.map((f) => f.path)));
-      ok("...with no collection or stack borrowed from the pile", !developContext.collection && developContext.key == null);
-      ok("the Info card names the filler, not the pile's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
+      ok("...with no collection or stack borrowed from the stack", !developContext.collection && developContext.key == null);
+      ok("the Info card names the filler, not the stack's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
         ($("info-card").textContent || "").slice(0, 120));
       ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
       await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
@@ -4561,7 +4561,7 @@
       ok("returning to Develop from Analysis keeps the filler", currentDevelopPath === filler);
       backToGrouping();
       await wait(20);
-      ok("leaving Develop from a filler goes back Home, not into the earlier pile", activeViewName() === "home", String(activeViewName()));
+      ok("leaving Develop from a filler goes back Home, not into the earlier stack", activeViewName() === "home", String(activeViewName()));
       openCollection = savedColl;
       developContext = savedCtx;
       currentDevelopPath = savedPath;
@@ -4572,7 +4572,7 @@
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------
-    // Culling in a pile drawer and pressing Edit on the keeper was always a cold open.
+    // Culling in a stack drawer and pressing Edit on the keeper was always a cold open.
     // After a pause on a frame the library says where the user is resting, as the
     // "stack" position with a three-frame window, keeping the open and visible lists
     // the work queue reads from the same message.
@@ -4757,12 +4757,12 @@
     // Import hands over a backslashed keep-case path, Home a lowercase canonical
     // one, the Library root a forward-slash keep-case one. The UI's maps compared
     // raw strings, so the second spelling missed the first's running scan (and
-    // started another) and its cached piles.
+    // started another) and its cached stacks.
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const g = { key: "k-sp", uuid: "u-sp", count: 1, seed: 1, name: "P", frames: [{ filename: "a.cr3", path: "E:/Photography/Spell/a.cr3" }] };
       groupingsCache.set("E:\\Photography\\Spell", [g]);
-      ok("a cached pile is found under another spelling of the path", (groupingsCache.get("e:/photography/spell") || []).length === 1);
+      ok("a cached stack is found under another spelling of the path", (groupingsCache.get("e:/photography/spell") || []).length === 1);
       inflightScans.set("E:\\Photography\\Spell", 41);
       ok("a running scan is found under another spelling", inflightScans.get("e:/photography/spell/") === 41 || inflightScans.get("E:/Photography/Spell") === 41);
       const savedColl = openCollection;
@@ -5021,11 +5021,11 @@
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd).length;
       const realOpen = CANNED.library_open;
-      CANNED.library_open = [{ key: "k", frames: [], is_pile: false }];
+      CANNED.library_open = [{ key: "k", frames: [], is_stack: false }];
       const scans0 = calls("library_scan");
       const opens0 = calls("library_open");
       const got = await readAfterMove("E:/Photography/2026/Shoot");
-      ok("the source is re-read from its stored piles", calls("library_open") === opens0 + 1 && got.length === 1);
+      ok("the source is re-read from its stored stacks", calls("library_open") === opens0 + 1 && got.length === 1);
       ok("...with no scan", calls("library_scan") === scans0);
       CANNED.library_open = [];
       await readAfterMove("E:/Photography/2026/Shoot");
@@ -5196,13 +5196,13 @@
         await wait(30);
         const before = tiles().length;
         ok("under Picks only the grid shows just the pick", before === 1, String(before));
-        const pilesText = () => document.querySelector(".collection-head .event-meta span:nth-child(3)")?.textContent;
-        const pilesBefore = pilesText();
+        const stacksText = () => document.querySelector(".collection-head .event-meta span:nth-child(3)")?.textContent;
+        const stacksBefore = stacksText();
         ARRIVE_REGROUP_EVERY_MS = 5000; // no regroup pass redraws the grid under the check
         landed(names(13, 1));
         await wait(30);
         ok("a photo.added under Picks only draws no tile for an unflagged photo", tiles().length === before, `${before} -> ${tiles().length}`);
-        ok("...and the header's pile count does not change", pilesText() === pilesBefore, `${pilesBefore} -> ${pilesText()}`);
+        ok("...and the header's stack count does not change", stacksText() === stacksBefore, `${stacksBefore} -> ${stacksText()}`);
         if (savedFlag === undefined) delete flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()]; else flagMap[`${A.path}/${names(1, 1)[0]}`.toLowerCase()] = savedFlag;
         ARRIVE_REGROUP_EVERY_MS = 200;
         setFlagFilter("all");
@@ -5613,37 +5613,37 @@
       results.push({ name: "keymap from the registry (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- a change to a collection's piles arrives as added / changed / removed
+    // --- a change to a collection's stacks arrives as added / changed / removed
     try {
       const savedColl = openCollection, savedG = groupings;
       const path = "E:/Photography/2026/Shoot";
       openCollection = { path, name: "Shoot" };
       const send = (topic, p) => window.__SL_EMIT("bus://message", { topic, origin: "backend", payload: p });
       const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
-      for (const topic of ["pile.added", "pile.changed", "pile.removed"]) {
+      for (const topic of ["stack.added", "stack.changed", "stack.removed"]) {
         const n = opens();
         send(topic, { path, by: `by-${topic}`, cause: "undo", uuids: ["u-1"] });
         await new Promise((r) => setTimeout(r, 40));
         ok(`${topic} reloads the open collection`, opens() === n + 1, `${opens() - n} reloads`);
       }
       const n = opens();
-      send("pile.added", { path: "E:/Photography/2026/Other", by: "other", cause: "undo", uuids: ["u-1"] });
+      send("stack.added", { path: "E:/Photography/2026/Other", by: "other", cause: "undo", uuids: ["u-1"] });
       await new Promise((r) => setTimeout(r, 40));
-      ok("a pile fact for another collection is ignored", opens() === n);
+      ok("a stack fact for another collection is ignored", opens() === n);
       // One change can announce itself as two facts (a stack made from frames
-      // is pile.added and pile.changed): the screen reads once, not twice.
+      // is stack.added and stack.changed): the screen reads once, not twice.
       const n2 = opens();
-      send("pile.added", { path, by: "one-change", cause: "undo", uuids: ["u-new"] });
-      send("pile.changed", { path, by: "one-change", cause: "undo", uuids: ["u-old"] });
+      send("stack.added", { path, by: "one-change", cause: "undo", uuids: ["u-new"] });
+      send("stack.changed", { path, by: "one-change", cause: "undo", uuids: ["u-old"] });
       await new Promise((r) => setTimeout(r, 80));
       ok("two facts of one change reload the collection once", opens() === n2 + 1, `${opens() - n2} reloads`);
-      send("pile.changed", { path, by: "the-next-change", cause: "undo", uuids: ["u-old"] });
+      send("stack.changed", { path, by: "the-next-change", cause: "undo", uuids: ["u-old"] });
       await new Promise((r) => setTimeout(r, 40));
       ok("...and the next change reloads it again", opens() === n2 + 2, `${opens() - n2} reloads`);
       openCollection = savedColl;
       groupings = savedG;
     } catch (e) {
-      results.push({ name: "pile facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "stack facts (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a flag the catalog refuses is put back --------------------------
@@ -5683,7 +5683,7 @@
     try {
       const savedFail = window.__SL_BUS_FAIL;
       const g = { key: "e:/x|a.cr3", name: "Old name", frames: [] };
-      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
       const n0 = names().length;
       let repaints = 0;
       renameGrouping(g, "New name", () => repaints++);
@@ -5691,13 +5691,13 @@
         names()[n0].args.payload.name === "New name" && names()[n0].args.payload.key === g.key, JSON.stringify(names()[n0] && names()[n0].args.payload));
       await new Promise((r) => setTimeout(r, 60));
       ok("...and stays when the request is accepted", g.name === "New name" && repaints === 0);
-      window.__SL_BUS_FAIL = { "pile.name.set": "no such pile" };
+      window.__SL_BUS_FAIL = { "stack.name.set": "no such stack" };
       renameGrouping(g, "Other", () => repaints++);
       await new Promise((r) => setTimeout(r, 60));
       ok("...and goes back, repainted, when it fails", g.name === "New name" && repaints === 1, `${g.name} ${repaints}`);
       // A refused rename does not undo a newer one.
       window.__SL_BUS_FAIL = null;
-      window.__SL_BUS_FAIL_NEXT = { "pile.name.set": "refused" };
+      window.__SL_BUS_FAIL_NEXT = { "stack.name.set": "refused" };
       renameGrouping(g, "First", () => repaints++);
       renameGrouping(g, "Second", () => repaints++);
       await new Promise((r) => setTimeout(r, 60));
@@ -5712,7 +5712,7 @@
     // be followed by the blur of the removed input, which saved what was cancelled,
     // and a name left as it was still sent a request.
     try {
-      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
       const edit = (g) => {
         const root = document.createElement("div");
         root.innerHTML = '<button data-act="rename">x</button>';
@@ -5720,7 +5720,7 @@
         return root.querySelector("input");
       };
       const key = (input, k) => input.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
-      const g1 = { key: "e:/x|r1.cr3", name: "Old", is_pile: true, frames: [], start: 0, end: 0 };
+      const g1 = { key: "e:/x|r1.cr3", name: "Old", is_stack: true, frames: [], start: 0, end: 0 };
       const n0 = names().length;
       let input = edit(g1);
       input.value = "Typed";
@@ -5751,7 +5751,7 @@
       openCollection = { path, name: "Shoot", cover: null };
       collections = [{ path, name: "Shoot", cover: null }];
       loupeFrames = [{ filename: "a.cr3", path: `${path}/a.cr3` }];
-      const covers = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.cover.set");
+      const covers = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.cover.set");
       const n0 = covers().length;
       setCoverFromFrame("a.cr3");
       ok("pinning a cover sends the collection and the frame", covers().length === n0 + 1 &&
@@ -5761,7 +5761,7 @@
         `${openCollection.cover} ${collections[0].cover}`);
       await new Promise((r) => setTimeout(r, 60));
       ok("...and keep it when the request is accepted", openCollection.cover === `${path}/a.cr3`);
-      window.__SL_BUS_FAIL = { "pile.cover.set": "gone" };
+      window.__SL_BUS_FAIL = { "stack.cover.set": "gone" };
       loupeFrames = [{ filename: "b.cr3", path: `${path}/b.cr3` }];
       setCoverFromFrame("b.cr3");
       await new Promise((r) => setTimeout(r, 60));
@@ -5793,7 +5793,7 @@
       ok("a reorder shows at once", keys() === "b,a", keys());
       await new Promise((r) => setTimeout(r, 60));
       ok("...and stays when the request is accepted", keys() === "b,a", keys());
-      window.__SL_BUS_FAIL = { "pile.order.set": "no such pile" };
+      window.__SL_BUS_FAIL = { "stack.order.set": "no such stack" };
       groupings = list;
       await reorderTo([list[1], list[0]]);
       await new Promise((r) => setTimeout(r, 60));
@@ -5806,17 +5806,17 @@
       groupings = list;
       const G3 = G("c", "c.cr3", "u-c");
       const list3 = [list[0], list[1], G3];
-      const orders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.order.set");
+      const orders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.order.set");
       const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
       const o0 = orders().length;
       reorderTo([list3[1], list3[0], list3[2]]); // drop A
       reorderTo([list3[2], list3[1], list3[0]]); // drop B, before A has settled
       const [idA, idB] = orders().slice(o0).map((c) => c.args.id);
       const n = opens();
-      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: idA, cause: "order", uuids: [] } });
+      window.__SL_EMIT("bus://message", { topic: "stack.changed", origin: "backend", payload: { path: openCollection.path, by: idA, cause: "order", uuids: [] } });
       await new Promise((r) => setTimeout(r, 5));
       ok("the fact of this screen's own drop does not reload while it is in flight", !!idA && !!idB && opens() === n, `${opens() - n} reloads`);
-      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: "someone-else", cause: "order", uuids: [] } });
+      window.__SL_EMIT("bus://message", { topic: "stack.changed", origin: "backend", payload: { path: openCollection.path, by: "someone-else", cause: "order", uuids: [] } });
       await new Promise((r) => setTimeout(r, 40));
       ok("...but another sender's order change still does", opens() === n + 1, `${opens() - n} reloads`);
       openCollection = saved.coll; groupings = saved.g; scanActive = saved.scan;
@@ -5919,12 +5919,12 @@
     // when it comes back (#533).
     try {
       const saved = { ctx: developContext, path: currentDevelopPath };
-      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      const stack = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
       developContext = {
         collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
-        frames: pile.map((path) => ({ path })), index: 1,
+        frames: stack.map((path) => ({ path })), index: 1,
       };
-      currentDevelopPath = pile[1];
+      currentDevelopPath = stack[1];
       const positions = (n) =>
         window.__SL_CALLS.slice(n).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
       showView("library"); // not Develop, whatever the earlier checks left active
@@ -5932,13 +5932,13 @@
       showView("develop");
       const entered = positions(n0);
       ok("entering Develop reports the Develop position",
-        entered.length === 1 && entered[0].screen === "develop" && entered[0].current === pile[1] && entered[0].index === 1,
+        entered.length === 1 && entered[0].screen === "develop" && entered[0].current === stack[1] && entered[0].index === 1,
         JSON.stringify(entered));
       n0 = window.__SL_CALLS.length;
       showView("import"); // a header tab, not a back link
       const left = positions(n0);
       ok("leaving Develop by a tab reports a position that is not Develop, with the photo it was on",
-        left.length === 1 && left[0].screen !== "develop" && left[0].current === pile[1] && left[0].sequence.length === 0,
+        left.length === 1 && left[0].screen !== "develop" && left[0].current === stack[1] && left[0].sequence.length === 0,
         JSON.stringify(left));
       ok("...and no command empties a cache", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
       n0 = window.__SL_CALLS.length;
@@ -5950,7 +5950,7 @@
       results.push({ name: "position on leaving Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- leave while piles load, then come back: one scan (reviews of 5f1558f
+    // --- leave while stacks load, then come back: one scan (reviews of 5f1558f
     // #3 and 57f7e51 #1) ------------------------------------------------------
     // An abandoned visit starts no scan of its own, so coming back can't race a
     // second scan of the same folder; the visit you come back to runs it, and
@@ -5969,7 +5969,7 @@
       await Promise.all([first, again]);
       const asked = window.__SL_CALLS.slice(n0).filter((c) => c.args && c.args.path === "E:/P/Left").map((c) => c.cmd);
       const scans = asked.filter((c) => c === "library_scan_progress").length;
-      ok("leave while piles load, come back: exactly one grouping scan", scans === 1, asked.join(","));
+      ok("leave while stacks load, come back: exactly one grouping scan", scans === 1, asked.join(","));
       ok("...and the chores after it", asked.includes("library_quality") && asked.includes("library_image_stats"), asked.join(","));
       delete CANNED.library_open;
       openCollection = saved.openCollection;
@@ -5993,7 +5993,7 @@
       ok("with no photo open it says so and asks for nothing", asked(n0).length === 0 && /Open a photo/.test(document.getElementById("analysis-photo").textContent));
 
       developContext = {
-        collection: { name: "Shoot" }, key: "k", title: "Pile",
+        collection: { name: "Shoot" }, key: "k", title: "Stack",
         frames: [{ path: "E:/Photography/a.cr3" }, { path: "E:/Photography/b.cr3" }], index: 0,
       };
       n0 = window.__SL_CALLS.length;
@@ -6019,7 +6019,7 @@
       n0 = window.__SL_CALLS.length;
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       await new Promise((r) => setTimeout(r, 30));
-      ok("the right arrow steps to the next frame of the same pile", asked(n0).join() === "E:/Photography/b.cr3" && developContext.index === 1, asked(n0).join());
+      ok("the right arrow steps to the next frame of the same stack", asked(n0).join() === "E:/Photography/b.cr3" && developContext.index === 1, asked(n0).join());
 
       // A late answer for a frame the user has stepped past is dropped.
       let release;

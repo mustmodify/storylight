@@ -94,7 +94,7 @@ pub fn log_event_at(name: &'static str, at: f64) {
     });
 }
 
-/// How big the request was (photos flagged, pile members moved), so a graph can
+/// How big the request was (photos flagged, stack members moved), so a graph can
 /// tell 3 from 300.
 pub fn size(n: u64) {
     OPEN.with(|o| {

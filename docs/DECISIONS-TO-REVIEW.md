@@ -30,7 +30,7 @@ This is a queue, not a log.
   delete) and redoes the entry when the file is back. If the file was moved out of its collection
   since, undo is a conflict and deletes nothing. **New names, for JW to confirm** (working names,
   item 157): the command ids `hdr.merge.run` and `task.cancel` (and the verb `cancel`, added to the
-  list in the id rule); the lane step `hdr.merge.finish` (not a command, like `pile.reset.begin`);
+  list in the id rule); the lane step `hdr.merge.finish` (not a command, like `stack.reset.begin`);
   the task kind `hdr-merge` and label "HDR merge <file>"; the history label "HDR merge"; the setting
   `hdr_confirm_undo` (Settings, under the gear: "Ask before undoing an HDR merge", on by default);
   the request field `confirmed` on `history.undo` and the reply status `confirm` / `working`.
@@ -64,7 +64,7 @@ This is a queue, not a log.
   here). **New names, for JW to confirm**: the view `hdr` (a view with no header
   tab: `#view-hdr`, `ui/hdr.js`, `hdrOpen`/`hdrClose`) and so the MCP screen name
   `hdr` that `screen_get` reports (the word is the concept's own; "merge" is
-  already the pile verb); the words "Merge HDR…" (the entry), "Merge HDR"
+  already the stack verb); the words "Merge HDR…" (the entry), "Merge HDR"
   (the button), the tab names, "Exposures", "Base" (all in `HDR_WORDS`, one place);
   `BracketTag.ev` (the frame's metered EV at ISO 100, which the screen needs to
   name a source by its offset). Reverse: delete `ui/hdr.js`, its markup and CSS in
@@ -121,7 +121,7 @@ This is a queue, not a log.
   every arrow 0–1 ms, including the second and third; re-entering Develop
   502–526 ms. So the second arrow only waits for someone who arrows faster than
   about 3 a second. The photo beside the opened one is always the next after it
-  in the pile; going back, the first step back after an open waits as the first
+  in the stack; going back, the first step back after an open waits as the first
   arrow did before (a version that followed the direction of travel was tried
   and measured no better on a walk back, so it was dropped). Reverse:
   set `NEXT_BESIDE_THE_CURRENT` to 0 for the open alone (the tests built with
@@ -260,12 +260,12 @@ This is a queue, not a log.
   position. They can have children that are first class citizens of that set.
   Acts as tree."* JW leaned to a polymorphic link table over one big node
   table; built as schema v14 `entries` (docs/architecture/data.md), replacing
-  `pile_members`. JW's rules and answers, in order:
+  `stack_members`. JW's rules and answers, in order:
   - *"if images get put in limbo"* — every photo keeps `collection_id`, and a
     photo with no entry shows at the end of its collection.
   - Regroup from scratch (Reset) clears the order; an unfinished grouping keeps
     it; a finished one keeps it.
-  - *"dissolving a pile won't be an issue"* — a dissolved or dragged-out photo
+  - *"dissolving a stack won't be an issue"* — a dissolved or dragged-out photo
     is a loose entry, so grouping leaves it apart (the reviewer's proposal:
     a photo with **no** entry is "not grouped yet", one with a loose entry was
     placed).
@@ -275,24 +275,24 @@ This is a queue, not a log.
     early.
   - A stack made from the partial results of a running scan **takes in the rest
     of its cluster** when the scan finishes (JW picked this over keeping the
-    leftovers as a separate pile). Piles from before the scan never grow.
+    leftovers as a separate stack). Stacks from before the scan never grow.
   Agents' choices, not JW's: undoing a stack made before grouping had its
   photos returns them to no entry, so they're grouped (reviewer); once a
   mid-scan stack has grown, undoing it reports "changed since", like undo after
   a regroup; the scan gives an entry to every file it listed at its start,
   including one it couldn't read, and to none that arrived mid-scan; the v14
-  migration gives unpiled photos no entry, so they're grouped once more after
-  the upgrade (separated singles may cluster that one time). Where the old table had a photo in two piles, the migration keeps it in the kept pile over a draft, else the newest pile; it counts the dropped duplicates in `meta` (`v14_dropped_memberships`) and removes piles left empty. Reverse: the
-  migration copies `pile_members` into `entries`; going back means a v15 that
+  migration gives unstacked photos no entry, so they're grouped once more after
+  the upgrade (separated singles may cluster that one time). Where the old table had a photo in two stacks, the migration keeps it in the kept stack over a draft, else the newest stack; it counts the dropped duplicates in `meta` (`v14_dropped_memberships`) and removes stacks left empty. Reverse: the
+  migration copies `stack_members` into `entries`; going back means a v15 that
   does the opposite.
 
 - **The grid's order after a reorder** (agents, review of 47e99c8/e7dcb26; JW's
-  rule "new piles get appended", 2026-08-22, applied to piles the *scan* finds).
-  A pile the *user* makes, and photos they dissolve or drag out, keep the place
-  where it happened instead of going to the end: a new pile takes the earliest
-  place its photos had, loosened photos take their pile's place (one apart, in
-  the pile's order). A drop on the spot it came from records nothing. Reverse:
-  `set_members`/`loosen_pile` hints in crates/catalog/src/lib.rs.
+  rule "new stacks get appended", 2026-08-22, applied to stacks the *scan* finds).
+  A stack the *user* makes, and photos they dissolve or drag out, keep the place
+  where it happened instead of going to the end: a new stack takes the earliest
+  place its photos had, loosened photos take their stack's place (one apart, in
+  the stack's order). A drop on the spot it came from records nothing. Reverse:
+  `set_members`/`loosen_stack` hints in crates/catalog/src/lib.rs.
 
 - **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
   ask for an import, it's user-initiated. Better do it slowly but not as a
@@ -518,14 +518,14 @@ JW asked to "finish 165". These are my calls.
 - **The grouping scan still decodes for the thumbnail alone.** Measuring
   everything in that same decode would leave less work in total, but each cold
   frame would take 884 ms instead of 443 ms (CR3, release build), and the
-  piles are what you wait for when you open a never-seen folder. So the scan
+  stacks are what you wait for when you open a never-seen folder. So the scan
   stays fast, and sharpness and stats share one decode afterwards (two decodes
   per cold frame, not three). Imported folders get the full measure right after
   the import, so opening them only reads. Reverse: in `cached_signature`
   (crates/library/src/lib.rs), call `analysis::measure` with everything.
 - **Sharpness and stats wait for the grouping scan to reply** before starting
   (`afterGrouping` in ui/library.js). The winner covers and trophies appear a
-  little later on a first open, after the piles. Reverse: call `afterGrouping`
+  little later on a first open, after the stacks. Reverse: call `afterGrouping`
   at the top of `enterCollection`.
 - **After an import, a chore measures the new folder** (sharpness, stats, rank
   inputs, thumbnails) while its bytes are still in the OS cache. It's a chore,
@@ -547,7 +547,7 @@ JW asked to "finish 165". These are my calls.
   thumbnails are still not reused (the post-import pass makes the library's
   own).
 - **Leaving a collection before its grouping scan has started doesn't start
-  it.** If you leave while its stored piles are still loading, that visit
+  it.** If you leave while its stored stacks are still loading, that visit
   starts no scan and no chores; your next visit runs them, in order. A scan
   that has already started still carries on in the background, as your
   async rule says. Why: starting it anyway ran a full-priority scan of a
@@ -615,7 +615,7 @@ Later you may get a response."
   grouping paths during a transition (`library_scan_progress` is deleted in
   the same change); progress is keyed by folder, not by visit, so a visit that returns mid-job hears the running job (a per-visit id stranded it; reviewer);
   a reset arriving mid-job (queued behind it, per folder, in arrival order);
-  zoom-ui is rewriting the same code (built after wt/pileorder). My first
+  zoom-ui is rewriting the same code (built after wt/stackorder). My first
   version used request/reply with an awaited reply; JW rejected that.
   Reverse: keep `library_scan_progress` as the only grouping path and close
   #168.
@@ -702,7 +702,7 @@ Later you may get a response."
   thumbnail size (320 px is the grid's), so the first view of a frame costs one
   more decode for the 1024 px JPEG. Reverse: show the 320 px one, scaled up.
 - **Stepping with the arrow keys in Analysis moves Develop's context** (the same
-  pile and index) without opening the frame in the GPU viewport; Develop opens
+  stack and index) without opening the frame in the GPU viewport; Develop opens
   it when you go back. Reverse: keep a separate index for Analysis.
 
 ### Blown area: the real numbers and the thresholds (2026-08-29)
@@ -1265,17 +1265,17 @@ what would reverse it:
   degrees with lowered lids looks down (the trial's 3 such faces, 9.7-15);
   in a burst a blink is a blink whatever the head does. One closed face, bowed
   16 degrees and alone, is now called looking down. Reverse: `eyes_call`.
-- **Where:** the burst needs neighbours, so it is judged where piles are
+- **Where:** the burst needs neighbours, so it is judged where stacks are
   known, from stored records only (no decode): the collection quality pass
-  (`library_quality` now reads the catalog's piles and capture times, and
-  `collection_quality_in_piles` orders piles and crowns winners from it) and
-  MCP `rank_stack` (`rank_pile`). Single-frame views (Analysis,
+  (`library_quality` now reads the catalog's stacks and capture times, and
+  `collection_quality_in_stacks` orders stacks and crowns winners from it) and
+  MCP `rank_stack` (`rank_stack`). Single-frame views (Analysis,
   `get_frame_metrics`, the minimum-score check) judge the frame alone with the tilt;
   the Analysis tooltip says so. A frame without a capture time yet (the Load
   pass hasn't reached it) is judged alone. Head pitch was stored with the
   eye reading in the first landing, so this needs no re-measure.
-- **Unverified in the app**: no real pile has been ranked through the app;
-  the rule is tested on synthetic piles and the trial data only.
+- **Unverified in the app**: no real stack has been ranked through the app;
+  the rule is tested on synthetic stacks and the trial data only.
 
 ## 2026-08-30 - blown area from the raw (rawblown session, for JW)
 
@@ -1296,7 +1296,7 @@ app/src-tauri/src/library_cmds.rs (`offer_raw_clip`).
 - Only frames the preview flags (blown grade under 4) get a raw check; a
   preview-clean frame is taken as raw-clean. **Verified on Witchy (below): 0 of
   200 preview-clean frames is clipped in the raw.**
-- Piles: per pile, the frame worst in its preview is checked first; clean
+- Stacks: per stack, the frame worst in its preview is checked first; clean
   clears its siblings, clipped marks similar siblings likely clipped and they
   are checked later. Never across exposures. Inferred values are stored as
   inferred with their source frame and shown as such, never as measured.
@@ -1344,10 +1344,10 @@ time per frame: 1 thread 1.19 s (clean run) / 1.64 s (with builds running),
 2 threads 1.20 s, 3 threads 1.13 s (6 frames), 5 threads (the chore pool's
 size here) 2.46 s and 3.14 s, and 5.11 s on the same frames already in the OS
 file cache, so it is CPU or memory contention, not the disk. Witchy: 1797
-frames, 324 flagged by the preview, 86 piles. At the chore's one thread
+frames, 324 flagged by the preview, 86 stacks. At the chore's one thread
 (1.2 to 1.6 s per frame): (a) every frame 36 to 49 min, (b) the 324 flagged
-6.4 to 8.9 min, (c) flagged with the pile plan 109 decodes, 2.2 to 3.0 min
-(the first round, one per pile and exposure, 51 frames, about 1 min). JW's
+6.4 to 8.9 min, (c) flagged with the stack plan 109 decodes, 2.2 to 3.0 min
+(the first round, one per stack and exposure, 51 frames, about 1 min). JW's
 earlier estimate of ~12 min assumed 0.8 s and 2 threads over every frame.
 
 **What the raw changes on Witchy** (all 324 flagged frames counted): preview
@@ -1437,13 +1437,13 @@ in Analysis. JW accepted that scores and tags shift slightly. Built:
 
 Measured before landing (read-only probe
 `analysis::tests::one_measurement_shift_on_real_records` on the real caches,
-pile joins by a script on a copy of the catalog). Gertrude Award Ceremony was
+stack joins by a script on a copy of the catalog). Gertrude Award Ceremony was
 never analysed (no records, no catalog stats), so nothing shifts there; the
 concert and garden shoots stand in. Witchy compares against the records'
 stored scores (the probe's copy of the previous formula reproduces all 1797
 exactly); concert and garden have catalog stats but no records, so their old
 scores are the previous formula on the same thumbnail and their rank has no
-sharpness (neutral for every frame), which makes their pile winners
+sharpness (neutral for every frame), which makes their stack winners
 tone-only, an upper bound.
 
 | | Witchy (1797) | Concert (799) | Garden (883) |
@@ -1452,13 +1452,13 @@ tone-only, an upper bound.
 | Tags added / removed | muted +57; low-key -31, warm-cast -17, blown-highlights -11, high-contrast -7, crushed-blacks +4/-4, underexposed -1 | flat +7, low-key -8, warm-cast -2, blown-highlights -1, underexposed -1, crushed-blacks +1, muted +1 | crushed-blacks +4/-3, muted +4, cool-cast -4, low-key -4, high-contrast -3, blown-highlights +1, vivid -1 |
 | Exposure grade letter changes | 25 (24 B->A, 1 C->B) | 13 (B->A) | 41 (26 B->A, 15 C->B) |
 | Contrast / colour letter changes | 0 / 0 | 0 / 0 | 0 / 0 |
-| Pile winners changed | 6 of 64 piles | 2 of 60 | 3 of 54 |
+| Stack winners changed | 6 of 64 stacks | 2 of 60 | 3 of 54 |
 | Mean brightness shift (median / max) | 0.02 / 0.21 | 0.01 / 0.15 | 0.02 / 0.18 |
 | Deviation shift (median / max) | 1.08 / 1.89 | 0.41 / 1.68 | 0.15 / 0.47 |
 
 Every Witchy winner change is a near tie decided by the exposure line: e.g.
-pile 849 (38 frames) _T1A9736 3.8127 -> 3.8156 against _T1A9733 3.8103 ->
-3.8160; pile 797 (63) _T1A9081 3.7872 -> 3.7878 against _T1A9094 3.7841 ->
+stack 849 (38 frames) _T1A9736 3.8127 -> 3.8156 against _T1A9733 3.8103 ->
+3.8160; stack 797 (63) _T1A9081 3.7872 -> 3.7878 against _T1A9094 3.7841 ->
 3.7891. Tag examples: _T1A0009 mean 70.13 -> 70.15, dark area under 60%, so
 loses `low-key`; _T1A0134 gains `muted` (saturation under 10% on the
 thumbnail); _T1A0145 mean 59.98 -> 60.01 loses `underexposed`.

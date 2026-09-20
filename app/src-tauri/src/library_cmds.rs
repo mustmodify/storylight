@@ -95,7 +95,7 @@ fn portrait_of(cat: &storylight_catalog::Catalog, path: &str) -> Option<bool> {
 /// other collections — `2025/Safari` has 4022 frames *and* twelve child
 /// collections carved out of the same shoot (Butterflies, Zebra, …), with no
 /// overlap between them. Opening it therefore shows the collections inside it
-/// first and its own piles below, and the child tiles are the same tiles the
+/// first and its own stacks below, and the child tiles are the same tiles the
 /// Welcome screen uses, so a collection looks like itself wherever you meet it.
 ///
 /// Direct children only: `Safari/Butterflies` is Safari's child, but anything
@@ -140,7 +140,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
     Ok(out)
 }
 
-// Pinning a collection's cover is a message now: the `pile.cover.set` request,
+// Pinning a collection's cover is a message now: the `stack.cover.set` request,
 // received by `mutations::cover` (which records it for undo and replies with
 // `describe_with_cover`).
 
@@ -214,7 +214,7 @@ fn apply_exif_dates(cat: &storylight_catalog::Catalog, c: &mut lib::Collection) 
 }
 
 /// Everything needed to decorate freshly clustered groupings. Names, merges,
-/// splits and piles ARE editable mid-scan, so this is re-fetched for every
+/// splits and stacks ARE editable mid-scan, so this is re-fetched for every
 /// partial tick (~1/sec, not the 80ms progress-poll rate) and for the final
 /// result — never snapshotted once and reused.
 #[derive(Default, Clone)]
@@ -222,7 +222,7 @@ struct Decoration {
     names: std::collections::BTreeMap<String, String>,
     merges: Vec<Vec<String>>,
     splits: Vec<(String, String)>,
-    piles: Vec<ing::GroupingPile>,
+    stacks: Vec<ing::GroupingStack>,
 }
 
 fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Decoration, String> {
@@ -230,12 +230,12 @@ fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Dec
         names: cat.names(SCOPE).map_err(err)?,
         merges: cat.merges(SCOPE).map_err(err)?,
         splits: cat.splits(SCOPE).map_err(err)?,
-        // Kept piles only: drafts are re-derived by the clustering this feeds.
-        piles: cat.kept_piles_for(&path.to_ascii_lowercase()).map_err(err)?,
+        // Kept stacks only: drafts are re-derived by the clustering this feeds.
+        stacks: cat.kept_stacks_for(&path.to_ascii_lowercase()).map_err(err)?,
     })
 }
 
-/// Apply the stored names, merges, splits and manual piles to freshly clustered
+/// Apply the stored names, merges, splits and manual stacks to freshly clustered
 /// groupings. Shared by the sync and progress-reporting scan paths.
 fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -> Vec<lib::Grouping> {
     let prefix = storylight_catalog::dir_prefix(&path);
@@ -266,9 +266,9 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
             groupings = lib::merge_groupings(groupings, &present, path);
         }
     }
-    // Manual piles last: they are authoritative sets that override clustering.
-    for pile in &d.piles {
-        groupings = lib::extract_pile(groupings, &pile.files, pile.name.clone(), path);
+    // Manual stacks last: they are authoritative sets that override clustering.
+    for stack in &d.stacks {
+        groupings = lib::extract_stack(groupings, &stack.files, stack.name.clone(), path);
     }
     lib::decorate(&mut groupings, &d.names);
     groupings
@@ -292,12 +292,12 @@ pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     }
 }
 
-/// Persist a just-clustered result's draft piles so the next open reads them
-/// instead of re-clustering. Only draft groupings are written; kept piles
-/// already live in the catalog. `incremental` appends the new piles (the scan
+/// Persist a just-clustered result's draft stacks so the next open reads them
+/// instead of re-clustering. Only draft groupings are written; kept stacks
+/// already live in the catalog. `incremental` appends the new stacks (the scan
 /// only clustered ungrouped images); otherwise it replaces the whole draft set
 /// (a full re-cluster). Best-effort; false if the write failed.
-fn persist_draft_piles(
+fn persist_draft_stacks(
     cat: &storylight_catalog::Catalog,
     path: &str,
     decorated: &[lib::Grouping],
@@ -313,9 +313,9 @@ fn persist_draft_piles(
     } else {
         std::collections::HashSet::new()
     };
-    let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
+    let drafts: Vec<storylight_catalog::NewDraftStack> = decorated
         .iter()
-        .filter(|g| !g.is_pile)
+        .filter(|g| !g.is_stack)
         .filter_map(|g| {
             let files: Vec<String> = g
                 .frames
@@ -326,21 +326,21 @@ fn persist_draft_piles(
             if files.is_empty() {
                 None
             } else {
-                Some(storylight_catalog::NewDraftPile { name: g.name.clone(), files })
+                Some(storylight_catalog::NewDraftStack { name: g.name.clone(), files })
             }
         })
         .collect();
     let res = if incremental {
-        cat.add_draft_piles(path, &drafts)
+        cat.add_draft_stacks(path, &drafts)
     } else {
-        cat.replace_draft_piles(path, &drafts)
+        cat.replace_draft_stacks(path, &drafts)
     };
     // Every other file the scan handled stays loose in the collection, so it
     // counts as grouped and isn't clustered again. That includes a file it
     // couldn't fingerprint (it shows, with the can't-open message), and only
     // files listed when the scan STARTED: one that arrived mid-scan wasn't
     // grouped, so it gets no entry and the next visit groups it.
-    let piled: std::collections::HashSet<String> =
+    let stacked: std::collections::HashSet<String> =
         drafts.iter().flat_map(|d| d.files.iter()).map(|f| f.to_ascii_lowercase()).collect();
     let loose: Vec<String> = decorated
         .iter()
@@ -349,33 +349,33 @@ fn persist_draft_piles(
         .chain(attempted.iter().cloned())
         .filter(|f| {
             let lower = f.to_ascii_lowercase();
-            !piled.contains(&lower) && !now_placed.contains(&lower)
+            !stacked.contains(&lower) && !now_placed.contains(&lower)
         })
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
     let res = res.and_then(|()| cat.place_loose(path, &loose));
     if let Err(e) = &res {
-        applog::warn("proc", &format!("persist draft piles failed: {e}"));
+        applog::warn("proc", &format!("persist draft stacks failed: {e}"));
     }
     res.is_ok()
 }
 
-/// A pile the user made while this scan ran takes in the ungrouped photos the
+/// A stack the user made while this scan ran takes in the ungrouped photos the
 /// scan clustered with it (JW, 2026-08-29): stacking from the partial results
-/// is a head start, not a final say. Piles that existed when the scan started
+/// is a head start, not a final say. Stacks that existed when the scan started
 /// (`before`, by uuid) never grow. `clusters` are the scan's own clusters,
-/// before the stored piles were split out of them. Run before the scan's piles
+/// before the stored stacks were split out of them. Run before the scan's stacks
 /// are saved, which then leave these photos out of the drafts. Blocking.
-fn grow_piles_made_mid_scan(
+fn grow_stacks_made_mid_scan(
     cat: &storylight_catalog::Catalog,
     path: &str,
     before: &std::collections::HashSet<String>,
     clusters: &[Vec<String>],
 ) {
-    let Ok(piles) = cat.piles_of(path) else { return };
+    let Ok(stacks) = cat.stacks_of(path) else { return };
     let collection = storylight_catalog::pathkey::canon_keep_case(path);
-    for p in piles.iter().filter(|p| !before.contains(&p.uuid)) {
+    for p in stacks.iter().filter(|p| !before.contains(&p.uuid)) {
         let members: std::collections::HashSet<String> = p.files.iter().map(|f| f.to_ascii_lowercase()).collect();
         let candidates: Vec<String> = clusters
             .iter()
@@ -386,12 +386,12 @@ fn grow_piles_made_mid_scan(
         if candidates.is_empty() {
             continue;
         }
-        // Re-read inside the write: the user may have changed this pile, or
+        // Re-read inside the write: the user may have changed this stack, or
         // placed one of these photos, since the list above was read. Only
-        // photos still without an entry join, added to the pile as it is now.
+        // photos still without an entry join, added to the stack as it is now.
         let res = cat.transaction(|tx| {
             let coll = tx.collection_row(&collection)?;
-            let Some(now) = tx.pile_snap(&p.uuid)? else { return Ok(()) };
+            let Some(now) = tx.stack_snap(&p.uuid)? else { return Ok(()) };
             let extra = tx.without_entry(coll, &candidates)?;
             if extra.is_empty() {
                 return Ok(());
@@ -404,19 +404,19 @@ fn grow_piles_made_mid_scan(
                     files.push(f);
                 }
             }
-            tx.update_pile(Some(&p.uuid), Some(&files), actor, None).map(|_| ())
+            tx.update_stack(Some(&p.uuid), Some(&files), actor, None).map(|_| ())
         });
         if let Err(e) = res {
-            applog::warn("proc", &format!("growing a pile made mid-scan failed: {e}"));
+            applog::warn("proc", &format!("growing a stack made mid-scan failed: {e}"));
         }
     }
 }
 
 /// Populate the store from a clustering result and return it read back, so the
-/// scan's result carries pile uuids (mutations address piles by uuid). Writes
+/// scan's result carries stack uuids (mutations address stacks by uuid). Writes
 /// capture times (from the scan's own frames — no extra I/O) and the draft
-/// piles, then reads via `read_piles`. Falls back to the raw `decorated` if the
-/// read-back is empty (persist failed). The flag is whether the piles were
+/// stacks, then reads via `read_stacks`. Falls back to the raw `decorated` if the
+/// read-back is empty (persist failed). The flag is whether the stacks were
 /// stored. Blocking; call off the UI thread.
 ///
 /// Note: capture time here is the scan's mtime-based epoch, a fallback only.
@@ -444,8 +444,8 @@ fn persist_and_read(
     if let Err(e) = cat.set_mtimes(&mtimes) {
         applog::warn("proc", &format!("persist mtimes failed: {e}"));
     }
-    let stored = persist_draft_piles(cat, path, &decorated, attempted, incremental);
-    let groupings = match read_piles(cat, path) {
+    let stored = persist_draft_stacks(cat, path, &decorated, attempted, incremental);
+    let groupings = match read_stacks(cat, path) {
         Ok(g) if !g.is_empty() => g,
         _ => decorated,
     };
@@ -453,7 +453,7 @@ fn persist_and_read(
 }
 
 /// A display `Frame` for one image, resolved from its filename alone. The path
-/// is the collection folder + filename (always resolvable — a pile member need
+/// is the collection folder + filename (always resolvable — a stack member need
 /// not have a `photos` row yet); `captured_at` is optional. `size`/`phash` are
 /// clustering inputs, not display data, so they're left empty here.
 fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>, mtime: Option<i64>) -> lib::Frame {
@@ -478,7 +478,7 @@ fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>, mti
 
 /// The order a collection's groupings are shown in: the ones the user placed,
 /// by position; then the ones never placed, by capture time (JW, 2026-08-22:
-/// new piles "get appended" and never reshuffle the placed ones, so with
+/// new stacks "get appended" and never reshuffle the placed ones, so with
 /// nothing placed this is plain capture order); then the photos grouping
 /// hasn't handled yet (no entry), by capture time, at the end (JW, 2026-08-29).
 fn arrange(
@@ -499,7 +499,7 @@ fn arrange(
         })
         .collect();
     let element = |g: &lib::Grouping| match (&g.uuid, g.frames.as_slice()) {
-        (Some(u), _) => Some(Element::Pile(u.clone())),
+        (Some(u), _) => Some(Element::Stack(u.clone())),
         (None, [f]) => Some(Element::Photo(f.filename.to_ascii_lowercase())),
         _ => None,
     };
@@ -518,32 +518,32 @@ fn arrange(
 }
 
 /// Rebuild a collection's groupings from persisted state — **no clustering**.
-/// Stored piles (draft + kept) plus any unpiled image as a singleton. Empty when
+/// Stored stacks (draft + kept) plus any unstacked image as a singleton. Empty when
 /// the collection has never been scanned. Current names are re-applied so a
 /// rename made since the last scan shows. Shared by `library_open` (the fast
 /// open path) and the scan (which returns this so its result carries uuids).
-pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
-    let piles = cat.piles_of(path).map_err(err)?;
-    if piles.is_empty() && cat.entered_files(path).map_err(err)?.is_empty() {
+pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    let stacks = cat.stacks_of(path).map_err(err)?;
+    if stacks.is_empty() && cat.entered_files(path).map_err(err)?.is_empty() {
         return Ok(vec![]);
     }
     let imgs = cat.images_of(path).map_err(err)?;
-    // Pile members are stored original-case; photos.filename is lowercased. Key
+    // Stack members are stored original-case; photos.filename is lowercased. Key
     // capture times case-insensitively so a member always finds its time.
     let cap_by: std::collections::HashMap<String, (Option<i64>, Option<i64>)> =
         imgs.iter().map(|i| (i.filename.to_ascii_lowercase(), (i.captured_at, i.mtime))).collect();
 
     let mut out: Vec<lib::Grouping> = Vec::new();
-    let mut piled: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for p in &piles {
+    let mut stacked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in &stacks {
         // Resolve every member from its filename — never drop one for lacking a
-        // photos row (that was the "150 piles became 883 singletons" bug).
+        // photos row (that was the "150 stacks became 883 singletons" bug).
         let frames: Vec<lib::Frame> = p
             .files
             .iter()
             .map(|fname| {
                 let lower = fname.to_ascii_lowercase();
-                piled.insert(lower.clone());
+                stacked.insert(lower.clone());
                 let (captured_at, mtime) = cap_by.get(&lower).copied().unwrap_or_default();
                 frame_of(path, fname, captured_at, mtime)
             })
@@ -554,10 +554,10 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
             out.push(g);
         }
     }
-    // An image in no pile is unpiled — still in the collection, shown as a
+    // An image in no stack is unstacked — still in the collection, shown as a
     // singleton stack rather than dropped.
     for img in &imgs {
-        if !piled.contains(&img.filename.to_ascii_lowercase()) {
+        if !stacked.contains(&img.filename.to_ascii_lowercase()) {
             if let Some(g) = lib::grouping_from_stored(
                 path,
                 vec![frame_of(path, &img.filename, img.captured_at, img.mtime)],
@@ -572,7 +572,7 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
     let positions = cat.positions_of(path).map_err(err)?;
     let entered = cat.entered_files(path).map_err(err)?;
     let mut out = arrange(out, &positions, &entered);
-    // Splits/merges/piles are already baked into the stored piles; only names can
+    // Splits/merges/stacks are already baked into the stored stacks; only names can
     // have changed since (rename doesn't re-scan), so re-apply just those.
     let names = cat.names(SCOPE).map_err(err)?;
     lib::decorate(&mut out, &names);
@@ -587,12 +587,12 @@ pub fn library_open(
     path: String,
 ) -> Result<Vec<lib::Grouping>, String> {
     seed_sidecars(&cat.0, &path);
-    read_piles(&cat.0, &path)
+    read_stacks(&cat.0, &path)
 }
 
-// A pile-membership edit is a message now: the `pile.set` request, received
-// by `mutations::pile` (which records it for undo and replies with the new
-// pile-state — still a cheap `read_piles`, no clustering; the #43 fix).
+// A stack-membership edit is a message now: the `stack.set` request, received
+// by `mutations::stack` (which records it for undo and replies with the new
+// stack-state — still a cheap `read_stacks`, no clustering; the #43 fix).
 
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
@@ -606,7 +606,7 @@ pub fn library_scan(
 }
 
 /// The synchronous full scan behind `library_scan`, callable without a Tauri
-/// handle (the `pile.reset` receiver re-clusters with it).
+/// handle (the `stack.reset` receiver re-clusters with it).
 pub(crate) fn scan_now(
     cat: &storylight_catalog::Catalog,
     path: &str,
@@ -637,7 +637,7 @@ pub(crate) fn scan_now(
     let (result, _stored) = persist_and_read(cat, &path, decorated, &attempted, false);
     crate::bus_bridge::publish(
         "scan/done",
-        serde_json::json!({ "path": path, "name": name, "piles": result.len() }),
+        serde_json::json!({ "path": path, "name": name, "stacks": result.len() }),
     );
     Ok(result)
 }
@@ -667,7 +667,7 @@ pub async fn library_scan_progress(
     use tauri::Emitter;
 
     // Grouping is complete for this folder when every photo in it has an
-    // entry (JW, 2026-08-29): reply with the stored piles and run no scan.
+    // entry (JW, 2026-08-29): reply with the stored stacks and run no scan.
     // Entries are written only when a scan has finished, so a scan that is
     // abandoned or fails leaves its photos without, and the next visit scans.
     let done = {
@@ -676,9 +676,9 @@ pub async fn library_scan_progress(
             .await
             .map_err(err)?
     };
-    if let Some(piles) = done {
+    if let Some(stacks) = done {
         crate::applog::proc(&format!("grouping complete, no scan: {}", crate::applog::base(&path)));
-        return Ok(piles);
+        return Ok(stacks);
     }
 
     // No sidecar seed here: the UI always calls `library_open` first, which has
@@ -686,10 +686,10 @@ pub async fn library_scan_progress(
     // open (#165). The "Reading Lightroom sidecars" label (#113) is set by the
     // UI around `library_open` now; the "grouping" phase below restores the
     // determinate bar.
-    // Names/merges/splits/piles ARE editable mid-scan (the partial UI is
+    // Names/merges/splits/stacks ARE editable mid-scan (the partial UI is
     // deliberately fully interactive), so decoration is re-fetched for every
     // partial tick and for the final result — not snapshotted once — or a
-    // mid-scan rename/merge/pile visibly reverts at the next repaint.
+    // mid-scan rename/merge/stack visibly reverts at the next repaint.
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
     let cat_for_ticker = cat.0.clone();
     let total = count_media(&path);
@@ -799,7 +799,7 @@ pub async fn library_scan_progress(
                         let partial = buf.cluster(&tick_path, &tick_params);
                         if !partial.is_empty() {
                             // Re-fetched fresh, not the pre-scan snapshot: a
-                            // rename/merge/pile made while partials are
+                            // rename/merge/stack made while partials are
                             // streaming must show up at the next tick.
                             let fresh_deco = fetch_decoration(&tick_cat, &tick_path)
                                 .unwrap_or_else(|_| Decoration::default());
@@ -816,23 +816,23 @@ pub async fn library_scan_progress(
         });
     }
 
-    // Incremental cluster: images grouping has already handled (in a pile, or
+    // Incremental cluster: images grouping has already handled (in a stack, or
     // loose in the collection) are left alone; only the ungrouped are
     // fingerprinted and clustered. On a first visit nothing has an entry, so
     // this clusters everything; when new files were added it groups just those.
-    let piled: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
-    // The piles that exist now; one the user makes during the scan may grow.
-    let piles_before: std::collections::HashSet<String> =
-        cat.0.piles_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
-    // What this scan will handle, listed now: see persist_draft_piles.
-    let attempted = media_files(&path, &piled);
+    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
+    // The stacks that exist now; one the user makes during the scan may grow.
+    let stacks_before: std::collections::HashSet<String> =
+        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
+    // What this scan will handle, listed now: see persist_draft_stacks.
+    let attempted = media_files(&path, &stacked);
 
     let scan_path = path.clone();
     let counter2 = counter.clone();
     let buf2 = buf.clone();
     let scan_params = params.clone();
     // The scan is a job per frame on the work queue (#45 Phase C): the fingerprints
-    // stream into `buf` (the ticker above clusters them for the partial piles), and
+    // stream into `buf` (the ticker above clusters them for the partial stacks), and
     // this waits for the last one. The final clustering is `scan_collection_into`'s
     // own last step.
     let known = cat.0.clone();
@@ -841,10 +841,10 @@ pub async fn library_scan_progress(
             anyhow::bail!("collection folder is missing: {scan_path}");
         }
         // In the order the photos were shot (#225), by the capture times the catalog
-        // already holds: the first partial piles then hold the first frames.
+        // already holds: the first partial stacks then hold the first frames.
         let stored: std::collections::HashMap<String, i64> =
             known.images_of(&scan_path).unwrap_or_default().into_iter().filter_map(|i| i.captured_at.map(|t| (i.path, t))).collect();
-        let files = crate::work::capture_order(lib::scan_files(&scan_path, &piled), &stored);
+        let files = crate::work::capture_order(lib::scan_files(&scan_path, &stacked), &stored);
         Ok((scan_path, files))
     })
     .await
@@ -875,7 +875,7 @@ pub async fn library_scan_progress(
         }
     };
     // Re-fetch: the initial `deco` may be a scan's worth of edits stale by
-    // now (a rename/merge/pile made while this scan ran must show up here,
+    // now (a rename/merge/stack made while this scan ran must show up here,
     // not revert).
     let final_deco = fetch_decoration(&cat.0, &path).unwrap_or_else(|_| (*deco).clone());
     let clusters: Vec<Vec<String>> =
@@ -908,18 +908,18 @@ pub async fn library_scan_progress(
         serde_json::json!({
             "path": path,
             "name": name,
-            "piles": decorated.len(),
+            "stacks": decorated.len(),
             "total": total,
             "elapsedMs": fingerprint_ms,
             "scanId": sid,
         }),
     );
-    // Populate the store and return it read back, so the result carries pile
+    // Populate the store and return it read back, so the result carries stack
     // uuids for later mutations. On a blocking thread (it writes the catalog).
     let cat_p = cat.0.clone();
     let path_p = path.clone();
     let final_result = tauri::async_runtime::spawn_blocking(move || {
-        grow_piles_made_mid_scan(&cat_p, &path_p, &piles_before, &clusters);
+        grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
         persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
     })
     .await
@@ -927,20 +927,20 @@ pub async fn library_scan_progress(
     Ok(final_result)
 }
 
-/// The stored piles, when grouping is complete for `path`: every media file in
-/// the folder has an entry (in a pile, or loose). None means scan. A new or
-/// renamed file has no entry; so does a photo whose mid-scan pile was undone,
+/// The stored stacks, when grouping is complete for `path`: every media file in
+/// the folder has an entry (in a stack, or loose). None means scan. A new or
+/// renamed file has no entry; so does a photo whose mid-scan stack was undone,
 /// so neither stays ungrouped. A dissolved or dragged-out photo is loose, so it
 /// stays put. Blocking.
 fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
-    let piles = read_piles(cat, path).ok().filter(|g| !g.is_empty())?;
+    let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
     let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
         let p = e.path();
         !(p.is_file() && ing::is_media_path(&p))
             || placed.contains(&e.file_name().to_string_lossy().to_ascii_lowercase())
     });
-    all_placed.then_some(piles)
+    all_placed.then_some(stacks)
 }
 
 /// The media files directly under `dir`, by filename, leaving out those in
@@ -969,8 +969,8 @@ fn count_media(dir: &str) -> usize {
         .unwrap_or(0)
 }
 
-// Naming a grouping is a message now: the `pile.name.set` request, received by
-// `mutations::name` (which writes the names row and the pile's own name, and
+// Naming a grouping is a message now: the `stack.name.set` request, received by
+// `mutations::name` (which writes the names row and the stack's own name, and
 // records both for undo).
 
 // ---------------------------------------------------------------- pick/reject flags
@@ -1099,7 +1099,7 @@ pub async fn library_search(
 // ---------------------------------------------------------------- home screen
 
 #[derive(serde::Serialize)]
-pub struct PileCard {
+pub struct StackCard {
     pub collection: String,
     pub collection_name: String,
     pub name: Option<String>,
@@ -1214,7 +1214,7 @@ fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
 #[derive(serde::Serialize)]
 pub struct HomeData {
     pub recent_collections: Vec<CollCard>,
-    pub random_piles: Vec<PileCard>,
+    pub random_stacks: Vec<StackCard>,
     pub recent_photos: Vec<PhotoCard>,
     pub has_any: bool,
 }
@@ -1243,7 +1243,7 @@ fn sample_frames(dir: &str, k: usize) -> Vec<String> {
 }
 
 /// Everything the home screen shows: recent collections, a few random manual
-/// piles, and recently-viewed photos. Read-only; missing files/folders are
+/// stacks, and recently-viewed photos. Read-only; missing files/folders are
 /// skipped so the home screen never shows dead tiles.
 #[tauri::command(async)]
 pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
@@ -1294,24 +1294,24 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         })
         .collect();
 
-    // Kept piles (the user's own, not the scan's draft suggestions: those are
+    // Kept stacks (the user's own, not the scan's draft suggestions: those are
     // always the newest and would crowd them out, #300) whose collection folder
     // still exists, newest-created first. Stable order (no shuffle) so the home
-    // layout doesn't reshuffle every visit and a freshly made pile lands at the
+    // layout doesn't reshuffle every visit and a freshly made stack lands at the
     // front rather than at a random slot.
-    let all_piles = cat.0.kept_piles_all().unwrap_or_default();
-    let mut piles: Vec<&ing::GroupingPile> = all_piles
+    let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
+    let mut stacks: Vec<&ing::GroupingStack> = all_stacks
         .iter()
         .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
         .collect();
-    piles.reverse();
-    let random_piles: Vec<PileCard> = piles
+    stacks.reverse();
+    let random_stacks: Vec<StackCard> = stacks
         .into_iter()
         .take(10)
         .filter_map(|p| {
             let dir = known.get(&p.collection)?;
             let base = PathBuf::from(dir);
-            // Sample a few evenly across the pile for the stack.
+            // Sample a few evenly across the stack for the stack.
             let n = p.files.len();
             let sample: Vec<String> = (0..4.min(n))
                 .map(|i| i * (n.saturating_sub(1)) / 3.max(1))
@@ -1320,15 +1320,15 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), &p.files[i]))
                 .filter(|pp| PathBuf::from(pp).is_file())
                 .collect();
-            // The pile's own name, or the grouping name the user gave it in the
+            // The stack's own name, or the grouping name the user gave it in the
             // library view (keyed by "dir|anchor"; the anchor is one of the
-            // pile's files) — older renames only wrote the latter.
+            // stack's files) — older renames only wrote the latter.
             let name = p.name.clone().or_else(|| {
                 p.files
                     .iter()
                     .find_map(|f| grouping_names.get(&lib::grouping_key(dir, f)).cloned())
             });
-            Some(PileCard {
+            Some(StackCard {
                 collection: dir.clone(),
                 collection_name: name_of(dir),
                 name,
@@ -1355,7 +1355,7 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .collect();
 
     let has_any = !known.is_empty();
-    HomeData { recent_collections, random_piles, recent_photos, has_any }
+    HomeData { recent_collections, random_stacks, recent_photos, has_any }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -1389,27 +1389,27 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
 
 /// Queue the quality pass for a collection and return its task id at once (#45
 /// Phase B). The scores arrive as `quality/ranked` messages carrying the frames
-/// of each pile as it is finished (`{collection, frames}`), then
-/// `{collection, done: true}`; see `work.rs`. Each frame in a pile is judged in
-/// its burst (the catalog's piles and capture times), which tells a blink from
+/// of each stack as it is finished (`{collection, frames}`), then
+/// `{collection, done: true}`; see `work.rs`. Each frame in a stack is judged in
+/// its burst (the catalog's stacks and capture times), which tells a blink from
 /// lowered lids held across the burst. Asking for a collection whose pass is
 /// already running returns that pass's task id.
 #[tauri::command]
 pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<u64, String> {
     let catalog = cat.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // The piles with their frames' capture times; a catalog that can't be
+        // The stacks with their frames' capture times; a catalog that can't be
         // read judges every frame alone.
         let times: std::collections::HashMap<String, Option<i64>> =
             catalog.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
         let time_of = |f: &str| times.get(&ing::pathkey::canon(&format!("{path}/{f}"))).copied().flatten();
-        let piles: Vec<Vec<lib::PileFrame>> = catalog
-            .piles_of(&path)
+        let stacks: Vec<Vec<lib::StackFrame>> = catalog
+            .stacks_of(&path)
             .unwrap_or_default()
             .into_iter()
             .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
             .collect();
-        crate::work::start_quality(catalog, &path, piles)
+        crate::work::start_quality(catalog, &path, stacks)
     })
     .await
     .map_err(|e| e.to_string())
@@ -1429,7 +1429,7 @@ impl Drop for RawCheckRunning {
 }
 
 /// Start the raw check of `path` (`lib::raw_check_collection`) as a chore, unless
-/// one is already running for it. Its piles and each frame's exposure come from
+/// one is already running for it. Its stacks and each frame's exposure come from
 /// the catalog. After each round that decoded something it publishes
 /// `quality/stale` `{ collection }`: the view re-reads the scores
 /// (`library_quality`), which now judge those frames on their raw.
@@ -1467,12 +1467,12 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                     })
                     .collect();
                 let root = PathBuf::from(&dir);
-                let piles: Vec<Vec<(String, Option<f64>)>> = catalog
-                    .piles_of(&dir)
+                let stacks: Vec<Vec<(String, Option<f64>)>> = catalog
+                    .stacks_of(&dir)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|pile| {
-                        pile.files
+                    .map(|stack| {
+                        stack.files
                             .into_iter()
                             .map(|f| {
                                 let ev = ev.get(&ing::pathkey::key_from_path(&root.join(&f))).copied();
@@ -1488,7 +1488,7 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                 // health trickle apply to it, and it runs behind every other chore.
                 let report = lib::raw_check_collection_with(
                     &dir,
-                    &piles,
+                    &stacks,
                     &progress,
                     &|| {
                         crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
@@ -1648,9 +1648,9 @@ pub async fn library_image_stats(cat: tauri::State<'_, CatalogState>, path: Stri
     .map_err(|e| e.to_string())
 }
 
-/// Carve a set of frames into a new pile within the same collection.
+/// Carve a set of frames into a new stack within the same collection.
 #[tauri::command(async)]
-pub fn library_new_pile(
+pub fn library_new_stack(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
@@ -1661,31 +1661,31 @@ pub fn library_new_pile(
         return Err("No photos selected.".into());
     }
     // Make sure the collection is registered (a no-op when it already is) so
-    // the pile has a row to hang off.
+    // the stack has a row to hang off.
     let folder_name = ing::pathkey::display_name(&path);
     cat.0.collection_add(&path, &folder_name, "registered").map_err(err)?;
     cat.0
-        .pile_create(&path, &files, name.as_deref())
+        .stack_create(&path, &files, name.as_deref())
         .map_err(err)?;
     crate::bus_bridge::publish(
-        "pile/created",
+        "stack/created",
         serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
     );
     library_scan(cat, path, params)
 }
 
-/// Dissolve a manual pile back into automatic clustering. `files` identifies it
-/// (any of its frames); the pile containing them for this collection is removed.
+/// Dissolve a manual stack back into automatic clustering. `files` identifies it
+/// (any of its frames); the stack containing them for this collection is removed.
 #[tauri::command(async)]
-pub fn library_dissolve_pile(
+pub fn library_dissolve_stack(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    cat.0.pile_dissolve_containing(&path, &files).map_err(err)?;
+    cat.0.stack_dissolve_containing(&path, &files).map_err(err)?;
     crate::bus_bridge::publish(
-        "pile/dissolved",
+        "stack/dissolved",
         serde_json::json!({ "path": path.clone(), "count": files.len() }),
     );
     library_scan(cat, path, params)
@@ -2041,9 +2041,9 @@ fn cleanup(dest: &Path, files: &[String]) {
     }
 }
 
-// "Reset to drafts" is a message now: the `pile.reset` request, received by
-// `mutations::pile::handle_reset`, which records every pile first so one undo
-// brings the kept piles back.
+// "Reset to drafts" is a message now: the `stack.reset` request, received by
+// `mutations::stack::handle_reset`, which records every stack first so one undo
+// brings the kept stacks back.
 
 /// Files the decoder has refused, as lowercased absolute paths -> reason.
 /// `path` scopes it to one collection; omitted (Home, which shows tiles from
@@ -2076,7 +2076,7 @@ pub fn library_recycle_file(
         return Err(format!("Not a file: {path}"));
     }
     recycle(p).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // The file is gone: out of its pile and its collection, with its decode note
+    // The file is gone: out of its stack and its collection, with its decode note
     // (if it ever comes back it is re-probed). The recycle is done, so a catalog
     // error here is logged, not returned (#314).
     if let Err(e) = cat.0.photo_forget(&path) {
@@ -2167,22 +2167,22 @@ mod grouping_marker_tests {
 
         let t = std::time::Instant::now();
         let scanned = scan_now(&cat, &shoot, None).expect("the scan");
-        eprintln!("scan_now: {} piles in {:.1}s", scanned.len(), t.elapsed().as_secs_f64());
-        let opened = read_piles(&cat, &shoot).expect("reopen");
+        eprintln!("scan_now: {} stacks in {:.1}s", scanned.len(), t.elapsed().as_secs_f64());
+        let opened = read_stacks(&cat, &shoot).expect("reopen");
 
         let key = |gs: &[lib::Grouping]| gs.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
-        assert_eq!(key(&scanned), key(&opened), "a reopened collection shows the piles the scan returned");
+        assert_eq!(key(&scanned), key(&opened), "a reopened collection shows the stacks the scan returned");
 
-        // Every set of four files (3 raws + the camera's JPG) is in one pile.
-        let pile_of = |name: &str| opened.iter().position(|g| g.frames.iter().any(|f| f.filename.eq_ignore_ascii_case(name)));
+        // Every set of four files (3 raws + the camera's JPG) is in one stack.
+        let stack_of = |name: &str| opened.iter().position(|g| g.frames.iter().any(|f| f.filename.eq_ignore_ascii_case(name)));
         let mut sets = 0;
         for first in (5811..).step_by(4).take(40) {
             let names = [format!("_T1A{first}.CR3"), format!("_T1A{}.CR3", first + 1), format!("_T1A{}.CR3", first + 2), format!("_T1A{}.JPG", first + 3)];
-            let homes: std::collections::BTreeSet<_> = names.iter().filter_map(|n| pile_of(n)).collect();
-            assert_eq!(homes.len(), 1, "set {first} is split across piles: {homes:?}");
+            let homes: std::collections::BTreeSet<_> = names.iter().filter_map(|n| stack_of(n)).collect();
+            assert_eq!(homes.len(), 1, "set {first} is split across stacks: {homes:?}");
             sets += 1;
         }
-        eprintln!("{sets} sets whole, in {} piles", opened.len());
+        eprintln!("{sets} sets whole, in {} stacks", opened.len());
 
         // Frames read back from the catalog carry both times; the capture time is the
         // EXIF one, the mtime is kept for thumbnail versions.
@@ -2192,7 +2192,7 @@ mod grouping_marker_tests {
         eprintln!("{differing} of {} frames have a capture time that is not their mtime", frames.len());
         assert!(differing > 0, "capture time is not just the mtime");
         let sorted = opened.iter().all(|g| g.frames.windows(2).all(|w| w[0].epoch <= w[1].epoch));
-        assert!(sorted, "frames in a pile are in capture order");
+        assert!(sorted, "frames in a stack are in capture order");
         drop((cat, cache));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2217,8 +2217,8 @@ mod grouping_marker_tests {
         let (_root, cat, dir, path) = setup("finished");
         assert!(completed_grouping(&cat, &path).is_none(), "never grouped: scan");
         scan_all(&cat, &path, false);
-        let piles = completed_grouping(&cat, &path).expect("complete: no scan");
-        assert_eq!(piles.iter().map(|g| g.frames.len()).sum::<usize>(), 2);
+        let stacks = completed_grouping(&cat, &path).expect("complete: no scan");
+        assert_eq!(stacks.iter().map(|g| g.frames.len()).sum::<usize>(), 2);
 
         // A new photo has no entry, so scan again.
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
@@ -2234,7 +2234,7 @@ mod grouping_marker_tests {
         let (_root, cat, dir, path) = setup("midscan");
         let attempted = media_files(&path, &Default::default());
         let groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
-        // c.jpg lands after the listing, before the scan's piles are saved.
+        // c.jpg lands after the listing, before the scan's stacks are saved.
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
         persist_and_read(&cat, &path, groupings, &attempted, false);
         assert!(!cat.entered_files(&path).unwrap().contains("c.jpg"), "c.jpg wasn't grouped");
@@ -2253,29 +2253,29 @@ mod grouping_marker_tests {
     }
 
     /// JW, 2026-08-29: a stack made from the partial results takes in the rest
-    /// of its cluster when the scan finishes; a pile from before the scan
+    /// of its cluster when the scan finishes; a stack from before the scan
     /// doesn't grow.
     #[test]
-    fn a_pile_made_mid_scan_takes_in_the_rest_of_its_cluster() {
+    fn a_stack_made_mid_scan_takes_in_the_rest_of_its_cluster() {
         let (_root, cat, dir, path) = setup("grow");
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
         let user = storylight_catalog::Actor::User;
         let canon = storylight_catalog::pathkey::canon_keep_case(&path);
-        // A pile from before the scan holds c.jpg; the user stacks a.jpg mid-scan.
+        // A stack from before the scan holds c.jpg; the user stacks a.jpg mid-scan.
         let old = cat
-            .transaction(|tx| tx.update_pile(None, Some(&["c.jpg".to_string()]), user, Some(&canon)))
+            .transaction(|tx| tx.update_stack(None, Some(&["c.jpg".to_string()]), user, Some(&canon)))
             .unwrap()
             .unwrap();
         let before: std::collections::HashSet<String> = [old.clone()].into();
         let new = cat
-            .transaction(|tx| tx.update_pile(None, Some(&["a.jpg".to_string()]), user, Some(&canon)))
+            .transaction(|tx| tx.update_stack(None, Some(&["a.jpg".to_string()]), user, Some(&canon)))
             .unwrap()
             .unwrap();
         let clusters = vec![vec!["a.jpg".to_string(), "b.jpg".to_string(), "c.jpg".to_string()]];
-        grow_piles_made_mid_scan(&cat, &path, &before, &clusters);
-        let files = |u: &str| cat.piles_of(&path).unwrap().into_iter().find(|p| p.uuid == u).unwrap().files;
+        grow_stacks_made_mid_scan(&cat, &path, &before, &clusters);
+        let files = |u: &str| cat.stacks_of(&path).unwrap().into_iter().find(|p| p.uuid == u).unwrap().files;
         assert_eq!(files(&new), ["a.jpg", "b.jpg"], "the mid-scan stack took in b.jpg, not the placed c.jpg");
-        assert_eq!(files(&old), ["c.jpg"], "the older pile is unchanged");
+        assert_eq!(files(&old), ["c.jpg"], "the older stack is unchanged");
     }
 
     fn grouping(start: &str, uuid: Option<&str>, file: &str) -> lib::Grouping {
@@ -2287,7 +2287,7 @@ mod grouping_marker_tests {
             count: 1,
             name: None,
             seed: 0,
-            is_pile: false,
+            is_stack: false,
             uuid: uuid.map(str::to_string),
             frames: vec![frame_of("e:/shoot", file, None, None)],
         }
@@ -2310,8 +2310,8 @@ mod grouping_marker_tests {
         assert_eq!(order(&arrange(gs, &[], &entered)), ["a.jpg", "c.jpg", "b.jpg"], "b.jpg has no entry: last");
     }
 
-    /// Placed groupings keep their positions; one never placed (a new pile)
-    /// comes after them (JW: new piles get appended).
+    /// Placed groupings keep their positions; one never placed (a new stack)
+    /// comes after them (JW: new stacks get appended).
     #[test]
     fn placed_groupings_keep_their_order_and_new_ones_are_appended() {
         use storylight_catalog::Element;
@@ -2323,47 +2323,47 @@ mod grouping_marker_tests {
         ];
         // The user put c first, then a, then d; b was never placed.
         let positions = vec![
-            (Element::Pile("p3".into()), Some(1024)),
-            (Element::Pile("p1".into()), Some(2048)),
-            (Element::Pile("p4".into()), Some(3072)),
-            (Element::Pile("p2".into()), None),
+            (Element::Stack("p3".into()), Some(1024)),
+            (Element::Stack("p1".into()), Some(2048)),
+            (Element::Stack("p4".into()), Some(3072)),
+            (Element::Stack("p2".into()), None),
         ];
         let out = arrange(gs, &positions, &Default::default());
         assert_eq!(order(&out), ["c.jpg", "a.jpg", "d.jpg", "b.jpg"], "b was never placed: after the placed ones");
     }
 
-    /// Growing a pile made mid-scan keeps the user's Keep: the draft flag is
+    /// Growing a stack made mid-scan keeps the user's Keep: the draft flag is
     /// read inside the write, not before it (review of 47e99c8 #1).
     #[test]
-    fn growing_a_pile_keeps_a_keep_made_meanwhile() {
+    fn growing_a_stack_keeps_a_keep_made_meanwhile() {
         let (_root, cat, _dir, path) = setup("grow-keep");
         let canon = storylight_catalog::pathkey::canon_keep_case(&path);
         let algo = storylight_catalog::Actor::Algorithm;
         let user = storylight_catalog::Actor::User;
         let p = cat
-            .transaction(|tx| tx.update_pile(None, Some(&["a.jpg".to_string()]), algo, Some(&canon)))
+            .transaction(|tx| tx.update_stack(None, Some(&["a.jpg".to_string()]), algo, Some(&canon)))
             .unwrap()
             .unwrap();
         // The user keeps it: same members, now kept.
-        cat.transaction(|tx| tx.update_pile(Some(&p), Some(&["a.jpg".to_string()]), user, None)).unwrap();
-        grow_piles_made_mid_scan(&cat, &path, &Default::default(), &[vec!["a.jpg".into(), "b.jpg".into()]]);
-        let pile = cat.piles_of(&path).unwrap().into_iter().find(|x| x.uuid == p).unwrap();
-        assert_eq!(pile.files, ["a.jpg", "b.jpg"], "it grew");
-        assert!(!pile.draft, "and is still kept");
+        cat.transaction(|tx| tx.update_stack(Some(&p), Some(&["a.jpg".to_string()]), user, None)).unwrap();
+        grow_stacks_made_mid_scan(&cat, &path, &Default::default(), &[vec!["a.jpg".into(), "b.jpg".into()]]);
+        let stack = cat.stacks_of(&path).unwrap().into_iter().find(|x| x.uuid == p).unwrap();
+        assert_eq!(stack.files, ["a.jpg", "b.jpg"], "it grew");
+        assert!(!stack.draft, "and is still kept");
     }
 
-    /// A dissolved pile's photos are loose, so they stay apart: grouping is
+    /// A dissolved stack's photos are loose, so they stay apart: grouping is
     /// still complete (JW: dissolving sticks).
     #[test]
-    fn a_dissolved_pile_stays_dissolved() {
+    fn a_dissolved_stack_stays_dissolved() {
         let (_root, cat, _dir, path) = setup("dissolve");
         scan_all(&cat, &path, false);
-        let piles = cat.piles_of(&path).unwrap();
-        for p in &piles {
-            cat.transaction(|tx| tx.update_pile(Some(&p.uuid), None, storylight_catalog::Actor::User, None).map(|_| ()))
+        let stacks = cat.stacks_of(&path).unwrap();
+        for p in &stacks {
+            cat.transaction(|tx| tx.update_stack(Some(&p.uuid), None, storylight_catalog::Actor::User, None).map(|_| ()))
                 .unwrap();
         }
-        assert!(cat.piles_of(&path).unwrap().is_empty(), "no piles left");
+        assert!(cat.stacks_of(&path).unwrap().is_empty(), "no stacks left");
         assert_eq!(cat.entered_files(&path).unwrap().len(), 2, "both photos still placed");
         let shown = completed_grouping(&cat, &path).expect("still complete: no regrouping");
         assert_eq!(shown.len(), 2, "two loose photos, shown as two singles");
@@ -2401,7 +2401,7 @@ pub async fn photo_analysis(cat: tauri::State<'_, CatalogState>, path: String) -
 #[cfg(test)]
 mod new_collection_tests {
     use super::*;
-    use storylight_catalog::{Actor, Catalog, NewDraftPile, SeqId};
+    use storylight_catalog::{Actor, Catalog, NewDraftStack, SeqId};
 
     struct TempRoot(std::path::PathBuf);
     impl Drop for TempRoot {
@@ -2426,9 +2426,9 @@ mod new_collection_tests {
         let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
         let sp = src.to_string_lossy().into_owned();
         cat.collection_add(&sp, "Shoot", "registered").unwrap();
-        cat.replace_draft_piles(
+        cat.replace_draft_stacks(
             &sp,
-            &[NewDraftPile { name: None, files: ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].map(String::from).to_vec() }],
+            &[NewDraftStack { name: None, files: ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].map(String::from).to_vec() }],
         )
         .unwrap();
         cat.set_flag(&src.join("IMG_0001.CR3").to_string_lossy(), 1, Actor::User, SeqId::next()).unwrap();
@@ -2460,7 +2460,7 @@ mod new_collection_tests {
         assert_eq!(std::fs::read(dest.join("img_0001.xmp")).unwrap(), b"<x:xmpmeta>one</x:xmpmeta>");
         assert_eq!(cat.photo_flag_label(&dest.join("IMG_0001.CR3").to_string_lossy()).unwrap().0, 1, "the pick came along");
         assert!(cat.develop_get(&dest.join("IMG_0001.CR3").to_string_lossy()).unwrap().is_some(), "the edit came along");
-        assert_eq!(cat.piles_of(&src.to_string_lossy()).unwrap()[0].files, vec!["IMG_0003.CR3".to_string()]);
+        assert_eq!(cat.stacks_of(&src.to_string_lossy()).unwrap()[0].files, vec!["IMG_0003.CR3".to_string()]);
         assert!(!dest_str.is_empty());
     }
 
@@ -2697,7 +2697,7 @@ mod new_collection_tests {
         let path = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&path, "shoot", "registered").unwrap();
         let drafts = |c: &Catalog| -> Vec<Vec<String>> {
-            c.piles_of(&path).unwrap().into_iter().filter(|p| p.draft).map(|p| p.files).collect()
+            c.stacks_of(&path).unwrap().into_iter().filter(|p| p.draft).map(|p| p.files).collect()
         };
 
         scan_now(&cat, &path, None).unwrap();

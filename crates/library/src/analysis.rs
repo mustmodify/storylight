@@ -11,7 +11,7 @@
 //!
 //! The grouping scan is not one of them: it decodes for the thumbnail alone
 //! (443 ms on a CR3, against 884 ms to measure everything), because the user is
-//! waiting for its piles.
+//! waiting for its stacks.
 //!
 //! Records are keyed by the path's canonical key (`pathkey::key_from_path`,
 //! lowercased, as the catalog keys photos) + mtime + size, so any spelling of
@@ -1051,8 +1051,8 @@ pub(crate) mod tests {
     /// STORYLIGHT_TEST_OUT (path; old and new develop tags; letters of the
     /// exposure, contrast and colour Tone grades; letters of the rank's capped
     /// sub-scores; rank score; mean brightness; brightness deviation; whether
-    /// the frame had a record) for the pile comparison (a script outside the
-    /// repo joins it with the catalog's piles), and prints a summary,
+    /// the frame had a record) for the stack comparison (a script outside the
+    /// repo joins it with the catalog's stacks), and prints a summary,
     /// including how many stored scores the previous formula reproduces.
     /// Writes nothing to the caches. Run alone, against the app's caches:
     ///   STORYLIGHT_TEST_DIR=<folder> STORYLIGHT_TEST_OUT=<file.tsv> [STORYLIGHT_TEST_STATS=<file.tsv>] cargo test -p storylight-library one_measurement_shift -- --ignored --nocapture

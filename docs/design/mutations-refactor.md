@@ -27,7 +27,7 @@ Three contracts (design doc §2): **Mutation** (changes user-visible state),
 ```
 mutations/            # one file = one mutation; ALL of them declared in mod.rs
   mod.rs              #   the registry (Rust has no autoload — this list IS it)
-  flag.rs · merge_pile.rs · split_pile.rs · name_pile.rs · set_develop.rs
+  flag.rs · merge_stack.rs · split_stack.rs · name_stack.rs · set_develop.rs
   import.rs · export.rs · reconcile_sidecars.rs · …
 dataproducts/         # one file = one read-only product
   mod.rs
@@ -50,7 +50,7 @@ it: a measured case where the encapsulation genuinely costs more than the drift
 it prevents):
 
 - **Invariants must be enforced by encapsulation.** `set_flag` canonicalizes the
-  path, stamps `edited_at`/`xmp_dirty`, clamps the flag; pile writes carry the
+  path, stamps `edited_at`/`xmp_dirty`, clamps the flag; stack writes carry the
   `EDITED_BY`/`updated_at` discipline. Hand-rolling those *already* caused two
   data-loss bugs (see `pathkey.rs`, ARCHITECTURE §crate-rules). B re-opens that
   hazard in every mutation file. A keeps it closed by construction.
