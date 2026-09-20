@@ -1633,6 +1633,18 @@
       </div>
     </div>
     <div class="field">
+      <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
+      <div class="row">
+        <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
+        <button class="btn" id="browse-lensfun">Browse&hellip;</button>
+      </div>
+      <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
+        <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
+        <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
+        Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
+        database opens with its distortion, vignetting and colour fringing corrected.</p>
+    </div>
+    <div class="field">
       <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
       <input type="text" id="tmpl" />
       <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>

@@ -3831,9 +3831,12 @@
         ok("a refused save does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
         ok("...says so in the dialog, which stays open", !$("settings-error").hidden && /not saved/i.test($("settings-error").textContent) && $("settings").open, `${$("settings-error").textContent} open=${$("settings").open}`);
         window.__SL_BUS_FAIL = failWas;
+        ok("the lensfun folder starts empty, with its link to the database", $("lensfun-folder").value === "" && /github\.com\/lensfun\/lensfun/.test($("lensfun-hint").textContent));
+        $("lensfun-folder").value = " E:/Lens/db ";
         $("settings-save").click();
         await wait(60);
         ok("a save that is accepted takes the new settings and closes the dialog", settings !== before && settings.library_root === "E:/Changed" && !$("settings").open && $("settings-error").hidden, JSON.stringify(settings));
+        ok("...including the lensfun folder, trimmed", settings.lensfun_folder === "E:/Lens/db", JSON.stringify(settings));
       } finally {
         window.__SL_BUS_FAIL = failWas;
         if ($("settings").open) $("settings").close();
