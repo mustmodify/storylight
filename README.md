@@ -435,7 +435,7 @@ shaped like a REST API, not like a remote procedure call:
   function the UI does (JW 174, 2026-09-20: Claude tools cover "culling and
   editing", "and measuring", "and probably masking").
 - **Filters are one shape.** The library's filter state (today: a set of flags,
-  any of pick, normal and reject, plus the palette's name text) is the same
+  any of pick, unflagged and reject, plus the palette's name text) is the same
   object a tool's `filter` argument takes, so `frame_list` and `frame_render`
   choose the same frames the Filter button would. A new kind of filter (tags,
   time, rating, ...) is added to that shape once, and every tool that takes a
