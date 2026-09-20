@@ -430,10 +430,43 @@ clipped pixels at 0.
 
 ---
 
-## WP6 — Develop path for a float DNG (not scheduled)
+## WP6 — Develop path for a float DNG (#626; part 1 landed 1b86aed)
 
 Gains, from the WP3 spike design: an R32Float mosaic upload and a float branch in
 `demosaic.wgsl`, so the GPU Develop view opens a merged float DNG (WP3 only proves
 the CPU half-size path). WP6 also decides the output format for real use:
 half-float or Deflate instead of the spike's 180 MB uncompressed 32-bit float, if
 an independent developer still reads it (hdr-wp3-spike-design.md §11 Q3).
+
+**Part 1, done (1b86aed).** The GPU path did not need an R32Float texture: `finish_raw` uploads a
+float raw's samples as half-float bit patterns in the same R16Uint mosaic (same 90 MB), and
+`demosaic.wgsl` reads them back with `unpack2x16float`, selected by `black_range.z`. The GPU also
+skips highlight reconstruction for a float mosaic (a merged file's values at its white level are
+radiance, not clipped sensor values; the CPU path already did). Tests
+(`tests/float_raw.rs`, red first): a float raw develops like the integer raw of the same scene
+within 2 display levels at fit and at 1:1; values at the white level equal the half-scale picture
+at +1 EV. So Develop already sees half-float precision whatever the file stores.
+
+**Part 2, measured 2026-09-20 (`examples/hdr_format_probe.rs`, one real merge, `_T1A9034-SL-HDR.dng`,
+8192 x 5464, 44.76 M samples, scaled to its ceiling: max 1.0, median 4.8e-3, min 4.1e-5).**
+
+| Plane stored as | Size | vs f32 | Compress (all cores / one core) |
+|---|---|---|---|
+| f32, uncompressed (today) | 179.0 MB | 100% | none |
+| f32, Deflate | 153.4 MB | 86% | 0.73 s / 5.2 s |
+| f32, Deflate + floating-point predictor | 141.9 MB | 79% | 0.80 s / 6.2 s |
+| f16, uncompressed | 89.5 MB | 50% | 0.01 s |
+| f16, Deflate | 78.3 MB | 44% | 0.36 s / 2.6 s |
+| f16, Deflate + floating-point predictor | **66.4 MB** | **37%** | 0.57 s / 3.9 s |
+
+Half-float error against the f32 plane: relative error worst 4.9e-4, mean 1.8e-4 (11 bits; the
+sensor's 14 bits near the top of the range are finer, a visible-never but real loss for a
+"master"). In display codes: 0.22% of samples differ by one code at 0 EV, 0.63% at +4 EV, worst
+1 code; deep shadows (below 2^-8 of the white level, 44% of the samples) 0.05% at 0 EV and 0.23%
+at +4 EV, worst 1. Only 125 samples are below half float's normal range (2^-14); none of them
+differs by a display code at +4 EV. Half float's subnormals therefore do not matter at this
+merge's depth (about 14.6 stops under the ceiling); a deeper merge reaches them only where the
+display is black anyway (2^-20 lifted +4 EV is under half a display code).
+rawler 0.8 writes neither half float nor Deflate for floats, so the smaller files need a writer of
+ours or a rawler patch (the planned fork, #533 phase 2); whether Lightroom and an independent
+developer open such a file is untested until one exists.

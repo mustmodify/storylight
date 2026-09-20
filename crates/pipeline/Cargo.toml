@@ -35,6 +35,8 @@ features = ["Win32_Foundation", "Win32_System_Threading"]
 
 [dev-dependencies]
 walkdir = "2"
+# The format probe (examples/hdr_format_probe.rs, WP6) compresses a merged plane as a DNG Deflate strip does.
+flate2 = "1"
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
 storylight-library = { path = "../library" }
