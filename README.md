@@ -429,6 +429,18 @@ shaped like a REST API, not like a remote procedure call:
   `cancel_task` (neither exists as an MCP tool yet). The app already has a task registry for exactly this
   (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
   should be the same object, not a parallel one.
+- **What the user can do, Claude can do.** A filter, an editing feature or a
+  mask reaches the MCP tools in the same change that builds it, through the
+  same code: a command with an `mcp` entry, or a read tool that calls the same
+  function the UI does (JW 174, 2026-09-20: Claude tools cover "culling and
+  editing", "and measuring", "and probably masking").
+- **Filters are one shape.** The library's filter state (today: a set of flags,
+  any of pick, unflagged and reject, plus the palette's name text) is the same
+  object a tool's `filter` argument takes, so `frame_list` and `frame_render`
+  choose the same frames the Filter button would. A new kind of filter (tags,
+  time, rating, ...) is added to that shape once, and every tool that takes a
+  `filter` gains it. JW, 2026-09-20: "I'm sure we will build other filter
+  things and those should be incorporated into the MCP also."
 
 **Two audiences, two docs** (JW: keep them apart so neither loads the other's
 notes). Adding or changing a tool: @docs/building-mcp-tools.md — where a tool

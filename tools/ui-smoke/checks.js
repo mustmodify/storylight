@@ -286,6 +286,76 @@
     }
   });
 
+  // --- pick and next, reject and next (#643) ----------------------------------------------
+  section("pick and reject, and on to the next photo", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: autoAdvance };
+    const mark = window.__SL_CALLS.length;
+    const lib = views.library, wasLib = lib.classList.contains("active");
+    try {
+      lib.classList.add("active"); // the drawer's keys belong to the Library
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      autoAdvance = false; // these keys go on whatever the toggle says
+      const frames = ["a", "b", "c", "d"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/pn-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pn", uuid: "u-pn", is_stack: true, count: 4, start: 0, end: 0, frames, name: "PN" };
+      expandStack(g, null);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
+      const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.pickNext.includes("k") && KEYMAP.rejectNext.includes("n") && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+
+      at("a");
+      press("k");
+      ok("K picks the photo and moves to the next one", flag("a") === 1 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      press("n");
+      ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
+      press("p");
+      ok("P alone still flags and stays (Auto-advance is off)", flag("c") === 1 && focusFile === "c.cr3");
+      at("d");
+      press("n");
+      ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
+      press("k");
+      ok("...and K too", flag("d") === 1 && focusFile === "d.cr3");
+
+      at("a");
+      frameSelection = new Set(["a.cr3", "b.cr3"]);
+      press("n");
+      ok("with several selected, N rejects them all and then moves on from the cursor, as X and then an arrow would", flag("a") === -1 && flag("b") === -1 && focusFile === "b.cr3", `${flag("a")} ${flag("b")} ${focusFile}`);
+      const sent = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set").length;
+      ok("each is the undoable photo.flag.set request", sent >= 6, String(sent));
+
+      // Full-view.
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      fullViewOpen(frames[0].path, g);
+      press("k");
+      ok("in full-view K picks the photo and shows the next", flag("a") === 1 && fullView.frames[fullView.index].filename === "b.cr3");
+      press("n");
+      ok("...N rejects it and shows the next", flag("b") === -1 && fullView.frames[fullView.index].filename === "c.cr3");
+      fullViewStep(1);
+      press("k");
+      ok("...at the last photo it flags and stays", flag("d") === 1 && fullView.frames[fullView.index].filename === "d.cr3");
+      fullViewClose(false);
+
+      // Preview-view follows the cursor.
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      at("a");
+      previewViewOpen(frames[0].path, g);
+      press("k");
+      ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
+      previewViewClose();
+    } finally {
+      lib.classList.toggle("active", wasLib);
+      window.__SL_CALLS.splice(mark);
+      autoAdvance = saved.auto;
+      if (fullView) fullViewClose(false);
+      previewViewClose();
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus; frameSelection = saved.sel;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- zoom in full-view, with the percent of full resolution (#605, #624) ---------------
   section("full-view zoom", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
@@ -581,8 +651,8 @@
     };
     const flagOf = (p) => flags[p] || 0;
     const keys = (list) => list.map((s) => s.key).join(" ");
-    // A starts at 10:05 (one normal), B at 10:00 (one pick, one reject), C at 10:20 (two normals),
-    // D at 10:10 (one reject), E at 09:00 (a pick and a normal; scores 4 like C's... 3+1)
+    // A starts at 10:05 (one unflagged), B at 10:00 (one pick, one reject), C at 10:20 (two unflagged),
+    // D at 10:10 (one reject), E at 09:00 (a pick and a unflagged; scores 4 like C's... 3+1)
     const A = stack("A", [frame("a1", "2026:10:01 10:05:00", 0)]);
     const B = stack("B", [frame("b1", "2026:10:01 10:09:00", 1), frame("b2", "2026:10:01 10:00:00", -1)]);
     const C = stack("C", [frame("c1", "2026:10:01 10:20:00", 0), frame("c2", "2026:10:01 10:21:00", 0)]);
@@ -592,14 +662,14 @@
     ok("sort functions exist", typeof sortStacks === "function" && typeof sortFrames === "function");
     ok("shoot time: a stack sits at its earliest frame (B at 10:00, not its pick at 10:09)", keys(sortStacks(list, "time", flagOf)) === "E B A D C", keys(sortStacks(list, "time", flagOf)));
     // scores: A 1, B 3-1=2, C 2, D -1, E 4. B and C tie at 2: B is earlier.
-    ok("rating: +3 pick, +1 normal, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
-    ok("flag: stacks with a pick, then normal, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
+    ok("rating: +3 pick, +1 unflagged, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
+    ok("flag: stacks with a pick, then unflagged, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
     ok("hand: the stored order, unchanged", keys(sortStacks(list, "hand", flagOf)) === "A B C D E");
     ok("sorting does not touch its input", keys(list) === "A B C D E");
     const fr = [frame("f1", "10:03", 0), frame("f2", "10:01", -1), frame("f3", "10:02", 1), frame("f4", "10:00", 0), frame("f5", "10:04", 1)];
     fr.forEach((f) => (flags[f.path] = f.flag));
     const names = (l) => l.map((f) => f.filename).join(" ");
-    ok("frames by flag: picked, normal, rejected; time inside each", names(sortFrames(fr, "flag", flagOf)) === "f3 f5 f4 f1 f2", names(sortFrames(fr, "flag", flagOf)));
+    ok("frames by flag: picked, unflagged, rejected; time inside each", names(sortFrames(fr, "flag", flagOf)) === "f3 f5 f4 f1 f2", names(sortFrames(fr, "flag", flagOf)));
     ok("frames by shoot time", names(sortFrames(fr, "time", flagOf)) === "f4 f2 f3 f1 f5", names(sortFrames(fr, "time", flagOf)));
     ok("frames by hand: as given", names(sortFrames(fr, "hand", flagOf)) === "f1 f2 f3 f4 f5");
     ok("frames by rating: the ranking the caller passes in", names(sortFrames(fr, "rating", flagOf, (l) => ({ frames: [...l].reverse() }))) === "f5 f4 f3 f2 f1");
@@ -1601,7 +1671,7 @@
     const savedFlags = { ...flagMap };
     const savedSort = sortKeys.stack;
     try {
-      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest normal.
+      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest unflagged.
       const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3`, captured: `10:0${i}` }));
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       flagMap["e:/x/f1.cr3"] = 1;
@@ -1609,7 +1679,7 @@
       flagMap["e:/x/f2.cr3"] = -1;
       sortKeys.stack = "flag";
       const names = (fs) => fs.map((f) => f.filename).join(" ");
-      ok("Flag sort: picks first, then normal, then rejects, shoot time inside each", names(drawerFrames(frames)) === "f1.cr3 f4.cr3 f0.cr3 f3.cr3 f5.cr3 f2.cr3", names(drawerFrames(frames)));
+      ok("Flag sort: picks first, then unflagged, then rejects, shoot time inside each", names(drawerFrames(frames)) === "f1.cr3 f4.cr3 f0.cr3 f3.cr3 f5.cr3 f2.cr3", names(drawerFrames(frames)));
       sortKeys.stack = "time";
       ok("...and Shoot time is capture order", names(drawerFrames(frames)) === names(frames));
     } finally {
@@ -1668,7 +1738,7 @@
       const a = mk(20, "a");
       flag(a, 7, 13);
       let d = tile(a);
-      ok("7 picks, 13 rejects, no normal: a green and a red segment, none grey", JSON.stringify(bar(d)) === '["pk 35","rj 65"]', JSON.stringify(bar(d)));
+      ok("7 picks, 13 rejects, no unflagged: a green and a red segment, none grey", JSON.stringify(bar(d)) === '["pk 35","rj 65"]', JSON.stringify(bar(d)));
       ok("...the badge is a green check and the pick count", d.querySelector(".count").textContent.trim() === "✓ 7" && d.querySelector(".count").classList.contains("done"), d.querySelector(".count").outerHTML);
       ok("...and the caption reads the counts", d.querySelector(".grouping-cap small").textContent.startsWith("7 picked · 13 rejected"), d.querySelector(".grouping-cap small").textContent);
 
@@ -1681,14 +1751,14 @@
       const c = mk(18, "c");
       flag(c, 2, 15);
       d = tile(c);
-      ok("2 picks, 15 rejects, 1 normal: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","nm 6"]', JSON.stringify(bar(d)));
-      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 normal" && d.querySelector(".count").classList.contains("normal"), d.querySelector(".count").outerHTML);
-      ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .nm").length === 3);
+      ok("2 picks, 15 rejects, 1 unflagged: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
+      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 unflagged" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
+      ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .uf").length === 3);
 
       const e = mk(5, "e");
       flag(e, 0, 0);
       d = tile(e);
-      ok("a stack with nothing flagged is all grey and says 5 normal", JSON.stringify(bar(d)) === '["nm 100"]' && d.querySelector(".count").textContent.trim() === "5 normal");
+      ok("a stack with nothing flagged is all grey and says 5 unflagged", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 unflagged");
       ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
 
       // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
@@ -1731,7 +1801,7 @@
     saved.coll = openCollection;
     openCollection = { path: "E:/x", name: "x", count: 10, total_bytes: 0, start: "", end: "", present: true };
     try {
-      // Shot in the order a, b, c, d: A has only normal photos, B a pick, C is all rejected, D two picks.
+      // Shot in the order a, b, c, d: A has only unflagged photos, B a pick, C is all rejected, D two picks.
       const A = mk(3, "a", "10:00"), B = mk(3, "b", "10:10"), C = mk(2, "c", "10:20"), D = mk(2, "d", "10:30");
       flag(A, 0, 0); flag(B, 1, 0); flag(C, 0, 2); flag(D, 2, 0);
       groupings = [D, C, B, A]; // the stored (hand) order is not the shoot order
@@ -1747,7 +1817,7 @@
       ok("switching sort keys sends nothing to the catalog and leaves the stored order alone", keys(groupings) === "d,c,b,a" && made.every((m) => /ui\.log\.add|set_window_title/.test(m)), `${keys(groupings)} ${made.join(" ")}`);
 
       sortKeys.collection = "flag";
-      ok("flag: stacks with a pick first (shoot time inside), then normal, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
+      ok("flag: stacks with a pick first (shoot time inside), then unflagged, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
       sortKeys.collection = "hand";
       ok("hand-sorted is the stored order", keys(visibleStacks(groupings)) === "d,c,b,a", keys(visibleStacks(groupings)));
 
@@ -1810,13 +1880,13 @@
       // Filter: checkboxes, several at once, one setting each.
       $("menu-filter").click();
       const box = (c) => $("card-filter").querySelector(`[data-flag="${c}"]`);
-      ok("Filter has Pick, Normal and Rejected, all checked", ["p", "n", "r"].every((c) => box(c) && box(c).checked));
+      ok("Filter has Pick, Unflagged and Rejected, all checked", ["p", "u", "r"].every((c) => box(c) && box(c).checked));
       box("r").checked = false;
       box("r").dispatchEvent(new Event("change", { bubbles: true }));
       ok("unchecking Rejected hides rejects", flagFilter === "keep", flagFilter);
-      ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("n").checked);
-      box("n").checked = false;
-      box("n").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("u").checked);
+      box("u").checked = false;
+      box("u").dispatchEvent(new Event("change", { bubbles: true }));
       ok("two boxes off leaves Pick only, and the last box cannot be cleared", flagFilter === "picks" && box("p").disabled, `${flagFilter} ${box("p").disabled}`);
       press("Escape");
 
@@ -2132,24 +2202,24 @@
       ok("...and no longer says rejected", !cap().includes("rejected"), cap());
       ok("...the label is the shown count", label() === "3 images", label());
       ok("...the bar is all green", JSON.stringify(bar()) === '["pk"]', JSON.stringify(bar()));
-      ok("...the badge cannot say normal or rejected", badge() === "\u2713 3", badge());
+      ok("...the badge cannot say unflagged or rejected", badge() === "\u2713 3", badge());
       ok("...the fanned prints are the shown frames only, the cover among them", prints().length >= 1 && prints().length <= 3 && prints().every((p) => ["E:/x/f9.cr3", "E:/x/f10.cr3", "E:/x/f11.cr3"].includes(p)), JSON.stringify(prints()));
       ok("...the tile still opens the real stack", body.querySelector(".grouping").dataset.key === "k591");
       ok("...the header counts what is shown", shownCountText() === "3 of 12 photos shown", shownCountText());
       ok("...and the drawer's count follows the same rule", loupeSubText(g) === "3 photos \u00b7 9 hidden", loupeSubText(g));
 
-      // Hide rejects, with two normal frames.
+      // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
       flagFilter = "keep";
       paint();
-      ok("Hide rejects: picked and normal are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 normal \u00b7 7 hidden"), cap());
-      ok("...the badge still asks for the 2 normal", badge() === "2 normal", badge());
+      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 unflagged \u00b7 7 hidden"), cap());
+      ok("...the badge still asks for the 2 unflagged", badge() === "2 unflagged", badge());
 
       // A flag change under the filter re-derives what the tile shows.
       flagMap["e:/x/f9.cr3"] = -1;
       paintGridFlags();
-      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 normal \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
+      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 unflagged \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
 
       // The last pick of a stack leaves under Picks only: the stack leaves the grid.
       flagFilter = "picks";
@@ -2472,20 +2542,22 @@
     try {
       const letters = (t) => paletteParseShow(t).letters;
       ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
-      ok("picked normal == pn == np == Hide rejects", letters("picked normal") === "pn" && letters("pn") === "pn" && letters("np") === "pn" && filterForLetters("pn") === "keep");
+      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "keep");
       ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
-      ok("alone or all clears", letters("") === "pnr" && letters("all") === "pnr" && filterForLetters("pnr") === "all");
-      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, normal, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      ok("alone or all clears", letters("") === "pur" && letters("all") === "pur" && filterForLetters("pur") === "all");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, unflagged, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
-      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="n" checked>/.test(filterCardHtml("nr")) && !/disabled/.test(filterCardHtml("nr")));
-      r.open("show picked normal");
+      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("ur")));
+      r.open("show picked unflagged");
       r.key("Enter");
-      ok("/show picked normal is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      ok("/show picked unflagged is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
+      ok("the Filter card reads Pick, Unflagged and Rejected, with no Normal", /Pick/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
       flagMap["e:/x/_t1a5812.cr3"] = 1;
-      ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("n", "E:/x/_T1A5813.CR3") && !framePassesFilter("n", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
+      ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("u", "E:/x/_T1A5813.CR3") && !framePassesFilter("u", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
       r.open("show pz");
       r.key("Enter");
       ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
@@ -2887,7 +2959,7 @@
       const shown = () =>
         (body.querySelector(".grouping-cap small")?.textContent || "") +
         ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
-      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 normal");
+      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 unflagged");
       ok("the card shows its pick and reject counts", right(), shown());
       refreshRanking("E:/x");
       ok("...and still does after the covers are repainted", right(), shown());
@@ -4055,6 +4127,148 @@
       }
     } catch (e) {
       results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+
+    // --- HDR Eligibility (WP4 4c-3): the tab opens the merge's Draft, shows its regions, edits choices ----
+    // hdr.mosaic.open answers { task }, the task's facts drive "Preparing the Draft", then hdr.mosaic.get
+    // (regions and a coarse map of which region is where) and hdr.mosaic.render (the picture, over thumb://);
+    // a click on the picture picks the region under it; each choice is hdr.region.set, and its fact
+    // (hdr.regions.changed, undo and redo included) repaints the tab.
+    try {
+      const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, body: document.body.style.cssText };
+      const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+      const tag = (id, role, ev) => ({ id, role, size: 4, ev });
+      const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      const ids = (w, h, rows) => {
+        const b = new Uint8Array(w * h * 2);
+        rows.forEach((v, i) => { b[2 * i] = v & 255; b[2 * i + 1] = v >> 8; });
+        return btoa(String.fromCharCode(...b));
+      };
+      const regions = (refined) => [
+        { id: 0, parent: null, active: !refined, tiles: 18, area: 0.5, choice: ["auto", "auto", "auto"], usable: [true, true, false], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 90, moved: 0 }] },
+        { id: 1, parent: null, active: true, tiles: 1, area: 0.5, choice: ["auto", "auto", "auto"], usable: [true, true, true], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }] },
+      ].concat(refined ? [
+        { id: 2, parent: 0, active: true, tiles: 9, area: 0.25, choice: ["auto", "auto", "auto"], usable: [true, true, false], stat: [{ clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 0, moved: 0 }, { clipped: 0, crushed: 90, moved: 0 }] },
+      ] : []);
+      const got = (refined) => ({ merge: "req-50", ready: true, sources: 3, working: { w: 512, h: 341 }, regions: regions(refined), map: { w: 4, h: 2, ids: ids(4, 2, [0, 0, 1, 1, 0, 0, 1, 1]) } });
+      try {
+        bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
+        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
+        openCollection = { path: "C:/p", name: "p" };
+        window.__SL_BUS_FAIL = {};
+        window.__SL_BUS_REPLY = {
+          "hdr.mosaic.open": { task: 50 },
+          "hdr.mosaic.get": got(false),
+          "hdr.mosaic.render": { image: "C:/lib/hdr-recipes/req-50.draft-1.jpg", width: 2048, height: 1366 },
+          "hdr.region.set": { merge: "req-50", changed: true, warning: null, children: [] },
+        };
+        hdrOpen("m1.CR3");
+        let tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        ok("before a merge Eligibility is off", tabs[1].disabled && tabs[2].disabled);
+        hdrState.merge = { ...hdrNewMerge(), status: "done", by: "req-50", result: "C:/p/m1-SL-HDR.dng" };
+        hdrState.shown = "C:/p/m1-SL-HDR.dng";
+        hdrRenderSide();
+        tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        ok("once the merge is made Eligibility opens, Contribution stays off", !tabs[1].disabled && tabs[2].disabled, tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
+
+        tabs[1].click();
+        await wait(30);
+        ok("opening the tab asks for the merge's Draft by its id", JSON.stringify(requests("hdr.mosaic.open").slice(-1)) === JSON.stringify([{ merge: "req-50" }]) && hdrState.elig.status === "opening" && hdrState.elig.task === 50, JSON.stringify(hdrState.elig));
+        ok("...and says it is preparing", /Preparing the Draft/.test($("hdr-panel").textContent), $("hdr-panel").textContent);
+        fact("task/progress", { id: 51, label: "x", done: 9, total: 12 });
+        ok("another task's progress is not the Draft's", hdrState.elig.done === 0);
+        fact("task/progress", { id: 50, label: "HDR Draft", done: 3, total: 12 });
+        ok("its own progress shows", hdrState.elig.done === 3 && /step 3 of 12/.test($("hdr-panel").textContent), $("hdr-panel").textContent);
+        const gets0 = requests("hdr.mosaic.get").length;
+        fact("task/done", { id: 50, label: "HDR Draft", detail: "req-50" });
+        await wait(60);
+        ok("when the Draft is ready it asks for the regions and the picture", requests("hdr.mosaic.get").length === gets0 + 1 && requests("hdr.mosaic.render").length >= 1 && hdrState.elig.status === "ready", JSON.stringify(hdrState.elig).slice(0, 200));
+        const draft = document.querySelector("#hdr-main img.hdr-draft");
+        ok("the Draft is in the main area (over thumb://)", !!draft && /req-50\.draft-1\.jpg/.test(decodeURIComponent(draft.src)), draft && draft.src);
+        const cards = [...document.querySelectorAll("#hdr-panel .hdr-reg")];
+        ok("every active region is listed with its share and tiles", cards.length === 2 && /50%/.test(cards[0].textContent) && /18 tiles/.test(cards[0].textContent) && /1 tile\b/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+        ok("nothing is picked yet and the tab says so", hdrState.elig.selected === null && /No region picked yet/.test($("hdr-panel").textContent));
+
+        // a click on the left of the picture is region 0: the map sends it
+        const box = draft.getBoundingClientRect();
+        const clickAt = (fx, fy) => draft.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * fx, clientY: box.top + box.height * fy }));
+        const renders0 = requests("hdr.mosaic.render").length;
+        clickAt(0.2, 0.3);
+        await wait(40);
+        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(requests("hdr.mosaic.render").slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && requests("hdr.mosaic.render").length === renders0 + 1, JSON.stringify(requests("hdr.mosaic.render").slice(-1)));
+        const rows = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
+        ok("the picked region shows an exposure a row, named by its offset", rows.length === 3 && rows.map((r) => r.querySelector("b").textContent).join("/") === "\u22122 EV/0/+2 EV", rows.map((r) => r.textContent.replace(/\s+/g, " ")).join(" | "));
+        ok("a row says why an exposure is not usable there", /90% too dark/.test(rows[2].textContent) && /usable here/.test(rows[0].textContent), rows[2].textContent);
+        ok("each exposure has Auto, Include and Exclude, the current one lit", rows.every((r) => [...r.querySelectorAll(".hdr-choice")].map((b) => b.textContent).join(",") === "Auto,Include,Exclude" && r.querySelector(".hdr-choice.active").textContent === "Auto"));
+        ok("Use Base only, Refine are there; Recombine is not (region 0 is not a part)", !!$("hdr-base-only") && !$("hdr-base-only").disabled && !!$("hdr-refine") && !$("hdr-refine").disabled && !$("hdr-recombine"));
+
+        // an edit is hdr.region.set with the region, the exposure and the choice
+        rows[1].querySelectorAll(".hdr-choice")[2].click();
+        await wait(30);
+        ok("Exclude sends hdr.region.set for that region and exposure", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, source: 1, choice: "exclude" }]), JSON.stringify(requests("hdr.region.set")));
+        // the fact (an edit, an undo or a redo) makes the tab read the mosaic again
+        const gets1 = requests("hdr.mosaic.get").length;
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("hdr.regions.changed for this merge reads the regions again", requests("hdr.mosaic.get").length === gets1 + 1);
+        fact("hdr.regions.changed", { merge: "someone-else" });
+        await wait(30);
+        ok("...another merge's change is not this tab's", requests("hdr.mosaic.get").length === gets1 + 1);
+
+        // a refused edit says why, and the tab goes on
+        window.__SL_BUS_FAIL["hdr.region.set"] = "the last usable exposure in a region cannot be excluded";
+        document.querySelectorAll("#hdr-panel .hdr-src-row")[0].querySelectorAll(".hdr-choice")[2].click();
+        await wait(40);
+        ok("a refused edit shows its reason in the tab", /last usable exposure/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(-200));
+        delete window.__SL_BUS_FAIL["hdr.region.set"];
+        window.__SL_BUS_REPLY["hdr.region.set"] = { merge: "req-50", changed: false, warning: "this exposure is not usable in the region, so including it changes nothing there", children: [] };
+        document.querySelectorAll("#hdr-panel .hdr-src-row")[2].querySelectorAll(".hdr-choice")[1].click();
+        await wait(40);
+        ok("including an unusable exposure shows the warning", /not usable in the region/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(-200));
+
+        // Refine, then the part is a region with Recombine
+        window.__SL_BUS_REPLY["hdr.region.set"] = { merge: "req-50", changed: true, warning: null, children: [2, 3] };
+        $("hdr-refine").click();
+        await wait(30);
+        ok("Refine sends refine for the picked region", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, refine: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(true);
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("the refined region is gone from the list and a pick that was refined away is dropped", hdrState.elig.selected === null && [...document.querySelectorAll("#hdr-panel .hdr-reg")].length === 2 && !document.querySelector('#hdr-panel .hdr-reg[data-region="0"]'), document.querySelector("#hdr-panel").textContent.slice(0, 200));
+        document.querySelector('#hdr-panel .hdr-reg[data-region="2"]') && document.querySelector('#hdr-panel .hdr-reg[data-region="2"]').click();
+        await wait(20);
+        ok("a part offers Recombine, naming its parent", !!$("hdr-recombine") && $("hdr-recombine").dataset.parent === "0");
+        $("hdr-recombine").click();
+        await wait(30);
+        ok("Recombine sends recombine for the parent", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, recombine: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+
+        // a region of one tile cannot be refined, and says why
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        document.querySelector('#hdr-panel .hdr-reg[data-region="1"]').click();
+        await wait(20);
+        ok("Refine is off for a region of one tile, with the reason", $("hdr-refine").disabled && /one tile/.test($("hdr-refine").title), $("hdr-refine").title);
+
+        tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        tabs[0].click();
+        ok("the Automatic tab brings back its own panel and picture", /merge makes one picture/.test($("hdr-panel").textContent) && !document.querySelector("#hdr-main img.hdr-draft"));
+      } finally {
+        bracketMap = saved.map;
+        openLoupeG = saved.open;
+        openCollection = saved.coll;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        if (saved.fail === undefined) delete window.__SL_BUS_FAIL; else window.__SL_BUS_FAIL = saved.fail;
+        document.body.style.cssText = saved.body;
+        hdrState.merge = hdrNewMerge();
+        hdrState.elig = hdrNewElig();
+        hdrState.tab = "auto";
+        if (views.hdr.classList.contains("active")) showView("library");
+      }
+    } catch (e) {
+      results.push({ name: "HDR Eligibility (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----

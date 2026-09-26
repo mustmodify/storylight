@@ -138,7 +138,7 @@ function paletteCompute(text) {
 function paletteUsage(e) {
   const w = e.words[0];
   const target = e.takes === "photos" || e.takes === "photo" ? " <photo | .>" : e.takes === "stack" ? " ." : "";
-  const value = e.value === "flag" ? " <pick | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick normal reject | pnr]" : "";
+  const value = e.value === "flag" ? " <pick | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick unflagged reject | pur]" : "";
   return `/${w}${target}${value}`;
 }
 
@@ -273,8 +273,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
   if (entry.view === "show") {
     const parsed = paletteParseShow(rest);
     const inLibrary = views.library.classList.contains("active");
-    const names = { p: "picked", n: "normal", r: "rejected" };
-    const label = parsed.error ? parsed.error : parsed.letters === "pnr" ? "show everything" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
+    const names = { p: "picked", u: "unflagged", r: "rejected" };
+    const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
     return {
       p,
       rows: [{ kind: parsed.error ? "note" : "selection", label }],

@@ -810,18 +810,18 @@
     }
     .stack .stack-flags b.pick { color: var(--good); }
     .stack .stack-flags b.rej { color: var(--bad); }
-    /* The stack tile's flag bar (#557): picks green, rejects red, normal photos
+    /* The stack tile's flag bar (#557): picks green, rejects red, unflagged photos
        grey, as wide as their share of the stack. */
     .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
     .flag-bar i.pk { background: var(--good); }
     .flag-bar i.rj { background: var(--bad); }
-    .flag-bar i.nm { background: #6b6b6b; }
-    .stack .count.normal { background: #6b6b6b; color: #f2f2f2; }
+    .flag-bar i.uf { background: #6b6b6b; }
+    .stack .count.unflagged { background: #6b6b6b; color: #f2f2f2; }
     .stack .count.done { background: var(--good); color: #0c1a0c; }
     .stack .count.rejected { background: #4a4a4a; color: #b0b0b0; }
     .grouping-cap small .pk { color: var(--good); }
     .grouping-cap small .rj { color: var(--bad); }
-    .grouping-cap small .nm { color: var(--dim); }
+    .grouping-cap small .uf { color: var(--dim); }
 
     /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
        down and the Develop viewport follows by its ResizeObserver. */
@@ -1242,6 +1242,20 @@
     .hdr-cmp .fit { flex: 1 1 0; }
     .hdr-cmp figcaption { padding: 3px 6px; font-size: 11px; color: var(--dim); text-align: center; background: var(--panel); }
     .hdr-status { margin-top: 8px !important; }
+    .hdr-draft { cursor: crosshair; }
+    .hdr-regs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .hdr-reg { display: block; text-align: left; width: 100%; background: #1a1a1d; border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; color: var(--text); font: inherit; cursor: pointer; }
+    .hdr-reg.selected { border-color: var(--accent); cursor: default; }
+    .hdr-reg-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .hdr-reg-head span { color: var(--dim); }
+    .hdr-src-rows { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .hdr-src-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+    .hdr-src-row.off b { color: var(--dim); }
+    .hdr-why { margin-left: 6px; color: var(--dim); font-size: 11px; }
+    .hdr-choices { display: flex; gap: 3px; }
+    .hdr-choice { flex: 1 1 0; border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 5px; padding: 2px 6px; font: inherit; font-size: 11px; cursor: pointer; }
+    .hdr-choice.active { background: var(--accent); color: #111; border-color: var(--accent); }
+    .hdr-reg-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
     .hdr-status.failed { color: #e07a6b !important; }
     .hdr-status.done { color: var(--text) !important; }
     .hdr-panel progress { width: 100%; margin: 8px 0; }
