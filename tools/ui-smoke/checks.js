@@ -4263,6 +4263,24 @@
         await wait(30);
         ok("...another merge's change is not this tab's", requests("hdr.mosaic.get").length === gets1 + 1);
 
+        // the saved picture behind the choices: the tab says so and offers to make it again
+        ok("a picture made with these choices shows no notice", !$("hdr-save-picture") && !/other choices/.test($("hdr-panel").textContent));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = { ...got(false), behind: true };
+        window.__SL_BUS_REPLY["hdr.output.render"] = { task: 77 };
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("when the saved picture is behind the choices the tab says so and offers the update", !!$("hdr-save-picture") && /other choices/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(0, 200));
+        $("hdr-save-picture").click();
+        await wait(30);
+        ok("Update asks for the picture again by the merge id and follows its task", JSON.stringify(requests("hdr.output.render").slice(-1)) === JSON.stringify([{ merge: "req-50" }]) && hdrState.elig.saving === 77, JSON.stringify(hdrState.elig.saving));
+        fact("task/progress", { id: 77, label: "x", done: 4, total: 12 });
+        ok("its progress shows", /Making the saved picture/.test($("hdr-panel").textContent) && /step 4 of 12/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(0, 200));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
+        const getsBefore = requests("hdr.mosaic.get").length;
+        fact("task/done", { id: 77, label: "x", detail: "C:/p/m1-SL-HDR.dng" });
+        await wait(60);
+        ok("when it is made the tab reads the regions again and the notice is gone", requests("hdr.mosaic.get").length === getsBefore + 1 && hdrState.elig.saving === null && !$("hdr-save-picture"), JSON.stringify(hdrState.elig.saving));
+
         // a refused edit says why, and the tab goes on
         window.__SL_BUS_FAIL["hdr.region.set"] = "the last usable exposure in a region cannot be excluded";
         document.querySelectorAll("#hdr-panel .hdr-src-row")[0].querySelectorAll(".hdr-choice")[2].click();
