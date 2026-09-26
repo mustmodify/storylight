@@ -4646,6 +4646,120 @@
       results.push({ name: "drag select in the collection grid (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- copy and paste Develop settings (#647) ------------------------------------------------------
+    // "Copy settings" asks which groups (Geometry off), keeps their values as Develop shows them; "Paste settings" puts
+    // them on the selected stacks' photos, on the selected photos of the open stack, or on the photo open in Develop,
+    // as ONE develop.set request (one step in the library history).
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dev: { ...developState }, path: currentDevelopPath, clip: settingsClipboard, reply: window.__SL_BUS_REPLY, frames: frameSelection };
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        views.library.classList.add("active");
+        window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "develop.set": { photos: 4, changed: 4, settings: [], mode: "set", from: null } };
+        Object.assign(developState, { exposure: 0.5, contrast: 10, temp: 20, sharpen_amount: 50, vignette_amount: -10, crop_left: 0.1, straighten: 2 });
+        currentDevelopPath = "E:/x/a.jpg";
+        settingsClipboard = null;
+        ok("with nothing copied no paste bar shows", (updatePasteBar(), !document.getElementById("paste-bar")));
+
+        openCopyCard();
+        const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
+        ok("the card lists the five groups, Geometry unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,detail+,effects+,geometry-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        document.getElementById("copy-do").click();
+        ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
+        ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
+        ok("...and says what it copied from where", /Copied Light, Colour, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        openCopyCard();
+        document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
+        document.querySelector('#copy-card input[data-group="light"]').checked = false;
+        document.getElementById("copy-do").click();
+        ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
+        try { localStorage.removeItem("sl.copyGroups"); } catch {}
+        openCopyCard();
+        document.getElementById("copy-do").click(); // the defaults again: Light, Colour, Detail, Effects
+        const values = { ...settingsClipboard.values };
+
+        // onto the selected stacks
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = [mk("g0", 2), mk("g1", 3), mk("g2", 2)];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        selectedGroupings.clear();
+        updateGroupingMergeBar();
+        ok("nothing selected: no paste bar", !document.getElementById("paste-bar"));
+        selectedGroupings.add("g0");
+        selectedGroupings.add("g2");
+        updateGroupingMergeBar();
+        const bar = document.getElementById("paste-bar");
+        ok("with two stacks selected the bar offers to paste onto them and says how many photos", !!bar && /onto 2 stacks \(4 photos\)/.test(bar.textContent), bar && bar.textContent);
+        const before = requests("develop.set").length;
+        document.getElementById("paste-do").click();
+        await wait(40);
+        const sent = requests("develop.set").slice(before);
+        ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
+        ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
+        ok("...and the screen says it pasted", /Pasted Light, Colour, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+
+        // onto the selected photos of the open stack
+        selectedGroupings.clear();
+        selectedGroupings.add("g1");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
+        ok("(a stack is open)", !!document.querySelector(".stack-loupe:not(.leaving)"));
+        frameSelection = new Set(["E:/x/g1-0.cr3", "E:/x/g1-2.cr3"]);
+        paintFrameSelection(document.querySelector(".stack-loupe .frame-panel"));
+        const bar2 = document.getElementById("paste-bar");
+        ok("with photos selected in the open stack the bar offers to paste onto them", !!bar2 && /onto 2 selected photos/.test(bar2.textContent), bar2 && bar2.textContent);
+        const before2 = requests("develop.set").length;
+        document.getElementById("paste-do").click();
+        await wait(40);
+        const sent2 = requests("develop.set").slice(before2);
+        ok("...as one request for exactly those photos", sent2.length === 1 && JSON.stringify(sent2[0].paths) === JSON.stringify(["E:/x/g1-0.cr3", "E:/x/g1-2.cr3"]), JSON.stringify(sent2));
+
+        // in Develop: the open photo
+        const before3 = requests("develop.set").length;
+        document.getElementById("settings-paste").click();
+        await wait(40);
+        const sent3 = requests("develop.set").slice(before3);
+        ok("Develop's Paste settings pastes onto the open photo", sent3.length === 1 && JSON.stringify(sent3[0].paths) === JSON.stringify(["E:/x/a.jpg"]), JSON.stringify(sent3));
+        ok("Develop has Copy and Paste buttons", !!document.getElementById("settings-copy") && !!document.getElementById("settings-paste"));
+        // a refused paste says why
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "develop.set": "Not applied: nope.jpg is not in the catalog." };
+        document.getElementById("settings-paste").click();
+        await wait(40);
+        ok("a refused paste shows the reason", /Not applied/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        delete window.__SL_BUS_FAIL["develop.set"];
+        // nothing copied: it says so and sends nothing
+        settingsClipboard = null;
+        const before4 = requests("develop.set").length;
+        document.getElementById("settings-paste").click();
+        await wait(20);
+        ok("pasting with nothing copied sends nothing and says to copy first", requests("develop.set").length === before4 && /Copy settings first/.test(document.querySelector(".key-hint")?.textContent || ""));
+      } finally {
+        closeLoupe();
+        closeCopyCard();
+        document.getElementById("paste-bar")?.remove();
+        selectedGroupings.clear();
+        frameSelection = saved.frames;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        Object.keys(developState).forEach((k) => delete developState[k]);
+        Object.assign(developState, saved.dev);
+        currentDevelopPath = saved.path;
+        settingsClipboard = saved.clip;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "copy and paste settings (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

@@ -1,0 +1,190 @@
+// Copy and paste Develop settings (#647). "Copy settings" in Develop opens a small card of setting groups; the
+// values of the chosen groups, as Develop shows them, are kept. "Paste settings" puts them on the photos of the
+// selected stacks, on the selected photos in an open stack, or on the photo open in Develop: ONE develop.set request
+// with `paths`, so one paste is one step in the library history (Ctrl+Z undoes all of it).
+//
+// The groups are the backend's (mutations/develop.rs GROUPS); every Develop setting is in exactly one. Geometry
+// (the crop, straighten, turns, flips) is not on unless it is ticked: the same crop on another photo is rarely wanted.
+// Claude does the same through the develop_set tool (copy_from, groups, filenames).
+
+const SETTINGS_GROUPS = [
+  { id: "light", name: "Light", on: true, keys: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"] },
+  { id: "colour", name: "Colour", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
+  { id: "detail", name: "Detail", on: true, keys: ["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"] },
+  { id: "effects", name: "Effects", on: true, keys: ["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"] },
+  { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"] },
+];
+
+/// What was copied: the photo, the groups, and their values then.
+let settingsClipboard = null;
+
+const PASTE_WORDS = {
+  copyTitle: "Copy settings",
+  copyHelp: "Which settings to copy from this photo:",
+  copy: "Copy",
+  cancel: "Cancel",
+  copied: (groups, name) => `Copied ${groups} from ${name}`,
+  nothing: "Nothing to copy: no setting of those groups is set on this photo.",
+  paste: "Paste settings",
+  pasteTitle: "Paste the copied settings (Ctrl+Shift+V)",
+  copyButtonTitle: "Copy this photo's settings by group (Ctrl+Shift+C)",
+  onStacks: (n, photos) => `Paste ${n === 1 ? "onto 1 stack" : `onto ${n} stacks`} (${photos} photo${photos === 1 ? "" : "s"})`,
+  onPhotos: (n) => `Paste onto ${n === 1 ? "1 selected photo" : `${n} selected photos`}`,
+  pasted: (groups, n) => `Pasted ${groups} on ${n} photo${n === 1 ? "" : "s"}`,
+  none: "Copy settings first (in Develop, Ctrl+Shift+C).",
+};
+
+function settingsGroupsOn() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem("sl.copyGroups") || "null");
+  } catch {
+    saved = null;
+  }
+  return SETTINGS_GROUPS.filter((g) => (saved ? saved.includes(g.id) : g.on)).map((g) => g.id);
+}
+
+/// The settings of the named groups as Develop shows them now: only the ones that have a value.
+function settingsOfGroups(ids, state) {
+  const values = {};
+  for (const g of SETTINGS_GROUPS.filter((x) => ids.includes(x.id))) {
+    for (const k of g.keys) {
+      const v = state[k];
+      if (v !== undefined && v !== null) values[k] = v;
+    }
+  }
+  return values;
+}
+
+function settingsGroupNames(ids) {
+  return SETTINGS_GROUPS.filter((g) => ids.includes(g.id)).map((g) => g.name).join(", ");
+}
+
+function closeCopyCard() {
+  const c = document.getElementById("copy-card");
+  if (c) c.remove();
+}
+
+/// The card of groups; Copy takes the open photo's values of the ticked ones.
+function openCopyCard() {
+  closeCopyCard();
+  const on = settingsGroupsOn();
+  const card = document.createElement("div");
+  card.id = "copy-card";
+  card.className = "copy-card";
+  card.setAttribute("role", "dialog");
+  card.innerHTML =
+    `<h3>${esc(PASTE_WORDS.copyTitle)}</h3><p>${esc(PASTE_WORDS.copyHelp)}</p>` +
+    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
+    `<div class="copy-actions"><button type="button" class="btn" id="copy-do">${esc(PASTE_WORDS.copy)}</button><button type="button" class="link" id="copy-cancel">${esc(PASTE_WORDS.cancel)}</button></div>`;
+  document.body.appendChild(card);
+  document.getElementById("copy-cancel").onclick = closeCopyCard;
+  document.getElementById("copy-do").onclick = () => {
+    const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
+    try {
+      localStorage.setItem("sl.copyGroups", JSON.stringify(ids));
+    } catch {
+      /* the choice is just not remembered */
+    }
+    closeCopyCard();
+    copySettings(ids);
+  };
+}
+
+/// Keep the open photo's values of the groups (Develop's state is what the sliders show).
+function copySettings(ids) {
+  const values = settingsOfGroups(ids, developState);
+  if (!ids.length || !Object.keys(values).length) {
+    showKeyHint(PASTE_WORDS.nothing);
+    return null;
+  }
+  const name = currentDevelopPath ? currentDevelopPath.split(/[\\/]/).pop() : "this photo";
+  settingsClipboard = { path: currentDevelopPath, name, groups: ids, values };
+  showKeyHint(PASTE_WORDS.copied(settingsGroupNames(ids), name));
+  updatePasteBar();
+  return settingsClipboard;
+}
+
+/// One request for all the paths: one paste, one step in the history.
+async function pasteSettings(paths) {
+  if (!settingsClipboard) {
+    showKeyHint(PASTE_WORDS.none);
+    return false;
+  }
+  const targets = [...new Set(paths)].filter(Boolean);
+  if (!targets.length) return false;
+  try {
+    await Bus.request("develop.set", { paths: targets, settings: settingsClipboard.values });
+    showKeyHint(PASTE_WORDS.pasted(settingsGroupNames(settingsClipboard.groups), targets.length));
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
+/// Where a paste would go now: the selected photos of the open stack, else the photos of the selected stacks.
+function pasteTargets() {
+  const drawer = document.querySelector(".stack-loupe:not(.leaving)");
+  if (drawer && frameSelection.size) return { kind: "photos", paths: [...frameSelection] };
+  if (selectedGroupings.size) {
+    const paths = [];
+    for (const k of selectedGroupings) {
+      const g = groupings.find((x) => x.key === k);
+      if (g) for (const f of g.frames || []) paths.push(f.path);
+    }
+    return { kind: "stacks", stacks: selectedGroupings.size, paths };
+  }
+  return null;
+}
+
+/// The bar at the bottom: shown while something is copied and something is selected.
+function updatePasteBar() {
+  let bar = document.getElementById("paste-bar");
+  const target = settingsClipboard ? pasteTargets() : null;
+  if (!target) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "paste-bar";
+    bar.className = "paste-bar";
+    document.body.appendChild(bar);
+  }
+  const text = target.kind === "stacks" ? PASTE_WORDS.onStacks(target.stacks, target.paths.length) : PASTE_WORDS.onPhotos(target.paths.length);
+  bar.innerHTML = `<span>${esc(settingsGroupNames(settingsClipboard.groups))} from ${esc(settingsClipboard.name)}</span><button type="button" class="btn" id="paste-do" title="${esc(PASTE_WORDS.pasteTitle)}">${esc(text)}</button>`;
+  document.getElementById("paste-do").onclick = () => pasteSettings(target.paths);
+}
+
+/// Develop's own two buttons under the nav, and the shortcuts.
+function mountSettingsRow() {
+  const nav = document.getElementById("group-actions");
+  if (!nav || document.getElementById("settings-row")) return;
+  const row = document.createElement("div");
+  row.id = "settings-row";
+  row.className = "settings-row";
+  row.innerHTML = `<button type="button" class="btn" id="settings-copy" title="${esc(PASTE_WORDS.copyButtonTitle)}">${esc(PASTE_WORDS.copyTitle)}</button><button type="button" class="btn" id="settings-paste" title="${esc(PASTE_WORDS.pasteTitle)}">${esc(PASTE_WORDS.paste)}</button>`;
+  nav.after(row);
+  document.getElementById("settings-copy").onclick = openCopyCard;
+  document.getElementById("settings-paste").onclick = () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
+}
+mountSettingsRow();
+
+window.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+  if (e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range")) return;
+  const k = e.key.toLowerCase();
+  if (k === "c" && views.develop.classList.contains("active")) {
+    e.preventDefault();
+    openCopyCard();
+  } else if (k === "v") {
+    if (views.develop.classList.contains("active")) {
+      e.preventDefault();
+      pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
+    } else if (pasteTargets()) {
+      e.preventDefault();
+      pasteSettings(pasteTargets().paths);
+    }
+  }
+});

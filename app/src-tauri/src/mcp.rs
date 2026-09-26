@@ -2082,6 +2082,43 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            // Copy and paste (#647): the settings of one photo, by group, onto a list of photos, as one change.
+            if let Some(from) = text("copy_from") {
+                if args.and_then(|a| a.get("settings")).is_some() {
+                    return Err("Pass settings (values) or copy_from (a photo to copy from), not both.".into());
+                }
+                let names = strings("filenames");
+                if names.is_empty() {
+                    return Err("copy_from needs filenames: the photos to paste the settings onto (see frame_list).".into());
+                }
+                let source = frame_file(&dir, from).ok_or_else(|| format!("Not applied: {from} (the photo to copy from) is not in this collection. Use frame_list."))?;
+                let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+                if !missing.is_empty() {
+                    return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+                }
+                let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+                let groups = strings("groups");
+                let mode = text("mode").unwrap_or("set");
+                let reply = bus_request(
+                    crate::mutations::develop::TOPIC,
+                    json!({ "paths": paths, "from": source.to_string_lossy(), "groups": groups, "mode": mode, "actor": Actor::Assistant }),
+                )?;
+                let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+                let chosen: Vec<&str> = crate::mutations::develop::GROUPS
+                    .iter()
+                    .filter(|(n, ..)| if groups.is_empty() { crate::mutations::develop::DEFAULT_GROUPS.contains(n) } else { groups.iter().any(|g| g.eq_ignore_ascii_case(n)) })
+                    .map(|(_, l, _)| *l)
+                    .collect();
+                return Ok(text_reply(if changed == 0 {
+                    format!("Nothing changed: {} photo(s) already had {from}'s {} settings.", names.len(), chosen.join(", "))
+                } else {
+                    format!(
+                        "Pasted {from}'s {} settings on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). The groups' settings replace each photo's own. If a photo is open in Develop, reopen it to see the change.",
+                        chosen.join(", "),
+                        names.len()
+                    )
+                }));
+            }
             let settings = args
                 .and_then(|a| a.get("settings"))
                 .and_then(Value::as_object)
@@ -3638,6 +3675,46 @@ mod tests {
         assert!(e && t.contains("crop_left"), "add is for sliders: {t}");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg"], "filename": "c.jpg", "settings": {"exposure": 1}}));
         assert!(e, "filename or filenames, not both: {t}");
+
+        // copy and paste (#647): a source photo's settings, by group, on a list of photos, as one step
+        call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 1.0, "contrast": 20, "temp": 15, "crop_left": 0.1, "sharpen_amount": 60}}));
+        call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.2, "highlights": -30}}));
+        let steps_before = library();
+        let own = || (value("c.jpg", "exposure"), value("c.jpg", "temp"), value("d.jpg", "contrast"), value("d.jpg", "sharpen_amount"));
+        let own_before = own();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg", "d.jpg"]}));
+        assert!(!e, "a paste failed: {t}");
+        assert!(t.contains("Light") && t.contains("Colour") && t.contains("Detail") && t.contains("Effects") && !t.contains("Geometry"), "the reply names the groups, the default ones: {t}");
+        for f in ["c.jpg", "d.jpg"] {
+            assert!((value(f, "exposure") - 1.0).abs() < 1e-6 && value(f, "contrast") == 20.0 && value(f, "temp") == 15.0 && value(f, "sharpen_amount") == 60.0, "{f} has the source's Light, Colour and Detail");
+            assert_eq!(value(f, "crop_left"), 0.0, "Geometry is off unless asked for ({f})");
+        }
+        assert_eq!(value("d.jpg", "highlights"), 0.0, "the source's highlights (none) replace the photo's own: a paste sets the groups, it does not merge them");
+        assert_eq!(value("a.jpg", "exposure"), 0.0, "a photo that was not named is untouched");
+        assert_eq!(library(), steps_before + 1, "one paste, one step in the history");
+        let (t, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e, "{t}");
+        assert_eq!(own(), own_before, "c and d are as they were");
+        assert!((value("d.jpg", "exposure") - 0.2).abs() < 1e-6, "d's own exposure is back: {}", value("d.jpg", "exposure"));
+        assert_eq!(value("d.jpg", "highlights"), -30.0, "d's own highlights are back: {}", value("d.jpg", "highlights"));
+        assert_ne!(own_before, (1.0, 15.0, 20.0, 60.0), "(the paste had something to take back)");
+        // only the chosen groups' settings: Geometry on request, Light left alone
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["geometry"], "filenames": ["c.jpg"]}));
+        assert!(!e, "{t}");
+        assert!(value("c.jpg", "crop_left") == 0.1f32 as f64 && value("c.jpg", "exposure") == own_before.0, "only Geometry came across");
+        // refusals name what is wrong and change nothing
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["sparkle"], "filenames": ["c.jpg"]}));
+        assert!(e && t.contains("sparkle") && t.contains("light"), "an unknown group is named, with the known ones: {t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "settings": {"exposure": 1}, "filenames": ["c.jpg"]}));
+        assert!(e && t.contains("not both"), "{t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "nope.jpg", "filenames": ["c.jpg"]}));
+        assert!(e && t.contains("nope.jpg"), "{t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg", "nope.jpg"]}));
+        assert!(e && t.contains("nope.jpg"), "a missing target refuses the whole paste: {t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg"}));
+        assert!(e && t.contains("filenames"), "a paste needs somewhere to go: {t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg"], "mode": "add"}));
+        assert!(e && t.contains("set"), "add makes no sense for a paste: {t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));

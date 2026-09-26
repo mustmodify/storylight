@@ -2552,6 +2552,7 @@ function paintFrameSelection(panel) {
   });
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
+  if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
   paintFlags(panel);
 }
 
@@ -4421,6 +4422,7 @@ function paintGroupingSelection() {
 }
 
 function updateGroupingMergeBar() {
+  if (typeof updatePasteBar === "function") updatePasteBar(); // copied settings can go on the selected stacks (#647)
   let bar = $("gmerge-bar");
   if (selectedGroupings.size < 2) {
     if (bar) bar.remove();

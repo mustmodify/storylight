@@ -138,6 +138,33 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
 }
 
+/// The setting groups a copy and paste works by (#647): name, label, and the settings in it. Every Develop setting is in
+/// one of them. Geometry (the crop and the turns) is not on unless asked for: the same crop on another photo is rarely wanted.
+pub const GROUPS: &[(&str, &str, &[&str])] = &[
+    ("light", "Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"]),
+    ("colour", "Colour", &["temp", "tint", "vibrance", "saturation", "profile"]),
+    ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
+    ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
+    ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"]),
+];
+
+/// The groups a paste carries when none are named.
+pub const DEFAULT_GROUPS: &[&str] = &["light", "colour", "detail", "effects"];
+
+/// The settings of the named groups (the default groups when none are named); an unknown group is named in the error.
+pub fn group_keys(groups: &[String]) -> Result<Vec<&'static str>, String> {
+    let names: Vec<&str> = if groups.is_empty() { DEFAULT_GROUPS.to_vec() } else { groups.iter().map(String::as_str).collect() };
+    let mut keys = Vec::new();
+    for name in names {
+        let Some((_, _, k)) = GROUPS.iter().find(|(n, ..)| n.eq_ignore_ascii_case(name)) else {
+            let known: Vec<&str> = GROUPS.iter().map(|(n, ..)| *n).collect();
+            return Err(format!("Not applied: {name} is not a settings group. The groups are: {}.", known.join(", ")));
+        };
+        keys.extend(k.iter().copied());
+    }
+    Ok(keys)
+}
+
 /// A slider's range, in the units Develop shows. None for a setting that is not a plain
 /// number slider (the crop insets, quarter-turns, the flips, the profile).
 pub fn range_of(key: &str) -> Option<(f64, f64)> {
@@ -198,18 +225,35 @@ fn many(payload: &Value) -> Result<Run, String> {
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .filter(|v: &Vec<String>| !v.is_empty())
         .ok_or("paths is required (a list of photo paths)")?;
-    let settings = payload
-        .get("settings")
-        .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-        .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?
-        .clone();
+    // A paste (#647): `from` is a photo whose settings of the named `groups` (the default groups when none are named)
+    // go onto every path, in this same one change. The values are read from it inside the change.
+    let from = payload.get("from").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let groups: Vec<String> = payload.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let settings = if from.is_some() {
+        if payload.get("settings").is_some() {
+            return Err("Pass settings (values) or from (a photo to copy from), not both.".into());
+        }
+        group_keys(&groups)?.into_iter().map(|k| (k.to_string(), Value::Null)).collect::<Map<String, Value>>()
+    } else {
+        if payload.get("groups").is_some() {
+            return Err("groups goes with from (a photo to copy the settings of).".into());
+        }
+        payload
+            .get("settings")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+            .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?
+            .clone()
+    };
     let add = match payload.get("mode").and_then(Value::as_str) {
         None | Some("set") => false,
-        Some("add") => true,
+        Some("add") if from.is_none() => true,
+        Some("add") => return Err("A paste puts the source's values on the photos: mode is \"set\".".into()),
         Some(other) => return Err(format!("mode is \"set\" or \"add\", not \"{other}\".")),
     };
-    check_settings(&settings)?;
+    if from.is_none() {
+        check_settings(&settings)?;
+    }
     if add {
         for (k, v) in &settings {
             if range_of(k).is_none() {
@@ -225,8 +269,27 @@ fn many(payload: &Value) -> Result<Run, String> {
     let n = paths.len();
     let names: Vec<String> = settings.keys().cloned().collect();
     let label_names = names.clone();
+    let group_labels: Vec<&'static str> = if from.is_some() {
+        let chosen: Vec<&str> = if groups.is_empty() { DEFAULT_GROUPS.to_vec() } else { groups.iter().map(String::as_str).collect() };
+        GROUPS.iter().filter(|(n, ..)| chosen.iter().any(|c| c.eq_ignore_ascii_case(n))).map(|(_, l, _)| *l).collect()
+    } else {
+        Vec::new()
+    };
+    let from_reply = from.clone();
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
+            // the values to put: as given, or the source's as Develop shows them now
+            let settings: Map<String, Value> = match &from {
+                None => settings.clone(),
+                Some(src) => {
+                    if !tx.photo_exists(src)? {
+                        anyhow::bail!("Not applied: {src} (the photo to copy from) is not in the catalog.");
+                    }
+                    let params = tx.develop_params(src)?.unwrap_or_default();
+                    let (shown, _) = as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(src)));
+                    settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
+                }
+            };
             let mut ops = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for path in &paths {
@@ -258,9 +321,24 @@ fn many(payload: &Value) -> Result<Run, String> {
         actor,
         seq,
         cause: "update",
-        label: Box::new(move |d| label_many(&label_names, d.facts.len(), actor)),
-        reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" } }))),
+        label: Box::new(move |d| {
+            if group_labels.is_empty() {
+                label_many(&label_names, d.facts.len(), actor)
+            } else {
+                label_paste(&group_labels, d.facts.len(), actor)
+            }
+        }),
+        reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
     }))
+}
+
+/// "Paste Light, Colour on 8 photos".
+fn label_paste(groups: &[&str], n: usize, actor: Actor) -> String {
+    let what = format!("Paste {} on {} photo{}", groups.join(", "), n, if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
+    }
 }
 
 /// "Exposure on 8 photos", "Claude: Exposure, Temp on 1 photo".
@@ -341,6 +419,28 @@ mod tests {
     /// the whole panel on every save (ui/develop.js), so a row can say a lot and
     /// change nothing; every case reports its own result, so one run shows all
     /// the wrong ones.
+    /// #647: every Develop setting is in exactly one group, so a paste of all the groups carries the whole edit,
+    /// and Geometry is the one group that is not on by default.
+    #[test]
+    fn every_develop_setting_is_in_exactly_one_group_and_geometry_is_off_by_default() {
+        let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
+        for key in &all {
+            let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
+            assert_eq!(n, 1, "{key} is in {n} groups");
+        }
+        for (name, _, keys) in GROUPS {
+            for k in *keys {
+                assert!(all.iter().any(|a| a == k), "{name} names {k}, which is not a Develop setting");
+            }
+        }
+        let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
+        assert!(!default.contains(&"geometry") && default.len() == GROUPS.len() - 1, "{default:?}");
+        assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
+        assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
+        assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
+        assert!(group_keys(&["wibble".to_string()]).unwrap_err().contains("wibble"), "an unknown group is named");
+    }
+
     #[test]
     fn a_stored_edit_counts_only_when_it_changes_the_picture() {
         // The panel as Develop saves it for a photo whose sliders are at their
