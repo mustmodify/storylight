@@ -98,7 +98,7 @@
   },
   {
     "name": "crop_get",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -128,6 +128,11 @@
         "size": {
           "type": "integer",
           "description": "Side of the square in source pixels (default 1024, max 1600; with filenames default 512, max 1024). Smaller = more magnified once a vision model downscales the upload to ~1.15 MP."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["thumb-generated", "thumb-embedded"],
+          "description": "Which picture to cut from: thumb-generated (default; the developed photo, edits shown) or thumb-embedded (the camera's own JPEG, no edits, faster)."
         }
       },
       "required": [
