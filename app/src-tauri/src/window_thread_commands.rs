@@ -18,6 +18,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("set_viewport_rect", "sends to the render thread in order (the last rectangle must win)"),
     ("set_crop_tool", "sends to the render thread in order (an open queued ahead closes the tool)"),
     ("set_zoom_panes", "sends to the render thread in order (the last zoom must win)"),
+    ("set_mask_overlay", "sends to the render thread in order (the last choice must win)"),
     // Trivial.
     ("set_window_title", "Tauri forwards the title to the window"),
     ("tasks_list", "copies a small in-memory list"),

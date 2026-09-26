@@ -961,6 +961,128 @@ pub(crate) struct DevelopEdit {
     /// pipeline parameter: `apply_edit` ignores it, because a profile is
     /// applied inside the demosaic and changing one re-decodes the file.
     profile: Option<String>,
+    /// Local adjustments (#147): masks, each a selection and a set of local sliders. They ride in
+    /// the edit like every other setting (a JSON field with a default, so no schema change), and
+    /// reach the pipeline through `apply_edit`.
+    masks: Vec<MaskEdit>,
+}
+
+/// One mask of an edit, in UI units (percent for the range and Amount, the sliders' own units for
+/// the local sliders). `storylight_pipeline::masks` is its pipeline form.
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(default)]
+pub(crate) struct MaskEdit {
+    /// A stable id, so the UI and Claude can name one mask among several.
+    id: String,
+    name: String,
+    invert: bool,
+    /// 0..100.
+    amount: f32,
+    components: Vec<ComponentEdit>,
+    local: LocalEdit,
+}
+
+impl Default for MaskEdit {
+    fn default() -> Self {
+        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, components: Vec::new(), local: LocalEdit::default() }
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OpEdit {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum KindEdit {
+    /// By the pixel's luminance (the range in `lo`..`hi`, percent).
+    #[default]
+    Luminance,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(default)]
+pub(crate) struct ComponentEdit {
+    op: OpEdit,
+    invert: bool,
+    kind: KindEdit,
+    /// Percent of the luminance range, 0..100.
+    lo: f32,
+    lo_feather: f32,
+    hi: f32,
+    hi_feather: f32,
+}
+
+impl Default for ComponentEdit {
+    fn default() -> Self {
+        ComponentEdit { op: OpEdit::Add, invert: false, kind: KindEdit::Luminance, lo: 0.0, lo_feather: 0.0, hi: 100.0, hi_feather: 0.0 }
+    }
+}
+
+/// A mask's local sliders, in the units of the global ones (Exposure in EV, the rest -100..100).
+#[derive(serde::Deserialize, serde::Serialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct LocalEdit {
+    exposure: f32,
+    contrast: f32,
+    highlights: f32,
+    shadows: f32,
+    whites: f32,
+    blacks: f32,
+    temp: f32,
+    tint: f32,
+    saturation: f32,
+    vibrance: f32,
+    texture: f32,
+    clarity: f32,
+}
+
+impl MaskEdit {
+    /// The mask as the pipeline takes it.
+    fn to_pipeline(&self) -> storylight_pipeline::masks::Mask {
+        use storylight_pipeline::masks as m;
+        let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
+        let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
+        let l = &self.local;
+        m::Mask {
+            invert: self.invert,
+            amount: pct(self.amount),
+            components: self
+                .components
+                .iter()
+                .map(|c| m::Component {
+                    op: match c.op {
+                        OpEdit::Add => m::Op::Add,
+                        OpEdit::Subtract => m::Op::Subtract,
+                        OpEdit::Intersect => m::Op::Intersect,
+                    },
+                    invert: c.invert,
+                    kind: match c.kind {
+                        KindEdit::Luminance => m::Kind::Luminance { lo: pct(c.lo), lo_feather: pct(c.lo_feather), hi: pct(c.hi), hi_feather: pct(c.hi_feather) },
+                    },
+                })
+                .collect(),
+            local: m::Local {
+                exposure: l.exposure.clamp(-5.0, 5.0),
+                contrast: n(l.contrast),
+                highlights: n(l.highlights),
+                shadows: n(l.shadows),
+                whites: n(l.whites),
+                blacks: n(l.blacks),
+                temp: n(l.temp),
+                tint: n(l.tint),
+                saturation: n(l.saturation),
+                vibrance: n(l.vibrance),
+                texture: n(l.texture),
+                clarity: n(l.clarity),
+            },
+        }
+    }
 }
 
 /// Capture sharpening a raw gets when its edit doesn't say: Lightroom's
@@ -1035,6 +1157,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.rotate_quarters = edit.rotate_quarters;
     v.params.flip_h = edit.flip_h;
     v.params.flip_v = edit.flip_v;
+    v.masks = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(MaskEdit::to_pipeline).collect();
 }
 
 /// A slider edit, rendered on the render thread. Answers once the frame is
@@ -1106,6 +1229,13 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
         })
         .collect();
     state.render.send(render::Msg::Panes(panes));
+}
+
+/// Draw mask `which` of the photo red over it (counting from 1; 0 = none): what a mask selects, while
+/// it is being edited (#147). View state, not part of the edit; sent to the render thread in order.
+#[tauri::command]
+fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
+    state.render.send(render::Msg::MaskOverlay(which));
 }
 
 /// Every command the app can run: id, label, key bindings, request schema (the
@@ -2000,6 +2130,7 @@ fn main() {
             open_image,
             set_params,
             set_crop_tool,
+            set_mask_overlay,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,
@@ -2204,6 +2335,52 @@ mod decode_guard_tests {
         let e = decode_guarded(&jpg.to_string_lossy(), None, &flag, false).err().expect("a cancelled decode makes nothing");
         assert!(e.downcast_ref::<Cancelled>().is_some(), "cancelled, not failed: {e:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// #147: a mask rides in the edit as JSON, in UI units, and reaches the pipeline in its own.
+    #[test]
+    fn a_mask_in_an_edit_reaches_the_pipeline_in_its_units() {
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({
+            "exposure": 0.3,
+            "masks": [{
+                "id": "a", "name": "Sky", "invert": true, "amount": 80,
+                "components": [{ "op": "subtract", "invert": true, "kind": "luminance", "lo": 25, "lo_feather": 5, "hi": 75, "hi_feather": 10 }],
+                "local": { "exposure": -0.7, "highlights": -40, "clarity": 20 }
+            }]
+        }))
+        .unwrap();
+        let m = edit.masks[0].to_pipeline();
+        use storylight_pipeline::masks::{Kind, Op};
+        assert!(m.invert && (m.amount - 0.8).abs() < 1e-6);
+        assert_eq!((m.components[0].op, m.components[0].invert), (Op::Subtract, true));
+        let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind;
+        assert_eq!((lo, lo_feather, hi, hi_feather), (0.25, 0.05, 0.75, 0.1), "percent become fractions");
+        assert_eq!((m.local.exposure, m.local.highlights, m.local.clarity, m.local.contrast), (-0.7, -0.4, 0.2, 0.0), "the local sliders are the global ones' units");
+        // an edit stored before masks existed has none, and a mask with little in it has the defaults
+        let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": 1.0 })).unwrap();
+        assert!(old.masks.is_empty());
+        let bare: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{}] })).unwrap();
+        let b = bare.masks[0].to_pipeline();
+        assert!((b.amount - 1.0).abs() < 1e-6 && b.components.is_empty() && !b.invert, "Amount is full unless the mask says");
+        // and the round trip through JSON keeps it
+        let back: DevelopEdit = serde_json::from_value(serde_json::to_value(&edit).unwrap()).unwrap();
+        assert_eq!(back.masks[0].components[0].op, OpEdit::Subtract);
+        assert_eq!(back.masks[0].name, "Sky");
+    }
+
+    /// #147: more masks than the shader holds are left out, not an error.
+    #[test]
+    fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
+        let many: Vec<serde_json::Value> = (0..12).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": many })).unwrap();
+        assert_eq!(edit.masks.len(), 12);
+        let taken = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).count();
+        assert_eq!(taken, 8);
     }
 }
 

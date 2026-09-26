@@ -4002,6 +4002,28 @@ mod tests {
         let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
+        // masks (#147): Claude sets a photo's masks with develop_set; they are stored in the edit, one undo step
+        let masks_of = |name: &str| -> Vec<Value> {
+            let p = coll.join(name).to_string_lossy().into_owned();
+            let j = cat.develop_get(&p).unwrap().map(|(j, _)| j).unwrap_or_default();
+            serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("masks").and_then(Value::as_array).cloned()).unwrap_or_default()
+        };
+        assert!(masks_of("c.jpg").is_empty());
+        let steps_before = library();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg", "d.jpg"], "settings": {"masks": [{"name": "Sky", "components": [{"op": "add", "kind": "luminance", "lo": 60, "hi": 100}], "local": {"exposure": -0.5}}]}}));
+        assert!(!e, "setting masks failed: {t}");
+        for f in ["c.jpg", "d.jpg"] {
+            let m = masks_of(f);
+            assert!(m.len() == 1 && m[0]["name"] == "Sky" && m[0]["local"]["exposure"] == -0.5 && m[0]["components"][0]["lo"] == 60.0 && m[0]["amount"] == 100.0, "{f} carries the mask in its edit: {m:?}");
+        }
+        assert_eq!(library(), steps_before + 1, "two photos' masks, one step");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [{"components": [{"op": "wibble"}]}]}}));
+        assert!(e && t.contains("masks"), "a bad mask is refused by name: {t}");
+        assert_eq!(masks_of("c.jpg").len(), 1, "and changes nothing");
+        let (_, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e);
+        assert!(masks_of("c.jpg").is_empty() && masks_of("d.jpg").is_empty(), "one undo takes them off both");
+
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
         assert!(!e, "stack_reset failed: {t}");

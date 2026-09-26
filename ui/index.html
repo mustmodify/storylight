@@ -1263,6 +1263,12 @@
     .hdr-crop figcaption { font-size: 11px; color: var(--dim); margin-top: 2px; }
     .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: 60; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
     .copy-card h3 { margin: 0; font-size: 14px; }
+    .mask-bar { display: flex; gap: 8px; padding: 6px 0; }
+    .mask-head { display: flex; gap: 8px; align-items: center; }
+    .mask-head .mask-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
+    .mask-head .mask-name:hover, .mask-head .mask-name:focus { border-color: var(--line, #444); }
+    .mask-head .mask-show.on { color: var(--accent); font-weight: 600; }
+    .mask-line { display: flex; gap: 12px; align-items: center; padding: 3px 0; font-size: 12px; }
     .preset-card { min-width: 300px; }
     .preset-card .preset-row { display: flex; gap: 8px; align-items: center; }
     .preset-card .preset-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1865,6 +1871,7 @@
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>
   <script src="./paste.js"></script>
+  <script src="./masks.js"></script>
   <script src="./presets.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>

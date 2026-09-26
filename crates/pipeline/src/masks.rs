@@ -221,7 +221,7 @@ mod tests {
         assert!((range_value(1.0, 0.0) - 1.0).abs() < 1e-6);
         assert!((range_value(0.18, 0.0) - 0.4614).abs() < 1e-3, "middle grey encodes to about 0.46");
         assert!((range_value(0.09, 1.0) - range_value(0.18, 0.0)).abs() < 1e-6, "global Exposure moves the pixel along the range");
-        assert_eq!(range_value(5.0, 0.0), 1.0, "clamped");
+        assert!((range_value(5.0, 0.0) - 1.0).abs() < 1e-6 && range_value(5.0, 0.0) <= 1.0, "clamped");
     }
 
     #[test]

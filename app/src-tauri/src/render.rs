@@ -79,6 +79,8 @@ pub trait Target {
     fn set_lens(&mut self, lens: Option<LensProfile>);
     fn apply(&mut self, edit: &DevelopEdit);
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
+    /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
+    fn mask_overlay(&mut self, which: u32);
     /// A new photo opens with the crop tool closed and zoomed out: both are
     /// view state, not part of the edit.
     fn open_reset(&mut self);
@@ -125,8 +127,12 @@ impl Target for Viewport {
             self.params.crop_guide = g.min(3);
         }
     }
+    fn mask_overlay(&mut self, which: u32) {
+        self.mask_overlay = which;
+    }
     fn open_reset(&mut self) {
         self.params.crop_overlay = false;
+        self.mask_overlay = 0;
         self.panes.clear();
     }
     fn panes(&mut self, panes: Vec<Pane>) {
@@ -185,6 +191,8 @@ pub enum Msg<T: Target> {
     /// A slider edit; answered with the render's milliseconds.
     Params { edit: DevelopEdit, reply: Reply<f32> },
     CropTool { active: bool, guide: Option<u32> },
+    /// The mask to draw red over the photo, counting from 1 (0 = none).
+    MaskOverlay(u32),
     Panes(Vec<Pane>),
     Histogram(Reply<T::Hist>),
     Quit,
@@ -704,6 +712,12 @@ fn apply_batch<T, P>(
                     p.dirty = true;
                 }
             }
+            Msg::MaskOverlay(which) => {
+                if let Some(t) = target.as_mut() {
+                    t.mask_overlay(which);
+                    p.dirty = true;
+                }
+            }
             Msg::Histogram(reply) => s.histograms.push(reply),
         }
     }
@@ -796,6 +810,9 @@ mod tests {
         }
         fn crop_tool(&mut self, active: bool, _: Option<u32>) {
             self.log.push(format!("crop {active}"));
+        }
+        fn mask_overlay(&mut self, which: u32) {
+            self.log.push(format!("mask_overlay {which}"));
         }
         fn open_reset(&mut self) {
             self.log.push("open_reset");
