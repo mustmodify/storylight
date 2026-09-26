@@ -199,6 +199,17 @@ fn write_beside_then_rename(path: &Path, write: impl FnOnce(&Path) -> Result<(),
     done
 }
 
+/// The merged DNG: written by rawler (32-bit float, uncompressed), then packed to half float in Deflate tiles
+/// (#628: about a third of the size). A file that cannot be packed stays as rawler wrote it, and the log says so.
+fn write_merged(part: &Path, raw: &rawler::RawImage, meta: &rawler::decoders::RawMetadata, preview: &image::RgbImage, note: &str, baseline: (i32, i32)) -> Result<(), String> {
+    hdr::write_dng(part, raw, meta, preview, note, Some(baseline))?;
+    match storylight_pipeline::dngpack::pack_in_place(part) {
+        Ok(p) => crate::applog::proc(&format!("hdr merge: packed {} to {:.0} MB (was {:.0} MB)", part.display(), p.after as f64 / 1e6, p.before as f64 / 1e6)),
+        Err(e) => crate::applog::warn("proc", &format!("hdr merge: {} stays 32-bit float, uncompressed ({e})", part.display())),
+    }
+    Ok(())
+}
+
 /// The merge as the task runs it: read, merge, write the file, register it, put it in the stack.
 /// Returns the new file's path (the task's `done` detail). A redo makes the same file again and
 /// ends by redoing the history entry instead of recording a new one.
@@ -260,7 +271,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
         baseline.0 as f32 / baseline.1 as f32
     );
     cancel.check()?; // the last place to stop: after this a file exists
-    write_beside_then_rename(&path, |part| hdr::write_dng(part, &merged_raw, &metas[base], &picture, &note, Some(baseline))).map_err(anyhow::Error::msg)?;
+    write_beside_then_rename(&path, |part| write_merged(part, &merged_raw, &metas[base], &picture, &note, baseline)).map_err(anyhow::Error::msg)?;
     step(1);
 
     // What undo and redo need, kept apart from the catalog: the request, and the file it made; and the
@@ -389,7 +400,7 @@ fn job_render(task: u64, req: &Request, by: &str, file: &Path, mosaic: &hdr_regi
         baseline.0 as f32 / baseline.1 as f32
     );
     cancel.check()?;
-    write_beside_then_rename(file, |part| hdr::write_dng(part, &merged_raw, &metas[base], &picture, &note, Some(baseline))).map_err(anyhow::Error::msg)?;
+    write_beside_then_rename(file, |part| write_merged(part, &merged_raw, &metas[base], &picture, &note, baseline)).map_err(anyhow::Error::msg)?;
     step(1);
     write_recipe(by, req, file, Some(&problems), Some(&noise_match));
     write_applied(by, &mosaic.regions_json());
@@ -963,6 +974,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
         let dng = PathBuf::from(&detail);
+        {
+            // packed (#628): the file is far smaller than the 32-bit float plane (8192 x 5464 x 4 bytes) and rawler reads it
+            let size = std::fs::metadata(&dng).unwrap().len();
+            let raw = rawler::decode_file(&dng).expect("rawler reads the packed merge");
+            let plane = (raw.width * raw.height * 4) as u64;
+            eprintln!("PACKED FILE {size} bytes, a 32-bit plane would be {plane}");
+            assert!(size * 2 < plane, "packed: {size} against {plane}");
+            let rawler::RawImageData::Float(samples) = &raw.data else { panic!("a float raster") };
+            // rawler's Develop-path decode and our own read of the tiles agree on every sample
+            let (w, h, ours) = storylight_pipeline::dngpack::read_packed(&std::fs::read(&dng).unwrap()).expect("a packed plane");
+            assert_eq!((w, h), (raw.width, raw.height));
+            assert!(samples.iter().zip(&ours).all(|(a, b)| a == b), "rawler reads what was written");
+        }
         assert_eq!(dng.file_name().unwrap().to_string_lossy(), "_T1A9034-SL-HDR.dng", "named after the Base, next to the sources");
         assert!(dng.exists() && dng.parent() == Some(dir.as_path()));
         let back = rawler::decode_file(&dng).expect("rawler reads the file back");
