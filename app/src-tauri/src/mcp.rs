@@ -2148,6 +2148,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 order.len()
             )))
         }
+        "develop.wb.eyedropper.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let filename = text("filename").ok_or("filename is required.")?;
+            let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+            let coord = |k: &str| {
+                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a fraction of the frame, 0 to 1."))
+            };
+            let (x, y) = (coord("x")?, coord("y")?);
+            let reply = bus_request(
+                "develop.wb.eyedropper.run",
+                json!({ "path": file.to_string_lossy(), "x": x, "y": y, "actor": Actor::Assistant }),
+            )?;
+            let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            Ok(text_reply(format!(
+                "White balance set from the spot at ({x:.2}, {y:.2}) of {filename}: Temp {:+.1} (was {:+.1}), Tint {:+.1} (was {:+.1}). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.",
+                num("temp"),
+                num("was_temp"),
+                num("tint"),
+                num("was_tint"),
+            )))
+        }
         "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = match args.and_then(|a| a.get("filename")) {
@@ -2438,7 +2459,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _heavy = matches!(
                 name,
-                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get")
+                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run")
             )
             .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
 
@@ -3614,6 +3635,25 @@ mod tests {
         assert!(developed > plain + 40, "+2 EV shows in the default crop: {developed} vs {plain}");
         let bad = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-raw"}}}), &ctx).unwrap()["result"].clone();
         assert_eq!(bad["isError"], json!(true), "thumb-raw is internal, not a kind to ask for: {bad}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #648: the tool refuses what it cannot place before it asks the bus for anything.
+    #[test]
+    fn develop_wb_eyedropper_run_checks_its_arguments() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-wbargs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::from_pixel(32, 32, image::Rgb([120, 120, 120])).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "nope.png", "x": 0.5, "y": 0.5}));
+        assert!(e && t.contains("nope.png"), "{t}");
+        let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 0.5}));
+        assert!(e && t.contains("y is required"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

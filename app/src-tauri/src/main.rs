@@ -662,6 +662,16 @@ fn winnow_release() {
     previews::release();
 }
 
+/// The white balance eyedropper (#648): the Temp and Tint (Develop's units) that make the spot at
+/// (`x`, `y`), fractions of the developed frame, neutral. Reads only; the page sets the two sliders
+/// as one gesture, so the click is one undo step like moving them. An error is the reason the spot
+/// cannot be judged.
+#[tauri::command(async)]
+fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
+    let (temp, tint) = mutations::develop::wb_eyedropper(&cat.0, &path, x, y)?;
+    Ok(serde_json::json!({ "temp": temp, "tint": tint }))
+}
+
 /// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
 /// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
 #[tauri::command(async)]
@@ -2125,6 +2135,7 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
+            wb_sample,
             winnow_points,
             develop_peek,
             open_image,

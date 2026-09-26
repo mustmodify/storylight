@@ -206,6 +206,9 @@ window.__TAURI__ = {
         }
         return Promise.resolve(args.id);
       }
+      // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets
+      // window.__SL_WB = { temp, tint }, or makes it reject with __SL_INVOKE_FAIL.
+      if (cmd === "wb_sample") return Promise.resolve(window.__SL_WB || { temp: -12.5, tint: 3 });
       // develop_peek (a photo's stored edit): silent unless a check scripts it with
       // window.__SL_PEEK = (args) => edit | null | Promise, so the older open
       // checks keep their "the edit has not loaded yet" gap.

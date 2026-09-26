@@ -372,6 +372,50 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     Ok(json!({ "path": path, "changed": keys }))
 }
 
+/// The Temp and Tint (Develop's -100..100 units, to a tenth) that make the pixels around (`x`, `y`)
+/// of `path` neutral, fractions of the developed frame (#648). The patch is read before any white
+/// balance, so the answer is the same whatever Temp and Tint are now. A patch that cannot be judged
+/// is refused with the reason.
+pub fn wb_eyedropper(cat: &Catalog, path: &str, x: f32, y: f32) -> Result<(f32, f32), String> {
+    use storylight_pipeline::color::{white_balance_for_neutral, WbRefusal};
+    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("x and y are fractions of the frame, 0 to 1 (0,0 is the top left).".into());
+    }
+    let patch = crate::export::develop_patch(cat, path, x, y, &storylight_pipeline::CancelFlag::default()).map_err(|f| f.message())?;
+    if patch.used * 2 < patch.of {
+        return Err(format!(
+            "Not a usable spot: {} of the {} pixels there are clipped (pure white) or black, so the colour cannot be judged. Pick something that is neutral and not blown out.",
+            patch.of - patch.used,
+            patch.of
+        ));
+    }
+    let (t, n) = white_balance_for_neutral(patch.mean).map_err(|why| match why {
+        WbRefusal::TooDark => "Too dark to judge a colour cast there. Pick a brighter neutral spot.".to_string(),
+        WbRefusal::Clipped => "That spot is clipped (a channel is at its maximum), so its colour is not known. Pick something neutral that is not blown out.".to_string(),
+        WbRefusal::TooColoured => "That spot is a strong colour, not a grey or white: even the full Temp and Tint would not make it neutral. Pick something that should be neutral.".to_string(),
+    })?;
+    let round = |v: f32| (v * 1000.0).round() / 10.0; // -1..1 -> -100..100 to a tenth
+    Ok((round(t), round(n)))
+}
+
+/// `develop.wb.eyedropper.run`: set the photo's Temp and Tint from a spot that should be neutral, as one undo
+/// step in that photo's own Develop history (what moving the two sliders is). Payload: `path`, `x`, `y`.
+pub fn wb_eyedropper_run(c: &Ctx) -> Result<Run, String> {
+    let path = c.msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
+    let coord = |k: &str| c.msg.payload.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or(format!("{k} is required (0 to 1, a fraction of the frame)"));
+    let (temp, tint) = wb_eyedropper(c.cat, path, coord("x")?, coord("y")?)?;
+    let stored: Value = c.cat.develop_get(path).ok().flatten().and_then(|(j, _)| serde_json::from_str(&j).ok()).unwrap_or(Value::Null);
+    let before = normalize(&stored);
+    let mut after = before.clone();
+    after.insert("temp".into(), json!(temp));
+    after.insert("tint".into(), json!(tint));
+    let was = |k: &str| before.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let (was_temp, was_tint) = (was("temp"), was("tint"));
+    let keys = set(c.cat, &c.msg.id, path, &before, &after, super::actor_of(&c.msg.payload)).map_err(|e| e.to_string())?;
+    publish_changed(path, &after);
+    Ok(Run::Done(json!({ "path": path, "temp": temp, "tint": tint, "was_temp": was_temp, "was_tint": was_tint, "changed": keys })))
+}
+
 /// Write the "after" edit and record the keys that differ from "before".
 /// Returns those keys (empty = nothing to record).
 pub fn set(

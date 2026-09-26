@@ -406,6 +406,64 @@ pub fn develop_crop(
     Ok((developed.image, geometry.0, geometry.1))
 }
 
+/// A small patch of the photo for the white balance picker (#648): the mean linear RGB of the
+/// pixels around (`x`, `y`), fractions of the developed frame (the crop and turns applied), drawn
+/// with the photo's own geometry and profile but no other edit, Temp and Tint at 0: the colour the
+/// patch has before any white balance. Clipped and black pixels are left out of the mean.
+pub struct Patch {
+    pub mean: [f32; 3],
+    /// Pixels in the mean, and in the patch.
+    pub used: usize,
+    pub of: usize,
+}
+
+pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    // Not the edit's tone or colour: only what places the pixels (and the profile that reads them).
+    let flat = crate::DevelopEdit {
+        crop_left: stored.crop_left,
+        crop_top: stored.crop_top,
+        crop_right: stored.crop_right,
+        crop_bottom: stored.crop_bottom,
+        straighten: stored.straighten,
+        flip_h: stored.flip_h,
+        flip_v: stored.flip_v,
+        rotate_quarters: stored.rotate_quarters,
+        profile: stored.profile.clone(),
+        sharpen_amount: Some(0.0),
+        noise_color: Some(0.0),
+        ..Default::default()
+    };
+    let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| {
+        let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
+        let side = (fw.min(fh) / 200).clamp(5, 41);
+        let left = ((x.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side.min(fw)) as i64) as u32;
+        let top = ((y.clamp(0.0, 1.0) * fh as f32) as i64 - side as i64 / 2).clamp(0, (fh - side.min(fh)) as i64) as u32;
+        let (sw, sh) = (side.min(fw), side.min(fh));
+        let win = [(left as f32 + 0.25) / fw as f32, (top as f32 + 0.25) / fh as f32, (sw as f32 - 0.5) / fw as f32, (sh as f32 - 0.5) / fh as f32];
+        vp.export_window_rgb8(win)
+    })?;
+    let img = developed.image;
+    let lin = |v: u8| {
+        let c = v as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (mut sum, mut used) = ([0.0f32; 3], 0usize);
+    let of = (img.w * img.h) as usize;
+    for px in img.rgb.chunks_exact(3) {
+        let (hi, lo) = (px[0].max(px[1]).max(px[2]), px[0].min(px[1]).min(px[2]));
+        if hi >= 250 || hi < 4 || lo == 0 {
+            continue;
+        }
+        for c in 0..3 {
+            sum[c] += lin(px[c]);
+        }
+        used += 1;
+    }
+    let mean = if used == 0 { [0.0; 3] } else { [sum[0] / used as f32, sum[1] / used as f32, sum[2] / used as f32] };
+    Ok(Patch { mean, used, of })
+}
+
 /// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`
 /// on the engine; what [`develop_photo_as`] and [`develop_window`] do before they differ.
 fn develop_with(

@@ -52,6 +52,7 @@ const DEVELOP_SECTIONS = [
   {
     tab: "color",
     title: "White balance",
+    extras: "wb",
     rows: [
       { k: "temp", label: "Warmth", tip: "Temp — blue ↔ yellow", min: -100, max: 100, def: 0 },
       { k: "tint", label: "Tint", tip: "green ↔ magenta", min: -100, max: 100, def: 0 },
@@ -526,12 +527,75 @@ function resetGeometry() {
   if (out && row) out.textContent = row.fmt(0);
 }
 
+// ---- white balance eyedropper (#648) ------------------------------------------
+// Click something that should be neutral; the backend reads a small patch there (before any white
+// balance, clipped and black pixels left out) and answers the Warmth and Tint that make it grey.
+// The click then sets the two sliders as one gesture: one undo step, like moving them.
+let wbEyedropperOn = false;
+
+function wbExtrasHtml() {
+  return `<div class="geo-row"><button id="wb-eyedropper" class="geo-btn wide${wbEyedropperOn ? " on" : ""}" title="Click something that should be neutral: a white shirt, a grey card (I)">Eyedropper</button></div><div class="dev-note" id="wb-note"></div>`;
+}
+
+function setWbNote(text) {
+  const n = $("wb-note");
+  if (n) n.textContent = text;
+}
+
+function wireWbEyedropper(host) {
+  const b = host.querySelector("#wb-eyedropper");
+  if (b) b.onclick = () => setWbEyedropper(!wbEyedropperOn);
+}
+
+function setWbEyedropper(on) {
+  if (on === wbEyedropperOn) return;
+  if (on && cropToolOn) setCropTool(false);
+  wbEyedropperOn = on;
+  const b = $("wb-eyedropper");
+  if (b) b.classList.toggle("on", on);
+  setWbNote(on ? "Click something that should be neutral." : "");
+  setViewportCursor(on ? "cross" : "default");
+}
+
+function onWbPointer(e) {
+  if (e.kind !== "down" || !views.develop.classList.contains("active")) return;
+  const hit = zoomHit(e);
+  if (hit) wbSample(hit.fx, hit.fy);
+}
+
+async function wbSample(x, y) {
+  if (!currentDevelopPath || !developEditLoaded) return;
+  const path = currentDevelopPath;
+  let r;
+  try {
+    r = await invoke("wb_sample", { path, x, y });
+  } catch (err) {
+    setWbNote(String(err)); // the reason the spot cannot be judged, in words
+    return;
+  }
+  if (path !== currentDevelopPath) return;
+  commitUndoSnapshot({ ...developState });
+  for (const k of ["temp", "tint"]) {
+    developState[k] = r[k];
+    const row = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((q) => q.k === k);
+    const sl = document.querySelector(`[data-slider="${k}"]`);
+    if (sl && row) sl.value = valueToPos(row, r[k]);
+    const out = document.querySelector(`[data-out="${k}"]`);
+    if (out) out.textContent = `${r[k] > 0 ? "+" : ""}${Math.round(r[k])}`;
+  }
+  pushDevelop();
+  saveDevelop();
+  setWbEyedropper(false);
+  setWbNote(`Set Warmth ${r.temp.toFixed(1)} and Tint ${r.tint.toFixed(1)} from that spot.`);
+}
+
 async function setCropTool(on) {
   // Closing the tool mid-drag (R, Esc) keeps the crop on screen: the "up" that
   // would have committed it is dropped once the tool is off (#357).
   if (!on) finishCropDrag();
   // The crop tool shows the whole image to drag on, so it starts from no zoom.
   if (on) resetZoom();
+  if (on) setWbEyedropper(false);
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
@@ -1062,7 +1126,7 @@ function zoomFollowParents() {
 }
 
 function onZoomPointer(e) {
-  if (cropToolOn || !views.develop.classList.contains("active")) return;
+  if (wbEyedropperOn || cropToolOn || !views.develop.classList.contains("active")) return;
   zoomVp = { w: e.w, h: e.h };
   if (e.kind === "dblclick") {
     // A context click just zoomed out and re-laid the viewport; the second
@@ -1113,6 +1177,10 @@ function onZoomPointer(e) {
 }
 
 listen("viewport://pointer", (ev) => {
+  if (wbEyedropperOn) {
+    onWbPointer(ev.payload);
+    return;
+  }
   onViewportPointer(ev.payload);
   onZoomPointer(ev.payload);
 });
@@ -1142,6 +1210,12 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "r" || e.key === "R") {
     e.preventDefault();
     setCropTool(!cropToolOn);
+  } else if (e.key === "i" || e.key === "I") {
+    e.preventDefault();
+    setWbEyedropper(!wbEyedropperOn);
+  } else if (e.key === "Escape" && wbEyedropperOn) {
+    e.preventDefault();
+    setWbEyedropper(false);
   } else if (e.key === "Escape" && cropToolOn) {
     e.preventDefault();
     setCropTool(false);
@@ -1582,6 +1656,7 @@ function buildDevelopPanel() {
         <div class="dev-section-body">
           ${s.note ? `<div class="dev-note">${esc(s.note)}</div>` : ""}
           ${s.extras === "geometry" ? geometryExtrasHtml() : ""}
+          ${s.extras === "wb" ? wbExtrasHtml() : ""}
           ${rows}
         </div>
       </section>`;
@@ -1622,6 +1697,7 @@ function buildDevelopPanel() {
   });
 
   wireGeometry(host);
+  wireWbEyedropper(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
