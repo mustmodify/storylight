@@ -37,12 +37,81 @@ struct Parked {
 static ENGINE: Mutex<Option<Parked>> = Mutex::new(None);
 static REAPER: AtomicBool = AtomicBool::new(false);
 
+/// How long full-view's window engine keeps its photo after the last window it drew.
+const KEEP: Duration = Duration::from_secs(30);
+
+/// The engine of full-view's windows (#636), still holding the photo it drew: the sensor plane on
+/// the GPU with the edit applied, so the next window of the same photo (a pan, a deeper zoom) is
+/// one draw, not a raw decode and an upload (0.7 s each on a 45 MP R5). One at a time, and the
+/// only place a photo stays loaded: [`take_engine`] takes it over for anything else, a window of
+/// another photo or an edit that changed reloads it, [`release_window_engine`] and [`KEEP`] drop
+/// the photo, and the engine then parks like any other.
+struct Kept {
+    /// The photo and the edit it was loaded with.
+    key: String,
+    vp: Viewport,
+    since: Instant,
+}
+
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+static KEPT_REAPER: AtomicBool = AtomicBool::new(false);
+/// Bumped by each release: a window drawn across one is not kept (its photo was let go of).
+static KEPT_GEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many photos have been loaded into the window engine (for the tests).
+#[cfg(test)]
+pub(crate) static WINDOW_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Full-view moved to another photo or closed: let go of the window engine's photo (its memory
+/// is the 400 MB a 45 MP raw holds). The engine itself parks, as after an export.
+pub fn release_window_engine() {
+    KEPT_GEN.fetch_add(1, SeqCst);
+    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        park(k.vp);
+    }
+}
+
+/// Keep `vp` (holding the photo `key`) for the next window, and make sure something lets go of
+/// it once nobody has asked for [`KEEP`].
+fn keep_window_engine(key: String, vp: Viewport) {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { key, vp, since: Instant::now() });
+    if !KEPT_REAPER.swap(true, SeqCst) {
+        let _ = std::thread::Builder::new().name("window-engine-idle".into()).spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            match kept.as_ref() {
+                Some(k) if k.since.elapsed() >= KEEP => {
+                    let k = kept.take().expect("checked above");
+                    KEPT_REAPER.store(false, SeqCst);
+                    drop(kept);
+                    park(k.vp);
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    KEPT_REAPER.store(false, SeqCst);
+                    return;
+                }
+            }
+        });
+    }
+}
+
 /// The offscreen viewport: the parked one, else a new one. A failure is a plain message, never
 /// a panic, and never a fall back to Develop's device.
 fn take_engine() -> Result<Viewport, String> {
     if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         if p.vp.lost().is_none() {
             return Ok(p.vp);
+        }
+    }
+    // The window engine's device is reused rather than a second one made beside it: one 45 MP
+    // engine at a time. Its photo goes.
+    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if k.vp.lost().is_none() {
+            let mut vp = k.vp;
+            vp.clear();
+            return Ok(vp);
         }
     }
     let made = std::panic::catch_unwind(|| Viewport::new_offscreen(TILE, TILE, wgpu_rgba8()));
@@ -98,6 +167,12 @@ pub(crate) fn engine_test_lock() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 fn engine_parked() -> bool {
     ENGINE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Whether the window engine holds a photo (for the tests).
+#[cfg(test)]
+pub(crate) fn window_engine_kept() -> bool {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// A photo exported.
@@ -191,12 +266,84 @@ pub fn develop_photo_as(
 /// One window of the developed photo at 1:1 (`win`: x, y, w, h as fractions of the frame; see
 /// `Viewport::export_window_rgb8`), the full-resolution pixels of that part with the stored edit.
 /// Larger than `max_edge` on its long side, it is shrunk to that. #636.
-pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<Developed, Failure> {
-    let mut developed = develop_with(cat, src, cancel, true, &mut |vp| vp.export_window_rgb8(win))?;
-    if developed.image.w.max(developed.image.h) > max_edge {
-        developed.image = shrink(developed.image, max_edge).map_err(|e| failed(format!("{e:#}")))?;
+///
+/// The engine keeps the photo between windows ([`Kept`]): a window of the photo the last one drew,
+/// with the same stored edit, skips the raw decode and the upload.
+pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<storylight_pipeline::ExportImage, Failure> {
+    let gen = KEPT_GEN.load(SeqCst);
+    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let key = format!("{}\n{}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?);
+    // What the last window left: this photo as it is now (draw on it), another (reuse its device),
+    // or nothing.
+    let (kept, reusable) = match KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        Some(k) if k.vp.lost().is_none() => {
+            let same = k.key == key;
+            (Some(k.vp), same)
+        }
+        _ => (None, false),
+    };
+    let raw_photo = crate::decodes_as_raw(Path::new(src));
+    let decoded = if reusable {
+        None
+    } else {
+        let profile = edit.profile.clone().filter(|_| raw_photo);
+        match crate::decode_guarded(src, profile.as_deref(), cancel, true) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                if let Some(vp) = kept {
+                    park(vp);
+                }
+                return Err(match e.downcast_ref::<Cancelled>() {
+                    Some(_) => Failure::Cancelled,
+                    None => failed(format!("{e:#}")),
+                });
+            }
+        }
+    };
+    let mut vp = match kept {
+        Some(mut vp) => {
+            if !reusable {
+                vp.clear();
+            }
+            vp
+        }
+        None => take_engine().map_err(Failure::Failed)?,
+    };
+    let drawn = (|| -> anyhow::Result<storylight_pipeline::ExportImage> {
+        if let Some(decoded) = &decoded {
+            #[cfg(test)]
+            WINDOW_LOADS.fetch_add(1, SeqCst);
+            match decoded {
+                Decoded::Raw(d) => vp.load_decoded(d)?,
+                Decoded::Image(d) => vp.load_decoded_image(d)?,
+            };
+            // As Develop shows it: a raw's lens correction goes on too.
+            vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
+            crate::apply_edit(&mut vp, &edit);
+        }
+        vp.export_window_rgb8(win)
+    })();
+    let mut image = match drawn {
+        Ok(image) => {
+            if KEPT_GEN.load(SeqCst) == gen {
+                keep_window_engine(key, vp);
+            } else {
+                park(vp); // released while it drew
+            }
+            image
+        }
+        Err(e) => {
+            park(vp);
+            return Err(match e.downcast_ref::<Cancelled>() {
+                Some(_) => Failure::Cancelled,
+                None => failed(format!("{e:#}")),
+            });
+        }
+    };
+    if image.w.max(image.h) > max_edge {
+        image = shrink(image, max_edge).map_err(|e| failed(format!("{e:#}")))?;
     }
-    Ok(developed)
+    Ok(image)
 }
 
 /// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`

@@ -5560,6 +5560,16 @@
         fullViewZoomOut();
         fullViewZoomOut();
         ok("fitted again, the window is gone and nothing is pending", fullView.deep === null && fullView.deepTimer === null && !el.querySelector(".fv-deep").classList.contains("shown"));
+        // The backend keeps the photo its windows came from (no raw decode per pan, #636): it is
+        // let go of when full-view moves on or closes, not when the view merely zooms out.
+        const released = () => window.__SL_CALLS.filter((c) => c.cmd === "fullview_release").length;
+        const before = released();
+        ok("zooming back out keeps the photo for the next zoom", before === 0, String(before));
+        fullViewClose(false);
+        ok("closing full-view lets go of the photo its windows came from", released() === 1, String(released()));
+        fullViewOpen(frames[0].path, g);
+        fullViewClose(false);
+        ok("a photo that was never zoomed has nothing to let go of", released() === 1, String(released()));
       } finally {
         FV_DEEP_MS = savedMs;
         if (fullView) fullViewClose(false);
