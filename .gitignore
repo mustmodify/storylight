@@ -19,3 +19,5 @@ chat.txt
 # Downloaded ML models (crates/vision/MODELS.md) and trial output: never committed
 /models/
 /trial-out/
+
+/crop_*.ppm

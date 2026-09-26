@@ -521,6 +521,8 @@ pub struct Decisions {
     pub choices: Vec<Vec<u8>>,
     /// Include lifts a usable frame to at least this share of the weight there.
     pub include_floor: f32,
+    /// Per region, per frame: the factor the computed weight is scaled by (Contribution, 4d). Empty: none.
+    pub bias: Vec<Vec<f32>>,
 }
 
 pub const CHOICE_AUTO: u8 = 0;
@@ -532,7 +534,8 @@ impl Decisions {
     /// frame to `include_floor` of the total. Where that would leave nothing, the weights stand as the engine had them.
     fn apply(&self, r: u32, wts: &mut [f32; 9], usable: &[bool; 9], n: usize) {
         let Some(choice) = self.choices.get(r as usize) else { return };
-        if choice.iter().all(|&c| c == CHOICE_AUTO) {
+        let bias = self.bias.get(r as usize).filter(|b| b.iter().any(|&x| x != 1.0));
+        if bias.is_none() && choice.iter().all(|&c| c == CHOICE_AUTO) {
             return;
         }
         let total: f32 = wts[..n].iter().sum();
@@ -542,6 +545,12 @@ impl Decisions {
                 CHOICE_EXCLUDE => out[f] = 0.0,
                 CHOICE_INCLUDE if usable[f] => out[f] = out[f].max(self.include_floor * total),
                 _ => {}
+            }
+        }
+        // the bias scales what is left: a weight of nothing (unusable, excluded) stays nothing
+        if let Some(b) = bias {
+            for f in 0..n {
+                out[f] *= b.get(f).copied().unwrap_or(1.0);
             }
         }
         if out[..n].iter().sum::<f32>() > 0.0 {
@@ -847,28 +856,35 @@ fn bilateral(get: &impl Fn(i64, i64) -> Option<f32>, x: i64, y: i64, centre: f32
 
 /// `passes` rounds of the edge-preserving smoothing over `region` (the quads of the area first, then the
 /// halo each round reaches: `reach` is a quad's distance from the area, `cidx` its place in `region`),
-/// each round reading the one before. Returns the four photosites of every quad of `region`; those
-/// of the area (the first of them) are the smoothed ones.
+/// each round reading the one before. It smooths the luminance of the quads (the mean of their four
+/// photosites) and scales the four photosites by the smoothed over the original luminance, so the
+/// photosites' ratios, the Base's chroma grain, stay as they were (#635): smoothing each colour on its
+/// own turned the grain into blobs a few quads wide. Returns the four photosites of every quad of
+/// `region`; those of the area (the first of them) are the smoothed ones.
 fn smooth_region(e: &[f32], w: usize, region: &[usize], cidx: &[u32], reach: &[u8], taus: &[f32], passes: usize) -> Vec<[f32; 4]> {
     let (hw, h) = (w / 2, e.len() / w);
-    let mut prev: Vec<[f32; 4]> = region
+    let hh = h / 2;
+    let originals: Vec<[f32; 4]> = region
         .iter()
         .map(|&q| {
             let i = 2 * (q / hw) * w + 2 * (q % hw);
             [e[i], e[i + 1], e[i + w], e[i + w + 1]]
         })
         .collect();
+    let luma = |v: &[f32; 4]| (v[0] + v[1] + v[2] + v[3]) * 0.25;
+    let mut prev: Vec<f32> = originals.iter().map(luma).collect();
     for round in 0..passes {
         let max_reach = 2 * (passes - 1 - round) as u8;
-        let next: Vec<[f32; 4]> = {
+        let next: Vec<f32> = {
             let prev = &prev;
+            // quad (x / 2, y / 2) of the lattice the kernel walks (it steps two photosites, so one quad)
             let get = |x: i64, y: i64| -> Option<f32> {
-                if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                if x < 0 || y < 0 || x >= 2 * hw as i64 || y >= 2 * hh as i64 {
                     return None;
                 }
                 let q = (y as usize / 2) * hw + x as usize / 2;
                 let c = cidx[q];
-                Some(if c != u32::MAX { prev[c as usize][(y as usize & 1) * 2 + (x as usize & 1)] } else { e[y as usize * w + x as usize] })
+                Some(if c != u32::MAX { prev[c as usize] } else { quad_mean(e, w, q % hw, q / hw) })
             };
             region
                 .par_iter()
@@ -878,17 +894,26 @@ fn smooth_region(e: &[f32], w: usize, region: &[usize], cidx: &[u32], reach: &[u
                         return prev[i];
                     }
                     let (qx, qy) = (q % hw, q / hw);
-                    let mut v = [0f32; 4];
-                    for (k, (sx, sy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                        v[k] = bilateral(&get, (2 * qx + sx) as i64, (2 * qy + sy) as i64, prev[i][k], taus[i]);
-                    }
-                    v
+                    // the noise of a quad's mean is half that of one photosite
+                    bilateral(&get, 2 * qx as i64, 2 * qy as i64, prev[i], taus[i] * 0.5)
                 })
                 .collect()
         };
         prev = next;
     }
-    prev
+    originals
+        .iter()
+        .zip(prev.iter())
+        .map(|(o, &l)| {
+            let l0 = luma(o);
+            if l0 > 1e-9 {
+                let g = l / l0;
+                [o[0] * g, o[1] * g, o[2] * g, o[3] * g]
+            } else {
+                *o
+            }
+        })
+        .collect()
 }
 
 /// #629: noise matching in the areas the merge made noisier than their surround.
@@ -1745,7 +1770,7 @@ mod tests {
         let left: Vec<u32> = (0..quads).map(|q| ((q % (w / 2)) >= w / 4) as u32).collect();
         let run_with = |choices: Vec<Vec<u8>>| {
             let (frames, _) = bracket();
-            let d = Decisions { region_of: left.clone(), choices, include_floor: 0.15 };
+            let d = Decisions { region_of: left.clone(), choices, include_floor: 0.15, bias: Vec::new() };
             merge_set_with(frames, 0, false, Some(&d), &CancelFlag::default(), &mut |_, _| {}).unwrap()
         };
         let (frames, _) = bracket();
@@ -1763,14 +1788,33 @@ mod tests {
             assert_eq!(cut.merged.e[i], plain.merged.e[i], "pixel {i} in the other region is untouched");
         }
         // Include lifts a usable frame to the floor, leaves an unusable one at nothing, and Exclude of the only frame left changes nothing
-        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO, CHOICE_INCLUDE, CHOICE_INCLUDE]], include_floor: 0.15 };
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO, CHOICE_INCLUDE, CHOICE_INCLUDE]], include_floor: 0.15, bias: Vec::new() };
         let mut wts = [1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         d.apply(0, &mut wts, &[true, true, false, false, false, false, false, false, false], 3);
         assert!((wts[1] - 0.15 * 1.01).abs() < 1e-6 && wts[2] == 0.0, "{wts:?}");
-        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_EXCLUDE, CHOICE_EXCLUDE, CHOICE_AUTO]], include_floor: 0.15 };
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_EXCLUDE, CHOICE_EXCLUDE, CHOICE_AUTO]], include_floor: 0.15, bias: Vec::new() };
         let mut wts = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         d.apply(0, &mut wts, &[true; 9], 3);
         assert_eq!(wts[..2], [1.0, 0.5], "excluding everything that counts leaves the engine's weights");
+    }
+
+    /// Contribution (#626 4d): a bias scales a frame's computed weight in its region and moves the result
+    /// toward that frame; a clipped frame stays at nothing; bias 1 is no bias.
+    #[test]
+    fn a_bias_scales_the_computed_weight_and_never_brings_back_what_is_unusable() {
+        let mut wts = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let usable = [true, true, false, false, false, false, false, false, false];
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO; 3]], include_floor: 0.15, bias: vec![vec![1.0, 4.0, 8.0]] };
+        d.apply(0, &mut wts, &usable, 3);
+        assert_eq!(wts[..3], [1.0, 2.0, 0.0], "x4 on the second, and the third (no weight, unusable) is still nothing");
+        let mut same = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        Decisions { bias: vec![vec![1.0; 3]], ..d.clone() }.apply(0, &mut same, &usable, 3);
+        assert_eq!(same[..3], [1.0, 0.5, 0.0]);
+        // after Exclude, the bias of the rest still scales
+        let mut cut = [1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let e = Decisions { choices: vec![vec![CHOICE_EXCLUDE, CHOICE_AUTO, CHOICE_AUTO]], ..d.clone() };
+        e.apply(0, &mut cut, &[true, true, true, false, false, false, false, false, false], 3);
+        assert_eq!(cut[..3], [0.0, 2.0, 2.0]);
     }
 
     /// E4/#588 engine on synthetic data: what the merge is for. The Base clips above 1;

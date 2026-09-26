@@ -73,6 +73,14 @@ const HDR_WORDS = {
   eligOpening: "Preparing the Draft\u2026",
   eligOpeningStep: (done, total) => `step ${done} of ${total}`,
   eligNone: "This merge has no regions to edit.",
+  contribHelp: "How much each exposure counts in a region. A bias scales the weight the merge computed there; it never sets a share, and an exposure the merge cannot use stays at nothing.",
+  contribNow: (share) => `counts ${Math.round(share * 100)}%`,
+  contribBias: (b) => (Math.abs(b - 1) < 0.005 ? "as computed" : `x${b >= 1 ? b.toFixed(b >= 4 ? 0 : 1).replace(/\.0$/, "") : b.toFixed(2).replace(/0$/, "")}`),
+  contribOff: "not usable here",
+  contribResetRegion: "Reset region",
+  contribResetAll: "Reset all",
+  contribResetTitle: "Put this region's exposures back to the weights the merge computed",
+  contribResetAllTitle: "Put every region back to the weights the merge computed",
   eligBehind: "The saved picture was made with other choices than these.",
   eligUpdate: "Update the saved picture",
   eligSaving: "Making the saved picture",
@@ -152,7 +160,7 @@ const hdrState = {
 };
 
 /// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
-const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, selected: null, note: "", sources: 0, behind: false, saving: null, savingDone: 0, savingTotal: 0 });
+const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, selected: null, note: "", sources: 0, weights: null, bias: [1, 1], behind: false, saving: null, savingDone: 0, savingTotal: 0 });
 hdrState.elig = hdrNewElig();
 
 const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
@@ -214,7 +222,7 @@ function hdrRenderMain() {
   const m = hdrState.merge;
   const merged = m.status === "done" && m.result;
   const elig = hdrState.elig;
-  if (hdrState.tab === "elig" && merged && elig.image) {
+  if ((hdrState.tab === "elig" || hdrState.tab === "contrib") && merged && elig.image) {
     host.classList.remove("compare");
     host.innerHTML = `<img class="hdr-draft" alt="Draft" draggable="false" src="${esc(thumbSrc(elig.image, 1600))}">`;
     hdrFitImages(host);
@@ -267,7 +275,7 @@ function hdrRenderSide() {
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
       const merged = hdrState.merge.status === "done" && !!hdrState.merge.by;
-      const later = x.id === "contrib" || (x.id === "elig" && !merged);
+      const later = (x.id === "contrib" || x.id === "elig") && !merged;
       return `<button type="button" role="tab" class="hdr-tab${x.id === t.id ? " active" : ""}" data-tab="${x.id}" aria-selected="${x.id === t.id}"
                 ${later ? ` disabled title="${esc(HDR_WORDS.later)}"` : ` title="${esc(x.hint)}"`}>${esc(x.name)}</button>`;
     })
@@ -277,11 +285,11 @@ function hdrRenderSide() {
       hdrState.tab = b.dataset.tab;
       hdrRenderSide();
       hdrRenderMain();
-      if (hdrState.tab === "elig") hdrEligOpen();
+      if (hdrState.tab === "elig" || hdrState.tab === "contrib") hdrEligOpen();
     };
   });
   const m = hdrState.merge;
-  if (hdrState.tab === "elig") {
+  if (hdrState.tab === "elig" || hdrState.tab === "contrib") {
     $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${hdrEligHtml()}`;
     hdrEligWire();
     const go = $("hdr-merge");
@@ -338,6 +346,7 @@ function hdrEligRegionHtml(r, sel) {
   const elig = hdrState.elig;
   const head = `<div class="hdr-reg-head"><b>${esc(HDR_WORDS.eligRegion(r.id))}</b><span>${esc(HDR_WORDS.eligShare(r.area))} \u00b7 ${esc(HDR_WORDS.eligTiles(r.tiles))}</span></div>`;
   if (!sel) return `<button type="button" class="hdr-reg" data-region="${r.id}">${head}</button>`;
+  if (hdrState.tab === "contrib") return hdrContribRegionHtml(r, head);
   const rows = r.choice
     .map((c, i) => {
       const src = hdrEligSource(i);
@@ -359,6 +368,27 @@ function hdrEligRegionHtml(r, sel) {
     </div></div>`;
 }
 
+/// The selected region on the Contribution tab: per exposure the share it counts for now and a bias slider (in
+/// stops, three each way; a factor on the computed weight, never a share).
+function hdrContribRegionHtml(r, head) {
+  const e = hdrState.elig;
+  const at = e.regions.findIndex((x) => x.id === r.id);
+  const weights = e.weights && e.weights[at];
+  const rows = (r.bias || r.choice.map(() => 1))
+    .map((b, i) => {
+      const src = hdrEligSource(i);
+      const share = weights ? weights[i] || 0 : null;
+      const on = r.usable[i] && r.choice[i] !== "exclude";
+      const stops = Math.log2(b);
+      const why = !r.usable[i] ? HDR_WORDS.contribOff : r.choice[i] === "exclude" ? HDR_WORDS.eligChoices.find((o) => o.id === "exclude").name : "";
+      return `<li class="hdr-src-row${on ? "" : " off"}"><div><b>${esc(src.name)}</b>${src.base ? ` <i class="hdr-base-tag">${esc(HDR_WORDS.base)}</i>` : ""}<span class="hdr-why">${esc(on ? (share == null ? "" : HDR_WORDS.contribNow(share)) : why)}</span></div>
+        <div class="hdr-bias-row"><input type="range" class="hdr-bias" data-source="${i}" min="-3" max="3" step="0.25" value="${stops}"${on ? "" : " disabled"} aria-label="${esc(src.name)}"><output>${esc(HDR_WORDS.contribBias(b))}</output></div>${share == null ? "" : `<div class="hdr-bar"><i style="width:${Math.round(share * 100)}%"></i></div>`}</li>`;
+    })
+    .join("");
+  return `<div class="hdr-reg selected" data-region="${r.id}">${head}<ul class="hdr-src-rows">${rows}</ul>
+    <div class="hdr-reg-actions"><button type="button" id="hdr-reset-region" class="btn" title="${esc(HDR_WORDS.contribResetTitle)}">${esc(HDR_WORDS.contribResetRegion)}</button></div></div>`;
+}
+
 function hdrEligHtml() {
   const e = hdrState.elig;
   const m = hdrState.merge;
@@ -372,12 +402,13 @@ function hdrEligHtml() {
   const active = e.regions.filter((r) => r.active);
   if (!active.length) return `<p>${esc(HDR_WORDS.eligNone)}</p>`;
   const list = active.map((r) => hdrEligRegionHtml(r, r.id === e.selected)).join("");
+  const contrib = hdrState.tab === "contrib";
   const save = e.saving != null
     ? `<p class="hdr-status"><b>${esc(HDR_WORDS.eligSaving)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.savingDone, Math.max(e.savingTotal, 1)), Math.max(e.savingTotal, 1)))}</p><progress max="${Math.max(e.savingTotal, 1)}" value="${Math.min(e.savingDone, Math.max(e.savingTotal, 1))}"></progress>`
     : e.behind
       ? `<p class="hdr-note">${esc(HDR_WORDS.eligBehind)} <button id="hdr-save-picture" class="hdr-btn">${esc(HDR_WORDS.eligUpdate)}</button></p>`
       : "";
-  return `<p>${esc(HDR_WORDS.eligHelp)}</p>${save}${e.selected == null ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
+  return `<p>${esc(contrib ? HDR_WORDS.contribHelp : HDR_WORDS.eligHelp)}</p>${save}${contrib ? `<p><button type="button" id="hdr-reset-all" class="btn" title="${esc(HDR_WORDS.contribResetAllTitle)}">${esc(HDR_WORDS.contribResetAll)}</button></p>` : ""}${e.selected == null ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
 }
 
 function hdrEligWire() {
@@ -401,6 +432,18 @@ function hdrEligWire() {
       for (let i = 0; i < r.choice.length; i++) if (i !== base) await hdrEligEdit({ region: r.id, source: i, choice: "exclude" });
     };
   }
+  panel.querySelectorAll(".hdr-bias").forEach((b) => {
+    // while it moves only the number beside it changes; the edit is made when it is let go
+    b.oninput = () => {
+      const out = b.parentElement.querySelector("output");
+      if (out) out.textContent = HDR_WORDS.contribBias(2 ** Number(b.value));
+    };
+    b.onchange = () => hdrEligEdit({ region: e.selected, source: Number(b.dataset.source), bias: 2 ** Number(b.value) });
+  });
+  const resetRegion = $("hdr-reset-region");
+  if (resetRegion) resetRegion.onclick = () => hdrEligEdit({ region: e.selected, reset: true });
+  const resetAll = $("hdr-reset-all");
+  if (resetAll) resetAll.onclick = () => hdrEligEdit({ reset: true });
   const savePicture = $("hdr-save-picture");
   if (savePicture) {
     savePicture.onclick = async () => {
@@ -472,6 +515,7 @@ async function hdrEligLoad() {
     e.sources = (g && g.sources) || 0;
     if (g && g.limits) e.limits = g.limits;
     e.behind = !!(g && g.behind);
+    e.weights = (g && g.weights) || null;
     if (g && g.map) {
       const bin = atob(g.map.ids);
       const ids = new Uint16Array(g.map.w * g.map.h);

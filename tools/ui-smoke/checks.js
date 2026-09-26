@@ -4219,7 +4219,7 @@
         hdrState.shown = "C:/p/m1-SL-HDR.dng";
         hdrRenderSide();
         tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
-        ok("once the merge is made Eligibility opens, Contribution stays off", !tabs[1].disabled && tabs[2].disabled, tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
+        ok("once the merge is made Eligibility and Contribution open", !tabs[1].disabled && !tabs[2].disabled, tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
 
         tabs[1].click();
         await wait(30);
@@ -4317,6 +4317,44 @@
         document.querySelector('#hdr-panel .hdr-reg[data-region="1"]').click();
         await wait(20);
         ok("Refine is off for a region of one tile, with the reason", $("hdr-refine").disabled && /one tile/.test($("hdr-refine").title), $("hdr-refine").title);
+
+        // --- Contribution (4d): the same mosaic, a bias slider per exposure
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = { ...got(false), regions: regions(false).map((r, i) => ({ ...r, bias: [1, i === 0 ? 2 : 1, 1] })), weights: [[0.4, 0.6, 0], [0.2, 0.3, 0.5]] };
+        window.__SL_BUS_REPLY["hdr.region.set"] = { merge: "req-50", changed: true, warning: null, children: [] };
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+        tabs[2].click();
+        await wait(40);
+        ok("the Contribution tab says a bias scales and never sets a share", /never sets a share/.test($("hdr-panel").textContent) && document.querySelectorAll("#hdr-tabs .hdr-tab")[2].getAttribute("aria-selected") === "true", $("hdr-panel").textContent.slice(0, 160));
+        ok("it shows the Draft in the main area, as Eligibility does", !!document.querySelector("#hdr-main img.hdr-draft"));
+        const draft2 = document.querySelector("#hdr-main img.hdr-draft");
+        const box2 = draft2.getBoundingClientRect();
+        hdrState.elig.selected = null;
+        draft2.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box2.left + box2.width * 0.2, clientY: box2.top + box2.height * 0.3 }));
+        await wait(40);
+        const sliders = [...document.querySelectorAll("#hdr-panel input.hdr-bias")];
+        ok("picking a region shows a slider per exposure, off where the exposure is not usable", sliders.length === 3 && !sliders[0].disabled && !sliders[1].disabled && sliders[2].disabled, sliders.map((x) => x.disabled).join());
+        ok("a slider is in stops, three each way, and starts where the bias is (x2 is one stop)", sliders[1].min === "-3" && sliders[1].max === "3" && Number(sliders[1].value) === 1 && Number(sliders[0].value) === 0);
+        const rows2 = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
+        ok("each row says how much the exposure counts now, and why one cannot", /counts 40%/.test(rows2[0].textContent) && /counts 60%/.test(rows2[1].textContent) && /not usable here/.test(rows2[2].textContent), rows2.map((r) => r.textContent.replace(/\s+/g, " ")).join(" | "));
+        ok("the bias is named as a factor (x2, as computed)", /x2/.test(rows2[1].textContent) && /as computed/.test(rows2[0].textContent), rows2[1].textContent);
+        ok("there is no Include/Exclude here (that is Eligibility)", !document.querySelector("#hdr-panel .hdr-choice"));
+        // moving a slider changes the number beside it; the edit is sent when it is let go
+        const sends0 = requests("hdr.region.set").length;
+        sliders[0].value = "-2";
+        sliders[0].dispatchEvent(new Event("input", { bubbles: true }));
+        ok("moving a slider sends nothing yet and shows its number", requests("hdr.region.set").length === sends0 && /x0\.25/.test(sliders[0].parentElement.querySelector("output").textContent), sliders[0].parentElement.textContent);
+        sliders[0].dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(30);
+        ok("letting it go sends the factor for that region and exposure", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, source: 0, bias: 0.25 }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        $("hdr-reset-region").click();
+        await wait(30);
+        ok("Reset region sends reset for the region", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: 0, reset: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        $("hdr-reset-all").click();
+        await wait(30);
+        ok("Reset all sends reset with no region", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", reset: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
 
         tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
         tabs[0].click();

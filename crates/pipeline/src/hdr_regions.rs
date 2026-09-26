@@ -82,7 +82,23 @@ pub struct Region {
     /// A refined region stays in the list, inactive, until its children are recombined.
     pub active: bool,
     pub choice: Vec<Choice>,
+    /// Contribution (4d): per exposure, how much the computed weight is scaled in this region (1 = as
+    /// computed). Empty means all 1. Never a share: it scales the weight the engine computed per pixel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bias: Vec<f32>,
 }
+
+impl Region {
+    /// The bias of exposure `source` here (1 when none was set).
+    pub fn bias_of(&self, source: usize) -> f32 {
+        self.bias.get(source).copied().unwrap_or(1.0)
+    }
+}
+
+/// The range a bias can take, as a factor on the computed weight (three stops each way). Never zero:
+/// taking an exposure out is Exclude's job.
+pub const BIAS_MIN: f32 = 0.125;
+pub const BIAS_MAX: f32 = 8.0;
 
 /// The persisted mosaic: the label map says which tile every working pixel is in, the rest is small.
 #[derive(Clone, Debug, PartialEq)]
@@ -420,7 +436,7 @@ impl Mosaic {
             let next = regions.len();
             let idx = *remap.entry(r).or_insert(next);
             if idx == regions.len() {
-                regions.push(Region { id: idx as u32, tiles: Vec::new(), parent: None, active: true, choice: vec![Choice::Auto; sources] });
+                regions.push(Region { id: idx as u32, tiles: Vec::new(), parent: None, active: true, choice: vec![Choice::Auto; sources], bias: Vec::new() });
             }
             regions[idx].tiles.push(t as u32);
         }
@@ -498,6 +514,35 @@ impl Mosaic {
         }
         self.regions[i].choice[source] = choice;
         Ok(ChoiceOutcome::Applied)
+    }
+
+    /// Scale exposure `source`'s computed weight in region `id` by `bias` (kept within `BIAS_MIN..=BIAS_MAX`).
+    /// Where the exposure is unusable its weight is nothing and stays so.
+    pub fn set_bias(&mut self, id: u32, source: usize, bias: f32) -> Result<(), Refused> {
+        let i = self.index_of(id).ok_or(Refused::NoSuchRegion)?;
+        if source >= self.sources {
+            return Err(Refused::NoSuchSource);
+        }
+        if !self.regions[i].active {
+            return Err(Refused::NotActive);
+        }
+        let n = self.sources;
+        let r = &mut self.regions[i];
+        if r.bias.len() != n {
+            r.bias = vec![1.0; n];
+        }
+        r.bias[source] = if bias.is_finite() { bias.clamp(BIAS_MIN, BIAS_MAX) } else { 1.0 };
+        if r.bias.iter().all(|&b| b == 1.0) {
+            r.bias = Vec::new();
+        }
+        Ok(())
+    }
+
+    /// Put the bias of region `id` (or of every region) back to 1.
+    pub fn reset_bias(&mut self, id: Option<u32>) {
+        for r in self.regions.iter_mut().filter(|r| id.map_or(true, |i| r.id == i)) {
+            r.bias = Vec::new();
+        }
     }
 
     /// Split a region into at most `MAX_CHILDREN` parts along tile boundaries, by the tiles' colour, level
@@ -614,13 +659,14 @@ impl Mosaic {
             return Err(Refused::NotSplittable);
         }
         let choice = self.regions[i].choice.clone();
+        let bias = self.regions[i].bias.clone();
         let mut children = Vec::new();
         for c in used {
             let mut part: Vec<u32> = (0..tiles.len()).filter(|&t| cluster[t] == c).map(|t| tiles[t]).collect();
             part.sort();
             let child = self.next_region_id;
             self.next_region_id += 1;
-            self.regions.push(Region { id: child, tiles: part, parent: Some(id), active: true, choice: choice.clone() });
+            self.regions.push(Region { id: child, tiles: part, parent: Some(id), active: true, choice: choice.clone(), bias: bias.clone() });
             children.push(child);
         }
         self.regions[i].active = false;
@@ -675,6 +721,7 @@ impl Mosaic {
             region_of: self.pixel_regions(hw, hh),
             choices: self.regions.iter().map(|r| r.choice.iter().map(code).collect()).collect(),
             include_floor: INCLUDE_FLOOR,
+            bias: self.regions.iter().map(|r| (0..self.sources).map(|s| r.bias_of(s)).collect()).collect(),
         }
     }
 
@@ -847,36 +894,79 @@ impl Draft {
     pub fn render(&self, mosaic: &Mosaic) -> Vec<u8> {
         let region_of = mosaic.pixel_regions(self.w, self.h);
         let choices: Vec<Vec<Choice>> = mosaic.regions.iter().map(|r| r.choice.clone()).collect();
+        let bias: Vec<Vec<f32>> = mosaic.regions.iter().map(|r| (0..self.e.len()).map(|s| r.bias_of(s)).collect()).collect();
         let mut out = vec![0u8; self.w * self.h * 3];
-        self.render_with(&region_of, &choices, &mut out);
+        self.render_biased(&region_of, &choices, &bias, &mut out);
         out
+    }
+
+    /// The weights of the exposures at pixel `p` of region `r`: the engine's, then the user's choice, then the
+    /// bias. Returns them and their sum.
+    fn weights_at(&self, p: usize, r: usize, choices: &[Vec<Choice>], bias: &[Vec<f32>]) -> ([f32; MAX_SOURCES], f32) {
+        let n = self.e.len().min(MAX_SOURCES);
+        let mut ws = [0f32; MAX_SOURCES];
+        let mut total = 0f32;
+        for f in 0..n {
+            let mut wt = if self.ok[f][p] == 1 { hdr::hat(self.lin[f][p]).max(1e-3) / self.scale[f] } else { 0.0 };
+            wt *= 1.0 - self.moved[f][p];
+            ws[f] = wt;
+            total += wt;
+        }
+        if let Some(choice) = choices.get(r) {
+            for f in 0..n {
+                match choice.get(f).copied().unwrap_or(Choice::Auto) {
+                    Choice::Exclude => ws[f] = 0.0,
+                    Choice::Include if self.ok[f][p] == 1 => ws[f] = ws[f].max(INCLUDE_FLOOR * total),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(b) = bias.get(r) {
+            for f in 0..n {
+                ws[f] *= b.get(f).copied().unwrap_or(1.0);
+            }
+        }
+        (ws, ws[..n].iter().sum())
+    }
+
+    /// Per region (by index), the typical share of the weight each exposure has there: the mean over the
+    /// region's pixels of its weight over the sum, after the choices and the bias. Zero where unusable.
+    pub fn typical_weights(&self, mosaic: &Mosaic) -> Vec<Vec<f32>> {
+        let region_of = mosaic.pixel_regions(self.w, self.h);
+        let choices: Vec<Vec<Choice>> = mosaic.regions.iter().map(|r| r.choice.clone()).collect();
+        let bias: Vec<Vec<f32>> = mosaic.regions.iter().map(|r| (0..self.e.len()).map(|s| r.bias_of(s)).collect()).collect();
+        let n = self.e.len().min(MAX_SOURCES);
+        let mut sum = vec![vec![0f64; n]; mosaic.regions.len()];
+        let mut count = vec![0usize; mosaic.regions.len()];
+        for p in 0..self.w * self.h {
+            let r = region_of[p] as usize;
+            if r >= sum.len() {
+                continue;
+            }
+            let (ws, total) = self.weights_at(p, r, &choices, &bias);
+            if total > 0.0 {
+                for f in 0..n {
+                    sum[r][f] += (ws[f] / total) as f64;
+                }
+            }
+            count[r] += 1;
+        }
+        sum.iter().zip(&count).map(|(s, &c)| s.iter().map(|&v| if c > 0 { (v / c as f64) as f32 } else { 0.0 }).collect()).collect()
     }
 
     /// [`Draft::render`] with the pixels' regions (`Mosaic::pixel_regions`) and the choices per region index given.
     pub fn render_with(&self, region_of: &[u32], choices: &[Vec<Choice>], out: &mut [u8]) {
+        self.render_biased(region_of, choices, &[], out)
+    }
+
+    /// [`Draft::render_with`] and the bias per region and exposure (empty: none).
+    pub fn render_biased(&self, region_of: &[u32], choices: &[Vec<Choice>], bias: &[Vec<f32>], out: &mut [u8]) {
         let n = self.e.len().min(MAX_SOURCES);
         out.par_chunks_mut(self.w * 3).enumerate().for_each(|(y, row)| {
             for x in 0..self.w {
                 let p = y * self.w + x;
                 let r = region_of[p] as usize;
-                let mut ws = [0f32; MAX_SOURCES];
-                let mut total = 0f32;
-                for f in 0..n {
-                    let mut wt = if self.ok[f][p] == 1 { hdr::hat(self.lin[f][p]).max(1e-3) / self.scale[f] } else { 0.0 };
-                    wt *= 1.0 - self.moved[f][p];
-                    ws[f] = wt;
-                    total += wt;
-                }
-                if let Some(choice) = choices.get(r) {
-                    for f in 0..n {
-                        match choice.get(f).copied().unwrap_or(Choice::Auto) {
-                            Choice::Exclude => ws[f] = 0.0,
-                            Choice::Include if self.ok[f][p] == 1 => ws[f] = ws[f].max(INCLUDE_FLOOR * total),
-                            _ => {}
-                        }
-                    }
-                }
-                let sw: f32 = ws[..n].iter().sum();
+                let (ws, sw) = self.weights_at(p, r, choices, bias);
                 let mut rgb = [0f32; 3];
                 if sw > 0.0 {
                     for f in 0..n {
@@ -1330,6 +1420,88 @@ mod tests {
         m.set_choice(1, 0, Choice::Exclude).unwrap();
         let wing_only = d.render(&m);
         assert!(level(&wing_only, 6, 1) > level(&excluded, 6, 1));
+    }
+
+    // ---- Contribution (4d): bias scales the computed weights; it never sets a share
+
+    /// Left half: the wing is clipped, so only the Base counts; right half: both. Two regions.
+    fn halves() -> Mosaic {
+        let (w, h, cols, rows) = (8, 8, 2, 1);
+        let stat = vec![vec![usable(), TileStat { clipped: 90, crushed: 0, moved: 0 }], vec![usable(), usable()]];
+        Mosaic::build(&grid(w, h, cols, rows), 2, w, h, stat, features(2, cols, w, h, rows))
+    }
+
+    #[test]
+    fn a_bias_scales_the_weight_where_the_exposure_is_usable_and_nowhere_else() {
+        let mut m = halves();
+        let d = draft();
+        let auto = d.render(&m);
+        let share = |m: &Mosaic| d.typical_weights(m);
+        let w0 = share(&m);
+        // the wing's typical share on the right is its computed one; on the left it is nothing (clipped there)
+        assert!(w0[1][1] > 0.0 && w0[0][1] == 0.0, "{w0:?}");
+        // x4 on the wing on the right: its share rises (a scale of the computed weight, not a fixed number)
+        m.set_bias(1, 1, 4.0).unwrap();
+        let w1 = share(&m);
+        assert!(w1[1][1] > w0[1][1] && w1[1][0] < w0[1][0], "{w1:?} against {w0:?}");
+        let (num, den) = (w0[1][1] * 4.0, w0[1][0] + w0[1][1] * 4.0);
+        assert!((w1[1][1] - num / den).abs() < 1e-4, "the share is the scaled weight over the new total: {} against {}", w1[1][1], num / den);
+        // a bias on an exposure that is clipped at the pixel changes nothing there: the left is as it was
+        m.set_bias(0, 1, 8.0).unwrap();
+        let out = d.render(&m);
+        assert_eq!(level(&out, 1, 1), level(&auto, 1, 1), "clipped stays at zero: no bias brings it back");
+        assert_eq!(share(&m)[0], w0[0]);
+        // 1 is no bias: back to the start
+        m.reset_bias(None);
+        assert_eq!(d.render(&m), auto);
+    }
+
+    #[test]
+    fn a_bias_is_kept_in_range_and_belongs_to_a_region_and_an_exposure() {
+        let mut m = halves();
+        m.set_bias(1, 1, 1000.0).unwrap();
+        assert_eq!(m.regions[1].bias[1], BIAS_MAX);
+        m.set_bias(1, 1, 0.0).unwrap();
+        assert_eq!(m.regions[1].bias[1], BIAS_MIN, "never zero: that is Exclude's job");
+        assert_eq!(m.set_bias(9, 0, 2.0), Err(Refused::NoSuchRegion));
+        assert_eq!(m.set_bias(0, 5, 2.0), Err(Refused::NoSuchSource));
+        assert_eq!(m.regions[0].bias_of(1), 1.0);
+        m.set_bias(0, 0, 2.0).unwrap();
+        m.reset_bias(Some(0));
+        assert_eq!(m.regions[0].bias_of(0), 1.0);
+        assert_eq!(m.regions[1].bias[1], BIAS_MIN, "reset one region leaves the others");
+        m.reset_bias(None);
+        assert!(m.regions.iter().all(|r| (0..2).all(|s| r.bias_of(s) == 1.0)));
+    }
+
+    #[test]
+    fn a_bias_survives_the_persisted_form_and_a_refine_hands_it_on() {
+        let (w, h, cols, rows) = (8, 8, 4, 4);
+        let stat = vec![vec![usable(), usable()]; 16];
+        let mut m = Mosaic::build(&grid(w, h, cols, rows), 16, w, h, stat, features(16, cols, w, h, rows));
+        m.set_bias(0, 1, 2.0).unwrap();
+        let back = Mosaic::from_parts(&m.meta_json(), &m.regions_json(), &m.label_bytes()).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(back.regions[0].bias_of(1), 2.0);
+        let kids = m.refine(0).unwrap();
+        assert!(kids.iter().all(|&k| m.regions[m.index_of(k).unwrap()].bias_of(1) == 2.0), "the parts keep the parent's bias");
+        // a mosaic kept before biases existed reads as no bias
+        let mut v: serde_json::Value = serde_json::from_str(&m.regions_json()).unwrap();
+        v["regions"].as_array_mut().unwrap().iter_mut().for_each(|r| {
+            r.as_object_mut().unwrap().remove("bias");
+        });
+        let old = v.to_string();
+        let old = Mosaic::from_parts(&m.meta_json(), &old, &m.label_bytes()).unwrap();
+        assert!(old.regions.iter().all(|r| r.bias_of(1) == 1.0));
+    }
+
+    #[test]
+    fn the_saved_merge_takes_the_bias_with_the_choices() {
+        let mut m = halves();
+        m.set_bias(1, 1, 4.0).unwrap();
+        let d = m.decisions(4, 4);
+        assert_eq!(d.bias[1], [1.0, 4.0]);
+        assert_eq!(d.bias[0], [1.0, 1.0]);
     }
 
     #[test]
