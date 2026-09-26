@@ -2391,7 +2391,7 @@ mod mask_tests {
         use storylight_pipeline::masks::{Kind, Op};
         assert!(m.invert && (m.amount - 0.8).abs() < 1e-6);
         assert_eq!((m.components[0].op, m.components[0].invert), (Op::Subtract, true));
-        let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind;
+        let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind else { panic!("a luminance range") };
         assert_eq!((lo, lo_feather, hi, hi_feather), (0.25, 0.05, 0.75, 0.1), "percent become fractions");
         assert_eq!((m.local.exposure, m.local.highlights, m.local.clarity, m.local.contrast), (-0.7, -0.4, 0.2, 0.0), "the local sliders are the global ones' units");
         // a hue range: degrees stay degrees, the saturation floor is a fraction
