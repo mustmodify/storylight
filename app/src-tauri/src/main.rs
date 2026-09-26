@@ -661,6 +661,13 @@ fn winnow_release() {
     previews::release();
 }
 
+/// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
+/// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
+#[tauri::command(async)]
+fn fullview_release() {
+    export::release_window_engine();
+}
+
 /// Where each frame of the page zooms for a press at (`x`, `y`) (fractions) on `held`:
 /// the same face, else the same spot after registering the frames, else the same
 /// fractions marked not matched.
@@ -1972,6 +1979,7 @@ fn main() {
             open_preview,
             winnow_page,
             winnow_release,
+            fullview_release,
             winnow_points,
             develop_peek,
             open_image,
