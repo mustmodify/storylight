@@ -338,6 +338,23 @@ function paletteStageB(entry, rest, p, spaced = false) {
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
     }
+  } else if (entry.command === "develop.preset.run") {
+    // /preset <photo | .> <name>: a saved look (#649) on that photo or the selection, as one step.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const names = presetList.map((p) => p.name);
+      const hit = value ? presetList.find((p) => p.name.toLowerCase() === value.toLowerCase()) : null;
+      if (!value) {
+        plan = need(`${word} what? ${names.length ? names.join(", ") : "no presets are saved yet (Develop > Presets)"}`);
+        rows.push(...names.map((n) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${n}` })));
+      } else if (!hit) plan = need(`no preset called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
+      else plan = { topic: "develop.preset.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the preset ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+    }
   } else if (entry.command === "stack.name.set") {
     const stacks = paletteStacks();
     if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);

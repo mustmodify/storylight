@@ -22,6 +22,7 @@ pub mod hdr_region;
 pub mod history;
 pub mod name;
 pub mod order;
+pub mod preset;
 pub mod stack;
 
 use serde_json::Value;

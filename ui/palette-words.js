@@ -23,6 +23,7 @@ const PALETTE_WORDS = [
   { words: ["cover"], command: "stack.cover.set", params: {}, label: "Set the collection's cover", takes: "photo", generic: true },
   { words: ["copy"], command: "develop.copy.open", params: {}, label: "Copy settings", takes: "none", generic: true },
   { words: ["paste"], command: "develop.paste.run", params: {}, label: "Paste settings", takes: "none", generic: true },
+  { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },

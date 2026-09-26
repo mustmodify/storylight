@@ -217,8 +217,8 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
     }
 }
 
-/// Several photos, one change.
-fn many(payload: &Value) -> Result<Run, String> {
+/// Several photos, one change. `preset` (a name, set by `develop.preset.run`) only labels the history entry.
+pub fn many(payload: &Value) -> Result<Run, String> {
     let paths: Vec<String> = payload
         .get("paths")
         .and_then(Value::as_array)
@@ -276,6 +276,7 @@ fn many(payload: &Value) -> Result<Run, String> {
         Vec::new()
     };
     let from_reply = from.clone();
+    let preset = payload.get("preset").and_then(Value::as_str).map(str::to_string);
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
             // the values to put: as given, or the source's as Develop shows them now
@@ -322,7 +323,9 @@ fn many(payload: &Value) -> Result<Run, String> {
         seq,
         cause: "update",
         label: Box::new(move |d| {
-            if group_labels.is_empty() {
+            if let Some(name) = &preset {
+                label_preset(name, d.facts.len(), actor)
+            } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
             } else {
                 label_paste(&group_labels, d.facts.len(), actor)
@@ -330,6 +333,15 @@ fn many(payload: &Value) -> Result<Run, String> {
         }),
         reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
     }))
+}
+
+/// "Preset Moody on 8 photos".
+fn label_preset(name: &str, n: usize, actor: Actor) -> String {
+    let what = format!("Preset {name} on {n} photo{}", if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
+    }
 }
 
 /// "Paste Light, Colour on 8 photos".

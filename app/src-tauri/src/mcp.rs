@@ -2202,6 +2202,60 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "develop.preset.remove" => {
+            let name = text("name").ok_or("name is required: the preset to delete (see develop_preset_list).")?;
+            let reply = bus_request(crate::mutations::preset::REMOVE, json!({ "name": name }))?;
+            let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
+            Ok(text_reply(format!("Deleted the preset \"{gone}\". No photo or edit was touched.")))
+        }
+        "develop.preset.list" => {
+            let reply = bus_request(crate::mutations::preset::LIST, json!({}))?;
+            let presets = reply.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
+            if presets.is_empty() {
+                return Ok(text_reply("No presets are saved yet. develop_preset_set keeps a photo's settings under a name.".to_string()));
+            }
+            serde_json::to_string_pretty(&presets).map(text_reply).map_err(|e| e.to_string())
+        }
+        "develop.preset.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let name = text("name").ok_or("name is required: what to call the preset.")?;
+            let file = text("filename").ok_or("filename is required: the photo whose settings to save.")?;
+            let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+            let reply = bus_request(
+                crate::mutations::preset::SET,
+                json!({ "name": name, "from": source.to_string_lossy(), "groups": strings("groups"), "actor": Actor::Assistant }),
+            )?;
+            let groups: Vec<String> = reply.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            Ok(text_reply(format!(
+                "Saved the preset \"{name}\" from {file}: {} settings of {}{}. Apply it with develop_preset_run.",
+                reply.get("settings").and_then(Value::as_u64).unwrap_or(0),
+                groups.join(", "),
+                if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a preset of that name)" } else { "" }
+            )))
+        }
+        "develop.preset.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let name = text("name").ok_or("name is required: the preset (see develop_preset_list).")?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let reply = bus_request(crate::mutations::preset::RUN, json!({ "name": name, "paths": paths, "actor": Actor::Assistant }))?;
+            let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(if changed == 0 {
+                format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())
+            } else {
+                format!(
+                    "Applied the preset \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                    names.len()
+                )
+            }))
+        }
         "develop.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             // Copy and paste (#647): the settings of one photo, by group, onto a list of photos, as one change.
@@ -3946,6 +4000,47 @@ mod tests {
         assert!(e && t.contains("filenames"), "a paste needs somewhere to go: {t}");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg"], "mode": "add"}));
         assert!(e && t.contains("set"), "add makes no sense for a paste: {t}");
+
+        // presets (#649): a photo's look saved by group, applied to photos as one change
+        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
+        assert!(!e && t.contains("No presets"), "none yet: {t}");
+        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
+        assert!(e && t.contains("Warm") && t.contains("none are saved"), "applying a preset that is not there says so: {t}");
+        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
+        assert!(!e && t.contains("Warm") && t.contains("colour"), "save failed: {t}");
+        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
+        assert!(e && t.contains("nope.jpg"), "a photo that is not there is named: {t}");
+        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Y", "groups": ["sparkle"]}));
+        assert!(e && t.contains("sparkle"), "an unknown group is named: {t}");
+        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
+        assert!(!e && t.contains("Warm") && t.contains("\"temp\": 15"), "the list has the look and its values: {t}");
+        let before: Vec<(f64, f64)> = ["a.jpg", "c.jpg", "d.jpg"].iter().map(|f| (value(f, "exposure"), value(f, "temp"))).collect();
+        let steps_before = library();
+        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["a.jpg", "c.jpg", "d.jpg"], "name": "warm"}));
+        assert!(!e, "apply failed: {t}");
+        for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
+            assert_eq!(value(f, "temp"), 15.0, "{f} has the preset's temp");
+            assert_eq!(value(f, "exposure"), before[i].0, "{f}'s Light is not in the preset, so it is untouched");
+        }
+        assert_eq!(library(), steps_before + 1, "three photos, one step in the history");
+        let (_, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e);
+        for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
+            assert_eq!(value(f, "temp"), before[i].1, "one undo takes {f} back");
+        }
+        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
+        assert!(!e && t.contains("replaced"), "the same name, whatever its case, replaces: {t}");
+        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
+        assert_eq!(t.matches("\"name\"").count(), 1, "still one preset: {t}");
+        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
+        assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
+        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        assert!(!e && t.contains("Deleted"), "remove failed: {t}");
+        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
+        assert!(t.contains("No presets"), "the look is gone: {t}");
+        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a preset");
+        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
