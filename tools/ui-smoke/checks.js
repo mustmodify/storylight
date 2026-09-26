@@ -6195,7 +6195,8 @@
         const asks = window.__SL_CALLS.filter((c) => c.cmd === "wb_sample");
         ok("a click asks for the spot, as fractions of the frame", asks.length === 1 && asks[0].args.x === 0.4 && asks[0].args.y === 0.6 && asks[0].args.path === "E:/x/wb.cr3", JSON.stringify(asks));
         ok("both sliders take the answer", developState.temp === -12.5 && developState.tint === 3, `${developState.temp} ${developState.tint}`);
-        ok("...and show it", document.querySelector('[data-out="temp"]').textContent === "-13" && document.querySelector('[data-out="tint"]').textContent === "+3");
+        // Math.round(-12.5) is -12: the same whole-number readout the slider itself gives.
+        ok("...and show it", document.querySelector('[data-out="temp"]').textContent === "-12" && document.querySelector('[data-out="tint"]').textContent === "+3");
         ok("one pick is one tool use: the eyedropper is off again", !wbEyedropperOn && !document.getElementById("wb-eyedropper").classList.contains("on"));
         // A spot that cannot be judged says why and changes nothing.
         setWbEyedropper(true);
