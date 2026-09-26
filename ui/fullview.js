@@ -170,7 +170,7 @@ function fullViewOpen(path, g) {
   const frames = fullViewFrames(g);
   const index = frames.findIndex((f) => f.path === path);
   if (index < 0) return false;
-  fullView = { frames, index, g, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0 };
+  fullView = { frames, index, g, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
   fullViewEl().hidden = false;
   document.body.classList.add("fullview-open");
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
@@ -198,6 +198,7 @@ function fullViewShow() {
   const f = frames[index];
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic");
+  fullViewDeepRelease();
   fullViewDeepReset();
   pic.classList.remove("shown");
   fullView.level = 0;
@@ -270,6 +271,15 @@ function fullViewDeepPlace() {
   deep.style.height = `${w[3] * t.fh}px`;
 }
 
+/// Tell the backend to let go of the photo its windows were drawn from: this photo is done (full-view
+/// moved on or closed). Not when the view merely zooms back out: the next zoom reuses it (it lets go
+/// of it itself after 30 s).
+function fullViewDeepRelease() {
+  if (!fullView || !fullView.deepHeld) return;
+  fullView.deepHeld = false;
+  invoke("fullview_release").catch(() => {});
+}
+
 /// Forget the full-resolution window and anything on its way (a new photo, back to fitted).
 function fullViewDeepReset() {
   if (!fullView) return;
@@ -305,6 +315,7 @@ function fullViewAskDeep() {
   const path = fullView.frames[fullView.index].path;
   const url = renderedWindowSrc(path, win);
   fullView.deepAsks++;
+  fullView.deepHeld = true;
   fullView.deepUrl = url;
   const seq = ++fullView.deepSeq;
   slog(`full-view zoom past ${FV_RENDER_PX} px: asking for the raw, ${path.split(/[\\/]/).pop()}`);
@@ -440,6 +451,7 @@ function fullViewFlag(flag) {
 function fullViewClose(focus = true) {
   if (!fullView) return;
   const { frames, index } = fullView;
+  fullViewDeepRelease();
   fullViewDeepReset();
   fullView = null;
   fullViewDrag = null;

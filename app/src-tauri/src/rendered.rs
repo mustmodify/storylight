@@ -92,8 +92,7 @@ pub fn parse_window(text: &str) -> Option<[f32; 4]> {
 /// The full-resolution pixels of the window `win` of the photo (1:1, the stored edit on them),
 /// as a JPEG. Not kept: windows are many and cheap to ask for again (#636).
 pub fn render_window(cat: &Catalog, path: &str, win: [f32; 4]) -> Result<Vec<u8>, String> {
-    let developed = crate::export::develop_window(cat, path, win, WINDOW_MAX_EDGE, &CancelFlag::default()).map_err(|f| f.message())?;
-    let img = developed.image;
+    let img = crate::export::develop_window(cat, path, win, WINDOW_MAX_EDGE, &CancelFlag::default()).map_err(|f| f.message())?;
     encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))
 }
 
@@ -228,6 +227,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #636: windows of one photo draw from one load of it. The same photo again (a pan, a
+    /// deeper zoom) does not load it again and draws the same pixels as a fresh load; another
+    /// photo, a changed edit, a release and another user of the engine each drop it.
+    #[test]
+    fn a_window_engine_keeps_its_photo_until_it_is_let_go_of() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_engine_keeps_its_photo") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-kept");
+        picture(&coll.join("a.png"), 400, 200);
+        picture(&coll.join("b.png"), 400, 200);
+        let (a, b) = (coll.join("a.png").to_string_lossy().into_owned(), coll.join("b.png").to_string_lossy().into_owned());
+        let loads = || crate::export::WINDOW_LOADS.load(SeqCst);
+        crate::export::release_window_engine();
+        let start = loads();
+        let left = [0.0, 0.0, 0.5, 0.5];
+        let right = [0.5, 0.5, 0.5, 0.5];
+
+        let fresh = render_window(&cat, &a, left).unwrap();
+        assert_eq!(loads() - start, 1, "the first window loads the photo");
+        assert!(crate::export::window_engine_kept(), "...and the engine keeps it");
+        let again = render_window(&cat, &a, left).unwrap();
+        let _pan = render_window(&cat, &a, right).unwrap();
+        assert_eq!(loads() - start, 1, "the same photo again, and a pan, load nothing");
+        assert_eq!(again, fresh, "a kept photo draws the same pixels as a fresh load");
+
+        render_window(&cat, &b, left).unwrap();
+        assert_eq!(loads() - start, 2, "another photo loads it");
+        render_window(&cat, &a, left).unwrap();
+        assert_eq!(loads() - start, 3, "...and one photo at a time is held, so going back loads again");
+
+        cat.develop_set(&pathkey::canon(&a), r#"{"exposure": 2.0}"#).unwrap();
+        let bright = render_window(&cat, &a, left).unwrap();
+        assert_eq!(loads() - start, 4, "a changed edit loads it again");
+        assert_ne!(bright, fresh, "...and shows the edit");
+
+        crate::export::release_window_engine();
+        assert!(!crate::export::window_engine_kept(), "a release lets go of it");
+        render_window(&cat, &a, left).unwrap();
+        assert_eq!(loads() - start, 5, "the next window loads again");
+
+        // Another user of the engine takes the window engine's device and its photo goes.
+        assert!(crate::export::gpu_or_skip("a_window_engine_keeps_its_photo"));
+        assert!(!crate::export::window_engine_kept(), "an export-style user takes the engine over");
+        render_window(&cat, &a, left).unwrap();
+        assert_eq!(loads() - start, 6);
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #636, measured: how long a full-resolution window of a real raw takes, the part of
     /// "click to sharp" that is ours (the page adds its 180 ms rest and the image decode).
     /// `SL_REAL_RAW=<a .CR3> cargo test -p storylight --bin storylight window_timing -- --ignored --nocapture`
@@ -243,15 +294,26 @@ mod tests {
             return;
         }
         let (root, cat, _coll) = fixture("window-timing");
+        crate::export::release_window_engine(); // the first ask is a cold one
         // What a 2560x1440 view asks for (the view and 20% of it past each side), as fractions of a
         // 45 MP frame: 100% shows 2560 of 8192 photosites across; 8x of fitted shows an eighth.
         let cases = [("100%, centre", [0.28, 0.31, 0.44, 0.37]), ("100%, panned", [0.0, 0.0, 0.44, 0.37]), ("8x, centre", [0.41, 0.41, 0.175, 0.175]), ("8x, other", [0.20, 0.55, 0.175, 0.175])];
         for round in 0..2 {
             for (label, win) in cases {
                 let t = std::time::Instant::now();
-                let jpeg = render_window(&cat, &raw, win).expect("a window of the raw");
-                let img = image::load_from_memory(&jpeg).unwrap();
-                eprintln!("round {round} {label:<14} {:>5} ms  {}x{} px, {} KB", t.elapsed().as_millis(), img.width(), img.height(), jpeg.len() / 1024);
+                let img = crate::export::develop_window(&cat, &raw, win, WINDOW_MAX_EDGE, &CancelFlag::default()).expect("a window of the raw");
+                let drawn = t.elapsed().as_millis();
+                let jpeg = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).unwrap();
+                eprintln!(
+                    "round {round} {label:<14} {:>5} ms = {drawn} ms drawn (GPU {:.0} + readback {:.0}) + {} ms JPEG;  {}x{} px, {} KB",
+                    t.elapsed().as_millis(),
+                    img.times.render_ms,
+                    img.times.readback_ms,
+                    t.elapsed().as_millis() - drawn,
+                    img.w,
+                    img.h,
+                    jpeg.len() / 1024
+                );
             }
         }
         let _ = std::fs::remove_dir_all(&root);
