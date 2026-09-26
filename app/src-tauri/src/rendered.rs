@@ -90,10 +90,22 @@ pub fn parse_window(text: &str) -> Option<[f32; 4]> {
 }
 
 /// The full-resolution pixels of the window `win` of the photo (1:1, the stored edit on them),
-/// as a JPEG. Not kept: windows are many and cheap to ask for again (#636).
+/// as a PNG. Not kept: windows are many and cheap to ask for again (#636).
+///
+/// A PNG, not a JPEG: a 3600x2000 window takes 50 ms to encode as a PNG at the fastest setting
+/// and about 235 ms as a JPEG at any quality (213 ms at 70, 275 at 92: the cost is the colour
+/// transform and the transform coding, not the quality), the page decodes either in 50-70 ms,
+/// and the window is the one picture meant to be looked at for sharpness: it is exact, where a
+/// JPEG at 88 softens fine detail. It is bigger (16 MB, not 2.4), which only crosses this
+/// process. Measured on a 45 MP R5 raw, `window_timing_on_a_real_raw`.
 pub fn render_window(cat: &Catalog, path: &str, win: [f32; 4]) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
     let img = crate::export::develop_window(cat, path, win, WINDOW_MAX_EDGE, &CancelFlag::default()).map_err(|f| f.message())?;
-    encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))
+    let mut png = Vec::with_capacity(img.rgb.len() / 2);
+    image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub)
+        .write_image(&img.rgb, img.w, img.h, image::ExtendedColorType::Rgb8)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(png)
 }
 
 /// Trim the rendered-picture folder to `max_bytes` once, on its own low-priority thread (#605): a
@@ -220,9 +232,12 @@ mod tests {
         let (root, cat, coll) = fixture("window");
         picture(&coll.join("a.png"), 400, 200);
         let a = coll.join("a.png").to_string_lossy().into_owned();
-        let jpeg = render_window(&cat, &a, [0.25, 0.0, 0.5, 0.5]).expect("a window");
-        let img = image::load_from_memory(&jpeg).unwrap();
+        let png = render_window(&cat, &a, [0.25, 0.0, 0.5, 0.5]).expect("a window");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "a window is a PNG: exact pixels, cheap to make");
+        let img = image::load_from_memory(&png).unwrap();
         assert_eq!((img.width(), img.height()), (200, 100), "half the width and half the height of 400x200, one pixel each");
+        let drawn = crate::export::develop_window(&cat, &a, [0.25, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &CancelFlag::default()).unwrap();
+        assert_eq!(img.to_rgb8().into_raw(), drawn.rgb, "...and exactly the pixels that were drawn");
         assert!(render_window(&cat, &coll.join("none.png").to_string_lossy(), [0.0, 0.0, 1.0, 1.0]).is_err(), "a missing photo is an error");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -301,19 +316,10 @@ mod tests {
         for round in 0..2 {
             for (label, win) in cases {
                 let t = std::time::Instant::now();
-                let img = crate::export::develop_window(&cat, &raw, win, WINDOW_MAX_EDGE, &CancelFlag::default()).expect("a window of the raw");
-                let drawn = t.elapsed().as_millis();
-                let jpeg = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).unwrap();
-                eprintln!(
-                    "round {round} {label:<14} {:>5} ms = {drawn} ms drawn (GPU {:.0} + readback {:.0}) + {} ms JPEG;  {}x{} px, {} KB",
-                    t.elapsed().as_millis(),
-                    img.times.render_ms,
-                    img.times.readback_ms,
-                    t.elapsed().as_millis() - drawn,
-                    img.w,
-                    img.h,
-                    jpeg.len() / 1024
-                );
+                let png = render_window(&cat, &raw, win).expect("a window of the raw");
+                let ms = t.elapsed().as_millis();
+                let (w, h) = (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()));
+                eprintln!("round {round} {label:<14} {ms:>5} ms  {w}x{h} px, {} KB (PNG)", png.len() / 1024);
             }
         }
         let _ = std::fs::remove_dir_all(&root);

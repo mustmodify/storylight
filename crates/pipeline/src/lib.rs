@@ -9,6 +9,7 @@ pub mod acr3_curve;
 pub mod base_tone;
 pub mod color;
 pub mod dcp;
+pub mod dngpack;
 pub mod hdr;
 pub mod hdr_regions;
 pub mod lens;

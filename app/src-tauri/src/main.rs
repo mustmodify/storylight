@@ -1603,7 +1603,12 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
         return match made {
-            Ok(Ok(bytes)) => thumb_ok(bytes),
+            Ok(Ok(bytes)) => tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store") // 16 MB, and the next window is another address
+                .body(bytes)
+                .unwrap_or_else(|_| thumb_not_found()),
             Ok(Err(why)) => {
                 applog::warn("rendered", &why);
                 thumb_not_found()
