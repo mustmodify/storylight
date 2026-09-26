@@ -76,6 +76,9 @@ struct Params {
     lens_tca_b: vec4<f32>,
     // Vignetting k1, k2, k3 (unused w).
     lens_vig: vec4<f32>,
+    // Masks (#147): x: how many (masks.rs MAX_MASKS at most), y: the mask the display
+    // draws as a red overlay, counting from 1 (0 = none; display only).
+    masks: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
@@ -435,6 +438,114 @@ fn contrast_exponent(contrast: f32) -> f32 {
 }
 
 // The tone-mapped colour at `suv` on the working image, everything through
+// ---- Masks (#147; crates/pipeline/src/masks.rs is the CPU mirror) -----------------------------
+// A mask is up to four components over an alpha, with local sliders. Each mask is one block of
+// twelve vec4s: head (amount, invert, components), three rows of local sliders, then per component
+// (op, invert, kind) and (lo, lo_feather, hi, hi_feather).
+struct MaskBlock {
+    head: vec4<f32>,
+    l1: vec4<f32>, // exposure, contrast, highlights, shadows
+    l2: vec4<f32>, // whites, blacks, temp, tint
+    l3: vec4<f32>, // saturation, vibrance, texture, clarity
+    comps: array<vec4<f32>, 8>,
+}
+struct MaskSet {
+    blocks: array<MaskBlock, 8>,
+}
+@group(0) @binding(6) var<uniform> mask_set: MaskSet;
+
+// What the masks add to the global sliders at this pixel.
+struct LocalAdj {
+    ev: f32, contrast: f32, hi: f32, sh: f32, wh: f32, bl: f32,
+    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32,
+}
+var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+// The luminance range value of this pixel (see apply_masks), for the overlay.
+var<private> G_MASK_V: f32 = 0.0;
+
+// smoothstep with a zero-width edge as a step (WGSL leaves smoothstep(e, e, x) undefined).
+fn ease_up(e0: f32, e1: f32, x: f32) -> f32 {
+    if (e1 <= e0) {
+        return select(0.0, 1.0, x >= e0);
+    }
+    return smoothstep(e0, e1, x);
+}
+fn ease_down(e0: f32, e1: f32, x: f32) -> f32 {
+    if (e1 <= e0) {
+        return select(1.0, 0.0, x > e0);
+    }
+    return 1.0 - smoothstep(e0, e1, x);
+}
+
+fn srgb_scalar(x: f32) -> f32 {
+    return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, 12.92 * x, x <= 0.0031308);
+}
+
+// Mask `i`'s alpha at luminance range value `v`.
+fn mask_alpha(i: u32, v: f32) -> f32 {
+    var a = 0.0;
+    let n = min(u32(mask_set.blocks[i].head.z), 4u);
+    for (var k = 0u; k < n; k = k + 1u) {
+        let ca = mask_set.blocks[i].comps[2u * k];
+        let cb = mask_set.blocks[i].comps[2u * k + 1u];
+        var w = ease_up(cb.x - cb.y, cb.x, v) * ease_down(cb.z, cb.z + cb.w, v);
+        if (ca.y > 0.5) {
+            w = 1.0 - w;
+        }
+        if (ca.x < 0.5) {
+            a = max(a, w);
+        } else if (ca.x < 1.5) {
+            a = a * (1.0 - w);
+        } else {
+            a = a * w;
+        }
+    }
+    if (mask_set.blocks[i].head.y > 0.5) {
+        a = 1.0 - a;
+    }
+    return a * mask_set.blocks[i].head.x;
+}
+
+// Sum every mask's local sliders, weighted by its alpha, into G_LOCAL. The range value is the
+// pixel's luminance after the global Exposure, as the screen encodes it: a range mask does not
+// move when its own local sliders change the pixel.
+fn apply_masks(raw_luma: f32) {
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let n = min(u32(params.masks.x), 8u);
+    if (n == 0u) {
+        return;
+    }
+    let v = srgb_scalar(clamp(raw_luma * exp2(params.ev_contrast.x), 0.0, 1.0));
+    G_MASK_V = v;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = mask_alpha(i, v);
+        if (a > 0.0) {
+            let b = mask_set.blocks[i];
+            G_LOCAL.ev = G_LOCAL.ev + a * b.l1.x;
+            G_LOCAL.contrast = G_LOCAL.contrast + a * b.l1.y;
+            G_LOCAL.hi = G_LOCAL.hi + a * b.l1.z;
+            G_LOCAL.sh = G_LOCAL.sh + a * b.l1.w;
+            G_LOCAL.wh = G_LOCAL.wh + a * b.l2.x;
+            G_LOCAL.bl = G_LOCAL.bl + a * b.l2.y;
+            G_LOCAL.temp = G_LOCAL.temp + a * b.l2.z;
+            G_LOCAL.tint = G_LOCAL.tint + a * b.l2.w;
+            G_LOCAL.sat = G_LOCAL.sat + a * b.l3.x;
+            G_LOCAL.vib = G_LOCAL.vib + a * b.l3.y;
+            G_LOCAL.tex = G_LOCAL.tex + a * b.l3.z;
+            G_LOCAL.cla = G_LOCAL.cla + a * b.l3.w;
+        }
+    }
+}
+
+// The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red.
+fn overlay_alpha() -> f32 {
+    let which = u32(params.masks.y);
+    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+        return 0.0;
+    }
+    return mask_alpha(which - 1u, G_MASK_V);
+}
+
 // colour boost -- shared by the display fragment shader and the histogram
 // compute shader so the histogram can never drift from what's on screen.
 // `raw` is the un-graded sample at `suv`, fetched by the caller: the display
@@ -445,18 +556,22 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     var c = raw;
     let raw_luma = luma(raw);
 
-    c = white_balance(c, params.orient_wb_sat.y, params.orient_wb_sat.z);
-    c = c * exp2(params.ev_contrast.x);
+    // The masks' local sliders (#147), weighted by each mask's alpha at this pixel, are added to
+    // the global ones below: one per-pixel stage, so the histogram and every export tile agree.
+    apply_masks(raw_luma);
+
+    c = white_balance(c, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
+    c = c * exp2(params.ev_contrast.x + G_LOCAL.ev);
     // The local base (#650): how bright this pixel's surroundings are, in proportion to the pixel.
     G_RATIO = 1.0;
     let base_log = textureSampleLevel(base_img, samp, suv, 0.0).r;
     if (base_log > -100.0) {
         G_RATIO = clamp(exp2(base_log) / max(raw_luma, 1e-4), 0.125, 8.0);
     }
-    c = tone(c, params.vib_tone.y, params.vib_tone.z, params.vib_tone.w, params.blacks_curve.x);
+    c = tone(c, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.z + G_LOCAL.sh, params.vib_tone.w + G_LOCAL.wh, params.blacks_curve.x + G_LOCAL.bl);
 
     // Contrast pivots on middle grey so it does not shift overall brightness.
-    let k = contrast_exponent(params.ev_contrast.y);
+    let k = contrast_exponent(params.ev_contrast.y + G_LOCAL.contrast);
     let pivot = vec3<f32>(0.18);
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));
@@ -468,10 +583,10 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
         params.blacks_curve.w,
         params.curve_vig.x,
     );
-    c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x, params.tex_clarity_dehaze.y);
+    c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x + G_LOCAL.tex, params.tex_clarity_dehaze.y + G_LOCAL.cla);
     c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
     c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
-    c = color_boost(c, params.orient_wb_sat.w, params.vib_tone.x);
+    c = color_boost(c, params.orient_wb_sat.w + G_LOCAL.sat, params.vib_tone.x + G_LOCAL.vib);
     return max(c, vec3<f32>(0.0));
 }
 
@@ -546,7 +661,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
     if (((i32(params.geom.w) >> 5) & 1) == 1) {
         let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
-        col = top_tone(col, params.vib_tone.y, params.vib_tone.w);
+        col = top_tone(col, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.w + G_LOCAL.wh);
     }
     return srgb_encode(col);
 }

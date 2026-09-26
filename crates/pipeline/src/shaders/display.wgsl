@@ -399,6 +399,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_misc.x);
 
     c = display_encode(c);
+    // The mask being edited, drawn red over the photo (#147): display only, never in the histogram.
+    let overlay = overlay_alpha();
+    if (overlay > 0.0) {
+        c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
+    }
     // Sharpening changes brightness only, like Lightroom's, and in the encoded
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The
