@@ -171,8 +171,10 @@ pub fn hue_sat(c: [f32; 3]) -> (f32, f32) {
     (h, if mx > 1e-6 { d / mx } else { 0.0 })
 }
 
-/// What a range mask reads of a linear working-image colour (after the camera's white balance): the
-/// colour scaled by the global Exposure, clamped, sRGB-encoded, and measured.
+/// What a range mask reads of a linear working-image colour: the colour after the GLOBAL white balance
+/// (the caller applies it; `graded_color` does) scaled by the global Exposure, clamped, sRGB-encoded,
+/// and measured. A range follows the global sliders, so a hue picked off the screen lands where it was
+/// picked; a mask's own local sliders never move what it selects.
 pub fn pixel_of(linear: [f32; 3], exposure_ev: f32) -> Pixel {
     let g = exposure_ev.exp2();
     let e = [(linear[0] * g).clamp(0.0, 1.0), (linear[1] * g).clamp(0.0, 1.0), (linear[2] * g).clamp(0.0, 1.0)];

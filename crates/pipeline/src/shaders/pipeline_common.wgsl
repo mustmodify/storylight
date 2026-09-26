@@ -538,8 +538,8 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 }
 
 // Sum every mask's local sliders, weighted by its alpha, into G_LOCAL. The range value is the
-// pixel's colour after the global Exposure, as the screen encodes it (luminance, hue, saturation): a
-// range mask does not move when its own local sliders change the pixel.
+// pixel's colour after the global white balance and Exposure, as the screen encodes it (luminance, hue,
+// saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
     G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let n = min(u32(params.masks.x), 8u);
@@ -594,7 +594,10 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
 
     // The masks' local sliders (#147), weighted by each mask's alpha at this pixel, are added to
     // the global ones below: one per-pixel stage, so the histogram and every export tile agree.
-    apply_masks(raw);
+    // The range masks read the pixel as the user sees it before any local change: after the GLOBAL
+    // white balance and Exposure, so a hue picked off the screen lands where it was picked. A mask's own
+    // Temp and Tint never move what it selects.
+    apply_masks(white_balance(raw, params.orient_wb_sat.y, params.orient_wb_sat.z));
 
     c = white_balance(c, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
     c = c * exp2(params.ev_contrast.x + G_LOCAL.ev);
