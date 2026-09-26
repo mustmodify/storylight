@@ -36,6 +36,8 @@ use crate::tasks;
 pub const TOPIC: &str = "hdr.merge.run";
 /// The quick step that follows the merge, on the command lane (not a command).
 pub const FINISH: &str = "hdr.merge.finish";
+/// Make the saved picture again under the regions' choices (#626 4c): `hdr.output.render { merge }`.
+pub const RENDER: &str = "hdr.output.render";
 
 /// How long the job waits for its turn on the lane after the merge: the step is quick, but a
 /// long command may be ahead of it.
@@ -268,6 +270,8 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
         if let Err(e) = cat.hdr_mosaic_put(by, &m.meta_json(), &m.regions_json(), &m.label_bytes()) {
             crate::applog::warn("proc", &format!("hdr merge: could not keep the mosaic of {by} ({e})"));
         }
+        // the merge was made with the choices the mosaic starts with (all Auto)
+        write_applied(by, &m.regions_json());
     }
 
     // Register the new file like any other in the collection, then put it in the Base's stack.
@@ -291,6 +295,107 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
         crate::applog::warn("proc", &format!("hdr merge: {} was written but not put in its stack: {e}", path.display()));
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+// -------------------------------------------------------------- the saved picture under the choices
+//
+// The Eligibility tab's choices change the Draft at once; the saved DNG follows when the user asks
+// (`hdr.output.render`): the frames are read again, the merge runs with the stored mosaic's decisions
+// (never a new segmentation) and the file is written over the old one. The regions the file was made
+// with are kept beside the recipe, so the tab can say the file is behind the choices.
+
+fn applied_path(by: &str) -> PathBuf {
+    recipe_path(by).with_extension("applied.json")
+}
+
+fn write_applied(by: &str, regions_json: &str) {
+    if let Err(e) = std::fs::write(applied_path(by), regions_json) {
+        crate::applog::warn("proc", &format!("hdr merge: could not note what the file of {by} was made with ({e})"));
+    }
+}
+
+/// Whether the saved file of merge `by` was made with other choices than the mosaic holds now. A merge
+/// that has no note (made before this existed) is not called behind.
+pub(super) fn behind(by: &str, regions_json: &str) -> bool {
+    std::fs::read_to_string(applied_path(by)).map_or(false, |applied| applied != regions_json)
+}
+
+/// `hdr.output.render { merge }`: make the saved picture again under the regions' choices, as a task.
+pub fn render(ctx: &crate::commands::Ctx) -> Result<Run, String> {
+    let by = ctx.msg.payload.get("merge").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("merge is required")?.to_string();
+    let (req, file) = read_recipe(&by).ok_or("this merge's recipe is gone, so its picture cannot be made again")?;
+    let row = ctx.cat.hdr_mosaic_get(&by).map_err(|e| e.to_string())?.ok_or("this merge has no regions to apply")?;
+    let mosaic = hdr_regions::Mosaic::from_parts(&row.meta, &row.regions, &row.label)?;
+    if !file.exists() {
+        return Err("the merge's file is not there".into());
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("A merge is already running".into());
+    }
+    let spec = tasks::Spec {
+        kind: "hdr-render",
+        label: format!("HDR picture {}", base_name(&req.base)),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: req.files.len() + STEPS,
+    };
+    let id = tasks::spawn_job_task(spec, move |task| {
+        let _running = Running;
+        job_render(task, &req, &by, &file, &mosaic)
+    });
+    Ok(Run::Done(json!({ "task": id })))
+}
+
+fn job_render(task: u64, req: &Request, by: &str, file: &Path, mosaic: &hdr_regions::Mosaic) -> anyhow::Result<String> {
+    let cancel = CancelFlag::default();
+    tasks::register_cancel(task, cancel.clone());
+    let mut done = 0usize;
+    let mut step = |n: usize| {
+        done += n;
+        tasks::progress(task, done);
+    };
+    let mut loaded = Vec::new();
+    for f in &req.files {
+        cancel.check()?;
+        loaded.push(load(f)?);
+        step(1);
+    }
+    let base = req.files.iter().position(|f| same_file(f, &req.base)).expect("parse checked that the base is a file");
+    let metas: Vec<rawler::decoders::RawMetadata> = loaded.iter().map(|(_, m)| m.clone()).collect();
+    let frames: Vec<Src> = loaded.into_iter().map(|(s, _)| s).collect();
+    let (hw, hh) = (frames[base].raw.width / 2, frames[base].raw.height / 2);
+    let decisions = mosaic.decisions(hw, hh);
+    let mut run = hdr::merge_set_with(frames, base, false, Some(&decisions), &cancel, &mut |_, _| step(1))?;
+    cancel.check()?;
+    let samples = std::mem::take(&mut run.merged.e);
+    let mut merged_raw = hdr::merged_raw(&run.frames[base].raw, samples);
+    let hdr::Run { frames, scales, gains, merged, ghosts, noise_match, .. } = run;
+    let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
+    let size = (frames[base].raw.width, frames[base].raw.height);
+    let picture = hdr::preview(&merged_raw, 0.0)?;
+    let problems = hdr::problems_picture(&merged.dominant, &ghosts, size, &picture);
+    step(1);
+    cancel.check()?;
+    let hdr_samples = match &mut merged_raw.data {
+        rawler::RawImageData::Float(v) => v,
+        _ => anyhow::bail!("the merge is float"),
+    };
+    let ceiling = hdr::ceiling(&scales, &gains, hdr_samples);
+    let baseline = hdr::baseline_exposure(ceiling);
+    hdr::scale_to_ceiling(hdr_samples, ceiling);
+    let note = format!(
+        "Storylight HDR merge of {}, under the Eligibility choices. Scaled to the merge's ceiling ({ceiling:.3}x the Base's white); BaselineExposure {:+.3}.",
+        names.join(", "),
+        baseline.0 as f32 / baseline.1 as f32
+    );
+    cancel.check()?;
+    write_beside_then_rename(file, |part| hdr::write_dng(part, &merged_raw, &metas[base], &picture, &note, Some(baseline))).map_err(anyhow::Error::msg)?;
+    step(1);
+    write_recipe(by, req, file, Some(&problems), Some(&noise_match));
+    write_applied(by, &mosaic.regions_json());
+    // The file changed in place, in the same stack and under the same name: no scan (a re-grouping would
+    // touch the stack the history entry belongs to); its caches are keyed by size and time and go stale themselves.
+    Ok(file.to_string_lossy().into_owned())
 }
 
 // ------------------------------------------------------------------ undo and redo (D1)
@@ -928,6 +1033,27 @@ mod tests {
                 let second_path = PathBuf::from(second["image"].as_str().unwrap());
                 assert_ne!(std::fs::read(&second_path).unwrap(), first_bytes, "excluding an exposure changes the Draft (and outlines the region)");
                 assert!(!first_path.exists(), "the picture before it is gone");
+                // The saved picture follows the choice when asked (#626 4c): behind, made again, no longer behind.
+                let behind = |cat: &Catalog| call(tab::get, &ask(tab::GET, json!({ "merge": "test-merge-1" })))["behind"].clone();
+                assert_eq!(behind(&cat), json!(true), "the file was made before the Exclude");
+                let saved_before = std::fs::read(&dng).unwrap();
+                let queued = call(super::render, &ask(super::RENDER, json!({ "merge": "test-merge-1" })));
+                let render_task = queued["task"].as_u64().expect("the picture is made by a task");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                loop {
+                    let t = tasks::list().into_iter().find(|t| t.id == render_task).expect("the task is registered");
+                    if t.state != "running" {
+                        assert_eq!(t.state, "done", "{}", t.detail);
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "the picture was not made in time");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                assert_ne!(std::fs::read(&dng).unwrap(), saved_before, "the saved DNG changed: the exposure is out of that region");
+                assert_eq!(behind(&cat), json!(false), "the file now matches the choices");
+                let back = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Auto }, Actor::User);
+                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-2", back).expect("the edit is made");
+                assert_eq!(behind(&cat), json!(true), "back to Auto leaves the file behind again");
             }
         }
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
@@ -937,8 +1063,10 @@ mod tests {
         let mine = stacks.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a stack");
         assert!(mine.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "{:?}", mine.files);
 
-        // The region edit above is the newest entry: undoing it is plain (nothing is deleted), and the merge is next.
-        assert_eq!(history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).unwrap()["status"], "applied", "the region edit undoes without asking");
+        // The two region edits above are the newest entries: undoing them is plain (nothing is deleted), and the merge is next.
+        for _ in 0..2 {
+            assert_eq!(history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).unwrap()["status"], "applied", "a region edit undoes without asking: {}", history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).map_or_else(|e| e, |v| v.to_string()));
+        }
         assert!(dng.exists(), "the merge's file stays");
 
         // Undo (asked, then confirmed): the file is deleted for good and leaves the stack; redo makes it
@@ -946,7 +1074,8 @@ mod tests {
         let undo = |confirmed| Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": confirmed }));
         assert_eq!(history::handle(&cat, &undo(false), false).unwrap()["status"], "confirm");
         assert!(dng.exists());
-        assert_eq!(history::handle(&cat, &undo(true), false).unwrap()["status"], "applied");
+        let undone = history::handle(&cat, &undo(true), false).unwrap();
+        assert_eq!(undone["status"], "applied", "{undone}");
         assert!(!dng.exists(), "deleted");
         let r = history::handle(&cat, &Message::backend(history::REDO, json!({ "scope": "library" })), true).unwrap();
         assert_eq!(r["status"], "working", "{r}");

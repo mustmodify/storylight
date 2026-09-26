@@ -663,6 +663,21 @@ impl Mosaic {
             .collect()
     }
 
+    /// The user's choices as the full-size merge takes them: each quad of a `hw` x `hh` half-resolution
+    /// picture in its region, and per region the choice for every exposure.
+    pub fn decisions(&self, hw: usize, hh: usize) -> hdr::Decisions {
+        let code = |c: &Choice| match c {
+            Choice::Auto => hdr::CHOICE_AUTO,
+            Choice::Include => hdr::CHOICE_INCLUDE,
+            Choice::Exclude => hdr::CHOICE_EXCLUDE,
+        };
+        hdr::Decisions {
+            region_of: self.pixel_regions(hw, hh),
+            choices: self.regions.iter().map(|r| r.choice.iter().map(code).collect()).collect(),
+            include_floor: INCLUDE_FLOOR,
+        }
+    }
+
     // ----------------------------------------------------------------------- the persisted form
     //
     // Three parts, so an edit rewrites only the small one: `meta` never changes after the merge (the

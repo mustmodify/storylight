@@ -162,6 +162,8 @@ pub fn get(ctx: &Ctx) -> Result<Run, String> {
     let mut v = summary(&mosaic);
     v["merge"] = json!(merge);
     v["ready"] = json!(draft_of(&merge).is_some());
+    // the saved picture was made with other choices than these: the tab offers to make it again
+    v["behind"] = json!(super::hdr::behind(&merge, &mosaic.regions_json()));
     Ok(Run::Done(v))
 }
 
