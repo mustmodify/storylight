@@ -8,7 +8,7 @@
 
 use storylight_catalog::Catalog;
 use storylight_ingest::export_file::{encode_jpeg, ExportMeta};
-use storylight_ingest::rendered::{rendered_key, rendered_put, rendered_try};
+use storylight_ingest::rendered::{rendered_has, rendered_key, rendered_last_get, rendered_last_set, rendered_put, rendered_try};
 use storylight_pipeline::CancelFlag;
 
 /// The long edge full-view and the preview-view ask for (to be checked against the screen).
@@ -16,6 +16,55 @@ pub const LONG_EDGE: u32 = 2560;
 
 /// JPEG quality of a rendered picture: it is looked at, not delivered.
 const QUALITY: u8 = 88;
+
+/// The thumbnail written beside every render (the other sizes are made from it on request).
+const RENDER_THUMB_PX: u32 = 320;
+/// JPEG quality of a thumbnail made from a render.
+const THUMB_QUALITY: u8 = 82;
+
+/// The key a render's thumbnail at `px` is kept under: the render's own, so an edit (a new key)
+/// leaves the old thumbnail where it was and is never mistaken for it.
+fn thumb_key(key: &str, px: u32) -> String {
+    format!("{key}-t{px}")
+}
+
+/// `rgb` (w x h) shrunk so its long edge is `px` (never enlarged), as a JPEG.
+fn thumb_jpeg(rgb: &[u8], w: u32, h: u32, px: u32) -> Option<Vec<u8>> {
+    let src = image::RgbImage::from_raw(w, h, rgb.to_vec())?;
+    let scale = px as f64 / w.max(h) as f64;
+    if scale >= 1.0 {
+        return encode_jpeg(src.as_raw(), w, h, THUMB_QUALITY, &ExportMeta::default()).ok();
+    }
+    let (nw, nh) = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+    let small = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Lanczos3);
+    encode_jpeg(small.as_raw(), nw, nh, THUMB_QUALITY, &ExportMeta::default()).ok()
+}
+
+/// Whether `path` has a render of its photo as it is now (its file and its stored edit).
+pub fn has_current(cat: &Catalog, path: &str) -> bool {
+    key_for(cat, path, LONG_EDGE).is_some_and(|k| rendered_has(&k))
+}
+
+/// The tile picture of `path` at long edge `px`, made from its render: Storylight's own look, not
+/// the camera's JPEG (#645). The render of the photo as it is now, else the newest one drawn for
+/// it, so a tile never goes back to the camera's picture while an edit's render is drawn. None
+/// when no render exists yet (the caller shows the camera's picture as a stand-in).
+pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
+    let from = |key: &str| -> Option<Vec<u8>> {
+        if let Some(bytes) = rendered_try(&thumb_key(key, px)) {
+            return Some(bytes);
+        }
+        let big = rendered_try(key)?;
+        let img = image::load_from_memory(&big).ok()?.to_rgb8();
+        let small = thumb_jpeg(img.as_raw(), img.width(), img.height(), px)?;
+        rendered_put(&thumb_key(key, px), &small);
+        Some(small)
+    };
+    if let Some(bytes) = key_for(cat, path, LONG_EDGE).and_then(|k| from(&k)) {
+        return Some(bytes);
+    }
+    from(&rendered_last_get(path)?)
+}
 
 /// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
 fn stored_text(cat: &Catalog, path: &str) -> String {
@@ -63,8 +112,12 @@ pub fn render_window(cat: &Catalog, path: &str, win: [f32; 4]) -> Result<Vec<u8>
 /// chore by every measure, nobody waits on it, and it only touches our own disposable cache. Once
 /// per launch is enough, as for the thumbnails (main.rs). The handle is for the test.
 pub fn sweep_on_launch(max_bytes: u64) -> std::io::Result<std::thread::JoinHandle<(usize, u64)>> {
+    // Nothing written from here on is taken, however late the thread runs or small the cap: the
+    // render fill draws pictures this session, and a sweep that took them would have them drawn
+    // again at the next launch.
+    let started = std::time::SystemTime::now();
     std::thread::Builder::new().name("rendered-sweep".into()).spawn(move || {
-        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes);
+        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes, started);
         if n > 0 {
             crate::applog::sys(&format!("rendered-picture cache swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
         }
@@ -91,6 +144,9 @@ pub fn cached_rgba8(cat: &Catalog, path: &str, long_edge: u32) -> Option<(Vec<u8
 pub fn render(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, bool), String> {
     let key = key_for(cat, path, long_edge).ok_or_else(|| format!("could not read {path}"))?;
     if let Some(bytes) = rendered_try(&key) {
+        if long_edge == LONG_EDGE {
+            rendered_last_set(path, &key);
+        }
         return Ok((bytes, true));
     }
     let developed = crate::export::develop_photo(cat, path, Some(long_edge), &CancelFlag::default(), &mut |_, _| true)
@@ -98,6 +154,13 @@ pub fn render(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, boo
     let img = developed.image;
     let bytes = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))?;
     rendered_put(&key, &bytes);
+    if long_edge == LONG_EDGE {
+        // One decode, both sizes: the thumbnail comes from the pixels in hand.
+        if let Some(t) = thumb_jpeg(&img.rgb, img.w, img.h, RENDER_THUMB_PX) {
+            rendered_put(&thumb_key(&key, RENDER_THUMB_PX), &t);
+        }
+        rendered_last_set(path, &key);
+    }
     Ok((bytes, false))
 }
 
@@ -120,6 +183,34 @@ mod tests {
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    #[test]
+    fn a_tile_is_made_from_the_render_and_keeps_the_old_one_while_an_edit_is_drawn() {
+        let (root, cat, coll) = fixture("tile");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        assert!(thumb(&cat, &a, 64).is_none(), "no render: the caller shows the camera's picture");
+        assert!(!has_current(&cat, &a));
+
+        let drawn = encode_jpeg(&vec![90u8; 256 * 128 * 3], 256, 128, QUALITY, &ExportMeta::default()).unwrap();
+        let key = key_for(&cat, &a, LONG_EDGE).unwrap();
+        rendered_put(&key, &drawn);
+        rendered_last_set(&a, &key);
+        assert!(has_current(&cat, &a));
+        let t = image::load_from_memory(&thumb(&cat, &a, 64).expect("a tile from the render")).unwrap();
+        assert_eq!((t.width(), t.height()), (64, 32), "shrunk to the long edge asked for, never enlarged");
+        let again = thumb(&cat, &a, 64).unwrap();
+        assert!(rendered_try(&thumb_key(&key, 64)).is_some_and(|b| b == again), "the size is kept for next time");
+        let big = image::load_from_memory(&thumb(&cat, &a, 1024).unwrap()).unwrap();
+        assert_eq!((big.width(), big.height()), (256, 128), "never larger than the render");
+
+        // An edit: a new key with nothing drawn yet. The tile still has the old render.
+        cat.develop_set(&a, r#"{"exposure_ev":0.5}"#).unwrap();
+        assert!(!has_current(&cat, &a), "the edited photo has no render yet");
+        assert!(thumb(&cat, &a, 64).is_some(), "...but its tile keeps the last one");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
