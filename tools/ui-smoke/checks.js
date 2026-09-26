@@ -484,6 +484,71 @@
     }
   });
 
+  section("gradient handles on the photo", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const saved = { masks: developState.masks, flip_h: developState.flip_h, crop: [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom], straighten: developState.straighten };
+    const dev = views.develop, wasActive = dev.classList.contains("active"), wasAspect = baseDisplayAspect;
+    const e = (kind, x, y) => ({ kind, x, y, w: 1000, h: 500 });
+    try {
+      dev.classList.add("active");
+      developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("linear"), x0: 25, y0: 50, x1: 75, y1: 50 }] }];
+      baseDisplayAspect = 2; // the photo is twice as wide as high: it fills the 1000 x 500 viewport
+      ok("with no mask shown there are no handles", !maskHandlesActive());
+      maskOverlay = 1;
+      ok("with a gradient shown there are", maskHandlesActive());
+
+      const start = maskUvToClient({ x: 0.25, y: 0.5 }, e("down", 0, 0));
+      ok("the start of the gradient sits where a quarter across, half down is in the viewport", Math.abs(start.x - 250) < 1e-6 && Math.abs(start.y - 250) < 1e-6, JSON.stringify(start));
+      const back = maskClientToUv(start, e("down", 0, 0));
+      ok("...and the way back is the same place", Math.abs(back.x - 0.25) < 1e-9 && Math.abs(back.y - 0.5) < 1e-9);
+
+      onMaskPointer(e("down", 400, 300)); // far from both handles
+      ok("a press away from the handles grabs nothing", maskDrag === null);
+      onMaskPointer(e("down", 255, 245)); // 7 px from the start
+      ok("a press near the start grabs it", !!maskDrag && maskDrag.id === "start");
+      onMaskPointer(e("move", 300, 100));
+      const c = developState.masks[0].components[0];
+      ok("dragging moves the start, in percent of the picture", Math.abs(c.x0 - 30) < 1e-6 && Math.abs(c.y0 - 20) < 1e-6 && c.x1 === 75 && c.y1 === 50, JSON.stringify(c));
+      onMaskPointer(e("up", 300, 100));
+      ok("letting go ends the drag and saves the edit", maskDrag === null);
+      onMaskPointer(e("down", 750, 250));
+      ok("the end can be grabbed too", !!maskDrag && maskDrag.id === "end");
+      onMaskPointer(e("up", 750, 250));
+
+      // flipped, the same place in the picture is on the other side of the viewport
+      developState.flip_h = true;
+      const flipped = maskUvToClient({ x: 0.25, y: 0.5 }, e("down", 0, 0));
+      ok("a flipped photo mirrors where the handle is", Math.abs(flipped.x - 750) < 1e-6);
+      developState.flip_h = false;
+
+      // a crop: the picture's 0.25..0.75 across is the whole frame
+      Object.assign(developState, { crop_left: 0.25, crop_right: 0.25 });
+      baseDisplayAspect = 2; // (the frame is now square-ish: 1:1 of the picture's height)
+      const cropped = maskUvToClient({ x: 0.5, y: 0.5 }, e("down", 0, 0));
+      ok("a crop puts the middle of the picture in the middle of the frame", Math.abs(cropped.x - 500) < 1e-6 && Math.abs(cropped.y - 250) < 1e-6, JSON.stringify(cropped));
+      Object.assign(developState, { crop_left: 0, crop_right: 0 });
+
+      developState.straighten = 3;
+      ok("a straightened photo has no handles (the sliders still work)", !maskHandlesActive());
+      developState.straighten = 0;
+      maskOverlay = 0;
+      developState.masks = [{ ...newLuminanceMask(1) }];
+      ok("a mask with no gradient has none either", !maskOverlay && !maskHandleTarget());
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      maskDrag = null;
+      maskOverlay = 0;
+      developState.masks = saved.masks;
+      developState.flip_h = saved.flip_h;
+      [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom] = saved.crop;
+      developState.straighten = saved.straighten;
+      dev.classList.toggle("active", wasActive);
+      baseDisplayAspect = wasAspect;
+      setDevelopTab(wasTab);
+    }
+  });
+
   // --- presets: a saved look, applied as one step (#649) -------------------------------------
   section("presets", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);

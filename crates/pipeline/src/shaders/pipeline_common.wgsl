@@ -590,6 +590,61 @@ fn apply_masks(raw: vec3<f32>) {
     }
 }
 
+// The handles of the shown mask's first gradient range, drawn over the photo (display only): a linear
+// gradient's line with its two end lines and handles, or a radial one's ellipse with its centre and
+// the ends of its radii. `uv` is the pixel's place in the picture's own space. Light with a dark edge, so
+// it reads on any photo; widths come from fwidth, so they stay a few pixels at any size.
+fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let which = u32(params.masks.y);
+    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+        return c;
+    }
+    var k = 0u;
+    var found = false;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5) {
+            k = i;
+            found = true;
+        }
+    }
+    if (!found) {
+        return c;
+    }
+    let ca = mask_set.blocks[which - 1u].comps[2u * k];
+    let cb = mask_set.blocks[which - 1u].comps[2u * k + 1u];
+    let aspect = max(params.geom.z, 1e-6);
+    // a square space, in units of one screen pixel
+    let px = max(max(fwidth(uv.x) * aspect, fwidth(uv.y)), 1e-7);
+    let p = vec2<f32>(uv.x * aspect, uv.y) / px;
+    var line_d = 1e9; // distance to the drawn lines, in pixels
+    var dot_d = 1e9;  // distance to the nearest handle, in pixels
+    if (ca.z < 2.5) {
+        let a = vec2<f32>(cb.x * aspect, cb.y) / px;
+        let b = vec2<f32>(cb.z * aspect, cb.w) / px;
+        let ab = b - a;
+        let len2 = max(dot(ab, ab), 1e-6);
+        let t = clamp(dot(p - a, ab) / len2, 0.0, 1.0);
+        line_d = length(p - (a + ab * t));
+        // the two lines across the gradient, through the start and the end
+        let n = normalize(vec2<f32>(-ab.y, ab.x) + vec2<f32>(1e-6));
+        line_d = min(line_d, min(abs(dot(p - a, n)), abs(dot(p - b, n))));
+        dot_d = min(length(p - a), length(p - b));
+    } else {
+        let ctr = vec2<f32>(cb.x * aspect, cb.y) / px;
+        let r = vec2<f32>(max(cb.z, 1e-6), max(cb.w, 1e-6)) / px;
+        let q = (p - ctr) / r;
+        line_d = abs(length(q) - 1.0) * min(r.x, r.y);
+        dot_d = min(length(p - ctr), min(length(p - (ctr + vec2<f32>(r.x, 0.0))), length(p - (ctr + vec2<f32>(0.0, r.y)))));
+    }
+    if (line_d < 1.0 || dot_d < 6.0) {
+        return vec3<f32>(1.0, 0.86, 0.25);
+    }
+    if (line_d < 2.2 || dot_d < 8.0) {
+        return c * 0.25;
+    }
+    return c;
+}
+
 // The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red.
 fn overlay_alpha() -> f32 {
     let which = u32(params.masks.y);

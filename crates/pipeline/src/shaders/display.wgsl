@@ -405,6 +405,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (overlay > 0.0) {
         c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
     }
+    c = gradient_handles(c, uv);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The

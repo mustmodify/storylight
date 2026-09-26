@@ -6236,6 +6236,34 @@ mod tests {
         assert!(worst <= 2, "a crop moved the gradient: off by {worst} levels");
     }
 
+    /// #148: the shown mask's gradient has its handles drawn over the photo: yellow dots at a linear
+    /// gradient's two ends, and none when no mask is shown.
+    #[test]
+    fn the_shown_gradient_has_its_handles_drawn_on_the_photo() {
+        let (w, h) = (160u32, 80u32);
+        let mask = || gradient_mask(masks::Kind::Linear { x0: 0.25, y0: 0.5, x1: 0.75, y1: 0.5 }, 0.0);
+        let (Some(plain), Some(shown)) = (
+            develop_with(w, h, |_, _| 90, |vp| vp.masks = vec![mask()]),
+            develop_with(w, h, |_, _| 90, |vp| {
+                vp.masks = vec![mask()];
+                vp.mask_overlay = 1;
+            }),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let yellow = |img: &ExportImage, x: u32, y: u32| {
+            let i = ((y * img.w + x) * 3) as usize;
+            img.rgb[i] > 240 && img.rgb[i + 1] > 190 && img.rgb[i + 2] < 110
+        };
+        assert!(!(0..w).any(|x| (0..h).any(|y| yellow(&plain, x, y))), "no handles while no mask is shown");
+        // the start is at 25% across, 50% down; the end at 75%
+        let near = |img: &ExportImage, cx: u32, cy: u32| (cx - 3..=cx + 3).any(|x| (cy - 3..=cy + 3).any(|y| yellow(img, x, y)));
+        assert!(near(&shown, 40, 40), "a handle at the start");
+        assert!(near(&shown, 120, 40), "and one at the end");
+        assert!(!near(&shown, 80, 10), "and none where nothing is");
+    }
+
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ
     /// by more than a level (a window the size of the frame is not a window the size of a tile:
     /// measured, all of the other tilings agree with each other exactly), so a handful is the

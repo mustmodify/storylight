@@ -325,3 +325,111 @@ function wireMasksPanel(host) {
     });
   });
 }
+
+// ---- the gradient's handles on the photo ----------------------------------------------------------
+// While a mask with a gradient range is shown (the "Show" button), the display draws the gradient's handles
+// over the photo (pipeline_common.wgsl, `gradient_handles`: the viewport is a native window, so they are
+// drawn in the wgpu layer, like the crop tool's) and a drag on one moves it here. A linear gradient has its
+// start and its end; a radial one its centre and the ends of its two radii. Only on the whole, unstraightened
+// frame: zoomed in or straightened, the sliders still do it.
+
+const MASK_GRAB_PX = 16; // how near a handle counts as grabbing it, in client pixels
+let maskDrag = null;
+
+/// The mask range the handles belong to: the first gradient range of the mask being shown.
+function maskHandleTarget() {
+  const m = maskOverlay ? (developState.masks || [])[maskOverlay - 1] : null;
+  if (!m) return null;
+  const ci = m.components.findIndex((c) => c.kind === "linear" || c.kind === "radial");
+  return ci < 0 ? null : { mi: maskOverlay - 1, ci, c: m.components[ci] };
+}
+
+function maskHandlesActive() {
+  return (
+    views.develop.classList.contains("active") &&
+    !cropToolOn &&
+    zoomCentres.length === 0 &&
+    Math.abs(developState.straighten || 0) < 1e-6 &&
+    !!maskHandleTarget()
+  );
+}
+
+/// How the whole output frame sits in the viewport (letterboxed), and the crop that frame is.
+function maskFrameFit(e) {
+  const A = frameAspect();
+  const vp = e.w / Math.max(1, e.h);
+  return { sx: A > vp ? 1 : A / vp, sy: A > vp ? vp / A : 1, crop: cropRect() };
+}
+
+/// A place in the picture's own space (0..1, oriented, uncropped) -> a client pixel of the viewport.
+function maskUvToClient(uv, e) {
+  const { sx, sy, crop } = maskFrameFit(e);
+  const u = { x: uv.x, y: uv.y };
+  if (developState.flip_h) u.x = 1 - u.x;
+  if (developState.flip_v) u.y = 1 - u.y;
+  const t = { x: (u.x - crop.x) / crop.w, y: (u.y - crop.y) / crop.h };
+  return { x: ((t.x - 0.5) * sx + 0.5) * e.w, y: ((t.y - 0.5) * sy + 0.5) * e.h };
+}
+
+/// A client pixel of the viewport -> a place in the picture's own space.
+function maskClientToUv(p, e) {
+  const { sx, sy, crop } = maskFrameFit(e);
+  const t = { x: (p.x / e.w - 0.5) / sx + 0.5, y: (p.y / e.h - 0.5) / sy + 0.5 };
+  const u = { x: crop.x + t.x * crop.w, y: crop.y + t.y * crop.h };
+  if (developState.flip_h) u.x = 1 - u.x;
+  if (developState.flip_v) u.y = 1 - u.y;
+  return u;
+}
+
+/// The handles of a gradient range, each with its place in the picture's space.
+function maskHandles(c) {
+  const A = displayAspect();
+  if (c.kind === "linear") return [{ id: "start", uv: { x: c.x0 / 100, y: c.y0 / 100 } }, { id: "end", uv: { x: c.x1 / 100, y: c.y1 / 100 } }];
+  return [
+    { id: "centre", uv: { x: c.cx / 100, y: c.cy / 100 } },
+    { id: "rx", uv: { x: c.cx / 100 + c.rx / 100 / A, y: c.cy / 100 } },
+    { id: "ry", uv: { x: c.cx / 100, y: c.cy / 100 + c.ry / 100 } },
+  ];
+}
+
+const maskClampPct = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
+
+/// Move handle `drag.id` of the gradient range to the picture-space place `u`.
+function maskMoveHandle(drag, u) {
+  const A = displayAspect();
+  const x = maskClampPct(u.x * 100), y = maskClampPct(u.y * 100);
+  editComponent(drag.mi, drag.ci, (c) => {
+    if (drag.id === "start") return { ...c, x0: x, y0: y };
+    if (drag.id === "end") return { ...c, x1: x, y1: y };
+    if (drag.id === "centre") return { ...c, cx: x, cy: y };
+    if (drag.id === "rx") return { ...c, rx: maskClampPct((u.x - c.cx / 100) * A * 100, 1) };
+    return { ...c, ry: maskClampPct((u.y - c.cy / 100) * 100, 1) };
+  });
+}
+
+function onMaskPointer(e) {
+  if (!maskHandlesActive() && !maskDrag) return;
+  if (e.kind === "down") {
+    const target = maskHandleTarget();
+    if (!target) return;
+    let best = null;
+    for (const h of maskHandles(target.c)) {
+      const p = maskUvToClient(h.uv, e);
+      const d = Math.hypot(p.x - e.x, p.y - e.y);
+      if (d <= MASK_GRAB_PX && (!best || d < best.d)) best = { id: h.id, d };
+    }
+    if (best) maskDrag = { mi: target.mi, ci: target.ci, id: best.id, before: { ...developState } };
+  } else if (e.kind === "move" && maskDrag) {
+    maskMoveHandle(maskDrag, maskClientToUv(e, e));
+    pushDevelop();
+  } else if ((e.kind === "up" || e.kind === "cancel") && maskDrag) {
+    if (e.kind === "up") maskMoveHandle(maskDrag, maskClientToUv(e, e));
+    commitUndoSnapshot(maskDrag.before);
+    maskDrag = null;
+    saveDevelop();
+    const host = document.getElementById("develop-controls");
+    if (host && developTab === "masks") renderMasksPanel(host);
+  }
+}
+
+listen("viewport://pointer", (ev) => onMaskPointer(ev.payload));
