@@ -731,6 +731,13 @@ pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
 
 /// [`thumb_cache_sweep`] for any flat cache folder (the rendered-preview cache shares it).
 pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
+    sweep_dir_keeping(dir, max_bytes, None)
+}
+
+/// [`sweep_dir`] that never removes a file written at or after `keep_since`: they still count
+/// toward the total, but only older files are taken. The rendered cache's launch sweep uses it so it
+/// cannot delete what the render fill drew in the same session, whatever the cap (#645).
+pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<std::time::SystemTime>) -> (usize, u64) {
     let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
     let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
         .filter_map(|e| e.ok())
@@ -751,9 +758,12 @@ pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
     entries.sort_by_key(|(t, _, _)| *t);
     let target = max_bytes / 5 * 4;
     let (mut removed, mut freed) = (0usize, 0u64);
-    for (_, len, path) in entries {
+    for (written, len, path) in entries {
         if total - freed <= target {
             break;
+        }
+        if keep_since.is_some_and(|since| written >= since) {
+            break; // oldest first, so everything after this is newer still
         }
         if fs::remove_file(&path).is_ok() {
             removed += 1;

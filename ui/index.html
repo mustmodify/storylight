@@ -965,6 +965,8 @@
     .q-badge[data-q="1"] { background: #d98a41; }
     .q-badge[data-q="0"] { background: var(--bad); color: #fff; }
     .frame-grid figure:hover img { outline: 2px solid var(--dim); }
+    /* A tile still showing the camera's picture, not Storylight's render (#645): a small dot. */
+    .frame-grid figure.standin::after { content: ""; position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .frame-grid figure.selected { background: rgba(217,164,65,.16); }
     .frame-grid figure.selected img { outline: 2px solid var(--accent); }
     .frame-grid figure.selected figcaption { color: var(--accent); }
@@ -1844,6 +1846,7 @@
   <script src="./winnow.js"></script>
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>
+  <script src="./renderfill.js"></script>
   <script src="./hdr.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>

@@ -1318,6 +1318,7 @@ async function enterCollection(c, focusFrame) {
 function afterGrouping(path) {
   ensureQuality(path);
   invoke("library_image_stats", { path }).catch(() => {});
+  startRenderFill(path); // draw Storylight's own picture for every tile (#645)
 }
 
 // A determinate bar the first fingerprinting pass fills. Re-opening a collection
@@ -2878,6 +2879,7 @@ function layoutDrawer() {
 /// Each drawer tile asks for the picture size its drawn size needs (#645 step 0), again whenever
 /// the layout changes it: a bigger drawer, the L size, a resized window or Winnow's page.
 function fitDrawerTiles(grid) {
+  paintStandins(grid.closest(".stack-loupe") || document);
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();

@@ -102,8 +102,15 @@ function noteThumbVersions(frames) {
 /// works.
 const thumbSrc = (path, px = tileDefaultPx()) => {
   const v = thumbVersions.get(path);
-  return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}`;
+  const r = renderTicks.get(renderTickKey(path));
+  return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
 };
+
+/// How many times a photo's render has landed this session (#645): part of its tile's address, so
+/// a new render is a new address and the webview's per-address image cache cannot hold the old one.
+const renderTicks = new Map();
+/// A photo's path as the render bookkeeping keys it: either slash, any case.
+const renderTickKey = (path) => String(path).replace(/\\/g, "/").toLowerCase();
 
 // A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
 // drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
