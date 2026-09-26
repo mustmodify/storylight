@@ -98,6 +98,14 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
     from(&rendered_last_get(path)?)
 }
 
+/// Test helper: keep `jpeg` as the render of `path` as it is now.
+#[cfg(test)]
+pub(crate) fn put_current_for_test(cat: &Catalog, path: &str, jpeg: &[u8]) {
+    let key = key_for(cat, path, LONG_EDGE).expect("a key");
+    rendered_put(&key, jpeg);
+    rendered_last_set(path, &key);
+}
+
 /// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
 fn stored_text(cat: &Catalog, path: &str) -> String {
     cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default()

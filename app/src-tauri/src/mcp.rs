@@ -817,8 +817,23 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     let flags = flags_for(cat, &paths);
     let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| flag_in(&flags, p));
     let cols = storylight_library::sheet::default_cols(frames.len());
-    let sheet = storylight_library::sheet::render(&frames, &title, tile, cols)
+    // Each tile is the developed render when there is one for the photo as it is now, else the
+    // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
+    let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
+    let source = |path: &str, px: u32| -> Option<Vec<u8>> {
+        use crate::rendered::ThumbKind;
+        if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
+            if let Some(b) = crate::rendered::thumb(cat, path, px) {
+                kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
+                return Some(b);
+            }
+        }
+        kinds.borrow_mut().insert(path.to_string(), ThumbKind::Embedded);
+        storylight_ingest::thumbnail_cached(path, px).ok()
+    };
+    let sheet = storylight_library::sheet::render_with(&frames, &title, tile, cols, &source)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
+    let kinds = kinds.into_inner();
 
     let mut key = format!("{title}\n{} tiles, {} columns, reading order:\n", frames.len(), sheet.cols);
     for (n, name) in &sheet.index {
@@ -827,6 +842,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     if !sheet.undecodable.is_empty() {
         key.push_str(&format!("\nShown as placeholders, not decodable: {}\n", sheet.undecodable.join(", ")));
     }
+    key.push_str(&kinds_line(&frames, &kinds));
     if let Some(next) = more {
         key.push_str(&format!(
             "\nMore frames remain ({total} in all): call again with offset {next} for the next sheet.\n"
@@ -841,6 +857,39 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
             "data": base64::engine::general_purpose::STANDARD.encode(&sheet.jpeg)
         }
     ]}))
+}
+
+/// The sheet's line naming the kind of picture each tile is (#621): `thumb-generated` is Storylight's
+/// render with the edits on it, `thumb-embedded` the camera's own JPEG, which never shows edits.
+fn kinds_line(frames: &[storylight_library::sheet::SheetFrame], kinds: &std::collections::HashMap<String, crate::rendered::ThumbKind>) -> String {
+    use crate::rendered::ThumbKind;
+    let embedded: Vec<&str> = frames
+        .iter()
+        .filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Embedded))
+        .map(|f| f.filename.as_str())
+        .collect();
+    let generated = frames.iter().filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Generated)).count();
+    let mut s = String::new();
+    if generated > 0 {
+        s.push_str(&format!("
+Pictures: {generated} {} (Storylight's own render, edits shown)", ThumbKind::Generated.as_str()));
+        if embedded.is_empty() {
+            s.push_str(".
+");
+        }
+    }
+    if !embedded.is_empty() {
+        let lead = if generated > 0 { "; " } else { "
+Pictures: " };
+        s.push_str(&format!(
+            "{lead}{} {} (the camera's own JPEG, edits not shown): {}.
+",
+            embedded.len(),
+            ThumbKind::Embedded.as_str(),
+            embedded.join(", ")
+        ));
+    }
+    s
 }
 
 /// "frame" for 1, "2nd frame", "10th frame" — for a sheet title.
@@ -1295,7 +1344,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     let side = (w.min(h)).min(size.max(64));
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. Source: the camera's embedded full-size JPEG \
+         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. Source: thumb-embedded at full size, the camera's own JPEG \
          (in-camera sharpening), so judge focus from it, not fine raw detail. Move with x/y (0-1).\n",
         left as f32 / w as f32 * 100.0,
         (left + side) as f32 / w as f32 * 100.0,
@@ -3316,6 +3365,46 @@ mod tests {
         let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
         assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
         cache.assert_cached_only_here();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #621: `sheet_get` says which kind of picture each tile is: `thumb-generated` where the
+    /// photo has a render as it is now (and the tile is that render, edits shown), else
+    /// `thumb-embedded`, naming the frames that are.
+    #[test]
+    fn sheet_get_says_which_kind_of_picture_each_tile_is() {
+        use base64::Engine;
+        let root = std::env::temp_dir().join(format!("sl-mcp-sheetkind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([200, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ask = |names: Value| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120}}});
+            respond(&msg, &ctx).unwrap()["result"].clone()
+        };
+        let r = ask(json!(["a.png", "b.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("2 thumb-embedded") && text.contains("a.png, b.png") && !text.contains("thumb-generated"), "{text}");
+
+        // a.png gets a render (solid green): its tile is that picture, and the reply says so.
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let green = storylight_ingest::export_file::encode_jpeg(&[0u8, 255, 0].repeat(64 * 48), 64, 48, 90, &Default::default()).unwrap();
+        crate::rendered::put_current_for_test(&cat, &a, &green);
+        let r = ask(json!(["a.png", "b.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("1 thumb-generated") && text.contains("1 thumb-embedded") && text.contains("(the camera's own JPEG, edits not shown): b.png."), "{text}");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+        let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        let p = img.get_pixel(14 + 30, 44 + 14 + 20);
+        assert!(p[1] > 200 && p[0] < 80, "the first tile is the render: {p:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

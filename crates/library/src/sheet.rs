@@ -63,6 +63,18 @@ pub fn default_cols(n: usize) -> u32 {
 /// Render `frames` as one sheet. `tile` is the pixel box each thumbnail is
 /// fitted into; `title` heads the sheet.
 pub fn render(frames: &[SheetFrame], title: &str, tile: u32, cols: u32) -> Result<Sheet> {
+    render_with(frames, title, tile, cols, &|path, px| storylight_ingest::thumbnail_cached(path, px).ok())
+}
+
+/// [`render`] with the tile pictures from `source(path, long edge)`: encoded image bytes, or
+/// None for a placeholder. The app passes the developed render when there is one (#646).
+pub fn render_with(
+    frames: &[SheetFrame],
+    title: &str,
+    tile: u32,
+    cols: u32,
+    source: &dyn Fn(&str, u32) -> Option<Vec<u8>>,
+) -> Result<Sheet> {
     anyhow::ensure!(!frames.is_empty(), "no frames to render");
     let font = load_font()?;
     let cols = cols.max(1);
@@ -78,9 +90,7 @@ pub fn render(frames: &[SheetFrame], title: &str, tile: u32, cols: u32) -> Resul
     let mut index = Vec::with_capacity(frames.len());
     for (i, f) in frames.iter().enumerate() {
         index.push((i + 1, f.filename.clone()));
-        let thumb = storylight_ingest::thumbnail_cached(&f.path, tile)
-            .ok()
-            .and_then(|b| image::load_from_memory(&b).ok());
+        let thumb = source(&f.path, tile).and_then(|b| image::load_from_memory(&b).ok());
         match thumb {
             Some(img) => {
                 let img = img.to_rgb8();
