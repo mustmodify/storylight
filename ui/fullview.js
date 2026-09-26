@@ -505,6 +505,8 @@ window.addEventListener(
     else if (act === "pick") fullViewFlag(1);
     else if (act === "reject") fullViewFlag(-1);
     else if (act === "unflag") fullViewFlag(0);
+    else if (act === "pickNext") { fullViewFlag(1); fullViewStep(1); }
+    else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (act === "edit") fullViewEdit();
     else if (act === "back") fullViewBack();
     else if (act === "stack") fullViewClose();
