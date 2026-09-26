@@ -41,12 +41,12 @@ function headerMenuHtml(id, label, icon, cardHtml, cls = "") {
   </div>`;
 }
 
-/// The Filter card: a checkbox per flag, any number at once. `letters` is the filter ("pnr" =
+/// The Filter card: a checkbox per flag, any number at once. `letters` is the filter ("pur" =
 /// everything). The last box left checked cannot be cleared: showing nothing is not a filter.
 function filterCardHtml(letters) {
   const on = (c) => String(letters).includes(c);
-  const only = ["p", "n", "r"].filter(on).length === 1;
-  return [["p", "Pick", "P"], ["n", "Normal", "U"], ["r", "Rejected", "X"]]
+  const only = ["p", "u", "r"].filter(on).length === 1;
+  return [["p", "Pick", "P"], ["u", "Unflagged", "U"], ["r", "Rejected", "X"]]
     .map(
       ([c, name, key]) =>
         `<label class="hrow"><input type="checkbox" data-flag="${c}"${on(c) ? " checked" : ""}${only && on(c) ? " disabled" : ""}> ${name} <kbd>${key}</kbd></label>`

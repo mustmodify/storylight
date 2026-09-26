@@ -304,6 +304,10 @@
           "type": "string",
           "description": "Filter: 'pick', 'reject', 'unflagged', or 'any' (default)."
         },
+        "sort": {
+          "type": "string",
+          "description": "'name' (default, filename order) or 'time' (capture-time order = shoot order; filename order is not, when the camera's counter wraps, e.g. _T1A9999 then _T1A0001). Every row shows its capture time either way."
+        },
         "limit": {
           "type": "integer",
           "description": "How many frames to list (default 200). The total is always reported."
@@ -327,7 +331,18 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Frame filenames within the collection to render.",
+          "description": "Frame filenames within the collection to render. Pass these OR flag.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "flag": {
+          "type": "string",
+          "description": "Render every frame with this flag - 'pick', 'reject' or 'unflagged' - instead of typing the filenames (not together with filenames)."
+        },
+        "exclude": {
+          "type": "array",
+          "description": "Filenames to leave out of the render (with flag, or filenames).",
           "items": {
             "type": "string"
           }
@@ -336,9 +351,28 @@
           "type": "integer",
           "description": "Longest-edge pixels of each output (default 2048). Never upscales past the source: a frame whose source is smaller is written at its own size, and the reply names it with that size."
         },
+        "long_edges": {
+          "type": "array",
+          "description": "Several sizes (up to 4, e.g. [1600, 480]) from ONE develop of each frame, instead of long_edge: each is written as <name>-<edge>.jpg, so a grid thumbnail and a lightbox image come from one render.",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "quality": {
+          "type": "integer",
+          "description": "JPEG quality 1-100 (default 100, the largest files: a 1600 px frame is 1-2.5 MB). Around 80-85 is visually the same at a fraction of the size."
+        },
+        "max_kb": {
+          "type": "integer",
+          "description": "A size target per file in KB: the highest JPEG quality (never below 60, never above quality) whose file fits is used, and the reply gives it (and names any file that is still over at 60). Use it to fit a web budget, e.g. 400."
+        },
         "out_dir": {
           "type": "string",
-          "description": "An ABSOLUTE directory to write the JPEGs into (created if needed; a relative path is refused, because the app cannot see your working folder). Defaults to a temp folder; the reply lists the absolute paths. Refused when it is inside a collection or the library root (the output could replace an original). A name already taken is never overwritten: the file gets -2, -3 ... before .jpg, so frames with the same stem (IMG_1.CR3 and IMG_1.JPG) become two files."
+          "description": "An ABSOLUTE directory to write the JPEGs into (created if needed; a relative path is refused, because the app cannot see your working folder). Defaults to a short folder, %USERPROFILE%\\Pictures\\Storylight renders\\<collection name>. Refused when the longest file path would pass 240 characters (Python and other Windows tools stop at 260). Refused when it is inside a collection or the library root (the output could replace an original). A name already taken is never overwritten: the file gets -2, -3 ... before .jpg, so frames with the same stem (IMG_1.CR3 and IMG_1.JPG) become two files. A manifest.json in the folder lists every file's width, height and size (an earlier one is added to, not replaced)."
+        },
+        "verbose": {
+          "type": "boolean",
+          "description": "Above 20 frames the reply is a summary (count, folder, total MB, sizes, failures and held-back frames only; the per-file list is in manifest.json). verbose: true lists every file in the reply anyway."
         },
         "min_score": {
           "type": "number",
@@ -346,8 +380,7 @@
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }

@@ -228,6 +228,10 @@ const KEYMAP = {
   pick: ["p"],
   reject: ["x"],
   unflag: ["u"],
+  // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
+  // N N K N instead of X > X > K > X.
+  pickNext: ["k"],
+  rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
   prev: ["ArrowLeft", "ArrowUp"],
   edit: ["Enter", "e"],
@@ -323,6 +327,8 @@ const KEYMAP_LABELS = {
   pick: "Pick",
   reject: "Reject",
   unflag: "Clear flag",
+  pickNext: "Pick and next",
+  rejectNext: "Reject and next",
   next: "Next frame",
   prev: "Previous frame",
   edit: "Open in Develop",
@@ -1549,7 +1555,7 @@ function stackCardSheets(g0) {
 /// The inside of a `.grouping` card — the stack visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
 /// How many of a stack's photos are picked, rejected, and not flagged yet
-/// ("normal", JW's word for a photo with no flag).
+/// ("unflagged", JW's word for a photo with no flag, #642).
 function stackFlagCounts(g) {
   let pick = 0, rej = 0;
   for (const f of g.frames) {
@@ -1557,23 +1563,23 @@ function stackFlagCounts(g) {
     if (v === 1) pick++;
     else if (v === -1) rej++;
   }
-  return { pick, rej, normal: g.frames.length - pick - rej };
+  return { pick, rej, unflagged: g.frames.length - pick - rej };
 }
 
-/// The thin bar under a stack: green picks, red rejects, grey normal, each as wide
+/// The thin bar under a stack: green picks, red rejects, grey unflagged, each as wide
 /// as its share of the stack.
 function stackBarHtml(c) {
-  const total = c.pick + c.rej + c.normal;
+  const total = c.pick + c.rej + c.unflagged;
   if (!total) return "";
   const seg = (cls, n) => (n ? `<i class="${cls}" style="width:${((n / total) * 100).toFixed(2)}%"></i>` : "");
-  return seg("pk", c.pick) + seg("rj", c.rej) + seg("nm", c.normal);
+  return seg("pk", c.pick) + seg("rj", c.rej) + seg("uf", c.unflagged);
 }
 
-/// The corner badge says what still needs a decision: how many are normal; once
+/// The corner badge says what still needs a decision: how many are unflagged; once
 /// every photo is flagged, a check and the pick count; if every one is rejected,
 /// a dim x.
 function stackBadge(c) {
-  if (c.normal > 0) return { text: `${c.normal} normal`, cls: "normal" };
+  if (c.unflagged > 0) return { text: `${c.unflagged} unflagged`, cls: "unflagged" };
   if (c.pick > 0) return { text: `\u2713 ${c.pick}`, cls: "done" };
   return { text: "\u2715", cls: "rejected" };
 }
@@ -1585,7 +1591,7 @@ function stackMetaHtml(g, c, tr) {
   if (g.name) parts.push(esc(plural(g.count, "photo")));
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
-  if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
+  if (c.unflagged) parts.push(`<span class="uf">${c.unflagged} unflagged</span>`);
   if (g.hidden) parts.push(`<span class="hd">${g.hidden} hidden</span>`);
   if (tr) parts.push(esc(tr));
   return parts.join(" \u00b7 ");
@@ -3113,10 +3119,10 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 //
 // Session state, not persisted: a filter you forgot you left on is a bug
 // report ("half my photos are missing"), and re-applying it is one click.
-/// The filter is a set of flags to show, any of pick (p), normal (n), reject (r) (#592).
+/// The filter is a set of flags to show, any of pick (p), unflagged (u), reject (r) (#592, #642).
 /// The three buttons are presets of it; the palette's /show can ask for the others. It is
 /// kept as the letters of its flags, with the presets under their button names.
-const FILTER_LETTERS = { all: "pnr", picks: "p", keep: "pn" };
+const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
 let flagFilter = "all";
 /// A text the palette's "elsewhere" search left on the collection it opened (docs/design/
 /// command-palette.md section 3a): only frames whose filename holds it are shown. A session
@@ -3124,9 +3130,9 @@ let flagFilter = "all";
 let nameFilter = "";
 const filterOn = () => flagFilter !== "all" || !!nameFilter;
 
-/// The filter for these letters ("pnr" = everything): a button's name when one matches.
+/// The filter for these letters ("pur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
-  const l = ["p", "n", "r"].filter((c) => String(letters).includes(c)).join("") || "pnr";
+  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join("") || "pur";
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
 
@@ -3135,7 +3141,7 @@ const framePassesFilter = (filter, path) => {
   if (nameFilter && !String(path).split(/[\\/]/).pop().toLowerCase().includes(nameFilter.toLowerCase())) return false;
   if (filter === "all") return true;
   const f = flagOf(path);
-  return (FILTER_LETTERS[filter] || filter).includes(f === 1 ? "p" : f === -1 ? "r" : "n");
+  return (FILTER_LETTERS[filter] || filter).includes(f === 1 ? "p" : f === -1 ? "r" : "u");
 };
 
 /// The stacks the screen renders under `filter` (#591): each reduced to the frames
@@ -3236,8 +3242,10 @@ function paintFlags(panel) {
 }
 
 /// Flag the current target — the frame selection if there is one, else the
-/// focused frame — as pick (1), reject (-1) or clear (0), and persist it.
-async function applyFlag(flag) {
+/// focused frame — as pick (1), reject (-1) or clear (0), and persist it. `advance` goes on to
+/// the next visible frame afterwards, as the arrow key would (the pick-and-next and
+/// reject-and-next keys), even when the Auto-advance toggle is off or a batch was flagged.
+async function applyFlag(flag, advance = false) {
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (!panel) return;
   const files = frameSelection.size
@@ -3262,7 +3270,7 @@ async function applyFlag(flag) {
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
-  if (autoAdvance && paths.length === 1) advanceAfterFlag();
+  if (advance || (autoAdvance && paths.length === 1)) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
@@ -3332,19 +3340,19 @@ function paintGridFlags() {
     const g = byKey.get(n.dataset.key);
     const stack = n.querySelector(".stack");
     if (!g || !stack) return;
-    const { pick, rej, normal } = stackFlagCounts(g);
+    const { pick, rej, unflagged } = stackFlagCounts(g);
     if (isStackTile(g)) {
       // A stack: the bar, the corner badge and the caption's counts.
-      const badge = stackBadge({ pick, rej, normal });
+      const badge = stackBadge({ pick, rej, unflagged });
       const count = stack.querySelector(".count");
       if (count) {
         count.textContent = badge.text;
         count.className = `count ${badge.cls}`;
       }
       const bar = n.querySelector(".flag-bar");
-      if (bar) bar.innerHTML = stackBarHtml({ pick, rej, normal });
+      if (bar) bar.innerHTML = stackBarHtml({ pick, rej, unflagged });
       const small = n.querySelector(".grouping-cap small");
-      if (small) small.innerHTML = stackMetaHtml(g, { pick, rej, normal }, timeRange(g.start, g.end));
+      if (small) small.innerHTML = stackMetaHtml(g, { pick, rej, unflagged }, timeRange(g.start, g.end));
       stack.querySelector(".stack-flags")?.remove();
       return;
     }
@@ -3620,6 +3628,8 @@ window.addEventListener("keydown", (e) => {
   if (act === "pick") { e.preventDefault(); applyFlag(1); }
   else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
+  else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
+  else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
   else if (act === "cover") {
     // A cover is one image — multiple selected is a no-op, not "pick one".
