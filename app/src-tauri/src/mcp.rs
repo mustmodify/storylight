@@ -1490,19 +1490,47 @@ pub(crate) fn plain_absolute(p: &std::path::Path) -> String {
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
 }
 
+/// `p` with every junction and symlink resolved, without the `\\?\` prefix. A folder that does not
+/// exist yet is its nearest existing parent resolved, plus the rest as written.
+fn real_path(p: &std::path::Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut rest = Vec::new();
+    let mut base = abs.clone();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&base) {
+            let mut out = real;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return plain_absolute(&out);
+        }
+        match (base.file_name().map(|n| n.to_os_string()), base.parent().map(|d| d.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                base = parent;
+            }
+            _ => return plain_absolute(&abs),
+        }
+    }
+}
+
 /// frame_render writes files the assistant chose a folder for; that folder must
 /// not be one where photos live, or a re-encode could replace an original (a
 /// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
 /// collection, and the library root, with everything under them.
 pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
     let here = plain_absolute(out);
+    // Where the folder really is: a junction or symlink under a harmless name can point into the library (#625).
+    let real_here = real_path(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
     let root = cat.settings().library_root;
     if !root.trim().is_empty() {
         homes.push(root);
     }
     for home in homes {
-        if pathkey::canon(&here) == pathkey::canon(&home) || pathkey::is_under(&here, &home) {
+        let real_home = real_path(std::path::Path::new(&home));
+        let inside = |p: &str, h: &str| pathkey::canon(p) == pathkey::canon(h) || pathkey::is_under(p, h);
+        if inside(&here, &home) || inside(&real_here, &home) || inside(&real_here, &real_home) || inside(&here, &real_home) {
             return Err(format!(
                 "out_dir {} is inside the photo library ({}). Choose a folder outside the library, or leave out_dir out for a temporary one: rendering here could replace an original.",
                 pathkey::display(&here),
@@ -2908,6 +2936,35 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder
+    /// made under it that does not exist yet; a plain folder beside the library is fine.
+    #[test]
+    fn a_junction_into_the_library_is_refused_as_an_out_dir() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("lib").join("shoot");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let link = root.join("harmless");
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&coll).output();
+        if !made.map(|o| o.status.success()).unwrap_or(false) {
+            eprintln!("skipping: a junction could not be made here");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let e = refuse_library_dir(&cat, &link).unwrap_err();
+        assert!(e.contains("inside the photo library"), "{e}");
+        let e = refuse_library_dir(&cat, &link.join("renders").join("june")).unwrap_err();
+        assert!(e.contains("inside the photo library"), "a folder not made yet under the junction: {e}");
+        assert!(refuse_library_dir(&cat, &elsewhere.join("renders")).is_ok(), "a plain folder outside the library is fine");
+        // Remove the junction itself, never what it points at.
+        let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(&link).output();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// What frame_render may write, and where: never into a collection or the

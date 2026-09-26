@@ -3287,8 +3287,12 @@ mod tests {
         assert_eq!(lease_state(&w, c), "timed_out");
         // It says it has held since it was first seen, not since three hours
         // ago, when nobody was there to run anything.
+        // The clock is the wall clock plus the shift: a minute that turns between the list and the
+        // check must not fail the test (#652), so either side of the call is accepted.
+        let earlier = hhmm(now());
         let line = w.ok("build_lease_list", json!({}));
-        assert!(line.contains(&format!("since {}", hhmm(now()))), "{line}");
+        let later = hhmm(now());
+        assert!(line.contains(&format!("since {earlier}")) || line.contains(&format!("since {later}")), "{line}");
         // b is around, checking in; it lapses at its estimate, 30 min from then.
         advance_clock(14 * 60);
         w.ok("build_lease_list", json!({"agent": "b"}));
