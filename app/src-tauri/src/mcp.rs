@@ -1331,25 +1331,77 @@ fn frame_list(
     Ok(text_reply(out))
 }
 
+/// One 100% crop for `crop_get` (#646): of the developed photo (`thumb-generated`, edits shown,
+/// through the full-resolution path) when `want` is Generated and the graphics device can draw it,
+/// else of the camera's own JPEG (`thumb-embedded`). Returns the crop, the frame's size, the crop's
+/// corner, the kind used and, when it is not the kind asked for, why.
+fn crop_one(
+    cat: &Catalog,
+    src: &str,
+    x: f32,
+    y: f32,
+    size: u32,
+    want: crate::rendered::ThumbKind,
+) -> Result<(image::RgbImage, (u32, u32), (u32, u32), crate::rendered::ThumbKind, Option<String>), String> {
+    use crate::rendered::ThumbKind;
+    let mut why = None;
+    if want == ThumbKind::Generated {
+        match crate::export::develop_crop(cat, src, x, y, size, &storylight_pipeline::CancelFlag::default()) {
+            Ok((img, dims, corner)) => {
+                let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
+                return Ok((rgb, dims, corner, ThumbKind::Generated, None));
+            }
+            Err(f) => why = Some(f.message()),
+        }
+    }
+    let rgb = storylight_ingest::preview_rgb_full(src).map_err(|e| e.to_string())?;
+    let (crop, dims, corner) = storylight_ingest::crop_rgb(&rgb, x, y, size);
+    Ok((crop, dims, corner, ThumbKind::Embedded, why))
+}
+
+/// `kind` of crop_get: `thumb-generated` (the default) or `thumb-embedded`.
+fn parse_crop_kind(v: Option<&str>) -> Result<crate::rendered::ThumbKind, String> {
+    use crate::rendered::ThumbKind;
+    match v {
+        None => Ok(ThumbKind::Generated),
+        Some(w) if w == ThumbKind::Generated.as_str() => Ok(ThumbKind::Generated),
+        Some(w) if w == ThumbKind::Embedded.as_str() => Ok(ThumbKind::Embedded),
+        Some(w) => Err(format!("kind is 'thumb-generated' or 'thumb-embedded', not '{w}'.")),
+    }
+}
+
+/// What a crop was cut from, for the reply.
+fn crop_source_note(kind: crate::rendered::ThumbKind, why: &Option<String>) -> String {
+    use crate::rendered::ThumbKind;
+    match (kind, why) {
+        (ThumbKind::Generated, _) => "Source: thumb-generated at 100%, the developed photo with the user's edits (the full-resolution path, not the camera's JPEG).".to_string(),
+        (ThumbKind::Embedded, Some(w)) => format!("Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits); the developed picture could not be drawn: {w}"),
+        (ThumbKind::Embedded, None) => "Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits), so judge focus from it, not fine raw detail.".to_string(),
+    }
+}
+
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
     };
-    let (jpeg, (w, h), (left, top)) =
-        storylight_ingest::preview_crop_jpeg(&src.to_string_lossy(), x, y, size).map_err(|e| e.to_string())?;
-    let side = (w.min(h)).min(size.max(64));
+    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want)?;
+    let side = crop.width();
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(crop)
+        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. Source: thumb-embedded at full size, the camera's own JPEG \
-         (in-camera sharpening), so judge focus from it, not fine raw detail. Move with x/y (0-1).\n",
+         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {} Move with x/y (0-1).\n",
         left as f32 / w as f32 * 100.0,
         (left + side) as f32 / w as f32 * 100.0,
         top as f32 / h as f32 * 100.0,
         (top + side) as f32 / h as f32 * 100.0,
+        crop_source_note(kind, &why),
     );
     Ok(json!({ "content": [
         { "type": "text", "text": key },
@@ -1368,7 +1420,7 @@ const CROP_MAX_FRAMES: usize = 8;
 /// frame, so frames of different sizes show the same part of the picture), 100% each, in
 /// one image numbered like `sheet_get`, to compare focus, eyes or a face across a burst
 /// without one call and one image per frame.
-fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32) -> Result<Value, String> {
+fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > CROP_MAX_FRAMES {
@@ -1382,17 +1434,17 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     let mut key = String::new();
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
-        // One full preview at a time: the picture is dropped once its square is cut.
-        let rgb = storylight_ingest::preview_rgb_full(&src.to_string_lossy()).map_err(|e| format!("{name}: {e}"))?;
-        let (crop, (w, h), (left, top)) = storylight_ingest::crop_rgb(&rgb, x, y, size);
+        // One frame at a time: the picture is dropped once its square is cut.
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
-            "{}. {name} - {side}x{side} px at 100% from the {w}x{h} frame, top-left ({left}, {top}) = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down.\n",
+            "{}. {name} - {side}x{side} px at 100% from the {w}x{h} frame, top-left ({left}, {top}) = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down, {}.\n",
             panels.len() + 1,
             left as f32 / w as f32 * 100.0,
             (left + side) as f32 / w as f32 * 100.0,
             top as f32 / h as f32 * 100.0,
             (top + side) as f32 / h as f32 * 100.0,
+            kind.as_str(),
         ));
         panels.push(storylight_library::sheet::CropPanel { filename: name.clone(), image: crop });
     }
@@ -1400,7 +1452,7 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     let title = format!("{} frames, the same spot (x {:.2}, y {:.2})", panels.len(), x, y);
     let sheet = storylight_library::sheet::render_crops(&panels, &title, cols).map_err(|e| format!("could not render the crops: {e}"))?;
     let head = format!(
-        "{title}\n{} panels, {} columns, reading order. Source: each camera's embedded full-size JPEG (in-camera sharpening), so judge focus from it, not fine raw detail.\n",
+        "{title}\n{} panels, {} columns, reading order. Each panel names its source: thumb-generated is the developed photo at 100% (edits shown), thumb-embedded the camera's own JPEG (in-camera sharpening, no edits).\n",
         panels.len(),
         sheet.cols
     );
@@ -2511,6 +2563,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         let frac = |k: &str| {
                             args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
                         };
+                        let kind = match parse_crop_kind(text("kind")) {
+                            Ok(k) => k,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if args.and_then(|a| a.get("filenames")).is_some() {
                             if text("filename").is_some() {
                                 Err("Pass filename (one frame) or filenames (several), not both.".into())
@@ -2522,6 +2578,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     frac("x"),
                                     frac("y"),
                                     int("size").unwrap_or(512).clamp(64, 1024) as u32,
+                                    kind,
                                 )
                             }
                         } else {
@@ -2533,6 +2590,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     frac("x"),
                                     frac("y"),
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
+                                    kind,
                                 ),
                                 None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
                             }
@@ -3506,6 +3564,50 @@ mod tests {
         // One frame by `filename` is the loupe it always was: one image, no panel number.
         let one = ask(json!({"collection_id": cid, "filename": "a.png"}));
         assert!(one["content"][0]["text"].as_str().unwrap().starts_with("a.png - a "), "{one}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #646: `crop_get` cuts from the developed photo (edits shown) and says `thumb-generated`; with
+    /// `kind: thumb-embedded` it is the camera's JPEG; a crop never leaves a window engine kept.
+    #[test]
+    fn crop_get_shows_the_developed_photo_and_names_its_kind() {
+        use base64::Engine;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("crop_get_shows_the_developed_photo_and_names_its_kind") {
+            return;
+        }
+        crate::export::release_window_engine();
+        let root = std::env::temp_dir().join(format!("sl-mcp-cropkind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::from_pixel(256, 192, image::Rgb([60, 60, 60])).save(coll.join("dark.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let spelled = coll.join("dark.png").to_string_lossy().replace('\\', "/");
+        cat.develop_set(&spelled, &json!({"exposure": 2.0}).to_string()).unwrap();
+        let middle = |kind: Option<&str>| -> (String, u8) {
+            let mut args = json!({"collection_id": cid, "filename": "dark.png", "size": 64});
+            if let Some(k) = kind {
+                args["kind"] = json!(k);
+            }
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
+            let r = respond(&msg, &ctx).unwrap()["result"].clone();
+            assert_ne!(r["isError"], json!(true), "{r}");
+            let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+            let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+            (r["content"][0]["text"].as_str().unwrap().to_string(), img.get_pixel(32, 32)[0])
+        };
+        let (text, developed) = middle(None);
+        assert!(text.contains("thumb-generated") && text.contains("64x64"), "{text}");
+        assert!(!crate::export::window_engine_kept(), "a crop does not keep full-view's engine");
+        let (text, plain) = middle(Some("thumb-embedded"));
+        assert!(text.contains("thumb-embedded") && !text.contains("thumb-generated"), "{text}");
+        assert!(developed > plain + 40, "+2 EV shows in the default crop: {developed} vs {plain}");
+        let bad = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-raw"}}}), &ctx).unwrap()["result"].clone();
+        assert_eq!(bad["isError"], json!(true), "thumb-raw is internal, not a kind to ask for: {bad}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -380,6 +380,32 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     Ok(image)
 }
 
+/// A square of `size` px at 100% from the developed photo, centred at (`cx`, `cy`) as fractions of
+/// the frame and clamped inside it like [`storylight_ingest::crop_rgb`]; with the developed frame's
+/// size and the square's top-left corner. One shot: the engine is parked afterwards, never kept
+/// as full-view's window engine, so a tool call and the full view do not trade photos (#646).
+pub fn develop_crop(
+    cat: &Catalog,
+    src: &str,
+    cx: f32,
+    cy: f32,
+    size: u32,
+    cancel: &CancelFlag,
+) -> Result<(storylight_pipeline::ExportImage, (u32, u32), (u32, u32)), Failure> {
+    let mut geometry = ((0, 0), (0, 0));
+    let developed = develop_with(cat, src, cancel, None, &mut |vp| {
+        let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
+        let side = size.max(64).min(fw.min(fh));
+        let left = ((cx.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side) as i64) as u32;
+        let top = ((cy.clamp(0.0, 1.0) * fh as f32) as i64 - side as i64 / 2).clamp(0, (fh - side) as i64) as u32;
+        geometry = ((fw, fh), (left, top));
+        // Whole photosites on both ends, so the window is exactly `side` square.
+        let win = [(left as f32 + 0.25) / fw as f32, (top as f32 + 0.25) / fh as f32, (side as f32 - 0.5) / fw as f32, (side as f32 - 0.5) / fh as f32];
+        vp.export_window_rgb8(win)
+    })?;
+    Ok((developed.image, geometry.0, geometry.1))
+}
+
 /// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`
 /// on the engine; what [`develop_photo_as`] and [`develop_window`] do before they differ.
 fn develop_with(
