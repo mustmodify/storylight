@@ -455,6 +455,22 @@ struct MaskSet {
     blocks: array<MaskBlock, 8>,
 }
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
+// The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
+@group(0) @binding(7) var mask_rasters: texture_2d_array<f32>;
+
+// A raster layer at `p` in the picture's own space, bilinear between texel centres (masks.rs `sample_raster`).
+fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
+    let size = 1024.0;
+    let f = clamp(p * size - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(size - 1.0));
+    let i0 = vec2<i32>(floor(f));
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(1023));
+    let t = f - vec2<f32>(i0);
+    let a = textureLoad(mask_rasters, i0, layer, 0).r;
+    let b = textureLoad(mask_rasters, vec2<i32>(i1.x, i0.y), layer, 0).r;
+    let c = textureLoad(mask_rasters, vec2<i32>(i0.x, i1.y), layer, 0).r;
+    let d = textureLoad(mask_rasters, i1, layer, 0).r;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
 
 // What the masks add to the global sliders at this pixel.
 struct LocalAdj {
@@ -548,11 +564,14 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
                 let t = clamp(dot(ap, ab) / len2, 0.0, 1.0);
                 w = 1.0 - t * t * (3.0 - 2.0 * t);
             }
-        } else {
+        } else if (ca.z < 3.5) {
             // radial gradient: an ellipse whose radii are in units of the picture's height
             let aspect = max(params.masks.w, 1e-6);
             let q = vec2<f32>((G_POS.x - cb.x) * aspect / max(cb.z, 1e-6), (G_POS.y - cb.y) / max(cb.w, 1e-6));
             w = ease_down(1.0 - ca.w, 1.0, length(q));
+        } else {
+            // a stored raster: layer `ca.w`
+            w = raster_alpha(clamp(i32(ca.w + 0.5), 0, 7), G_POS);
         }
         if (ca.y > 0.5) {
             w = 1.0 - w;
@@ -618,7 +637,7 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     var k = 0u;
     var found = false;
     for (var i = 0u; i < 4u; i = i + 1u) {
-        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5) {
+        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) {
             k = i;
             found = true;
         }

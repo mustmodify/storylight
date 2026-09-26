@@ -380,6 +380,21 @@ fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
 /// GPU refuses it (see [`allocate_image`]).
 /// The one-texel stand-in for "no base plane": log2 luminance -1000 (a half float, 0xE3D0), which
 /// pipeline_common.wgsl reads as none.
+fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask-rasters"),
+        size: wgpu::Extent3d { width: masks::RASTER_SIZE, height: masks::RASTER_SIZE, depth_or_array_layers: masks::MAX_RASTERS as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (texture, view)
+}
+
 fn no_base_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("no-base"),
@@ -1401,6 +1416,17 @@ impl HistogramPass {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                // The mask rasters, as the display's binding 7.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1764,6 +1790,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             },
+            // The masks' rasters (`Viewport::set_mask_raster`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -1850,6 +1887,9 @@ pub struct Viewport {
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
+    /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
+    rasters_tex: wgpu::Texture,
+    rasters_view: wgpu::TextureView,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -2025,6 +2065,7 @@ impl Viewport {
             mapped_at_creation: false,
         });
         queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
+        let (rasters_tex, rasters_view) = rasters_texture(&device);
 
         let demosaic = DemosaicPass::new(&device);
         let denoise = DenoisePass::new(&device);
@@ -2075,6 +2116,8 @@ impl Viewport {
             masks: Vec::new(),
             mask_overlay: 0,
             masks_buf,
+            rasters_tex,
+            rasters_view,
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -2415,6 +2458,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(pixels) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
             ],
         })
     }
@@ -3009,6 +3053,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 ],
             })
         });
@@ -3111,6 +3156,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 ],
             })
         });
@@ -3451,6 +3497,33 @@ impl Viewport {
     ///
     /// `u` is the zoom trail's per-draw part (window, outline, label band); the
     /// histogram passes `PaneUniform::WHOLE`.
+    /// Put a model's raster (`w` x `h` bytes, row by row, over the EXIF-oriented picture) on layer `layer`
+    /// of the masks' rasters, resampled to the layer's square. A `Kind::Raster { layer }` component reads it.
+    pub fn set_mask_raster(&self, layer: usize, w: u32, h: u32, alpha: &[u8]) {
+        if layer >= masks::MAX_RASTERS || alpha.len() < (w as usize) * (h as usize) || w == 0 || h == 0 {
+            return;
+        }
+        let n = masks::RASTER_SIZE;
+        let mut out = vec![0u8; (n * n) as usize];
+        for ty in 0..n {
+            for tx in 0..n {
+                let v = masks::sample_raster(w, h, alpha, [(tx as f32 + 0.5) / n as f32, (ty as f32 + 0.5) / n as f32]);
+                out[(ty * n + tx) as usize] = (v * 255.0 + 0.5) as u8;
+            }
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.rasters_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &out,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
+            wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        );
+    }
+
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
@@ -4208,6 +4281,7 @@ mod tests {
             1,
         );
         let no_base = no_base_view(device, queue);
+        let no_rasters = rasters_texture(device);
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-no-masks"),
             size: (masks::BUFFER_FLOATS * 4) as u64,
@@ -4264,6 +4338,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&img_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
             ],
         });
 
@@ -6200,6 +6275,50 @@ mod tests {
             assert!(partial > 20, "{what}: the picture has an eased part");
             assert!(worst <= 2, "{what} gradient differs from the CPU mirror by {worst} levels");
         }
+    }
+
+    /// #151: a stored raster is a mask: the GPU's bilinear read of a layer is the CPU mirror's, and a
+    /// mask built on it lights the picture where the raster says.
+    #[test]
+    fn a_stored_raster_is_a_mask_and_the_gpu_matches_the_cpu_mirror() {
+        let (w, h) = (128u32, 64u32);
+        // a raster that is not the picture's size or shape: 40 x 20, a ramp left to right with a hole
+        let (rw, rh) = (40u32, 20u32);
+        let alpha: Vec<u8> = (0..rh)
+            .flat_map(|y| (0..rw).map(move |x| if (10..16).contains(&x) && (5..12).contains(&y) { 0 } else { (x * 255 / (rw - 1)) as u8 }))
+            .collect();
+        let m = masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 2 } }],
+            local: masks::Local { exposure: 1.0, ..Default::default() },
+        };
+        let (m2, a2) = (m.clone(), alpha.clone());
+        let Some(img) = develop_with(w, h, |_, _| 100, move |vp| {
+            vp.set_mask_raster(2, rw, rh, &a2);
+            vp.masks = vec![m2];
+        }) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let mut worst = 0;
+        let mut partial = 0;
+        for y in (0..h).step_by(3) {
+            for x in (0..w).step_by(3) {
+                let pos = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                let mut px = masks::Pixel::default().at(pos, w as f32 / h as f32);
+                px.raster[2] = masks::sample_raster(rw, rh, &alpha, pos);
+                let a = m.alpha(px);
+                if a > 0.05 && a < 0.95 {
+                    partial += 1;
+                }
+                let got = img.rgb[((y * w + x) * 3) as usize] as i32;
+                worst = worst.max((got - lit_byte(100, a, 1.0)).abs());
+            }
+        }
+        eprintln!("raster mask, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
+        assert!(partial > 100, "the raster has a ramp");
+        assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
     /// #148: a gradient is on the picture's own content: turning the picture (EXIF orientation 6) keeps a
