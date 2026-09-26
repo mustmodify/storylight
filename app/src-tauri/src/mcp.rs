@@ -4049,6 +4049,8 @@ mod tests {
             serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("masks").and_then(Value::as_array).cloned()).unwrap_or_default()
         };
         assert!(masks_of("c.jpg").is_empty());
+        // (the undo above left a step to redo; a new change drops it, so make one first and count from there)
+        call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"exposure": 0.1}}));
         let steps_before = library();
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg", "d.jpg"], "settings": {"masks": [{"name": "Sky", "components": [{"op": "add", "kind": "luminance", "lo": 60, "hi": 100}], "local": {"exposure": -0.5}}]}}));
         assert!(!e, "setting masks failed: {t}");
