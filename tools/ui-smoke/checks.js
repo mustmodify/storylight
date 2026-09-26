@@ -393,7 +393,7 @@
       flushRenderReady();
       ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
       ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
-      ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb_generated" && thumbKind("E:/x/rf-c.cr3") === "thumb_embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb_generated");
+      ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb-generated" && thumbKind("E:/x/rf-c.cr3") === "thumb-embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb-generated");
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");

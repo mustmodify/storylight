@@ -53,11 +53,11 @@ pub enum ThumbKind {
 }
 
 impl ThumbKind {
-    /// The name in tools and logs.
+    /// The name in tools and logs, JW's own spelling (the code identifiers stay snake_case).
     pub fn as_str(self) -> &'static str {
         match self {
-            ThumbKind::Generated => "thumb_generated",
-            ThumbKind::Embedded => "thumb_embedded",
+            ThumbKind::Generated => "thumb-generated",
+            ThumbKind::Embedded => "thumb-embedded",
         }
     }
 }
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(thumb_kind(&cat, &a), ThumbKind::Generated);
         cat.develop_set(&a, r#"{"exposure_ev":0.5}"#).unwrap();
         assert_eq!(thumb_kind(&cat, &a), ThumbKind::Embedded, "an edit makes the render stale: embedded (marked) until the new one lands");
-        assert_eq!((ThumbKind::Generated.as_str(), ThumbKind::Embedded.as_str()), ("thumb_generated", "thumb_embedded"));
+        assert_eq!((ThumbKind::Generated.as_str(), ThumbKind::Embedded.as_str()), ("thumb-generated", "thumb-embedded"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

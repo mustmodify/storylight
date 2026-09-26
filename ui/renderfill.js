@@ -19,9 +19,9 @@ let RENDER_REFRESH_MS = 800;   // an edit must rest this long before the photo i
 
 const hasRender = (path) => renderedSet.has(renderTickKey(path));
 
-/// Which source a photo's tile comes from now (#621): "thumb_generated" (Storylight's render) or
-/// "thumb_embedded" (the camera's picture, a stand-in). The Rust side's `ThumbKind`.
-const thumbKind = (path) => (hasRender(path) ? "thumb_generated" : "thumb_embedded");
+/// Which source a photo's tile comes from now (#621): "thumb-generated" (Storylight's render) or
+/// "thumb-embedded" (the camera's picture, a stand-in). The Rust side's `ThumbKind`.
+const thumbKind = (path) => (hasRender(path) ? "thumb-generated" : "thumb-embedded");
 
 /// The path a tile's address names, in the form renderTickKey gives.
 function renderAddressKey(src) {
@@ -39,13 +39,13 @@ function renderAddressKey(src) {
 function paintStandins(root = document) {
   if (!renderKnown) return;
   root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
-    fig.classList.toggle("standin", thumbKind(fig.dataset.path) === "thumb_embedded");
+    fig.classList.toggle("standin", thumbKind(fig.dataset.path) === "thumb-embedded");
   });
   // A stack's cover is its top sheet.
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
     const top = imgs[imgs.length - 1];
-    if (top) stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb_embedded");
+    if (top) stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb-embedded");
   });
 }
 
