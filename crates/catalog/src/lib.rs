@@ -481,6 +481,26 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
+    /// The caption on one photo (None when it has none or is unknown).
+    pub fn caption_of(&self, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// Set (or, with None, clear) a photo's caption. The photo must exist: a caption never makes a
+    /// row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
+    /// `edited_at`.
+    pub fn set_caption(&self, path: &str, caption: Option<&str>) -> Result<()> {
+        self.tx.execute(
+            "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
+            params![pathkey::canon(path), caption],
+        )?;
+        Ok(())
+    }
+
     /// The members (bare filenames) of collection `coll` that have no photo
     /// row, i.e. are no longer there. Restoring a stack that names one would
     /// create a row, and a phantom frame, for a file that is gone.

@@ -27,6 +27,7 @@ pub const STACK: &str = "stack";
 pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
+pub const CAPTION: &str = "caption";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
 
@@ -68,6 +69,8 @@ pub struct StackName {
 pub enum Op {
     /// A photo's pick/reject flag (1, -1, 0).
     SetFlag { path: String, flag: i8 },
+    /// A photo's caption (#529); `None` clears it.
+    SetCaption { path: String, caption: Option<String> },
     /// A grouping's stored name, and the name of the stack it sits in.
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's pinned cover frame.
@@ -158,6 +161,8 @@ pub enum Fact {
     Develop { path: String, edit: Map<String, Value> },
     /// This HDR merge's regions changed (an edit, an undo or a redo).
     HdrRegions { merge: String },
+    /// This photo's caption, now `caption`.
+    Caption { path: String, caption: Option<String> },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -216,6 +221,14 @@ impl Op {
                 }
                 tx.set_flag(path, *flag, by.actor, by.seq)?;
                 Ok(Op::SetFlag { path: path.clone(), flag: before })
+            }
+            Op::SetCaption { path, caption } => {
+                let before = tx.caption_of(path)?;
+                if before == *caption {
+                    return Ok(Op::none());
+                }
+                tx.set_caption(path, caption.as_deref())?;
+                Ok(Op::SetCaption { path: path.clone(), caption: before })
             }
             Op::SetName { scope, key, name, stack } => {
                 let before = tx.name_of(scope, key)?;
@@ -363,6 +376,7 @@ impl Op {
         for op in self.flat() {
             match op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
+                Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
                 Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
@@ -387,7 +401,7 @@ impl Op {
         self.flat()
             .into_iter()
             .filter_map(|op| match op {
-                Op::SetFlag { path, .. } => Some(path.as_str()),
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } => Some(path.as_str()),
                 _ => None,
             })
             .collect()
@@ -418,6 +432,9 @@ impl Op {
             }
             // The stack's own name follows the grouping's name; it is not a
             // separate state check (a regroup replaces the stack, not the name).
+            (Op::SetCaption { path: p, caption: c }, Op::SetCaption { path: q, caption: d }) => {
+                pathkey::canon(p) == pathkey::canon(q) && c == d
+            }
             (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
                 s == t && k == l && n == m
             }
@@ -506,6 +523,7 @@ impl Op {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
                 }
                 Op::SetHdrRegions { merge, .. } => out.push(Fact::HdrRegions { merge: merge.clone() }),
+                Op::SetCaption { path, caption } => out.push(Fact::Caption { path: pathkey::canon(path), caption: caption.clone() }),
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
@@ -655,6 +673,30 @@ mod tests {
         assert_ne!(read(&c), start, "the batch changed something");
         c.transaction(|tx| inv.apply(tx, &by())).unwrap();
         assert_eq!(read(&c), start, "the inverse of a batch puts everything back");
+    }
+
+    /// #529: a caption goes on, comes off, round-trips through its inverse, and is no-op when unchanged;
+    /// the Op needs the photo to exist, and the fact says what the caption is now.
+    #[test]
+    fn a_caption_round_trips_and_needs_its_photo() {
+        let c = with_stacks("caption");
+        let set = |text: Option<&str>| Op::SetCaption { path: A.into(), caption: text.map(str::to_string) };
+        c.transaction(|tx| {
+            assert_eq!(tx.caption_of(A)?, None);
+            let inv = set(Some("misty morning")).apply(tx, &by())?;
+            assert_eq!(tx.caption_of(A)?.as_deref(), Some("misty morning"));
+            assert_eq!(inv, set(None), "the inverse is the caption it replaced");
+            assert!(set(Some("misty morning")).apply(tx, &by())?.is_empty(), "the same caption is no change");
+            let facts = set(Some("misty morning")).facts(&inv, tx)?;
+            assert_eq!(facts, vec![Fact::Caption { path: A.into(), caption: Some("misty morning".into()) }]);
+            inv.apply(tx, &by())?;
+            assert_eq!(tx.caption_of(A)?, None, "undone");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(set(Some("x")).photos(), vec![A], "it must not create a phantom frame");
+        assert!(set(Some("x")).same_effect(&set(Some("x"))) && !set(Some("x")).same_effect(&set(Some("y"))));
+        assert_eq!(set(None).targets(), vec![(A.to_string(), CAPTION)]);
     }
 
     #[test]

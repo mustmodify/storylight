@@ -2197,6 +2197,34 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 num("was_tint"),
             )))
         }
+        "photo.caption.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to caption (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let caption = args.and_then(|a| a.get("caption")).cloned().ok_or("caption is required: the text, or null to clear it.")?;
+            let reply = bus_request(
+                crate::mutations::caption::TOPIC,
+                json!({ "paths": paths, "caption": caption, "actor": Actor::Assistant }),
+            )?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let said = reply
+                .get("caption")
+                .and_then(Value::as_str)
+                .map(|c| format!("Captioned \"{c}\" on"))
+                .unwrap_or_else(|| "Cleared the caption on".to_string());
+            Ok(text_reply(if n == 0 {
+                format!("Nothing changed: {} photo(s) already had that caption.", names.len())
+            } else {
+                format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            }))
+        }
         "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = match args.and_then(|a| a.get("filename")) {
