@@ -4457,6 +4457,130 @@
       results.push({ name: "HDR Eligibility (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- click-and-drag select in the collection grid (#644) ---------------------------------------
+    // A drag that starts on empty space (the gaps between stacks, the padding round the grid) draws a rectangle and
+    // selects every stack it crosses; a drag that starts on a stack is that stack's own (drag to stack, hand order).
+    // It works with the stack drawer closed and open (a press on the grid with the drawer open closes the drawer and
+    // starts the rectangle), Shift adds, and a drag past the bottom edge scrolls the grid and goes on selecting.
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active") };
+      try {
+        views.library.classList.add("active");
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${key}-${n}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 12 }, (_, i) => mk(`g${i}`, ["a", "b"]));
+        const paint = () => {
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          selectedGroupings.clear();
+        };
+        paint();
+        const tiles = () => [...body.querySelectorAll(".groupings .grouping")];
+        const keys = () => [...selectedGroupings].sort();
+        const ptr = (type, target, x, y, extra = {}) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 11, ...extra }));
+        const crossed = (a, b) => {
+          const [l, r, t, bt] = [Math.min(a[0], b[0]), Math.max(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[1], b[1])];
+          return tiles().filter((el) => { const q = el.getBoundingClientRect(); return q.left < r && q.right > l && q.top < bt && q.bottom > t; }).map((el) => el.dataset.key).sort();
+        };
+        // empty space: the gap just right of the first stack, in the grid's own box
+        const gapPoint = () => { const [t0, t1] = tiles(); const a = t0.getBoundingClientRect(), b = t1.getBoundingClientRect(); return [(a.right + b.left) / 2, a.top + 20]; };
+        const drag = async (from, to, extra = {}) => {
+          // the page's results listing lies over the fixture, so the press goes to the grid, at the gap's place
+          ptr("pointerdown", body.querySelector(".groupings"), from[0], from[1], extra);
+          ptr("pointermove", document.body, (from[0] + to[0]) / 2, (from[1] + to[1]) / 2, extra);
+          ptr("pointermove", document.body, to[0], to[1], extra);
+          await wait(30);
+        };
+        const end = (at) => { ptr("pointerup", document.body, at[0], at[1]); };
+
+        const g = gapPoint();
+        const t0 = tiles()[0];
+        const r3 = tiles()[3].getBoundingClientRect();
+        const to = [r3.left + r3.width / 2, r3.top + r3.height / 2];
+        {
+          // the page's own results listing lies over the fixture, so the press is sent to the grid at the gap's place
+          const grid = body.querySelector(".groupings").getBoundingClientRect();
+          const inGrid = g[0] > grid.left && g[0] < grid.right && g[1] > grid.top && g[1] < grid.bottom;
+          const onTile = tiles().some((el) => { const q = el.getBoundingClientRect(); return g[0] >= q.left && g[0] <= q.right && g[1] >= q.top && g[1] <= q.bottom; });
+          ok("the gap between two stacks is empty space inside the grid", inGrid && !onTile, `${g.map(Math.round)} grid ${Math.round(grid.left)},${Math.round(grid.top)} ${Math.round(grid.width)}x${Math.round(grid.height)}`);
+        }
+        await drag(g, to);
+        const want = crossed(g, to);
+        ok("a drag from empty space selects every stack the rectangle crosses", want.length >= 2 && JSON.stringify(keys()) === JSON.stringify(want), `${keys()} against ${want}`);
+        ok("...and draws a rectangle while it goes", !!document.querySelector(".rubber-band"));
+        end(to);
+        ok("...which goes when it is let go", !document.querySelector(".rubber-band"));
+
+        // Shift adds to what is selected
+        selectedGroupings.clear();
+        selectedGroupings.add("g11");
+        await drag(g, to, { shiftKey: true });
+        end(to);
+        ok("Shift+drag adds to the selection", selectedGroupings.has("g11") && want.every((k) => selectedGroupings.has(k)), keys().join());
+
+        // a drag that starts on a stack is not a rectangle
+        selectedGroupings.clear();
+        const onTile = t0.querySelector(".stack").getBoundingClientRect();
+        ptr("pointerdown", t0.querySelector(".stack"), onTile.left + 10, onTile.top + 10);
+        ptr("pointermove", document.body, onTile.left + 200, onTile.top + 200);
+        await wait(20);
+        ok("a drag that starts on a stack draws no rectangle and selects nothing", !document.querySelector(".rubber-band") && keys().length === 0, keys().join());
+        end([onTile.left + 200, onTile.top + 200]);
+
+        // with the stack drawer open: the press closes it and the rectangle still selects
+        selectedGroupings.clear();
+        selectedGroupings.add("g1");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
+        ok("(a stack is open)", document.body.classList.contains("loupe-open") && !!document.querySelector(".stack-loupe:not(.leaving)"));
+        selectedGroupings.clear();
+        const g2 = gapPoint();
+        const t3b = tiles()[3].getBoundingClientRect();
+        const to2 = [t3b.left + t3b.width / 2, t3b.top + t3b.height / 2];
+        await drag(g2, to2);
+        ok("with a stack open, a drag from empty space in the grid closes it", !document.querySelector(".stack-loupe:not(.leaving)") && !document.body.classList.contains("loupe-open"));
+        ok("...and still selects what the rectangle crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2, to2)), `${keys()} against ${crossed(g2, to2)}`);
+        end(to2);
+        // a drag past the bottom edge scrolls the grid and goes on selecting what comes into view
+        // (what scrolls is whichever ancestor the layout makes scroll, or the page)
+        const scrollers = () => { const out = [document.scrollingElement || document.documentElement]; for (let el = body.querySelector(".groupings"); el; el = el.parentElement) out.push(el); return out; };
+        const toTop = () => scrollers().forEach((el) => { el.scrollTop = 0; });
+        const scrolledBy = () => Math.max(...scrollers().map((el) => el.scrollTop));
+        paint();
+        toTop();
+        await wait(30);
+        const lastTile = tiles()[tiles().length - 1];
+        const startPoint = gapPoint();
+        const below = tiles().filter((el) => el.getBoundingClientRect().top > window.innerHeight).map((el) => el.dataset.key);
+        ptr("pointerdown", body.querySelector(".groupings"), startPoint[0], startPoint[1]);
+        ptr("pointermove", document.body, startPoint[0] + 30, startPoint[1] + 30);
+        ptr("pointermove", document.body, startPoint[0] + 30, window.innerHeight - 6);
+        await wait(600);
+        const scrolled = scrolledBy();
+        ok("with the pointer at the bottom edge the grid scrolls", below.length > 0 && scrolled > 0, `scrollY ${scrolled}, ${below.length} stacks below the first screen`);
+        ok("...and the rectangle reaches stacks that were below the first screen", below.some((k) => selectedGroupings.has(k)), `${keys()} (below: ${below})`);
+        ptr("pointerup", document.body, startPoint[0] + 30, window.innerHeight - 6);
+        const stopAt = scrolledBy();
+        await wait(150);
+        ok("...and stops scrolling when it is let go", scrolledBy() === stopAt, `${stopAt} then ${scrolledBy()}`);
+        toTop();
+      } finally {
+        closeLoupe();
+        document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
+        selectedGroupings.clear();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "drag select in the collection grid (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

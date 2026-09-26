@@ -4821,7 +4821,9 @@ function reopenForRebuiltViewport() {
 // Uses pointerdown, capture-phase, scoped to the collection body: a drag OUT of
 // the drawer starts inside it, so it's naturally excluded (and stays open, per
 // spec), and header chrome / the cog / tabs / dialogs are untouched. Stopping
-// propagation keeps the underlying stack from also opening on this same press.
+// propagation keeps the underlying stack from also opening on this same press;
+// a press on empty space (the gaps, the padding) has no stack to protect, so it
+// is let through: the same press starts the selection rectangle (#644).
 document.addEventListener(
   "pointerdown",
   (e) => {
@@ -4829,8 +4831,15 @@ document.addEventListener(
     const loupe = document.querySelector(".stack-loupe");
     if (!loupe || loupe.contains(e.target)) return;
     if (!e.target.closest("#library-body")) return; // only the collection area
-    e.stopPropagation();
-    closeLoupe();
+    const onSomething = e.target.closest(".grouping, input, textarea, button, a, select");
+    if (onSomething) {
+      e.stopPropagation();
+      closeLoupe();
+    } else {
+      // Closing draws the grid again and the press lands on a grid that is gone: the rectangle's own handler (below,
+      // in this same event) must see the press first, so the drawer closes just after it.
+      setTimeout(closeLoupe, 0);
+    }
   },
   true
 );
@@ -4873,14 +4882,17 @@ document.addEventListener(
     const body = target.closest("#library-body");
     const grid = body && body.querySelector(".groupings");
     if (grid && !target.closest(".collection-head")) {
+      // The grid is found again each time: the press that starts the rectangle may close the drawer, and the grid
+      // is drawn again when it does (#644), so the element at the press is gone by the first move.
+      const nowGrid = () => body.querySelector(".groupings") || grid;
       return {
-        getTiles: () => [...grid.querySelectorAll(".grouping")],
+        getTiles: () => [...nowGrid().querySelectorAll(".grouping")],
         getKey: (el) => el.dataset.key,
         isSelected: (k) => selectedGroupings.has(k),
         select: (k) => selectedGroupings.add(k),
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
-          grid.querySelectorAll(".grouping").forEach((el) => {
+          nowGrid().querySelectorAll(".grouping").forEach((el) => {
             el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
           });
           updateGroupingMergeBar();
@@ -4891,16 +4903,34 @@ document.addEventListener(
     return null;
   }
 
+  // What scrolls under the tiles: the nearest scrolling ancestor of the first tile, else the page.
+  function scrollerOf(ctx) {
+    const first = ctx.getTiles()[0];
+    for (let el = first && first.parentElement; el && el !== document.body; el = el.parentElement) {
+      const o = getComputedStyle(el).overflowY;
+      if ((o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+  const EDGE = 40; // px from the top or bottom of what scrolls where the rectangle starts to scroll it
+  const scrollTopOf = (sc) => (sc === document.scrollingElement || sc === document.documentElement ? window.scrollY : sc.scrollTop);
+  const viewOf = (sc) => (sc === document.scrollingElement || sc === document.documentElement ? { top: 0, bottom: window.innerHeight } : sc.getBoundingClientRect());
+
   let rb = null;
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     if (e.target.closest("input, textarea, button, a, select")) return;
     const ctx = contextFor(e.target);
     if (!ctx || e.target.closest(ctx.tileSelector)) return;
+    const sc = scrollerOf(ctx);
     rb = {
       ctx,
+      sc,
       x: e.clientX,
-      y: e.clientY,
+      // the start is kept in the content's own coordinates: it moves with the tiles when the grid scrolls
+      ay: e.clientY + scrollTopOf(sc),
+      last: { x: e.clientX, y: e.clientY },
+      timer: null,
       moved: false,
       box: null,
       pid: e.pointerId,
@@ -4909,20 +4939,14 @@ document.addEventListener(
         : new Set(),
     };
   });
-  document.addEventListener("pointermove", (e) => {
-    if (!rb) return;
-    if (!rb.moved && Math.hypot(e.clientX - rb.x, e.clientY - rb.y) < 6) return;
-    if (!rb.moved) {
-      rb.moved = true;
-      rb.box = document.createElement("div");
-      rb.box.className = "rubber-band";
-      document.body.appendChild(rb.box);
-      try { document.body.setPointerCapture(rb.pid); } catch {}
-    }
-    const left = Math.min(rb.x, e.clientX);
-    const top = Math.min(rb.y, e.clientY);
-    const w = Math.abs(e.clientX - rb.x);
-    const h = Math.abs(e.clientY - rb.y);
+  // The rectangle from where the press was to the pointer, and what it crosses.
+  function updateRubberBand() {
+    const e = rb.last;
+    const startY = rb.ay - scrollTopOf(rb.sc);
+    const left = Math.min(rb.x, e.x);
+    const top = Math.min(startY, e.y);
+    const w = Math.abs(e.x - rb.x);
+    const h = Math.abs(e.y - startY);
     Object.assign(rb.box.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
     const box = { left, top, right: left + w, bottom: top + h };
     const { ctx } = rb;
@@ -4939,10 +4963,39 @@ document.addEventListener(
       else if (!hit.has(k) && ctx.isSelected(k)) ctx.deselect(k);
     }
     ctx.onChange();
+  }
+  // With the pointer near the top or bottom edge the grid scrolls, faster the closer to (or past) the edge, and the
+  // rectangle goes on growing over what comes into view.
+  function scrollStep() {
+    if (!rb || !rb.moved) return;
+    const view = viewOf(rb.sc);
+    const y = rb.last.y;
+    let dy = 0;
+    if (y > view.bottom - EDGE) dy = Math.min(24, 4 + (y - (view.bottom - EDGE)) / 2);
+    else if (y < view.top + EDGE) dy = -Math.min(24, 4 + (view.top + EDGE - y) / 2);
+    if (dy) {
+      rb.sc.scrollBy(0, dy);
+      updateRubberBand();
+    }
+  }
+  document.addEventListener("pointermove", (e) => {
+    if (!rb) return;
+    if (!rb.moved && Math.hypot(e.clientX - rb.x, e.clientY - (rb.ay - scrollTopOf(rb.sc))) < 6) return;
+    if (!rb.moved) {
+      rb.moved = true;
+      rb.box = document.createElement("div");
+      rb.box.className = "rubber-band";
+      document.body.appendChild(rb.box);
+      try { document.body.setPointerCapture(rb.pid); } catch {}
+      rb.timer = setInterval(scrollStep, 16);
+    }
+    rb.last = { x: e.clientX, y: e.clientY };
+    updateRubberBand();
   });
   const finish = () => {
     if (!rb) return;
     try { document.body.releasePointerCapture(rb.pid); } catch {}
+    if (rb.timer) clearInterval(rb.timer);
     if (rb.box) rb.box.remove();
     rb = null;
   };
