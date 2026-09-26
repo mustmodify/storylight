@@ -92,8 +92,12 @@ render settings first:
 - **Shoot order:** `frame_list` with `sort:"time"`; filename order breaks when
   the camera's counter wraps.
 
-A call for a whole album is then one line:
+A small album (up to about 50 frames) is then one call:
 `frame_render {collection_id, flag:"pick", exclude:[...], long_edges:[1600,480], max_kb:400, out_dir:"<abs>/images"}`.
+**A big one is rendered in chunks of about 50 frames per call** (list the picks
+with `frame_list` `flag:"pick"` `sort:"time"`, then pass `filenames` in slices
+of 50 with the same `out_dir`): one 400-frame call can hit the client's timeout
+and holds up every other tool. `manifest.json` keeps growing across the calls.
 
 ## 2. The page
 

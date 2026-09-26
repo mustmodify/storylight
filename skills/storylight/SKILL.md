@@ -116,7 +116,10 @@ Tags only exist after the collection has been opened in the app once.
    quality 100: 1-2.5 MB each at 1600 px, far too big for a web album. Above 20
    frames the reply is a summary; read `manifest.json` in `out_dir` for each
    file's width and height (for the `<img width height>` attributes), or pass
-   `verbose:true`. Leave `out_dir` out and the files go to
+   `verbose:true`. **Render a big job in chunks of about 50 frames per call**
+   (e.g. `filenames` in slices of 50, same `out_dir`; the manifest keeps
+   growing across calls), not one 400-frame call: a call that long can hit the
+   client's timeout and holds up every other tool while it runs. Leave `out_dir` out and the files go to
    `%USERPROFILE%\Pictures\Storylight renders\<collection name>`; a folder whose
    longest file path would pass 240 characters is refused. To put the frames in
    shoot order (an album reads in the order it was shot), `frame_list` with

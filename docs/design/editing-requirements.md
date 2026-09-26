@@ -218,7 +218,7 @@ last), except that Sky moves up to the first step.
 | M7 | An AI mask stores its computed segmentation with the model's id and hash, so renders and exports never need the model (replaces masking.md rec 5). | MUST |
 | M8 | Masks are named and reusable, persisted in the catalog (already recommended). | SHOULD |
 | M9 | Objects: click or draw a box to mask one thing. SAM 2.1 hiera-tiny (Apache-2.0, about 111 MB ONNX) or EfficientViT-SAM (Apache-2.0). Not SAM 3: its licence fails Storylight's GPL-compatible rule. | SHOULD |
-| M10 | Landscape classes (sky, vegetation, water, ground, ...): the EfficientViT-Seg route already trialled. | SHOULD |
+| M10 | Landscape classes (sky, vegetation, water, ground, ...): the EfficientViT-Seg route already trialled. JW, 2026-09-20, rejecting a special "dappled light" tool: "If we need 'landscape detection' or some landscape-specific detection, I'll use that all year so sure. :P" Year-round value, so it goes with step 2's Sky, sharing its model (one segmentation gives sky, vegetation, water and ground at once). | SHOULD |
 | M11 | People parts (skin, eyes, lips, hair, clothes), choosing which person. No clean-licence model was found; the face-parsing model's training data is non-commercial. | SHOULD |
 | M12 | AI masks rebuild when a preset or a synced edit is applied to another photo. | SHOULD |
 | M13 | Depth range mask from an AI depth map (Depth Anything V2 Small, Apache-2.0, 50 MB fp16), and Lens Blur from it. | LATER |

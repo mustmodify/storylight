@@ -5575,6 +5575,54 @@ mod tests {
         assert!(vp.detail.is_none(), "zoomed out: the window is dropped");
     }
 
+    /// #78 1a, measured: Luminance noise reduction reaches the 100% picture, not just the fit
+    /// view. A grainy raw is drawn from the working image (`export_fit_rgb8`, the fit view) and at
+    /// 100% through the full-resolution window (`export_rgb8` tiles, what the 100% view and a
+    /// full-size export show), with Luminance off and at full; the grain left in each, as a share
+    /// of the grain with it off, must fall by about the same amount in both.
+    #[test]
+    fn luminance_noise_reduction_reaches_the_full_resolution_window_and_the_export() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        // High-ISO grain: about +-7% around a mid-shadow, not the fixture's +-33%, which a filter
+        // that keeps edges rightly keeps.
+        let mut raw = synthetic_raw(512);
+        for (i, v) in raw.bayer.iter_mut().enumerate() {
+            // A hash, not `i * k % m`: that is a lattice, not noise.
+            let mut x = (i as u32).wrapping_mul(0x9E37_79B1);
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x85EB_CA6B);
+            x ^= x >> 13;
+            x = x.wrapping_mul(0xC2B2_AE35);
+            x ^= x >> 16;
+            *v = (1600.0 + ((x & 0xFFFF) as f32 / 65535.0 - 0.5) * 240.0) as u16;
+        }
+        vp.load_decoded(&raw).expect("load");
+        // The grain (spread of luma around its 3x3 average) of a square export, on the whole frame.
+        let grain = |e: &ExportImage| {
+            assert_eq!(e.w, e.h);
+            let s = e.w as usize;
+            let img: Vec<[f32; 3]> = e.rgb.chunks_exact(3).map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]).collect();
+            // Away from the border: the blur there averages in what is outside the picture.
+            let inside: Vec<bool> = (0..s * s).map(|k| (4..s - 4).contains(&(k % s)) && (4..s - 4).contains(&(k / s))).collect();
+            measure(&img, s, &inside, &vec![false; s * s])[1]
+        };
+        let mut left = Vec::new(); // [off, on] for fit and for 100%
+        for lum in [0.0f32, 1.0] {
+            vp.params.noise_luminance = lum;
+            let fit = vp.export_fit_rgb8(256).expect("fit view");
+            let full = vp.export_rgb8(256, 8, &mut |_, _| true).expect("100% export");
+            left.push((grain(&fit), grain(&full)));
+        }
+        let (fit_ratio, full_ratio) = (left[1].0 / left[0].0, left[1].1 / left[0].1);
+        eprintln!("grain left with Luminance 100: fit view {fit_ratio:.3} (of {:.4}), 100% {full_ratio:.3} (of {:.4})", left[0].0, left[0].1);
+        assert!(left[0].0 > 0.001 && left[0].1 > 0.001, "the fixture has grain to remove: {left:?}");
+        assert!(fit_ratio < 0.7, "the fit view is denoised: {fit_ratio}");
+        assert!(full_ratio < 0.7, "the 100% picture is denoised too: {full_ratio}");
+    }
+
     /// How long one denoise rebuild takes on the largest window it can get
     /// (DETAIL_MAX_PX). It is submitted from the render thread when a noise
     /// slider moves, so its GPU time has to stay short.
