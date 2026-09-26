@@ -336,6 +336,16 @@ fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
 }
 
+/// `note` in front of a text reply's text.
+fn prepend_text(mut reply: Value, note: &str) -> Value {
+    if let Some(t) = reply.pointer_mut("/content/0/text") {
+        if let Some(old) = t.as_str() {
+            *t = Value::String(format!("{note}{old}"));
+        }
+    }
+    reply
+}
+
 /// A text histogram of scores by grade (A..F, the README's bands), with the
 /// range and median — what an assistant needs to choose a sensible `min_score`
 /// rather than guess one. Empty input reads as such.
@@ -952,7 +962,7 @@ const HISTOGRAM_MAX_FRAMES: usize = 16;
 /// `edited` false the photo as an untouched one), measured on the same render `frame_render`
 /// makes, shrunk to fit `long_edge`. JSON, in the order asked (#623). Develops each photo, so it
 /// needs the GPU; a photo that cannot be developed is listed with the reason, not dropped.
-fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edited: bool, long_edge: u32) -> Result<Value, String> {
+fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edited: bool, long_edge: u32, region: &str) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > HISTOGRAM_MAX_FRAMES {
         return Err(format!("filenames is 1 to {HISTOGRAM_MAX_FRAMES} photos, got {}.", filenames.len()));
@@ -969,16 +979,111 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
         let measured = crate::export::develop_photo_as(cat, &src_str, Some(long_edge), &cancel, &mut |_, _| true, edited)
             .map_err(|e| e.message())
             .and_then(|d| {
-                storylight_library::histogram::measure_rgb8(d.image.w, d.image.h, &d.image.rgb).ok_or_else(|| "the developed picture is empty".to_string())
+                let frame = storylight_library::histogram::measure_rgb8(d.image.w, d.image.h, &d.image.rgb).ok_or_else(|| "the developed picture is empty".to_string())?;
+                // inside the faces or people, on the same picture, with the crop of the edit that was developed
+                let area = (region != "frame").then(|| {
+                    let edit = if edited { crate::stored_edit(cat, &src_str).ok().flatten().unwrap_or_default() } else { Default::default() };
+                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb)
+                });
+                Ok((frame, area))
             });
         photos.push(match measured {
-            Ok(h) => json!({ "filename": name, "edited": edited, "histogram": h }),
+            Ok((h, Some(area))) => json!({ "filename": name, "edited": edited, "histogram": h, "region": area }),
+            Ok((h, None)) => json!({ "filename": name, "edited": edited, "histogram": h }),
             Err(why) => json!({ "filename": name, "failed": why }),
         });
     }
     serde_json::to_string_pretty(&json!({ "measured_on": format!("the developed picture shrunk to fit {long_edge} px, 8 bits a channel; brightness is Rec. 709 luma of the encoded values"), "photos": photos }))
         .map(text_reply)
         .map_err(|e| e.to_string())
+}
+
+/// The values of the given settings on a photo as Develop shows them now (a raw's capture sharpening included).
+fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let params = cat.develop_get(path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
+    let (shown, _) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
+    settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
+}
+
+/// A setting's value for a reply: a number with at most three decimals ("0.3", "5"), anything else as it is.
+fn shown_value(v: &Value) -> String {
+    match v.as_f64() {
+        Some(n) => {
+            let t = format!("{n:.3}");
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        }
+        None => v.to_string(),
+    }
+}
+
+/// "b.jpg: exposure 0 -> 0.3, temp 0 -> 5": every setting whose value changed, before and after; None when none did.
+fn before_after(name: &str, before: &serde_json::Map<String, Value>, after: &serde_json::Map<String, Value>) -> Option<String> {
+    let parts: Vec<String> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k} {} -> {}", before.get(k).map(shown_value).unwrap_or_else(|| "unset".into()), shown_value(v)))
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("{name}: {}", parts.join(", ")))
+    }
+}
+
+/// A face or person box (fractions of the upright frame) on the developed picture (fractions of the crop): the crop
+/// takes its insets off each edge; what the crop cuts off a box is clipped away, and a box the crop removes is None.
+fn box_on_picture(b: [f32; 4], crop: [f32; 4]) -> Option<[f32; 4]> {
+    let [l, t, r, bt] = crop;
+    let (w, h) = (1.0 - l - r, 1.0 - t - bt);
+    if w <= 1e-4 || h <= 1e-4 {
+        return None;
+    }
+    let out = [((b[0] - l) / w).max(0.0), ((b[1] - t) / h).max(0.0), ((b[2] - l) / w).min(1.0), ((b[3] - t) / h).min(1.0)];
+    (out[2] - out[0] > 1e-4 && out[3] - out[1] > 1e-4).then_some(out)
+}
+
+/// The numbers of the pixels inside `b` (fractions of the picture); None for a box with no pixels.
+fn measure_box(w: u32, h: u32, rgb: &[u8], b: [f32; 4]) -> Option<storylight_library::histogram::PictureHistogram> {
+    let (x0, x1) = (((b[0] * w as f32).floor() as u32).min(w), ((b[2] * w as f32).ceil() as u32).min(w));
+    let (y0, y1) = (((b[1] * h as f32).floor() as u32).min(h), ((b[3] * h as f32).ceil() as u32).min(h));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut part = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 3) as usize);
+    for y in y0..y1 {
+        let from = ((y * w + x0) * 3) as usize;
+        part.extend_from_slice(&rgb[from..from + ((x1 - x0) * 3) as usize]);
+    }
+    storylight_library::histogram::measure_rgb8(x1 - x0, y1 - y0, &part)
+}
+
+/// The most boxes of a kind `histogram_get` measures in one photo (the largest faces; people in the order found).
+const REGION_MAX_BOXES: usize = 4;
+
+/// What `histogram_get`'s `region` says about one developed photo: the numbers inside each face or person box,
+/// or why there are none (no detections, or an edit whose rotation or flip the boxes are not mapped through).
+fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8]) -> Value {
+    let boxes = match kind {
+        "face" => storylight_library::stored_face_boxes(src),
+        _ => storylight_library::stored_person_boxes(src),
+    };
+    let Some(boxes) = boxes.filter(|b| !b.is_empty()) else {
+        return json!({ "kind": kind, "found": 0, "note": format!("no {kind} was found in this frame (or its analysis has not run: frame_analysis_get shows what is stored)") });
+    };
+    if edit.rotate_quarters.rem_euclid(4) != 0 || edit.flip_h || edit.flip_v || edit.straighten != 0.0 {
+        return json!({ "kind": kind, "found": boxes.len(), "note": "this photo's edit rotates, flips or straightens it, and the boxes are not mapped through that yet: measure the whole picture, or clear that part of the edit" });
+    }
+    let crop = [edit.crop_left, edit.crop_top, edit.crop_right, edit.crop_bottom];
+    let measured: Vec<Value> = boxes
+        .iter()
+        .take(REGION_MAX_BOXES)
+        .filter_map(|b| box_on_picture(*b, crop))
+        .filter_map(|b| measure_box(w, h, rgb, b).map(|hist| json!({ "box": b, "histogram": hist })))
+        .collect();
+    if measured.is_empty() {
+        return json!({ "kind": kind, "found": boxes.len(), "note": format!("every {kind} box lies outside the crop") });
+    }
+    json!({ "kind": kind, "found": boxes.len(), "boxes": measured })
 }
 
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
@@ -1359,6 +1464,8 @@ struct RenderRequest<'a> {
     out_dir: Option<&'a str>,
     min_score: Option<f32>,
     verbose: bool,
+    /// A dry run (#646): these Develop settings on top of each frame's stored edit; nothing is stored.
+    settings: Option<serde_json::Map<String, Value>>,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -1684,7 +1791,11 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         #[cfg(test)]
         RENDER_DEVELOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // One develop at the largest edge; the smaller sizes are shrunk from it.
-        let developed = crate::export::develop_photo(cat, &src_str, Some(big), &storylight_pipeline::CancelFlag::default(), &mut |_, _| true);
+        let cancel = storylight_pipeline::CancelFlag::default();
+        let developed = match &req.settings {
+            Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
+            None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
+        };
         let developed = match developed {
             Ok(d) => d,
             Err(e) => {
@@ -1994,17 +2105,28 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
                 }
                 let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+                let before: Vec<_> = paths.iter().map(|p| shown_settings(&ctx.catalog, p, settings)).collect();
                 let reply = bus_request(
                     crate::mutations::develop::TOPIC,
                     json!({ "paths": paths, "settings": settings, "mode": mode, "actor": Actor::Assistant }),
                 )?;
                 let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
                 let keys: Vec<&str> = settings.keys().map(String::as_str).collect();
+                let lines: String = names
+                    .iter()
+                    .zip(&paths)
+                    .zip(&before)
+                    .filter_map(|((n, p), b)| before_after(n, b, &shown_settings(&ctx.catalog, p, settings)))
+                    .collect::<Vec<_>>()
+                    .join("
+");
                 return Ok(text_reply(if changed == 0 {
                     format!("Nothing changed: {} photo(s) already had those settings.", names.len())
                 } else {
                     format!(
-                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.
+Before -> after:
+{lines}",
                         if mode == "add" { "Added to" } else { "Set" },
                         keys.join(", "),
                         names.len()
@@ -2041,13 +2163,17 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if before == after {
                 return Ok(text_reply(format!("{filename} already has those settings; nothing changed.")));
             }
+            let shown_before = shown_settings(&ctx.catalog, &path, settings);
             let reply = bus_request(
                 crate::mutations::develop::TOPIC,
                 json!({ "path": path, "before": before, "after": after, "actor": Actor::Assistant }),
             )?;
             let changed = reply.get("changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let line = before_after(filename, &shown_before, &shown_settings(&ctx.catalog, &path, settings)).unwrap_or_default();
             Ok(text_reply(format!(
-                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change."
+                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.
+Before -> after:
+{line}"
             )))
         }
         "history.undo" | "history.redo" => {
@@ -2196,13 +2322,22 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("histogram_get") => match text("collection_id") {
-                    Some(id) => histogram_get(
-                        &ctx.catalog,
-                        id,
-                        &strings("filenames"),
-                        args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
-                        int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
-                    ),
+                    Some(id) => match text("region") {
+                        None | Some("frame") => Ok("frame"),
+                        Some("face") => Ok("face"),
+                        Some("person") => Ok("person"),
+                        Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
+                    }
+                    .and_then(|region| {
+                        histogram_get(
+                            &ctx.catalog,
+                            id,
+                            &strings("filenames"),
+                            args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
+                            int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
+                            region,
+                        )
+                    }),
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("develop_get") => match text("collection_id") {
@@ -2284,6 +2419,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             .and_then(Value::as_array)
                             .map(|a| a.iter().filter_map(Value::as_i64).map(|e| e.clamp(64, 8192) as u32).collect())
                             .unwrap_or_default();
+                        let settings: Result<Option<serde_json::Map<String, Value>>, String> = match args.and_then(|a| a.get("settings")) {
+                            None | Some(Value::Null) => Ok(None),
+                            Some(Value::Object(m)) if !m.is_empty() => crate::mutations::develop::check_settings(m).map(|()| Some(m.clone())),
+                            Some(_) => Err("settings is an object of Develop settings, e.g. {\"exposure\": 0.5} (the keys develop_set takes).".to_string()),
+                        };
+                        let dry = settings.as_ref().ok().and_then(|s| s.as_ref()).map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
                         let several = !listed.is_empty();
                         let mut edges = if several { listed } else { vec![int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32] };
                         edges.sort_unstable_by(|a, b| b.cmp(a));
@@ -2309,8 +2450,13 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                             .and_then(|v| v.as_f64())
                                             .map(|v| v.clamp(0.0, 4.0) as f32),
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
+                                        settings: settings?,
                                     },
                                 )
+                            })
+                            .map(|v| match &dry {
+                                Some(keys) => prepend_text(v, &format!("Dry run: {keys} on top of each photo's stored edit. Nothing was saved: the catalog, the edit and the history are untouched.\n")),
+                                None => v,
                             })
                         }
                     }
@@ -2937,6 +3083,28 @@ mod tests {
         assert!(!e, "{t}");
         assert!(root.join("picks").join("a.jpg").exists() && !root.join("picks").join("b.jpg").exists() && !root.join("picks").join("c.jpg").exists(), "{t}");
         assert!(root.join("picks").join("manifest.json").exists());
+
+        // A dry run (#646): `settings` on top of the stored edit, and nothing written to the catalog.
+        let mean = |out: &str, f: &str| -> f64 {
+            let img = image::open(root.join(out).join(f)).unwrap().to_rgb8();
+            img.pixels().map(|p| p.0.iter().map(|c| *c as f64).sum::<f64>() / 3.0).sum::<f64>() / (img.width() * img.height()) as f64
+        };
+        let library = || cat.history_list(crate::mutations::history::LIBRARY, 500).unwrap().len();
+        let steps = library();
+        let (t, e) = run("dry-plain", json!({"filenames": ["a.png"], "long_edge": 256}));
+        assert!(!e, "{t}");
+        let (t, e) = run("dry-bright", json!({"filenames": ["a.png"], "long_edge": 256, "settings": {"exposure": 1.5}}));
+        assert!(!e, "{t}");
+        assert!(mean("dry-bright", "a.jpg") > mean("dry-plain", "a.jpg") + 10.0, "the settings are in the picture: {} against {}", mean("dry-bright", "a.jpg"), mean("dry-plain", "a.jpg"));
+        assert!(t.contains("Dry run") && t.contains("Nothing was saved"), "the reply says it saved nothing: {t}");
+        assert!(cat.develop_get(&path("a.png")).unwrap().is_none(), "no edit was stored");
+        assert_eq!(library(), steps, "no history step was made");
+        // on top of a stored edit: the stored values stay unless the settings name them
+        cat.develop_set(&path("a.png"), &json!({"contrast": 40}).to_string()).unwrap();
+        let (t, e) = run("dry-keeps", json!({"filenames": ["a.png"], "long_edge": 256, "settings": {"exposure": 1.5}}));
+        assert!(!e, "{t}");
+        assert!(mean("dry-keeps", "a.jpg") > mean("dry-plain", "a.jpg") + 5.0, "{t}");
+        assert_eq!(cat.develop_get(&path("a.png")).unwrap().map(|(j, _)| serde_json::from_str::<Value>(&j).unwrap()["exposure"].as_f64().unwrap_or(0.0)), Some(0.0), "the stored edit is as it was");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2953,6 +3121,10 @@ mod tests {
         assert!(e && t.contains("pick"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "long_edges": [100, 200, 300, 400, 500]}));
         assert!(e && t.contains("1 to 4"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "settings": {"wibble": 1}}));
+        assert!(e && t.contains("wibble"), "an unknown setting is named and nothing is rendered (#646): {t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "settings": {}}));
+        assert!(e && t.contains("settings"), "an empty settings object is refused: {t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3002,6 +3174,32 @@ mod tests {
         assert!((p50(&bare["photos"][0]["histogram"]) - p50(ramp)).abs() < 3.0, "edited:false ignores the edit: {bare}");
         assert_eq!(bare["photos"][0]["edited"], false);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #646: a face or person box is in fractions of the upright frame; on the developed picture it is in
+    /// fractions of the crop. A box the crop removes is gone.
+    #[test]
+    fn a_box_follows_the_crop_and_a_cropped_away_box_is_gone() {
+        let same = |a: [f32; 4], b: [f32; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(same(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.0; 4]).unwrap(), [0.3, 0.3, 0.7, 0.7]), "no crop: the box as it is");
+        // 20% off the left and top: (0.3 - 0.2) / 0.8 = 0.125 and (0.7 - 0.2) / 0.8 = 0.625
+        assert!(same(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.2, 0.2, 0.0, 0.0]).unwrap(), [0.125, 0.125, 0.625, 0.625]));
+        // half the box cut off by the right inset is clipped to the picture
+        assert!(same(box_on_picture([0.5, 0.1, 0.9, 0.3], [0.0, 0.0, 0.3, 0.0]).unwrap(), [0.5 / 0.7, 0.1, 1.0, 0.3]));
+        assert!(box_on_picture([0.0, 0.0, 0.1, 0.1], [0.2, 0.2, 0.0, 0.0]).is_none(), "cropped away");
+        assert!(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.6, 0.0, 0.5, 0.0]).is_none(), "a crop with no area has no box");
+    }
+
+    /// #646: a region is measured inside its box only.
+    #[test]
+    fn a_region_is_measured_inside_its_box() {
+        // 100 x 100: black, with a 40 x 40 square of 200 at (30, 30)
+        let rgb: Vec<u8> = (0..100 * 100).flat_map(|i| if (30..70).contains(&(i % 100)) && (30..70).contains(&(i / 100)) { [200u8; 3] } else { [0u8; 3] }).collect();
+        let inside = measure_box(100, 100, &rgb, [0.3, 0.3, 0.7, 0.7]).unwrap();
+        assert!((inside.mean_rgb[0] - 200.0).abs() < 1.0 && (inside.p50 as f64 - 200.0).abs() < 1.0, "{inside:?}");
+        let outside = measure_box(100, 100, &rgb, [0.0, 0.0, 0.2, 0.2]).unwrap();
+        assert!(outside.mean_rgb[0] < 1.0, "{outside:?}");
+        assert!(measure_box(100, 100, &rgb, [0.5, 0.5, 0.5, 0.5]).is_none(), "an empty box measures nothing");
     }
 
     /// The argument checks need no graphics device.
@@ -3394,8 +3592,9 @@ mod tests {
         assert_eq!(c["edited"], false, "an unedited photo: {c}");
         assert_eq!(c["settings"]["exposure"], 0.0, "defaults are filled in: {c}");
         assert_eq!(c["changed"], json!({}), "nothing differs from the defaults: {c}");
-        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.5, "contrast": 10}}));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.5, "contrast": 10}}));
         assert!(!e);
+        assert!(t.contains("d.jpg:") && t.contains("exposure 0 -> 0.5") && t.contains("contrast 0 -> 10"), "the reply gives each changed key's value before and after (#646): {t}");
         let (g, _) = got(json!(["d.jpg", "c.jpg"]));
         assert_eq!(g["photos"][0]["filename"], "d.jpg", "in the order asked: {g}");
         assert_eq!(g["photos"][0]["edited"], true);
@@ -3416,6 +3615,7 @@ mod tests {
         let steps_before = library();
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 0.3, "temp": 5}}));
         assert!(!e, "develop_set on two photos failed: {t}");
+        assert!(t.contains("b.jpg: exposure 0 -> 0.3") && t.contains("c.jpg: exposure 0 -> 0.3") && t.contains("temp 0 -> 5"), "before and after for every photo and key: {t}");
         assert!((value("b.jpg", "exposure") - 0.3).abs() < 1e-6 && (value("c.jpg", "exposure") - 0.3).abs() < 1e-6 && value("c.jpg", "temp") == 5.0, "both written");
         assert_eq!(library(), steps_before + 1, "one step in the library history for the batch");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "nope.jpg"], "settings": {"exposure": 2}}));
@@ -3431,6 +3631,7 @@ mod tests {
         call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 4.9}}));
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 0.3}, "mode": "add"}));
         assert!(!e, "add failed: {t}");
+        assert!(t.contains("b.jpg: exposure 4.9 -> 5") && t.contains("c.jpg: exposure 0 -> 0.3"), "add shows what each photo ended at: {t}");
         assert_eq!(value("b.jpg", "exposure"), 5.0, "4.9 + 0.3 stops at the slider's end");
         assert!((value("c.jpg", "exposure") - 0.3).abs() < 1e-6, "an unedited photo adds to the default");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg"], "settings": {"crop_left": 0.1}, "mode": "add"}));

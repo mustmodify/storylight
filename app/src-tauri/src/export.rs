@@ -253,7 +253,41 @@ pub fn develop_photo_as(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     with_edit: bool,
 ) -> Result<Developed, Failure> {
-    let mut developed = develop_with(cat, src, cancel, with_edit, &mut |vp| match long_edge {
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) })
+}
+
+/// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
+/// written to the catalog (#646). The settings must have been through `mutations::develop::check_settings`.
+pub fn develop_photo_settings(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Developed, Failure> {
+    let stored: serde_json::Value = cat.develop_get(src).ok().flatten().and_then(|(j, _)| serde_json::from_str(&j).ok()).unwrap_or(serde_json::Value::Null);
+    let mut merged = match stored {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    for (k, v) in settings {
+        merged.insert(k.clone(), v.clone());
+    }
+    let edit: crate::DevelopEdit = serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| failed(format!("the settings do not make an edit: {e}")))?;
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit))
+}
+
+/// The photo developed with `edit_override` in place of its stored edit (`None`: the stored one).
+fn develop_photo_edit(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+    edit_override: Option<crate::DevelopEdit>,
+) -> Result<Developed, Failure> {
+    let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
         _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
     })?;
@@ -352,10 +386,13 @@ fn develop_with(
     cat: &Catalog,
     src: &str,
     cancel: &CancelFlag,
-    with_edit: bool,
+    edit_override: Option<crate::DevelopEdit>,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
-    let edit = if with_edit { crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default() } else { Default::default() };
+    let edit = match edit_override {
+        Some(e) => e,
+        None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default(),
+    };
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
