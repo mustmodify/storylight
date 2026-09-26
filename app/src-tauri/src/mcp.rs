@@ -2181,6 +2181,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "develop.preset.remove" => {
+            let name = text("name").ok_or("name is required: the preset to delete (see develop_preset_list).")?;
+            let reply = bus_request(crate::mutations::preset::REMOVE, json!({ "name": name }))?;
+            let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
+            Ok(text_reply(format!("Deleted the preset \"{gone}\". No photo or edit was touched.")))
+        }
         "develop.preset.list" => {
             let reply = bus_request(crate::mutations::preset::LIST, json!({}))?;
             let presets = reply.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -3988,6 +3994,13 @@ mod tests {
         assert_eq!(t.matches("\"name\"").count(), 1, "still one preset: {t}");
         let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
         assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
+        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        assert!(!e && t.contains("Deleted"), "remove failed: {t}");
+        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
+        assert!(t.contains("No presets"), "the look is gone: {t}");
+        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a preset");
+        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));

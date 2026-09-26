@@ -210,6 +210,10 @@ const PRESET_APPLY_AGENT: Agent = Agent {
     about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
 };
+const PRESET_REMOVE_AGENT: Agent = Agent {
+    about: "Delete a saved Develop preset by name (see develop_preset_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
+    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["name"],"additionalProperties":false}"#,
+};
 const PRESET_LIST_AGENT: Agent = Agent {
     about: "The user's saved Develop presets: each one's name, the groups it carries and its settings.",
     params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
@@ -374,7 +378,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PRESET_NAME_PARAMS,
         enabled: always,
         run: preset::delete,
-        mcp: None,
+        mcp: Some(PRESET_REMOVE_AGENT),
     },
     CommandSpec {
         id: "develop.copy.open",
