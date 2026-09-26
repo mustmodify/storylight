@@ -4760,6 +4760,58 @@
       results.push({ name: "copy and paste settings (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Copy settings and Paste settings are commands with keys you can rebind (#647 follow-up) ----------
+    // The keymap holds combos with modifiers as "ctrl+shift+c"; the editor records them; paste.js reads the keymap
+    // (no key of its own); the palette and the keys reach the same code (the backend command publishes a fact).
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ev = (key, mods = {}) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods });
+      const saved = { keys: { copy: KEYMAP.copySettings, paste: KEYMAP.pasteSettings }, wasDevelop: views.develop.classList.contains("active"), clip: settingsClipboard, dev: { ...developState }, path: currentDevelopPath };
+      try {
+        ok("the defaults are Ctrl+Shift+C and Ctrl+Shift+V", JSON.stringify(KEYMAP.copySettings) === '["ctrl+shift+c"]' && JSON.stringify(KEYMAP.pasteSettings) === '["ctrl+shift+v"]', JSON.stringify([KEYMAP.copySettings, KEYMAP.pasteSettings]));
+        ok("the palette has the words copy and paste, for the two commands", PALETTE_WORDS.some((w) => w.words.includes("copy") && w.command === "develop.copy.open") && PALETTE_WORDS.some((w) => w.words.includes("paste") && w.command === "develop.paste.run"));
+        ok("they have names in the keymap editor", KEYMAP_LABELS.copySettings === "Copy settings" && KEYMAP_LABELS.pasteSettings === "Paste settings");
+        ok("Ctrl+Shift+C reads as the copy action, Ctrl+Shift+V as paste", keyAction(ev("C", { ctrlKey: true, shiftKey: true })) === "copySettings" && keyAction(ev("v", { ctrlKey: true, shiftKey: true })) === "pasteSettings");
+        ok("Ctrl+C alone is nobody's, and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === null && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
+        ok("a combo reads on screen as words", keyLabel("ctrl+shift+c") === "Ctrl+Shift+C" && keyLabel("p") === "P");
+        // rebinding: the old combo goes, the new one works
+        setKeyBinding("copySettings", ["ctrl+alt+k"]);
+        ok("rebound to Ctrl+Alt+K: that copies, the old combo does not", keyAction(ev("k", { ctrlKey: true, altKey: true })) === "copySettings" && keyAction(ev("c", { ctrlKey: true, shiftKey: true })) === null);
+        KEYMAP.copySettings = saved.keys.copy;
+
+        // the key opens the card in Develop; nothing without Develop open
+        views.develop.classList.add("active");
+        currentDevelopPath = "E:/x/a.jpg";
+        Object.assign(developState, { exposure: 0.5 });
+        window.dispatchEvent(ev("C", { ctrlKey: true, shiftKey: true }));
+        ok("Ctrl+Shift+C in Develop opens the Copy settings card", !!document.getElementById("copy-card"));
+        closeCopyCard();
+        // the palette and a rebound key reach the same code: the command's fact
+        window.__SL_EMIT("bus://message", { topic: "develop.copy.requested", payload: {}, origin: "backend" });
+        await wait(20);
+        ok("the command's fact (from the palette) opens the card too", !!document.getElementById("copy-card"));
+        document.getElementById("copy-do").click();
+        ok("(copied)", !!settingsClipboard && settingsClipboard.values.exposure === 0.5);
+        const asked = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set").length;
+        window.__SL_EMIT("bus://message", { topic: "develop.paste.requested", payload: {}, origin: "backend" });
+        await wait(40);
+        const sent = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set");
+        ok("the paste command's fact pastes onto the open photo", sent.length === asked + 1 && JSON.stringify(sent[sent.length - 1].args.payload.paths) === JSON.stringify(["E:/x/a.jpg"]), JSON.stringify(sent.slice(-1)));
+      } finally {
+        KEYMAP.copySettings = saved.keys.copy;
+        KEYMAP.pasteSettings = saved.keys.paste;
+        closeCopyCard();
+        if (!saved.wasDevelop) views.develop.classList.remove("active");
+        settingsClipboard = saved.clip;
+        Object.keys(developState).forEach((k) => delete developState[k]);
+        Object.assign(developState, saved.dev);
+        currentDevelopPath = saved.path;
+        document.getElementById("paste-bar")?.remove();
+      }
+    } catch (e) {
+      results.push({ name: "copy and paste settings keys (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

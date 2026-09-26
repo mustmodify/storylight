@@ -26,12 +26,14 @@ const PASTE_WORDS = {
   copied: (groups, name) => `Copied ${groups} from ${name}`,
   nothing: "Nothing to copy: no setting of those groups is set on this photo.",
   paste: "Paste settings",
-  pasteTitle: "Paste the copied settings (Ctrl+Shift+V)",
-  copyButtonTitle: "Copy this photo's settings by group (Ctrl+Shift+C)",
+  pasteTitle: "Paste the copied settings",
+  copyButtonTitle: "Copy this photo's settings by group",
   onStacks: (n, photos) => `Paste ${n === 1 ? "onto 1 stack" : `onto ${n} stacks`} (${photos} photo${photos === 1 ? "" : "s"})`,
   onPhotos: (n) => `Paste onto ${n === 1 ? "1 selected photo" : `${n} selected photos`}`,
   pasted: (groups, n) => `Pasted ${groups} on ${n} photo${n === 1 ? "" : "s"}`,
-  none: "Copy settings first (in Develop, Ctrl+Shift+C).",
+  none: "Copy settings first (in Develop).",
+  copyInDevelop: "Open a photo in Develop to copy its settings.",
+  nowhere: "Select a stack or some photos to paste onto, or open a photo in Develop.",
 };
 
 function settingsGroupsOn() {
@@ -164,27 +166,42 @@ function mountSettingsRow() {
   const row = document.createElement("div");
   row.id = "settings-row";
   row.className = "settings-row";
-  row.innerHTML = `<button type="button" class="btn" id="settings-copy" title="${esc(PASTE_WORDS.copyButtonTitle)}">${esc(PASTE_WORDS.copyTitle)}</button><button type="button" class="btn" id="settings-paste" title="${esc(PASTE_WORDS.pasteTitle)}">${esc(PASTE_WORDS.paste)}</button>`;
+  row.innerHTML = `<button type="button" class="btn" id="settings-copy" title="${esc(PASTE_WORDS.copyButtonTitle + " (" + keyLabel((KEYMAP.copySettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.copyTitle)}</button><button type="button" class="btn" id="settings-paste" title="${esc(PASTE_WORDS.pasteTitle + " (" + keyLabel((KEYMAP.pasteSettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.paste)}</button>`;
   nav.after(row);
   document.getElementById("settings-copy").onclick = openCopyCard;
   document.getElementById("settings-paste").onclick = () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
 }
 mountSettingsRow();
 
+/// Copy settings: in Develop, the open photo's card.
+function copySettingsAction() {
+  if (views.develop.classList.contains("active")) openCopyCard();
+  else showKeyHint(PASTE_WORDS.copyInDevelop);
+}
+
+/// Paste settings: onto the open photo in Develop, else onto the selected photos or stacks.
+function pasteSettingsAction() {
+  if (views.develop.classList.contains("active")) return pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
+  const target = pasteTargets();
+  if (target) return pasteSettings(target.paths);
+  showKeyHint(settingsClipboard ? PASTE_WORDS.nowhere : PASTE_WORDS.none);
+  return false;
+}
+
+// The keys are the keymap's (Settings > Keyboard rebinds them); the palette reaches the same code through the
+// commands' facts (develop.copy.open, develop.paste.run publish them).
 window.addEventListener("keydown", (e) => {
-  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
   if (e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range")) return;
-  const k = e.key.toLowerCase();
-  if (k === "c" && views.develop.classList.contains("active")) {
+  const act = keyAction(e);
+  if (act === "copySettings") {
     e.preventDefault();
-    openCopyCard();
-  } else if (k === "v") {
-    if (views.develop.classList.contains("active")) {
-      e.preventDefault();
-      pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
-    } else if (pasteTargets()) {
-      e.preventDefault();
-      pasteSettings(pasteTargets().paths);
-    }
+    copySettingsAction();
+  } else if (act === "pasteSettings") {
+    e.preventDefault();
+    pasteSettingsAction();
   }
 });
+if (window.Bus) {
+  window.Bus.on("develop.copy.requested", () => copySettingsAction());
+  window.Bus.on("develop.paste.requested", () => pasteSettingsAction());
+}

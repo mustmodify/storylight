@@ -21,6 +21,8 @@ const PALETTE_WORDS = [
   { words: ["flag"], command: "photo.flag.set", params: {}, label: "Flag", takes: "photos", value: "flag", generic: true },
   { words: ["name"], command: "stack.name.set", params: {}, label: "Name the stack", takes: "stack", value: "text", generic: true },
   { words: ["cover"], command: "stack.cover.set", params: {}, label: "Set the collection's cover", takes: "photo", generic: true },
+  { words: ["copy"], command: "develop.copy.open", params: {}, label: "Copy settings", takes: "none", generic: true },
+  { words: ["paste"], command: "develop.paste.run", params: {}, label: "Paste settings", takes: "none", generic: true },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },

@@ -111,6 +111,7 @@ available, and rename that one, which is not always the newest.
 | `hdr.region.set` | change one region's frame choice in a merge | item 157 |
 | `hdr.mosaic.open`, `hdr.mosaic.get`, `hdr.mosaic.render` | open a merge's Draft (a task); read its regions; render the Draft picture | for review (4c-3, Dev-3): mosaic = the tiles and regions of one merge |
 | `hdr.output.render` | make a merge's saved picture again under its regions' choices (a task) | for review (Dev-3): `render` as in `hdr.mosaic.render`; the DNG follows the choices when asked |
+| `develop.copy.open`, `develop.paste.run` | Copy settings (opens the card of setting groups) and Paste settings (onto the open photo, or the selected stacks or photos): keys Ctrl+Shift+C and Ctrl+Shift+V, rebindable; each publishes a fact the screen acts on (`develop.copy.requested`, `develop.paste.requested`) | for review (Dev-3, #647): `copy` and `paste` are not in the verb list, so they are `open` (a card) and `run`; the settings themselves go on photos with `develop.set` `from` + `groups` |
 | `screen.changed` | the fact that the UI moved to another screen | item 157 |
 | `histogram.ready` | the fact that a photo's histogram has been computed | item 157 |
 | **full-view** | one photo at full screen from a stored rendered preview, apart from Develop (#605) | item 168, 2026-09-13: "an image in full-screen is called --- full-view". Its ids in code follow §4 and item 155. Not "loupe" (the stack drawer's word in the code) |

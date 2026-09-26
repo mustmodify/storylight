@@ -239,6 +239,8 @@ const KEYMAP = {
   cover: ["c"],
   stack: ["s"],
   winnow: ["w"],
+  copySettings: ["ctrl+shift+c"],
+  pasteSettings: ["ctrl+shift+v"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -336,13 +338,30 @@ const KEYMAP_LABELS = {
   cover: "Set as collection cover",
   stack: "Open or close the stack",
   winnow: "Winnow the stack",
+  copySettings: "Copy settings",
+  pasteSettings: "Paste settings",
 };
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
 /// values, which are not all typeable words.
 function keyLabel(k) {
+  // a combo is "ctrl+shift+c": modifiers first, in this order, then the key
+  if (k.length > 1 && k.includes("+") && !k.endsWith("++")) {
+    return k.split("+").map((part) => (part === "ctrl" || part === "alt" || part === "shift" ? part[0].toUpperCase() + part.slice(1) : keyLabel(part))).join("+");
+  }
   return { ArrowRight: "→", ArrowLeft: "←", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Enter: "Enter", " ": "Space" }[k] || k.toUpperCase();
 }
+
+/// The key of a keydown as the keymap spells it: "p", "ArrowLeft", or with Ctrl or Alt held "ctrl+shift+c" (Shift
+/// counts only with one of those: Shift+P is the P key). Null for a modifier on its own.
+function keyOf(e) {
+  if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return null;
+  const base = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const mods = (e.ctrlKey || e.metaKey ? "ctrl+" : "") + (e.altKey ? "alt+" : "");
+  return mods ? mods + (e.shiftKey ? "shift+" : "") + base : base;
+}
+/// A key in the keymap, spelled the way `keyOf` spells it.
+const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b);
 
 let keymapCapture = null; // the action currently listening for a keypress
 
@@ -386,10 +405,10 @@ document.addEventListener(
       return;
     }
     // Modifiers alone are not a binding; wait for the real key.
-    if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
-    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const k = keyOf(e);
+    if (k === null) return;
     const clash = Object.entries(KEYMAP).find(
-      ([other, keys]) => other !== act && keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)
+      ([other, keys]) => other !== act && keys.some((b) => canonKey(b) === k)
     );
     if (clash) {
       // Refuse rather than steal: silently unbinding another action is how a
@@ -405,12 +424,12 @@ document.addEventListener(
 );
 
 function keyAction(e) {
-  // The bindings are bare keys: Ctrl+C, Ctrl+P, Alt+X and the like are the browser's and the
-  // system's, not the cover, pick and reject keys.
-  if (e.ctrlKey || e.altKey || e.metaKey) return null;
-  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  // A key with Ctrl or Alt held is its own key ("ctrl+c"): the bare bindings (cover, pick, reject) never match it,
+  // so Ctrl+C and the like stay the browser's and the system's unless a combo is bound to them.
+  const k = keyOf(e);
+  if (k === null) return null;
   for (const [act, keys] of Object.entries(KEYMAP)) {
-    if (keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)) return act;
+    if (keys.some((b) => canonKey(b) === k)) return act;
   }
   return null;
 }
