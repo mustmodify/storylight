@@ -6096,31 +6096,31 @@ mod tests {
         assert!(worst <= 4, "the GPU's hue mask differs from the CPU mirror by {worst} levels");
     }
 
-    /// #149: a hue range reads the picture after the GLOBAL white balance, as the screen shows it: a warm
+    /// #149: a hue range reads the picture after the GLOBAL white balance, as the screen shows it: a neutral
     /// grey the range does not select is selected once the global Temp cools it to blue, and a mask's
     /// own Temp does not move what it selects.
     #[test]
     fn a_hue_range_follows_the_global_white_balance_and_not_its_own() {
-        let warm = |_x: u32, _y: u32| [150u8, 130, 110];
+        let neutral = |_x: u32, _y: u32| [120u8, 120, 120];
         let blue_mask = |local_temp: f32| {
             let mut m = hue_mask(215.0, 40.0, 20.0, 0.1, 1.0);
             m.local.temp = local_temp;
             m
         };
         let (Some(plain), Some(masked), Some(cooled), Some(cooled_masked), Some(own_temp)) = (
-            develop_rgb(8, 4, warm, |_| {}),
-            develop_rgb(8, 4, warm, |vp| vp.masks = vec![blue_mask(0.0)]),
-            develop_rgb(8, 4, warm, |vp| vp.params.temp = -1.0),
-            develop_rgb(8, 4, warm, |vp| {
+            develop_rgb(8, 4, neutral, |_| {}),
+            develop_rgb(8, 4, neutral, |vp| vp.masks = vec![blue_mask(0.0)]),
+            develop_rgb(8, 4, neutral, |vp| vp.params.temp = -1.0),
+            develop_rgb(8, 4, neutral, |vp| {
                 vp.params.temp = -1.0;
                 vp.masks = vec![blue_mask(0.0)];
             }),
-            develop_rgb(8, 4, warm, |vp| vp.masks = vec![blue_mask(-1.0)]),
+            develop_rgb(8, 4, neutral, |vp| vp.masks = vec![blue_mask(-1.0)]),
         ) else {
             eprintln!("skipping: no GPU adapter");
             return;
         };
-        assert_eq!(plain.rgb, masked.rgb, "a warm grey is not sky blue: the mask selects nothing");
+        assert_eq!(plain.rgb, masked.rgb, "a neutral grey is not sky blue: the mask selects nothing");
         assert_ne!(cooled.rgb, cooled_masked.rgb, "cooled by the global Temp it is blue, and the mask lights it");
         // The mask's own Temp cools what it selects, but it selected nothing, so nothing changed.
         assert_eq!(own_temp.rgb, plain.rgb, "a mask's own Temp does not move what it selects");
