@@ -41,6 +41,23 @@ pub enum Kind {
     /// Exposure): full between `lo` and `hi`, easing off over `lo_feather` below `lo` and
     /// `hi_feather` above `hi`.
     Luminance { lo: f32, lo_feather: f32, hi: f32, hi_feather: f32 },
+    /// By colour: the pixels whose hue is within `width` degrees of `center` (full), easing off over
+    /// `feather` more degrees, and colourful enough: saturation below `min_sat` (0..1) eases to nothing
+    /// over its lower half, so greys and near-greys are left out. Hue and saturation are those of the
+    /// pixel as the screen would show it (sRGB-encoded, after the global Exposure).
+    Hue { center: f32, width: f32, feather: f32, min_sat: f32 },
+}
+
+/// What a range mask reads of a pixel: its luminance, hue and saturation as the screen would show
+/// them (after the global Exposure). The shader computes the same in `apply_masks`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pixel {
+    /// 0..1, sRGB-encoded luminance.
+    pub luma: f32,
+    /// Degrees, 0..360 (0 for a grey).
+    pub hue: f32,
+    /// 0..1, HSV saturation of the encoded colour.
+    pub sat: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,21 +112,26 @@ fn ease_down(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 impl Component {
-    /// This component's weight at luminance `v` (0..1), before its invert.
-    fn weight(&self, v: f32) -> f32 {
+    /// This component's weight at pixel `p`, before its invert.
+    fn weight(&self, p: Pixel) -> f32 {
         match self.kind {
-            Kind::Luminance { lo, lo_feather, hi, hi_feather } => ease_up(lo - lo_feather, lo, v) * ease_down(hi, hi + hi_feather, v),
+            Kind::Luminance { lo, lo_feather, hi, hi_feather } => ease_up(lo - lo_feather, lo, p.luma) * ease_down(hi, hi + hi_feather, p.luma),
+            Kind::Hue { center, width, feather, min_sat } => {
+                let d = (p.hue - center).abs() % 360.0;
+                let d = d.min(360.0 - d);
+                ease_down(width, width + feather, d) * ease_up(min_sat * 0.5, min_sat, p.sat)
+            }
         }
     }
 }
 
 impl Mask {
-    /// The mask's alpha at a pixel of luminance `v`: the components in order, then the mask's invert,
-    /// then Amount. The shader's `mask_alpha`, line for line.
-    pub fn alpha(&self, v: f32) -> f32 {
+    /// The mask's alpha at pixel `p`: the components in order, then the mask's invert, then Amount.
+    /// The shader's `mask_alpha`, line for line.
+    pub fn alpha(&self, p: Pixel) -> f32 {
         let mut a = 0.0f32;
         for c in self.components.iter().take(MAX_COMPONENTS) {
-            let w = c.weight(v);
+            let w = c.weight(p);
             let w = if c.invert { 1.0 - w } else { w };
             a = match c.op {
                 Op::Add => a.max(w),
@@ -122,6 +144,41 @@ impl Mask {
         }
         a * self.amount
     }
+}
+
+fn encode(x: f32) -> f32 {
+    let v = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+    v.clamp(0.0, 1.0)
+}
+
+/// Hue (degrees) and saturation of an RGB colour, as HSV.
+pub fn hue_sat(c: [f32; 3]) -> (f32, f32) {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    let d = mx - mn;
+    let mut h = 0.0;
+    if d > 1e-6 {
+        h = if mx == c[0] {
+            let h = (c[1] - c[2]) / d;
+            if h < 0.0 { h + 6.0 } else { h }
+        } else if mx == c[1] {
+            2.0 + (c[2] - c[0]) / d
+        } else {
+            4.0 + (c[0] - c[1]) / d
+        };
+        h *= 60.0;
+    }
+    (h, if mx > 1e-6 { d / mx } else { 0.0 })
+}
+
+/// What a range mask reads of a linear working-image colour (after the camera's white balance): the
+/// colour scaled by the global Exposure, clamped, sRGB-encoded, and measured.
+pub fn pixel_of(linear: [f32; 3], exposure_ev: f32) -> Pixel {
+    let g = exposure_ev.exp2();
+    let e = [(linear[0] * g).clamp(0.0, 1.0), (linear[1] * g).clamp(0.0, 1.0), (linear[2] * g).clamp(0.0, 1.0)];
+    let luma = encode(0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]);
+    let (hue, sat) = hue_sat([encode(e[0]), encode(e[1]), encode(e[2])]);
+    Pixel { luma, hue, sat }
 }
 
 /// The luminance a range mask reads: the working-image luminance (linear, after the camera's white
@@ -161,6 +218,10 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 0.0, 0.0]);
                     b[at + 4..at + 8].copy_from_slice(&[lo, lo_feather, hi, hi_feather]);
                 }
+                Kind::Hue { center, width, feather, min_sat } => {
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 1.0, 0.0]);
+                    b[at + 4..at + 8].copy_from_slice(&[center, width, feather, min_sat]);
+                }
             }
         }
     }
@@ -170,6 +231,11 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grey pixel of range value `v` (no hue).
+    fn grey(v: f32) -> Pixel {
+        Pixel { luma: v, hue: 0.0, sat: 0.0 }
+    }
 
     fn lum(lo: f32, lof: f32, hi: f32, hif: f32) -> Component {
         Component { op: Op::Add, invert: false, kind: Kind::Luminance { lo, lo_feather: lof, hi, hi_feather: hif } }
@@ -182,37 +248,37 @@ mod tests {
     #[test]
     fn a_luminance_range_selects_its_band_and_eases_off_over_its_feathers() {
         let m = mask(vec![lum(0.4, 0.1, 0.8, 0.1)]);
-        assert_eq!(m.alpha(0.5), 1.0, "inside");
-        assert_eq!(m.alpha(0.2), 0.0, "below the feather");
-        assert_eq!(m.alpha(0.95), 0.0, "above the feather");
-        let up = m.alpha(0.35);
+        assert_eq!(m.alpha(grey(0.5)), 1.0, "inside");
+        assert_eq!(m.alpha(grey(0.2)), 0.0, "below the feather");
+        assert_eq!(m.alpha(grey(0.95)), 0.0, "above the feather");
+        let up = m.alpha(grey(0.35));
         assert!(up > 0.0 && up < 1.0, "on the lower ramp: {up}");
-        assert!((m.alpha(0.35) - 0.5).abs() < 1e-6, "halfway up the smoothstep is a half");
-        assert!((m.alpha(0.85) - 0.5).abs() < 1e-6, "and halfway down");
+        assert!((m.alpha(grey(0.35)) - 0.5).abs() < 1e-6, "halfway up the smoothstep is a half");
+        assert!((m.alpha(grey(0.85)) - 0.5).abs() < 1e-6, "and halfway down");
         let hard = mask(vec![lum(0.4, 0.0, 0.8, 0.0)]);
-        assert_eq!((hard.alpha(0.39), hard.alpha(0.4), hard.alpha(0.8), hard.alpha(0.81)), (0.0, 1.0, 1.0, 0.0), "no feather is a step, edges inside");
+        assert_eq!((hard.alpha(grey(0.39)), hard.alpha(grey(0.4)), hard.alpha(grey(0.8)), hard.alpha(grey(0.81))), (0.0, 1.0, 1.0, 0.0), "no feather is a step, edges inside");
     }
 
     #[test]
     fn invert_amount_and_the_three_ops_combine_as_lightcrafts_do() {
         let mut m = mask(vec![lum(0.5, 0.0, 1.0, 0.0)]);
         m.invert = true;
-        assert_eq!((m.alpha(0.2), m.alpha(0.7)), (1.0, 0.0), "the mask inverted");
+        assert_eq!((m.alpha(grey(0.2)), m.alpha(grey(0.7))), (1.0, 0.0), "the mask inverted");
         m.invert = false;
         m.amount = 0.4;
-        assert!((m.alpha(0.7) - 0.4).abs() < 1e-6, "Amount scales it");
+        assert!((m.alpha(grey(0.7)) - 0.4).abs() < 1e-6, "Amount scales it");
         m.amount = 1.0;
         m.components[0].invert = true;
-        assert_eq!((m.alpha(0.2), m.alpha(0.7)), (1.0, 0.0), "a component inverted");
+        assert_eq!((m.alpha(grey(0.2)), m.alpha(grey(0.7))), (1.0, 0.0), "a component inverted");
         let add = mask(vec![lum(0.0, 0.0, 0.2, 0.0), lum(0.8, 0.0, 1.0, 0.0)]);
-        assert_eq!((add.alpha(0.1), add.alpha(0.5), add.alpha(0.9)), (1.0, 0.0, 1.0), "Add is the union");
+        assert_eq!((add.alpha(grey(0.1)), add.alpha(grey(0.5)), add.alpha(grey(0.9))), (1.0, 0.0, 1.0), "Add is the union");
         let mut sub = mask(vec![lum(0.0, 0.0, 1.0, 0.0), lum(0.4, 0.0, 0.6, 0.0)]);
         sub.components[1].op = Op::Subtract;
-        assert_eq!((sub.alpha(0.1), sub.alpha(0.5)), (1.0, 0.0), "Subtract takes the band out");
+        assert_eq!((sub.alpha(grey(0.1)), sub.alpha(grey(0.5))), (1.0, 0.0), "Subtract takes the band out");
         let mut inter = mask(vec![lum(0.0, 0.0, 0.6, 0.0), lum(0.4, 0.0, 1.0, 0.0)]);
         inter.components[1].op = Op::Intersect;
-        assert_eq!((inter.alpha(0.1), inter.alpha(0.5), inter.alpha(0.9)), (0.0, 1.0, 0.0), "Intersect keeps the overlap");
-        assert_eq!(mask(vec![]).alpha(0.5), 0.0, "a mask with no components selects nothing");
+        assert_eq!((inter.alpha(grey(0.1)), inter.alpha(grey(0.5)), inter.alpha(grey(0.9))), (0.0, 1.0, 0.0), "Intersect keeps the overlap");
+        assert_eq!(mask(vec![]).alpha(grey(0.5)), 0.0, "a mask with no components selects nothing");
     }
 
     #[test]
@@ -222,6 +288,49 @@ mod tests {
         assert!((range_value(0.18, 0.0) - 0.4614).abs() < 1e-3, "middle grey encodes to about 0.46");
         assert!((range_value(0.09, 1.0) - range_value(0.18, 0.0)).abs() < 1e-6, "global Exposure moves the pixel along the range");
         assert!((range_value(5.0, 0.0) - 1.0).abs() < 1e-6 && range_value(5.0, 0.0) <= 1.0, "clamped");
+    }
+
+    fn hue(center: f32, width: f32, feather: f32, min_sat: f32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Hue { center, width, feather, min_sat } }
+    }
+
+    fn px(r: f32, g: f32, b: f32) -> Pixel {
+        pixel_of([r, g, b], 0.0)
+    }
+
+    #[test]
+    fn a_hue_range_selects_colours_near_its_hue_and_leaves_greys_out() {
+        // sky blue: hue 210, within 40 degrees (full), 20 more to ease off, ignoring weak colour
+        let m = mask(vec![hue(210.0, 40.0, 20.0, 0.2)]);
+        let sky = px(0.1, 0.3, 0.8);
+        assert!((sky.hue - 220.0).abs() < 8.0, "a blue pixel reads about 220 degrees: {}", sky.hue);
+        assert_eq!(m.alpha(sky), 1.0, "sky is selected");
+        assert_eq!(m.alpha(px(0.8, 0.3, 0.1)), 0.0, "an orange pixel is not");
+        assert_eq!(m.alpha(px(0.2, 0.2, 0.2)), 0.0, "a grey is not, whatever its hue reads");
+        let edge = m.alpha(Pixel { luma: 0.5, hue: 260.0, sat: 0.8 });
+        assert!(edge > 0.0 && edge < 1.0, "on the soft edge: {edge}");
+        assert_eq!(m.alpha(Pixel { luma: 0.5, hue: 280.0, sat: 0.8 }), 0.0, "past the soft edge");
+        // the circle wraps: red at 350 degrees is near 10
+        let red = mask(vec![hue(5.0, 20.0, 0.0, 0.0)]);
+        assert_eq!((red.alpha(Pixel { luma: 0.5, hue: 355.0, sat: 0.9 }), red.alpha(Pixel { luma: 0.5, hue: 20.0, sat: 0.9 })), (1.0, 1.0), "across 0/360");
+        assert_eq!(red.alpha(Pixel { luma: 0.5, hue: 100.0, sat: 0.9 }), 0.0);
+        // a brightness range and a hue range intersect: bright sky only
+        let mut both = mask(vec![hue(210.0, 40.0, 20.0, 0.2), lum(0.6, 0.0, 1.0, 0.0)]);
+        both.components[1].op = Op::Intersect;
+        assert_eq!(both.alpha(Pixel { luma: 0.8, hue: 215.0, sat: 0.7 }), 1.0);
+        assert_eq!(both.alpha(Pixel { luma: 0.3, hue: 215.0, sat: 0.7 }), 0.0, "dark sky is out");
+    }
+
+    #[test]
+    fn the_pixel_a_mask_reads_is_the_exposed_encoded_colour() {
+        let p = pixel_of([0.18, 0.18, 0.18], 0.0);
+        assert!((p.luma - 0.4614).abs() < 1e-3 && p.sat == 0.0 && p.hue == 0.0, "a grey");
+        let (h, s) = hue_sat([1.0, 0.0, 0.0]);
+        assert_eq!((h, s), (0.0, 1.0), "red");
+        assert_eq!(hue_sat([0.0, 1.0, 0.0]).0, 120.0);
+        assert_eq!(hue_sat([0.0, 0.0, 1.0]).0, 240.0);
+        let brighter = pixel_of([0.05, 0.05, 0.05], 2.0);
+        assert!((brighter.luma - pixel_of([0.2, 0.2, 0.2], 0.0).luma).abs() < 1e-6, "Exposure moves the pixel up the range");
     }
 
     #[test]

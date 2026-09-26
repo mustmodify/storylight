@@ -1013,6 +1013,9 @@ pub(crate) enum KindEdit {
     /// By the pixel's luminance (the range in `lo`..`hi`, percent).
     #[default]
     Luminance,
+    /// By colour: hue within `width` degrees of `hue`, easing off over `feather` more, ignoring
+    /// colours less saturated than `min_sat` percent.
+    Hue,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
@@ -1026,11 +1029,29 @@ pub(crate) struct ComponentEdit {
     lo_feather: f32,
     hi: f32,
     hi_feather: f32,
+    /// A hue range: the centre hue in degrees (0..360), the half-width and the soft edge in degrees
+    /// (0..180), and the saturation below which a colour is left out (percent).
+    hue: f32,
+    width: f32,
+    feather: f32,
+    min_sat: f32,
 }
 
 impl Default for ComponentEdit {
     fn default() -> Self {
-        ComponentEdit { op: OpEdit::Add, invert: false, kind: KindEdit::Luminance, lo: 0.0, lo_feather: 0.0, hi: 100.0, hi_feather: 0.0 }
+        ComponentEdit {
+            op: OpEdit::Add,
+            invert: false,
+            kind: KindEdit::Luminance,
+            lo: 0.0,
+            lo_feather: 0.0,
+            hi: 100.0,
+            hi_feather: 0.0,
+            hue: 0.0,
+            width: 30.0,
+            feather: 15.0,
+            min_sat: 15.0,
+        }
     }
 }
 
@@ -1074,6 +1095,7 @@ impl MaskEdit {
                     invert: c.invert,
                     kind: match c.kind {
                         KindEdit::Luminance => m::Kind::Luminance { lo: pct(c.lo), lo_feather: pct(c.lo_feather), hi: pct(c.hi), hi_feather: pct(c.hi_feather) },
+                        KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
                     },
                 })
                 .collect(),
@@ -2372,6 +2394,10 @@ mod mask_tests {
         let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind;
         assert_eq!((lo, lo_feather, hi, hi_feather), (0.25, 0.05, 0.75, 0.1), "percent become fractions");
         assert_eq!((m.local.exposure, m.local.highlights, m.local.clarity, m.local.contrast), (-0.7, -0.4, 0.2, 0.0), "the local sliders are the global ones' units");
+        // a hue range: degrees stay degrees, the saturation floor is a fraction
+        let sky: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "components": [{ "kind": "hue", "hue": 725, "width": 40, "feather": 500, "min_sat": 20 }] }] })).unwrap();
+        let Kind::Hue { center, width, feather, min_sat } = sky.masks[0].to_pipeline().components[0].kind else { panic!("a hue range") };
+        assert_eq!((center, width, feather, min_sat), (5.0, 40.0, 180.0, 0.2), "725 degrees is 5, the soft edge is kept inside the circle");
         // an edit stored before masks existed has none, and a mask with little in it has the defaults
         let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": 1.0 })).unwrap();
         assert!(old.masks.is_empty());

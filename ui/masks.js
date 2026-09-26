@@ -1,17 +1,18 @@
 // Masks in Develop (#147, #149; docs/design/masking.md, editing-requirements.md section 3). A mask is a
-// selection (here: components that pick a range of the picture's brightness, each added, subtracted or
+// selection (components that pick a range of the picture's brightness or colour, each added, subtracted or
 // intersected, each invertible), an Amount, and local sliders that are ADDED to the global ones, weighted by
 // how much each pixel is selected. The masks ride in the photo's edit (`developState.masks`, saved with it,
 // one undo step per change), so a render, the histogram and an export all see them.
 //
-// This file is the Masks tab: the list of masks, each with its range sliders and its local sliders, a
-// "Show" button that draws the mask red over the photo while it is being set up (view state, the backend's
+// This file is the Masks tab: the list of masks, each with its components and its local sliders, a "Show"
+// button that draws the mask red over the photo while it is being set up (view state, the backend's
 // set_mask_overlay), and Add. Claude edits the same field through develop_set (settings: { masks: [...] }).
 //
 // developState.masks is only ever REPLACED, never edited in place: the undo snapshot is a shallow copy of
 // developState, and it must keep the masks as they were.
 
 const MASK_MAX = 8; // the backend's limit (pipeline masks.rs MAX_MASKS)
+const MASK_COMPONENTS_MAX = 4; // and MAX_COMPONENTS
 
 /// The local sliders a mask carries, in the global sliders' units.
 const MASK_LOCALS = [
@@ -29,16 +30,32 @@ const MASK_LOCALS = [
   { k: "clarity", label: "Clarity", min: -100, max: 100, step: 1 },
 ];
 
-/// A luminance component's range sliders, in percent of the brightness range.
-const MASK_RANGE = [
-  { k: "lo", label: "From", tip: "where the selection starts (percent of the brightness range)" },
-  { k: "lo_feather", label: "Soft edge below", tip: "how far below that it eases off" },
-  { k: "hi", label: "To", tip: "where the selection ends" },
-  { k: "hi_feather", label: "Soft edge above", tip: "how far above that it eases off" },
+/// What a component can select, and the sliders each kind has (all in the units the backend takes: percent of
+/// the brightness range, degrees of hue).
+const MASK_KINDS = [
+  {
+    id: "luminance",
+    label: "Brightness",
+    defaults: { lo: 50, lo_feather: 10, hi: 100, hi_feather: 0 },
+    sliders: [
+      { k: "lo", label: "From", tip: "where the selection starts (percent of the brightness range)", min: 0, max: 100 },
+      { k: "lo_feather", label: "Soft edge below", tip: "how far below that it eases off", min: 0, max: 100 },
+      { k: "hi", label: "To", tip: "where the selection ends", min: 0, max: 100 },
+      { k: "hi_feather", label: "Soft edge above", tip: "how far above that it eases off", min: 0, max: 100 },
+    ],
+  },
+  {
+    id: "hue",
+    label: "Colour",
+    defaults: { hue: 210, width: 40, feather: 20, min_sat: 20 },
+    sliders: [
+      { k: "hue", label: "Hue", tip: "the colour to select, around the colour wheel in degrees (210 is sky blue, 120 leaf green)", min: 0, max: 360 },
+      { k: "width", label: "Width", tip: "how far either side of that hue is fully selected, in degrees", min: 0, max: 180 },
+      { k: "feather", label: "Soft edge", tip: "how much further it eases off, in degrees", min: 0, max: 180 },
+      { k: "min_sat", label: "Ignore greys", tip: "colours less saturated than this are left out (percent)", min: 0, max: 100 },
+    ],
+  },
 ];
-
-/// What a double click sets a slider back to (the local sliders: 0).
-const MASK_DEFS = { amount: 100, lo: 50, lo_feather: 10, hi: 100, hi_feather: 0 };
 
 const MASK_OPS = [
   { id: "add", label: "Add" },
@@ -46,10 +63,13 @@ const MASK_OPS = [
   { id: "intersect", label: "Intersect" },
 ];
 
+/// What a double click sets a slider back to.
+const MASK_DEFS = { amount: 100, lo: 50, lo_feather: 10, hi: 100, hi_feather: 0, hue: 210, width: 40, feather: 20, min_sat: 20 };
+
 const MASK_WORDS = {
-  add: "Add a brightness range",
-  addTip: "A mask that picks the highlights, the shadows or any band of brightness, with its own sliders",
-  none: "No masks. Add one to change part of the picture by how bright it is.",
+  add: "Add a mask",
+  addTip: "A mask that picks part of the picture by brightness or colour, with its own sliders",
+  none: "No masks. Add one to change part of the picture by how bright or what colour it is.",
   show: "Show",
   hide: "Hide",
   showTip: "Draw what this mask selects in red over the photo",
@@ -58,7 +78,9 @@ const MASK_WORDS = {
   invertTip: "select everything this does not",
   amount: "Amount",
   full: "Limit reached: a photo has at most 8 masks.",
-  range: "Brightness range",
+  addRange: "Add a range",
+  addRangeTip: "Another brightness or colour range, to add to, subtract from or intersect with the others",
+  delRange: "Remove range",
   adjust: "Adjustments",
 };
 
@@ -67,7 +89,12 @@ let maskOverlay = 0;
 let maskDragSnapshot = null;
 
 const maskId = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const cloneMask = (m) => JSON.parse(JSON.stringify(m));
+const maskKind = (id) => MASK_KINDS.find((k) => k.id === id) || MASK_KINDS[0];
+
+/// A component of kind `kind`, joined by `op`, at that kind's defaults.
+function newComponent(kind = "luminance", op = "add") {
+  return { op, invert: false, kind, ...maskKind(kind).defaults };
+}
 
 /// A new mask: the highlights (the top half of the brightness range, with a soft edge), nothing adjusted yet.
 function newLuminanceMask(n) {
@@ -76,7 +103,7 @@ function newLuminanceMask(n) {
     name: `Mask ${n}`,
     invert: false,
     amount: 100,
-    components: [{ op: "add", invert: false, kind: "luminance", lo: 50, lo_feather: 10, hi: 100, hi_feather: 0 }],
+    components: [newComponent("luminance")],
     local: Object.fromEntries(MASK_LOCALS.map((r) => [r.k, 0])),
   };
 }
@@ -112,17 +139,40 @@ function editMask(index, edit) {
   pushDevelop();
 }
 
+/// The same for one component of a mask.
+function editComponent(index, ci, edit) {
+  editMask(index, (m) => ({ ...m, components: m.components.map((c, k) => (k === ci ? edit(c) : c)) }));
+}
+
 const maskFmt = (row, v) => (row.fmt ? row.fmt(v) : `${v > 0 && row.min < 0 ? "+" : ""}${Math.round(v)}`);
 
-function maskSliderHtml(attr, key, label, tip, value, min, max, step, fmt) {
-  return `<div class="control" title="${esc(tip || label)}"><label><span>${esc(label)}</span><output data-mout="${attr}:${key}">${esc(fmt(value))}</output></label>` +
-    `<input type="range" data-${attr}="${key}" min="${min}" max="${max}" step="${step}" value="${value}" data-def="${MASK_DEFS[key] != null ? MASK_DEFS[key] : 0}"></div>`;
+/// One slider row. `out` names its readout.
+function maskSliderHtml(attrs, out, label, tip, value, min, max, step, text, def) {
+  return `<div class="control" title="${esc(tip || label)}"><label><span>${esc(label)}</span><output data-mout="${out}">${esc(text)}</output></label>` +
+    `<input type="range" ${attrs} min="${min}" max="${max}" step="${step}" value="${value}" data-def="${def}"></div>`;
+}
+
+function componentHtml(c, ci, count) {
+  const kind = maskKind(c.kind);
+  const sliders = kind.sliders
+    .map((r) => maskSliderHtml(`data-ck="${r.k}" data-ci="${ci}"`, `ck:${ci}:${r.k}`, r.label, r.tip, c[r.k], r.min, r.max, 1, `${Math.round(c[r.k])}`, MASK_DEFS[r.k] != null ? MASK_DEFS[r.k] : 0))
+    .join("");
+  return `<div class="mask-comp" data-ci="${ci}">
+    <div class="mask-line">
+      <select data-ck="kind" data-ci="${ci}" aria-label="What this range selects">${MASK_KINDS.map((k) => `<option value="${k.id}"${c.kind === k.id ? " selected" : ""}>${k.label}</option>`).join("")}</select>
+      <select data-ck="op" data-ci="${ci}" aria-label="How this joins the mask">${MASK_OPS.map((o) => `<option value="${o.id}"${c.op === o.id ? " selected" : ""}>${o.label}</option>`).join("")}</select>
+      <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-ck="invert" data-ci="${ci}"${c.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
+      ${count > 1 ? `<button type="button" class="link" data-comp-del="${ci}" title="${esc(MASK_WORDS.delRange)}">✕</button>` : ""}
+    </div>
+    ${sliders}
+  </div>`;
 }
 
 function maskHtml(m, i) {
-  const comp = m.components[0] || { op: "add", invert: false, lo: 0, lo_feather: 0, hi: 100, hi_feather: 0 };
-  const range = MASK_RANGE.map((r) => maskSliderHtml("ck", r.k, r.label, r.tip, comp[r.k], 0, 100, 1, (v) => `${Math.round(v)}`)).join("");
-  const locals = MASK_LOCALS.map((r) => maskSliderHtml("lk", r.k, r.label, r.label, m.local[r.k] || 0, r.min, r.max, r.step, (v) => maskFmt(r, v))).join("");
+  const comps = m.components.length ? m.components : [newComponent("luminance")];
+  const locals = MASK_LOCALS.map((r) =>
+    maskSliderHtml(`data-lk="${r.k}"`, `lk:${r.k}`, r.label, r.label, m.local[r.k] || 0, r.min, r.max, r.step, maskFmt(r, m.local[r.k] || 0), 0)
+  ).join("");
   const on = i + 1 === maskOverlay;
   return `<section class="dev-section mask-card" data-mask="${i}">
     <div class="dev-section-head mask-head">
@@ -134,13 +184,9 @@ function maskHtml(m, i) {
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>
-      ${maskSliderHtml("mk", "amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, (v) => `${Math.round(v)}`)}
-      <div class="dev-note">${MASK_WORDS.range}</div>
-      <div class="mask-line">
-        <select data-ck="op" aria-label="How this joins the mask">${MASK_OPS.map((o) => `<option value="${o.id}"${comp.op === o.id ? " selected" : ""}>${o.label}</option>`).join("")}</select>
-        <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-ck="invert"${comp.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
-      </div>
-      ${range}
+      ${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}
+      ${comps.map((c, ci) => componentHtml(c, ci, comps.length)).join("")}
+      <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
       <div class="dev-note">${MASK_WORDS.adjust}</div>
       ${locals}
     </div>
@@ -178,23 +224,44 @@ function wireMasksPanel(host) {
       renderMasksPanel(host);
     };
   });
+  host.querySelectorAll("[data-comp-add]").forEach((b) => {
+    b.onclick = () => {
+      const i = +b.dataset.compAdd;
+      if (developState.masks[i].components.length >= MASK_COMPONENTS_MAX) return;
+      replaceMasks(developState.masks.map((m, k) => (k === i ? { ...m, components: [...m.components, newComponent("luminance", "subtract")] } : m)));
+      renderMasksPanel(host);
+    };
+  });
+  host.querySelectorAll("[data-comp-del]").forEach((b) => {
+    b.onclick = () => {
+      const i = +b.closest(".mask-card").dataset.mask;
+      const ci = +b.dataset.compDel;
+      replaceMasks(developState.masks.map((m, k) => (k === i ? { ...m, components: m.components.filter((_, c) => c !== ci) } : m)));
+      renderMasksPanel(host);
+    };
+  });
   host.querySelectorAll(".mask-card").forEach((card) => {
     const i = +card.dataset.mask;
+    // What a control edits: the mask, one of its components, or one of its local sliders.
+    const setter = (el, v) => {
+      if (el.dataset.mk) return (m) => ({ ...m, [el.dataset.mk]: v });
+      if (el.dataset.lk) return (m) => ({ ...m, local: { ...m.local, [el.dataset.lk]: v } });
+      const ci = +el.dataset.ci;
+      return (m) => ({ ...m, components: m.components.map((c, k) => (k === ci ? { ...c, [el.dataset.ck]: v } : c)) });
+    };
+    const readout = (el, v) => {
+      const key = el.dataset.mk ? `mk:${el.dataset.mk}` : el.dataset.lk ? `lk:${el.dataset.lk}` : `ck:${el.dataset.ci}:${el.dataset.ck}`;
+      const out = card.querySelector(`[data-mout="${key}"]`);
+      const row = MASK_LOCALS.find((r) => r.k === el.dataset.lk);
+      if (out) out.textContent = row ? maskFmt(row, v) : `${Math.round(v)}`;
+    };
     // Sliders: live while dragging, one undo step per drag.
     card.querySelectorAll("input[type=range]").forEach((sl) => {
-      const set = (v) => {
-        if (sl.dataset.mk) return (m) => ({ ...m, [sl.dataset.mk]: v });
-        if (sl.dataset.ck) return (m) => ({ ...m, components: m.components.map((c, k) => (k === 0 ? { ...c, [sl.dataset.ck]: v } : c)) });
-        return (m) => ({ ...m, local: { ...m.local, [sl.dataset.lk]: v } });
-      };
       sl.addEventListener("input", () => {
         if (maskDragSnapshot === null) maskDragSnapshot = { ...developState };
         const v = parseFloat(sl.value);
-        editMask(i, set(v));
-        const key = sl.dataset.mk ? `mk:${sl.dataset.mk}` : sl.dataset.ck ? `ck:${sl.dataset.ck}` : `lk:${sl.dataset.lk}`;
-        const out = card.querySelector(`[data-mout="${key}"]`);
-        const row = MASK_LOCALS.find((r) => r.k === sl.dataset.lk);
-        if (out) out.textContent = row ? maskFmt(row, v) : `${Math.round(v)}`;
+        editMask(i, setter(sl, v));
+        readout(sl, v);
       });
       sl.addEventListener("change", () => {
         commitUndoSnapshot(maskDragSnapshot);
@@ -205,22 +272,26 @@ function wireMasksPanel(host) {
         const v = parseFloat(sl.dataset.def);
         commitUndoSnapshot({ ...developState });
         sl.value = v;
-        editMask(i, set(v));
-        const key = sl.dataset.mk ? `mk:${sl.dataset.mk}` : sl.dataset.ck ? `ck:${sl.dataset.ck}` : `lk:${sl.dataset.lk}`;
-        const out = card.querySelector(`[data-mout="${key}"]`);
-        const row = MASK_LOCALS.find((r) => r.k === sl.dataset.lk);
-        if (out) out.textContent = row ? maskFmt(row, v) : `${Math.round(v)}`;
+        editMask(i, setter(sl, v));
+        readout(sl, v);
         saveDevelop();
       });
     });
-    // The name, the invert boxes and the join are single changes.
-    card.querySelectorAll("[data-mk=name], [data-mk=invert], input[data-ck=invert], select[data-ck=op]").forEach((el) => {
+    // The name, the invert boxes, the kind and the join are single changes.
+    card.querySelectorAll("[data-mk=name], [data-mk=invert], input[data-ck=invert], select[data-ck]").forEach((el) => {
       el.addEventListener("change", () => {
         const before = { ...developState };
         if (el.dataset.mk === "name") editMask(i, (m) => ({ ...m, name: el.value.trim() || m.name }));
         else if (el.dataset.mk === "invert") editMask(i, (m) => ({ ...m, invert: el.checked }));
-        else if (el.dataset.ck === "invert") editMask(i, (m) => ({ ...m, components: m.components.map((c, k) => (k === 0 ? { ...c, invert: el.checked } : c)) }));
-        else editMask(i, (m) => ({ ...m, components: m.components.map((c, k) => (k === 0 ? { ...c, op: el.value } : c)) }));
+        else if (el.dataset.ck === "kind") {
+          // a different kind starts at that kind's defaults; the join and the invert stay
+          editComponent(i, +el.dataset.ci, (c) => ({ ...newComponent(el.value, c.op), invert: c.invert }));
+          commitUndoSnapshot(before);
+          saveDevelop();
+          renderMasksPanel(host);
+          return;
+        } else if (el.dataset.ck === "invert") editComponent(i, +el.dataset.ci, (c) => ({ ...c, invert: el.checked }));
+        else editComponent(i, +el.dataset.ci, (c) => ({ ...c, op: el.value }));
         commitUndoSnapshot(before);
         saveDevelop();
       });

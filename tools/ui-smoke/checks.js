@@ -426,6 +426,47 @@
     }
   });
 
+  section("mask ranges: brightness or colour, joined", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    try {
+      developState.masks = [];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      host.querySelector("#mask-add").click();
+      ok("a new mask has one brightness range", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
+      ok("with one range there is nothing to remove", host.querySelectorAll("[data-comp-del]").length === 0);
+
+      host.querySelector("[data-comp-add]").click();
+      ok("Add a range adds a second, subtracting by default", developState.masks[0].components.length === 2 && developState.masks[0].components[1].op === "subtract" && host.querySelectorAll(".mask-comp").length === 2);
+      const kind = host.querySelectorAll('select[data-ck="kind"]')[1];
+      kind.value = "hue";
+      kind.dispatchEvent(new Event("change", { bubbles: true }));
+      const c = developState.masks[0].components[1];
+      ok("a colour range starts at sky blue, and keeps its join", c.kind === "hue" && c.hue === 210 && c.width === 40 && c.min_sat === 20 && c.op === "subtract", JSON.stringify(c));
+      ok("...and shows the colour sliders", !!host.querySelector('[data-ck="hue"][data-ci="1"]') && !!host.querySelector('[data-ck="min_sat"][data-ci="1"]') && !host.querySelector('[data-ck="lo"][data-ci="1"]'));
+      const hue = host.querySelector('[data-ck="hue"][data-ci="1"]');
+      hue.value = 120;
+      hue.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the hue slider moves that range only", developState.masks[0].components[1].hue === 120 && developState.masks[0].components[0].lo === 50);
+      ok("...and the render is sent it", window.__SL_CALLS.filter((x) => x.cmd === "set_params").slice(-1)[0].args.edit.masks[0].components[1].hue === 120);
+
+      host.querySelector('[data-comp-del="1"]').click();
+      ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
+      for (let i = 0; i < 5; i++) {
+        const b = host.querySelector("[data-comp-add]");
+        if (!b.disabled) b.click();
+      }
+      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   // --- presets: a saved look, applied as one step (#649) -------------------------------------
   section("presets", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);

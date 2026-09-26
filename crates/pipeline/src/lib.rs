@@ -5982,7 +5982,7 @@ mod tests {
         for x in (0..256u32).step_by(4) {
             let g = (60 + x / 2) as f64 / 255.0;
             let lin = to_lin(g);
-            let a = m.alpha(masks::range_value(lin as f32, 0.0)) as f64;
+            let a = m.alpha(masks::pixel_of([lin as f32; 3], 0.0)) as f64;
             let want = (to_srgb((lin * 2f64.powf(a * 0.8)).min(1.0)) * 255.0).round() as i32;
             worst = worst.max((at(&lit, x) - want).abs());
         }
@@ -6007,6 +6007,93 @@ mod tests {
         let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
         assert_eq!((at(&over, 16), green(&over, 16)), (at(&base, 16), green(&base, 16)), "outside the mask the picture is as it was");
         assert!(at(&over, 112) > at(&base, 112) - 1 && green(&over, 112) < green(&base, 112) - 40, "inside it is tinted red: green {} vs {}", green(&over, 112), green(&base, 112));
+    }
+
+    /// #149: a coloured picture developed after `setup` has changed the viewport.
+    fn develop_rgb(w: u32, h: u32, pix: impl Fn(u32, u32) -> [u8; 3], setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = pix(x, y);
+                px.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn hue_mask(center: f32, width: f32, feather: f32, min_sat: f32, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Hue { center, width, feather, min_sat } }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// #149: a hue range lights the sky and leaves orange and grey alone.
+    #[test]
+    fn a_hue_range_mask_changes_only_its_colours() {
+        let bands = |x: u32, _y: u32| match x / 32 {
+            0 => [40u8, 90, 200],   // sky blue, about 220 degrees
+            1 => [200u8, 110, 40],  // orange
+            _ => [120u8, 120, 120], // grey
+        };
+        let (Some(base), Some(lit)) = (
+            develop_rgb(96, 8, bands, |_| {}),
+            develop_rgb(96, 8, bands, |vp| vp.masks = vec![hue_mask(215.0, 40.0, 20.0, 0.2, 1.0)]),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let blue = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 2) as usize] as i32;
+        assert!(blue(&lit, 16) > blue(&base, 16) + 10, "the blue is lit: {} vs {}", blue(&lit, 16), blue(&base, 16));
+        assert_eq!(&lit.rgb[(48 * 3) as usize..(48 * 3 + 3) as usize], &base.rgb[(48 * 3) as usize..(48 * 3 + 3) as usize], "orange untouched");
+        assert_eq!(&lit.rgb[(80 * 3) as usize..(80 * 3 + 3) as usize], &base.rgb[(80 * 3) as usize..(80 * 3 + 3) as usize], "grey untouched");
+    }
+
+    /// #149: the GPU's hue alpha is the CPU mirror's, around the whole hue circle.
+    #[test]
+    fn the_gpu_hue_alpha_matches_the_cpu_mirror() {
+        // a hue sweep at saturation 0.7, value 0.6
+        let sweep = |x: u32, _y: u32| {
+            let h = x as f32 * 360.0 / 256.0;
+            let (s, v) = (0.7f32, 0.6f32);
+            let c = v * s;
+            let hp = h / 60.0;
+            let xx = c * (1.0 - (hp % 2.0 - 1.0).abs());
+            let (r, g, b) = match hp as u32 { 0 => (c, xx, 0.0), 1 => (xx, c, 0.0), 2 => (0.0, c, xx), 3 => (0.0, xx, c), 4 => (xx, 0.0, c), _ => (c, 0.0, xx) };
+            let m = v - c;
+            [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+        };
+        let m = hue_mask(350.0, 30.0, 25.0, 0.3, 0.8); // red, across the 0/360 seam
+        let m2 = m.clone();
+        let Some(lit) = develop_rgb(256, 4, sweep, move |vp| vp.masks = vec![m2]) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let mut worst = 0;
+        let mut selected = 0;
+        for x in (0..256u32).step_by(3) {
+            let rgb = sweep(x, 0);
+            let lin = [to_lin(rgb[0] as f64 / 255.0), to_lin(rgb[1] as f64 / 255.0), to_lin(rgb[2] as f64 / 255.0)];
+            let a = m.alpha(masks::pixel_of([lin[0] as f32, lin[1] as f32, lin[2] as f32], 0.0)) as f64;
+            if a > 0.0 {
+                selected += 1;
+            }
+            for c in 0..3 {
+                let want = (to_srgb((lin[c] * 2f64.powf(a * 0.8)).min(1.0)) * 255.0).round() as i32;
+                worst = worst.max((lit.rgb[(x * 3) as usize + c] as i32 - want).abs());
+            }
+        }
+        eprintln!("GPU hue alpha against the CPU mirror, worst {worst} levels over {selected} selected samples");
+        assert!(selected > 10, "the sweep has reds in it");
+        assert!(worst <= 4, "the GPU's hue mask differs from the CPU mirror by {worst} levels");
     }
 
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ
