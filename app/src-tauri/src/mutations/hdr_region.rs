@@ -6,6 +6,9 @@
 //! exactly one of
 //!
 //! - `"source": <exposure index>, "choice": "auto" | "include" | "exclude"`,
+//! - `"source": <exposure index>, "bias": <factor>` (Contribution, 4d: scales that exposure's computed weight
+//!   in the region; 1 is as computed; kept between 1/8 and 8),
+//! - `"reset": true` (the region's biases back to 1; without `region`, every region's),
 //! - `"refine": true`,
 //! - `"recombine": true`.
 //!
@@ -31,9 +34,11 @@ pub const TOPIC: &str = "hdr.region.set";
 /// The fact: `{ "merge": <id> }`.
 pub const CHANGED: &str = "hdr.regions.changed";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     Choice { region: u32, source: usize, choice: Choice },
+    Bias { region: u32, source: usize, bias: f32 },
+    ResetBias { region: Option<u32> },
     Refine { region: u32 },
     Recombine { region: u32 },
 }
@@ -50,17 +55,26 @@ fn choice_of_word(v: &str) -> Option<Choice> {
 /// The merge and the edit a request asks for.
 pub fn parse(payload: &Value) -> Result<(String, Edit, Actor), String> {
     let merge = payload.get("merge").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("merge is required (the merge's id)")?;
-    let region = payload.get("region").and_then(Value::as_u64).ok_or("region is required (a region id)")? as u32;
     let flag = |k: &str| payload.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let has_choice = payload.get("choice").is_some() || payload.get("source").is_some();
-    let kinds = [has_choice, flag("refine"), flag("recombine")].iter().filter(|b| **b).count();
+    let has_bias = payload.get("bias").is_some();
+    let has_choice = payload.get("choice").is_some() || (payload.get("source").is_some() && !has_bias);
+    let kinds = [has_choice, has_bias, flag("reset"), flag("refine"), flag("recombine")].iter().filter(|b| **b).count();
     if kinds != 1 {
-        return Err("say one thing: a choice (source and choice), refine, or recombine".into());
+        return Err("say one thing: a choice (source and choice), a bias (source and bias), reset, refine, or recombine".into());
     }
+    let region_id = payload.get("region").and_then(Value::as_u64).map(|r| r as u32);
+    if flag("reset") {
+        return Ok((merge.to_string(), Edit::ResetBias { region: region_id }, super::actor_of(payload)));
+    }
+    let region = region_id.ok_or("region is required (a region id)")?;
     let edit = if flag("refine") {
         Edit::Refine { region }
     } else if flag("recombine") {
         Edit::Recombine { region }
+    } else if has_bias {
+        let source = payload.get("source").and_then(Value::as_u64).ok_or("source is required (the exposure's index)")? as usize;
+        let bias = payload.get("bias").and_then(Value::as_f64).ok_or("bias is a number: the factor the exposure's weight is scaled by")? as f32;
+        Edit::Bias { region, source, bias }
     } else {
         let source = payload.get("source").and_then(Value::as_u64).ok_or("source is required (the exposure's index)")? as usize;
         let word = payload.get("choice").and_then(Value::as_str).ok_or("choice is required: \"auto\", \"include\" or \"exclude\"")?;
@@ -97,6 +111,8 @@ pub fn change(merge: String, edit: Edit, actor: Actor) -> Change {
                     ChoiceOutcome::Applied => {}
                     ChoiceOutcome::Warned(why) => said_in.borrow_mut().warning = Some(why),
                 },
+                Edit::Bias { region, source, bias } => mosaic.set_bias(*region, *source, *bias).map_err(|e| anyhow::anyhow!("{e}"))?,
+                Edit::ResetBias { region } => mosaic.reset_bias(*region),
                 Edit::Refine { region } => said_in.borrow_mut().children = mosaic.refine(*region).map_err(|e| anyhow::anyhow!("{e}"))?,
                 Edit::Recombine { region } => mosaic.recombine(*region).map_err(|e| anyhow::anyhow!("{e}"))?,
             }
@@ -128,6 +144,9 @@ fn label(edit: &Edit, actor: Actor) -> String {
             };
             format!("{verb} exposure {} in region {region}", source + 1)
         }
+        Edit::Bias { region, source, bias } => format!("Weight exposure {} x{} in region {region}", source + 1, bias_word(*bias)),
+        Edit::ResetBias { region: Some(region) } => format!("Reset weights in region {region}"),
+        Edit::ResetBias { region: None } => "Reset all weights".to_string(),
         Edit::Refine { region } => format!("Refine region {region}"),
         Edit::Recombine { region } => format!("Recombine region {region}"),
     };
@@ -135,6 +154,12 @@ fn label(edit: &Edit, actor: Actor) -> String {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,
     }
+}
+
+/// A factor as a short number: 4, 0.5, 1.41.
+fn bias_word(b: f32) -> String {
+    let t = format!("{:.2}", b.clamp(storylight_pipeline::hdr_regions::BIAS_MIN, storylight_pipeline::hdr_regions::BIAS_MAX));
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 pub fn publish_changed(merge: &str) {
@@ -200,6 +225,50 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad} must be refused");
         }
+    }
+
+    #[test]
+    fn the_request_can_name_a_bias_or_a_reset() {
+        let ok = |v: Value| parse(&v).map(|(m, e, _)| (m, e));
+        assert_eq!(ok(json!({ "merge": "m", "region": 2, "source": 1, "bias": 2.0 })), Ok(("m".into(), Edit::Bias { region: 2, source: 1, bias: 2.0 })));
+        assert_eq!(ok(json!({ "merge": "m", "region": 2, "reset": true })), Ok(("m".into(), Edit::ResetBias { region: Some(2) })));
+        assert_eq!(ok(json!({ "merge": "m", "reset": true })), Ok(("m".into(), Edit::ResetBias { region: None })));
+        for bad in [
+            json!({ "merge": "m", "region": 2, "bias": 2.0 }),
+            json!({ "merge": "m", "region": 2, "source": 1, "bias": "much" }),
+            json!({ "merge": "m", "region": 2, "source": 1, "bias": 2.0, "choice": "auto" }),
+            json!({ "merge": "m", "region": 2, "reset": true, "refine": true }),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_bias_is_stored_recorded_reset_and_stepped_by_undo_and_redo() {
+        let c = cat("bias");
+        let m = put_mosaic(&c);
+        let right = m.regions.iter().find(|r| m.region_usable(r, 1)).unwrap().id;
+        let reply = edit(&c, "m-bias-1", Edit::Bias { region: right, source: 1, bias: 4.0 }).unwrap();
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(stored(&c).region(right).unwrap().bias_of(1), 4.0);
+        let h = c.transaction(|tx| tx.history_undo_next(history::LIBRARY)).unwrap().expect("a history entry");
+        assert_eq!(h.label, format!("Weight exposure 2 x4 in region {right}"));
+        // the same bias again changes nothing and records nothing
+        let same = edit(&c, "m-bias-2", Edit::Bias { region: right, source: 1, bias: 4.0 }).unwrap();
+        assert_eq!(same["changed"], json!(false));
+        // a reset of the region is a step, and so is a reset of all
+        edit(&c, "m-bias-3", Edit::ResetBias { region: Some(right) }).unwrap();
+        assert_eq!(stored(&c).region(right).unwrap().bias_of(1), 1.0);
+        let none = edit(&c, "m-bias-4", Edit::ResetBias { region: None }).unwrap();
+        assert_eq!(none["changed"], json!(false), "nothing to reset");
+        let undone = history::step(&c, history::LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(undone, history::Outcome::Applied { .. }), "{undone:?}");
+        assert_eq!(stored(&c).region(right).unwrap().bias_of(1), 4.0, "undo of the reset brings the bias back");
+        let redone = history::step(&c, history::LIBRARY, true, Actor::User).unwrap();
+        assert!(matches!(redone, history::Outcome::Applied { .. }));
+        assert_eq!(stored(&c).region(right).unwrap().bias_of(1), 1.0);
+        assert!(edit(&c, "m-bias-5", Edit::Bias { region: 99, source: 0, bias: 2.0 }).unwrap_err().contains("no such region"));
+        assert!(edit(&c, "m-bias-6", Edit::Bias { region: right, source: 7, bias: 2.0 }).unwrap_err().contains("exposure"));
     }
 
     #[test]

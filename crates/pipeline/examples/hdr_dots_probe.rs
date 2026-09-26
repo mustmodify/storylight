@@ -109,6 +109,7 @@ fn run() -> Result<(), String> {
         println!("{s:>4}  {:>15}  {:>13}  {:>25}  {:>20}  {:>18.2}  {:>20.2}", t[0], t[1], t[2], t[3], 1000.0 * t[1] as f64 / t[0] as f64, 1000.0 * t[4] as f64 / t[0] as f64);
     }
     blocks(&run, &lin, w, h);
+    grain(&run, w, h);
     // STATS=x0,y0,x1,y1: what the merge did in a rectangle: levels, who carried the weight, how much is the Base's own value
     if let Ok(c) = std::env::var("STATS") {
         let v: Vec<usize> = c.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -122,6 +123,26 @@ fn run() -> Result<(), String> {
                 n += 1;
                 alone += ((e[i] - lin(i)).abs() < 1e-5) as usize;
                 who[(dom[i] as usize).min(7)] += 1;
+            }
+        }
+        // the spread of the quads' luma and each channel, merged against the Base's own
+        {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for y in (v[1] & !1..v[3] & !1).step_by(2) {
+                for x in (v[0] & !1..v[2] & !1).step_by(2) {
+                    let i = y * w + x;
+                    a.push([e[i], (e[i + 1] + e[i + w]) / 2.0, e[i + w + 1]]);
+                    b.push([lin(i), (lin(i + 1) + lin(i + w)) / 2.0, lin(i + w + 1)]);
+                }
+            }
+            let sd = |q: &Vec<[f32; 3]>, c: usize| {
+                let m = q.iter().map(|x| x[c] as f64).sum::<f64>() / q.len() as f64;
+                ((q.iter().map(|x| (x[c] as f64 - m).powi(2)).sum::<f64>() / q.len() as f64).sqrt(), m)
+            };
+            for (c, name) in ["R", "G", "B"].iter().enumerate() {
+                let (sa, ma) = sd(&a, c);
+                let (sb, mb) = sd(&b, c);
+                println!("STATS {name}: merged mean {ma:.5} sd {sa:.5}   Base mean {mb:.5} sd {sb:.5}");
             }
         }
         println!("STATS {n} sites: merged mean {:.5}, Base mean {:.5}, left as the Base had them {:.2}, dominant frame counts {:?}", se / n as f64, sl / n as f64, alone as f64 / n as f64, who);
@@ -229,5 +250,93 @@ fn blocks(run: &storylight_pipeline::hdr::Run, lin: &dyn Fn(usize) -> f32, w: us
     println!("their mean share of sites left exactly as the Base had them: {:.2}", alone_mean);
     for (r, x, y, lev, alone) in flagged.iter().take(12) {
         println!("  x {x:>5} y {y:>5}  {r:>4.2}x  level {lev:.4} ({:.1} stops)  left alone {alone:.2}", -lev.log2());
+    }
+}
+
+/// The grain gate (#635): the lag-one autocorrelation of the high-passed luma and chroma of quads in the
+/// Base-only shadows against the same in the shadows a wing feeds, at the same levels (stops 7 to 10 under
+/// the Base's white), on flat 5x5 neighbourhoods of one kind. Blobs show as a higher correlation.
+fn grain(run: &storylight_pipeline::hdr::Run, w: usize, h: usize) {
+    let e = &run.merged.e;
+    let dom = &run.merged.dominant;
+    let (hw, hh) = (w / 2, h / 2);
+    let quad = |qx: usize, qy: usize| -> [f32; 4] {
+        let i = 2 * qy * w + 2 * qx;
+        [e[i], e[i + 1], e[i + w], e[i + w + 1]]
+    };
+    let kind = |qx: usize, qy: usize| -> u8 {
+        let i = 2 * qy * w + 2 * qx;
+        let d = [dom[i], dom[i + 1], dom[i + w], dom[i + w + 1]];
+        if d.iter().all(|&x| x == 0) {
+            0
+        } else if d.iter().all(|&x| x != 0 && x < 9) {
+            1
+        } else {
+            2
+        }
+    };
+    // luma, chroma per quad
+    let (mut lum, mut chr, mut kd) = (vec![0f32; hw * hh], vec![0f32; hw * hh], vec![2u8; hw * hh]);
+    for qy in 0..hh {
+        for qx in 0..hw {
+            let v = quad(qx, qy);
+            let l = (v[0] + v[1] + v[2] + v[3]) * 0.25;
+            lum[qy * hw + qx] = l;
+            chr[qy * hw + qx] = if l > 1e-6 { (v[0] - v[3]) / l } else { 0.0 };
+            kd[qy * hw + qx] = kind(qx, qy);
+        }
+    }
+    // [kind][luma/chroma] -> (sum r r_next, sum r r, count)
+    let mut acc = [[(0f64, 0f64, 0usize); 2]; 2];
+    let mut var = [[0f64; 2]; 2];
+    for qy in 4..hh - 4 {
+        for qx in 4..hw - 4 {
+            let k = kd[qy * hw + qx];
+            if k > 1 {
+                continue;
+            }
+            let l = lum[qy * hw + qx];
+            if !(2f32.powi(-10)..2f32.powi(-7)).contains(&l) {
+                continue;
+            }
+            // flat and one kind over 5x5
+            let (mut lo, mut hi, mut same) = (f32::MAX, 0f32, true);
+            for dy in -2i64..=2 {
+                for dx in -2i64..=2 {
+                    let j = ((qy as i64 + dy) as usize) * hw + (qx as i64 + dx) as usize;
+                    lo = lo.min(lum[j]);
+                    hi = hi.max(lum[j]);
+                    same &= kd[j] == k;
+                }
+            }
+            if !same || hi > 1.3 * lo {
+                continue;
+            }
+            for (ci, f) in [&lum, &chr].into_iter().enumerate() {
+                let hp = |x: usize, y: usize| -> f32 {
+                    let mut m = 0f32;
+                    for dy in -1i64..=1 {
+                        for dx in -1i64..=1 {
+                            if dx != 0 || dy != 0 {
+                                m += f[((y as i64 + dy) as usize) * hw + (x as i64 + dx) as usize];
+                            }
+                        }
+                    }
+                    f[y * hw + x] - m / 8.0
+                };
+                let r0 = hp(qx, qy) as f64;
+                let a = &mut acc[k as usize][ci];
+                a.0 += r0 * (hp(qx + 1, qy) as f64 + hp(qx, qy + 1) as f64) * 0.5;
+                a.1 += r0 * r0;
+                a.2 += 1;
+                var[k as usize][ci] += r0 * r0;
+            }
+        }
+    }
+    println!("
+grain at stops 7-10 on flat same-kind 5x5 areas (lag-1 autocorrelation of the high-passed quads):");
+    for (k, name) in ["Base-only", "wing-fed "].iter().enumerate() {
+        let (l, c) = (acc[k][0], acc[k][1]);
+        println!("  {name}: luma {:+.3}  chroma {:+.3}   ({} quads)", l.0 / l.1.max(1e-12), c.0 / c.1.max(1e-12), l.2);
     }
 }

@@ -2001,6 +2001,49 @@ impl Viewport {
         Ok(ExportImage { w: fw, h: fh, rgb, times })
     }
 
+    /// One window of the developed frame at 1:1, as the full-resolution export draws that part:
+    /// `win` is (x, y, w, h) as fractions of the frame ([`Viewport::export_frame_size`]), so the
+    /// picture is the window's pixels in whole photosites (rounded outward). It is a single tile
+    /// of [`Viewport::export_rgb8`] with no margin: what a zoomed view at 100% and beyond shows
+    /// (full-view, #636). For an offscreen 8-bit viewport; refused when the window is larger than
+    /// the GPU's texture side.
+    pub fn export_window_rgb8(&mut self, win: [f32; 4]) -> Result<ExportImage> {
+        let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
+        let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
+        anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
+        anyhow::ensure!(win.iter().all(|v| v.is_finite()) && win[2] > 0.0 && win[3] > 0.0, "the window {win:?} is empty");
+        let (x0, y0) = ((win[0].clamp(0.0, 1.0) * fw as f32).floor() as u32, (win[1].clamp(0.0, 1.0) * fh as f32).floor() as u32);
+        let (x1, y1) = (
+            (((win[0] + win[2]).clamp(0.0, 1.0)) * fw as f32).ceil() as u32,
+            (((win[1] + win[3]).clamp(0.0, 1.0)) * fh as f32).ceil() as u32,
+        );
+        let (x0, y0) = (x0.min(fw.saturating_sub(1)), y0.min(fh.saturating_sub(1)));
+        let (w, h) = ((x1.min(fw)).saturating_sub(x0).max(1), (y1.min(fh)).saturating_sub(y0).max(1));
+        anyhow::ensure!(w <= self.max_texture_side() && h <= self.max_texture_side(), "a {w}x{h} window is too big for this GPU");
+        let bpp = self.offscreen.as_ref().map_or(4, |t| t.format().block_copy_size(None).unwrap_or(4));
+        anyhow::ensure!(bpp == 4, "export_window_rgb8 needs an 8-bit target");
+        if self.config.width != w || self.config.height != h {
+            self.resize(w, h);
+        }
+        self.panes = vec![Pane {
+            rect: [0.0, 0.0, 1.0, 1.0],
+            window: [x0 as f32 / exact_w, y0 as f32 / exact_h, w as f32 / exact_w, h as f32 / exact_h],
+            outline: None,
+            label: None,
+            label_px: 0.0,
+        }];
+        let t_render = Instant::now();
+        self.render()?;
+        let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
+        let t_read = Instant::now();
+        let pixels = self.read_offscreen()?;
+        let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
+        self.panes.clear();
+        let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        Ok(ExportImage { w, h, rgb, times })
+    }
+
     /// The developed frame at a size that fits `long_edge` pixels on its long side (never
     /// larger than the frame itself), drawn in one pass from the working image: the Develop view
     /// zoomed to fit, no full-resolution window and no tiles. What a web album wants: about the
@@ -5373,6 +5416,37 @@ mod tests {
             let worst = reference.rgb.iter().zip(&other.rgb).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= 1, "tiles of {tile} differ from tiles of 512 by {worst} levels");
         }
+    }
+
+    /// #636: a window of the frame at 1:1 is the same pixels as that part of the full export.
+    #[test]
+    fn a_window_is_the_same_pixels_as_that_part_of_the_full_export() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        busy_params(&mut vp);
+        let (fw, fh) = vp.export_frame_size().unwrap();
+        let full = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).unwrap();
+        // 25%..75% across, 10%..50% down: on whole pixels of the 1536x1792 frame.
+        let win = vp.export_window_rgb8([0.25, 0.125, 0.5, 0.375]).expect("window");
+        let (x0, y0) = (fw / 4, fh / 8);
+        assert_eq!((win.w, win.h), (fw / 2, fh * 3 / 8), "the window's own pixels, one photosite each");
+        let mut off = 0usize;
+        for row in 0..win.h as usize {
+            for col in 0..win.w as usize {
+                let a = ((row * win.w as usize) + col) * 3;
+                let b = (((y0 as usize + row) * fw as usize) + x0 as usize + col) * 3;
+                if (0..3).any(|c| win.rgb[a + c].abs_diff(full.rgb[b + c]) > 1) {
+                    off += 1;
+                }
+            }
+        }
+        assert!(off <= 8, "{off} of {} pixels differ by more than a level", win.w * win.h);
+        assert!(vp.export_window_rgb8([0.5, 0.5, 0.0, 0.2]).is_err(), "an empty window is refused");
+        let edge = vp.export_window_rgb8([0.9, 0.9, 0.5, 0.5]).expect("a window off the edge is cut at the edge");
+        assert_eq!((edge.w, edge.h), (fw - (0.9 * fw as f32).floor() as u32, fh - (0.9 * fh as f32).floor() as u32));
     }
 
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ

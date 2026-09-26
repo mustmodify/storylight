@@ -1578,15 +1578,32 @@ async fn preview_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 /// the file when it is already drawn, else drawn under the same admission cap as a thumbnail.
 async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let Ok(url) = tauri::Url::parse(uri) else { return thumb_not_found() };
-    let (mut path, mut px) = (None, rendered::LONG_EDGE);
+    let (mut path, mut px, mut win) = (None, rendered::LONG_EDGE, None);
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
             "path" => path = Some(v.into_owned()),
             "px" => px = v.parse().unwrap_or(rendered::LONG_EDGE),
+            "win" => win = Some(rendered::parse_window(&v)),
             _ => {}
         }
     }
     let (Some(path), Some(cat)) = (path, CATALOG.get()) else { return thumb_not_found() };
+    if let Some(win) = win {
+        // A window at 1:1 (zoomed past the rendered picture, #636): drawn, never kept.
+        let Some(win) = win else { return thumb_not_found() };
+        let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+        let c = cat.clone();
+        let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
+        drop(permit);
+        return match made {
+            Ok(Ok(bytes)) => thumb_ok(bytes),
+            Ok(Err(why)) => {
+                applog::warn("rendered", &why);
+                thumb_not_found()
+            }
+            Err(_) => thumb_not_found(),
+        };
+    }
     let px = px.clamp(256, 4096);
     let (p, c) = (path.clone(), cat.clone());
     if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
