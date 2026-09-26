@@ -80,8 +80,12 @@ fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
 /// chore by every measure, nobody waits on it, and it only touches our own disposable cache. Once
 /// per launch is enough, as for the thumbnails (main.rs). The handle is for the test.
 pub fn sweep_on_launch(max_bytes: u64) -> std::io::Result<std::thread::JoinHandle<(usize, u64)>> {
+    // Nothing written from here on is taken, however late the thread runs or small the cap: the
+    // render fill draws pictures this session, and a sweep that took them would have them drawn
+    // again at the next launch.
+    let started = std::time::SystemTime::now();
     std::thread::Builder::new().name("rendered-sweep".into()).spawn(move || {
-        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes);
+        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes, started);
         if n > 0 {
             crate::applog::sys(&format!("rendered-picture cache swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
         }

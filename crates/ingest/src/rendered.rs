@@ -21,8 +21,11 @@ use crate::{pathkey, write_atomic};
 pub const RENDER_VERSION: u32 = 1;
 
 /// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
-/// about 780 KB (measured, #605), so 1,000 photos are ~780 MB and this holds about 5,000.
-pub const RENDERED_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// about 1.6 MB at the quality it is kept at (measured, #645: 1,576 KB), so 1,000 photos are ~1.6 GB
+/// and 12 GB holds about 7,500. Provisional (the Code Reviewer's call, 2026-09-20, until the Tech
+/// Lead confirms; the disk budget is #633): one constant, so it is easy to change. Sharpness is
+/// not traded for disk: JW's complaint was blurry tiles.
+pub const RENDERED_MAX_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 
 /// The cache folder.
 pub fn rendered_dir() -> PathBuf {
@@ -83,10 +86,12 @@ fn last_file(dir: &std::path::Path, path: &str) -> PathBuf {
     dir.join(format!("{name}.last"))
 }
 
-/// Trim the folder to `max_bytes`, oldest written first (see [`crate::thumb_cache_sweep`]).
+/// Trim the folder to `max_bytes`, oldest written first (see [`crate::thumb_cache_sweep`]), but
+/// never a picture written at or after `keep_since`: the launch sweep passes the moment the app
+/// started, so it cannot delete what the render fill drew this session, whatever the cap (#645).
 /// Returns `(files_removed, bytes_freed)`.
-pub fn rendered_sweep(max_bytes: u64) -> (usize, u64) {
-    crate::sweep_dir(&rendered_dir(), max_bytes)
+pub fn rendered_sweep(max_bytes: u64, keep_since: std::time::SystemTime) -> (usize, u64) {
+    crate::sweep_dir_keeping(&rendered_dir(), max_bytes, Some(keep_since))
 }
 
 // The folder is a parameter underneath so the tests keep a folder of their own: a test that
@@ -131,6 +136,33 @@ mod tests {
         assert_eq!(try_in(&dir, &plain).as_deref(), Some(&b"jpeg one"[..]), "the old picture stays");
         assert_ne!(plain, rendered_key(&p, "", 800).unwrap(), "a size is a key");
         assert_eq!(plain, rendered_key(&p, "", 2560).unwrap(), "the same inputs, the same key");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_sweep_never_takes_what_was_written_since_it_was_told_to_keep_it() {
+        let root = scratch("keep");
+        let dir = root.join("rendered");
+        fs::create_dir_all(&dir).unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let old_time = std::time::SystemTime::now() - hour * 2;
+        for k in ["old1", "old2"] {
+            let f = dir.join(format!("{k}.jpg"));
+            fs::write(&f, vec![1u8; 1000]).unwrap();
+            fs::File::options().write(true).open(&f).unwrap().set_modified(old_time).unwrap();
+        }
+        let since = std::time::SystemTime::now() - hour;
+        for k in ["new1", "new2", "new3"] {
+            fs::write(dir.join(format!("{k}.jpg")), vec![2u8; 1000]).unwrap();
+        }
+        // 5,000 bytes against a cap of 1,000: far over. Only the two old files may go.
+        let (n, freed) = crate::sweep_dir_keeping(&dir, 1000, Some(since));
+        assert_eq!((n, freed), (2, 2000), "the older pictures go, the ones written this session stay");
+        let left = |k: &str| dir.join(format!("{k}.jpg")).is_file();
+        assert!(!left("old1") && !left("old2") && left("new1") && left("new2") && left("new3"));
+        // Without the protection the same folder is cut to the cap.
+        let (n2, _) = crate::sweep_dir_keeping(&dir, 1000, None);
+        assert!(n2 >= 2, "unprotected, the cap is the cap ({n2} removed)");
         let _ = fs::remove_dir_all(&root);
     }
 
