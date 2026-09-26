@@ -4240,10 +4240,13 @@
         // a click on the left of the picture is region 0: the map sends it
         const box = draft.getBoundingClientRect();
         const clickAt = (fx, fy) => draft.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * fx, clientY: box.top + box.height * fy }));
-        const renders0 = requests("hdr.mosaic.render").length;
+        const outlined = () => requests("hdr.mosaic.render").filter((p) => !p.crop);
+        const renders0 = outlined().length;
         clickAt(0.2, 0.3);
         await wait(40);
-        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(requests("hdr.mosaic.render").slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && requests("hdr.mosaic.render").length === renders0 + 1, JSON.stringify(requests("hdr.mosaic.render").slice(-1)));
+        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(outlined().slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && outlined().length === renders0 + 1, JSON.stringify(outlined().slice(-1)));
+        ok("...and for the clean crop of it (no outline) next", JSON.stringify(requests("hdr.mosaic.render").filter((p) => p.crop).slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0, crop: true }]));
+        ok("the crop shows in the region's card, over thumb://", !!document.querySelector("#hdr-panel figure.hdr-crop img") && /req-50\.draft-1\.jpg/.test(decodeURIComponent(document.querySelector("#hdr-panel figure.hdr-crop img").src)), document.querySelector("#hdr-panel figure.hdr-crop") && document.querySelector("#hdr-panel figure.hdr-crop").innerHTML.slice(0, 120));
         const rows = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
         ok("the picked region shows an exposure a row, named by its offset", rows.length === 3 && rows.map((r) => r.querySelector("b").textContent).join("/") === "\u22122 EV/0/+2 EV", rows.map((r) => r.textContent.replace(/\s+/g, " ")).join(" | "));
         ok("a row says why an exposure is not usable there", /90% too dark/.test(rows[2].textContent) && /usable here/.test(rows[0].textContent), rows[2].textContent);
@@ -4352,6 +4355,14 @@
         $("hdr-reset-all").click();
         await wait(30);
         ok("Reset all sends reset with no region", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", reset: true }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+        // read-only typical weights beside the Eligibility choices
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = { ...got(false), weights: [[0.4, 0.6, 0], [0.2, 0.3, 0.5]] };
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        document.querySelectorAll("#hdr-tabs .hdr-tab")[1].click();
+        await wait(40);
+        const eligRows = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
+        ok("Eligibility shows what each exposure counts for now, read-only", eligRows.length === 3 && /counts 40%/.test(eligRows[0].textContent) && /counts 60%/.test(eligRows[1].textContent) && !/counts/.test(eligRows[2].textContent) && !eligRows[0].querySelector("input"), eligRows.map((r) => r.textContent.replace(/\s+/g, " ")).join(" | "));
         window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
 
         tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];

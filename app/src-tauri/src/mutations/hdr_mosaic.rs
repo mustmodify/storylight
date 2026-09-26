@@ -34,6 +34,9 @@ pub const RENDER: &str = "hdr.mosaic.render";
 /// The Draft of the merge last opened, and the picture last rendered for it (deleted when the next replaces it).
 static DRAFT: Mutex<Option<(String, Arc<Draft>)>> = Mutex::new(None);
 static RENDERED: Mutex<Option<PathBuf>> = Mutex::new(None);
+static CROPPED: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The least a crop is wide and high, in Draft pixels, so a small region is still shown with its surroundings.
+const CROP_LEAST: usize = 240;
 static OPENING: AtomicBool = AtomicBool::new(false);
 
 /// How coarse the map of regions is: this many cells across (the height follows the picture).
@@ -201,11 +204,84 @@ fn outline(rgb: &mut [u8], w: usize, h: usize, region_of: &[u32], sel: u32) {
     }
 }
 
+/// The box `(x, y, w, h)` of the Draft that shows the region at `index` with its surroundings: its bounding box
+/// widened by a quarter of its size each way, at least `least` pixels wide and high, kept inside the picture.
+fn crop_box(region_of: &[u32], w: usize, h: usize, index: u32, least: usize) -> Option<(usize, usize, usize, usize)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (p, &r) in region_of.iter().enumerate().take(w * h) {
+        if r == index {
+            let (x, y) = (p % w, p / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    if x1 == 0 {
+        return None;
+    }
+    let grow = |lo: usize, hi: usize, limit: usize| -> (usize, usize) {
+        let size = (hi - lo).max(1);
+        let (mut a, mut b) = (lo.saturating_sub(size / 4), (hi + size / 4).min(limit));
+        let want = least.min(limit);
+        if b - a < want {
+            let mid = (lo + hi) / 2;
+            a = mid.saturating_sub(want / 2).min(limit - want);
+            b = a + want;
+        }
+        (a, b - a)
+    };
+    let (x, cw) = grow(x0, x1, w);
+    let (y, ch) = grow(y0, y1, h);
+    Some((x, y, cw, ch))
+}
+
+/// The pixels of `rgb` (`w` wide) inside the box, as a picture of the box's size.
+fn cut(rgb: &[u8], w: usize, (x, y, cw, ch): (usize, usize, usize, usize)) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cw * ch * 3);
+    for row in y..y + ch {
+        out.extend_from_slice(&rgb[(row * w + x) * 3..(row * w + x + cw) * 3]);
+    }
+    out
+}
+
+fn write_jpeg(path: &std::path::Path, w: u32, h: u32, rgb: Vec<u8>) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let img = image::RgbImage::from_raw(w, h, rgb).ok_or("the picture is the wrong size")?;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
+    enc.encode_image(&img).map_err(|e| e.to_string())
+}
+
+fn stamp() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+/// `hdr.mosaic.render { merge, selected, crop: true }`: the region and its surroundings cut from the Draft, no
+/// outline, for looking at what the region is. `{ image, width, height, box: { x, y, w, h } }` in Draft pixels.
+fn render_crop(draft: &Draft, mosaic: &Mosaic, merge: &str, id: u32) -> Result<Run, String> {
+    let index = mosaic.regions.iter().position(|r| r.id == id && r.active).ok_or("no such region")?;
+    let region_of = mosaic.pixel_regions(draft.w, draft.h);
+    let (x, y, w, h) = crop_box(&region_of, draft.w, draft.h, index as u32, CROP_LEAST).ok_or("the region is too small to show")?;
+    let rgb = cut(&draft.render(mosaic), draft.w, (x, y, w, h));
+    let path = super::hdr::recipe_dir().join(format!("{}.crop-{}.jpg", super::hdr::safe_name(merge), stamp()));
+    write_jpeg(&path, w as u32, h as u32, rgb)?;
+    if let Some(old) = CROPPED.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(Run::Done(json!({ "image": path, "width": w, "height": h, "box": { "x": x, "y": y, "w": w, "h": h } })))
+}
+
 pub fn render(ctx: &Ctx) -> Result<Run, String> {
     let merge = merge_of(&ctx.msg.payload)?;
     let draft = draft_of(&merge).ok_or("the Draft is not ready: open it first (hdr.mosaic.open)")?;
     let mosaic = mosaic_of(ctx.cat, &merge)?;
     let selected = ctx.msg.payload.get("selected").and_then(Value::as_u64).map(|v| v as u32);
+    if ctx.msg.payload.get("crop").and_then(Value::as_bool).unwrap_or(false) {
+        return render_crop(&draft, &mosaic, &merge, selected.ok_or("crop needs selected (a region id)")?);
+    }
     let t = std::time::Instant::now();
     let mut rgb = draft.render(&mosaic);
     if let Some(id) = selected {
@@ -214,16 +290,8 @@ pub fn render(ctx: &Ctx) -> Result<Run, String> {
             outline(&mut rgb, draft.w, draft.h, &region_of, index as u32);
         }
     }
-    let path = super::hdr::recipe_dir().join(format!("{}.draft-{}.jpg", super::hdr::safe_name(&merge), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let img = image::RgbImage::from_raw(draft.w as u32, draft.h as u32, rgb).ok_or("the Draft is the wrong size")?;
-    {
-        let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
-        enc.encode_image(&img).map_err(|e| e.to_string())?;
-    }
+    let path = super::hdr::recipe_dir().join(format!("{}.draft-{}.jpg", super::hdr::safe_name(&merge), stamp()));
+    write_jpeg(&path, draft.w as u32, draft.h as u32, rgb)?;
     // the picture before this one is no longer shown
     if let Some(old) = RENDERED.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
         let _ = std::fs::remove_file(old);
@@ -267,6 +335,38 @@ mod tests {
         let at = |x: usize, y: usize| u16::from_le_bytes([ids[2 * (y * mw + x)], ids[2 * (y * mw + x) + 1]]);
         assert_ne!(at(2, mh / 2), at(mw - 3, mh / 2));
         assert_eq!(at(2, mh / 2) as u64, left["id"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn the_crop_is_the_region_with_a_quarter_of_its_size_round_it_and_stays_in_the_picture() {
+        let m = mosaic();
+        let region_of = m.pixel_regions(96, 96);
+        let left = m.regions.iter().position(|r| !m.region_usable(r, 1)).unwrap() as u32;
+        let right = m.regions.iter().position(|r| m.region_usable(r, 1)).unwrap() as u32;
+        // the left half, x 0..48: a quarter of 48 more on the right, nothing past the picture on the left
+        assert_eq!(crop_box(&region_of, 96, 96, left, 8), Some((0, 0, 60, 96)));
+        assert_eq!(crop_box(&region_of, 96, 96, right, 8), Some((36, 0, 60, 96)));
+        // a small region is shown at least `least` wide and high (inside the picture), centred on itself
+        let mut tiny = vec![u32::MAX; 96 * 96];
+        for y in 40..44 {
+            for x in 50..54 {
+                tiny[y * 96 + x] = 3;
+            }
+        }
+        let (x, y, w, h) = crop_box(&tiny, 96, 96, 3, 32).unwrap();
+        assert_eq!((w, h), (32, 32));
+        assert!(x <= 50 && x + w >= 54 && y <= 40 && y + h >= 44 && x + w <= 96 && y + h <= 96, "{x} {y} {w} {h}");
+        assert_eq!(crop_box(&tiny, 96, 96, 9, 32), None, "no such region");
+    }
+
+    #[test]
+    fn the_crop_is_cut_from_the_picture_without_any_outline() {
+        let w = 8;
+        let rgb: Vec<u8> = (0..w * 6 * 3).map(|i| (i % 251) as u8).collect();
+        let out = cut(&rgb, w, (2, 1, 3, 2));
+        assert_eq!(out.len(), 3 * 2 * 3);
+        assert_eq!(out[..9], rgb[(w + 2) * 3..(w + 2) * 3 + 9], "the first row of the box, pixel for pixel");
+        assert_eq!(out[9..], rgb[(2 * w + 2) * 3..(2 * w + 2) * 3 + 9]);
     }
 
     #[test]

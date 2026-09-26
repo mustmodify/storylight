@@ -1033,6 +1033,11 @@ mod tests {
                 let second_path = PathBuf::from(second["image"].as_str().unwrap());
                 assert_ne!(std::fs::read(&second_path).unwrap(), first_bytes, "excluding an exposure changes the Draft (and outlines the region)");
                 assert!(!first_path.exists(), "the picture before it is gone");
+                // the clean crop of the region (no outline): a smaller picture than the Draft, a file
+                let crop = call(tab::render, &ask(tab::RENDER, json!({ "merge": "test-merge-1", "selected": region, "crop": true })));
+                let crop_path = PathBuf::from(crop["image"].as_str().expect("a crop"));
+                assert!(crop_path.exists() && crop["width"].as_u64().unwrap() >= 120, "{crop}");
+                assert!(crop["width"].as_u64().unwrap() * crop["height"].as_u64().unwrap() <= second["width"].as_u64().unwrap() * second["height"].as_u64().unwrap(), "no bigger than the Draft: {crop}");
                 // The saved picture follows the choice when asked (#626 4c): behind, made again, no longer behind.
                 let behind = |cat: &Catalog| call(tab::get, &ask(tab::GET, json!({ "merge": "test-merge-1" })))["behind"].clone();
                 assert_eq!(behind(&cat), json!(true), "the file was made before the Exclude");
