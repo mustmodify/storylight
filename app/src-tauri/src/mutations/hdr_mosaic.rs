@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use storylight_pipeline::hdr;
-use storylight_pipeline::hdr_regions::{Draft, Mosaic, CLIPPED_MAX, CRUSHED_MAX, MOVED_MAX};
+use storylight_pipeline::hdr_regions::{Draft, Mosaic, BIAS_MAX, BIAS_MIN, CLIPPED_MAX, CRUSHED_MAX, MOVED_MAX};
 use storylight_pipeline::CancelFlag;
 
 use crate::commands::{Ctx, Run};
@@ -131,6 +131,7 @@ pub fn summary(mosaic: &Mosaic) -> Value {
                 "tiles": r.tiles.len(),
                 "area": mosaic.region_px(r) as f64 / total,
                 "choice": r.choice,
+                "bias": (0..mosaic.sources).map(|s| r.bias_of(s)).collect::<Vec<_>>(),
                 "usable": (0..mosaic.sources).map(|s| mosaic.region_usable(r, s)).collect::<Vec<_>>(),
                 "stat": (0..mosaic.sources).map(|s| mosaic.region_stat(r, s)).collect::<Vec<_>>(),
             })
@@ -151,6 +152,7 @@ pub fn summary(mosaic: &Mosaic) -> Value {
             "crushed": (CRUSHED_MAX * 100.0).round(),
             "moved": (MOVED_MAX * 100.0).round(),
         },
+        "bias_range": { "min": BIAS_MIN, "max": BIAS_MAX },
         "regions": regions,
         "map": { "w": mw, "h": mh, "ids": base64::engine::general_purpose::STANDARD.encode(bytes) },
     })
@@ -161,7 +163,13 @@ pub fn get(ctx: &Ctx) -> Result<Run, String> {
     let mosaic = mosaic_of(ctx.cat, &merge)?;
     let mut v = summary(&mosaic);
     v["merge"] = json!(merge);
-    v["ready"] = json!(draft_of(&merge).is_some());
+    let draft = draft_of(&merge);
+    v["ready"] = json!(draft.is_some());
+    // the typical share each exposure has in each region, as the Draft computes it under the choices and the
+    // bias (Contribution, 4d): by the regions' order, so it sits beside them
+    if let Some(d) = &draft {
+        v["weights"] = json!(d.typical_weights(&mosaic));
+    }
     // the saved picture was made with other choices than these: the tab offers to make it again
     v["behind"] = json!(super::hdr::behind(&merge, &mosaic.regions_json()));
     Ok(Run::Done(v))
@@ -259,6 +267,17 @@ mod tests {
         let at = |x: usize, y: usize| u16::from_le_bytes([ids[2 * (y * mw + x)], ids[2 * (y * mw + x) + 1]]);
         assert_ne!(at(2, mh / 2), at(mw - 3, mh / 2));
         assert_eq!(at(2, mh / 2) as u64, left["id"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn a_bias_shows_in_the_summary_as_a_factor_per_exposure() {
+        let mut m = mosaic();
+        let right = m.regions.iter().find(|r| m.region_usable(r, 1)).unwrap().id;
+        let bias_of = |m: &Mosaic, id: u32| summary(m)["regions"].as_array().unwrap().iter().find(|r| r["id"] == json!(id)).unwrap()["bias"].clone();
+        assert_eq!(bias_of(&m, right), json!([1.0, 1.0]), "no bias is 1 each");
+        m.set_bias(right, 1, 4.0).unwrap();
+        assert_eq!(bias_of(&m, right), json!([1.0, 4.0]));
+        assert_eq!(summary(&m)["bias_range"], json!({ "min": 0.125, "max": 8.0 }));
     }
 
     #[test]

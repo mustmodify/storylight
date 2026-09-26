@@ -521,6 +521,8 @@ pub struct Decisions {
     pub choices: Vec<Vec<u8>>,
     /// Include lifts a usable frame to at least this share of the weight there.
     pub include_floor: f32,
+    /// Per region, per frame: the factor the computed weight is scaled by (Contribution, 4d). Empty: none.
+    pub bias: Vec<Vec<f32>>,
 }
 
 pub const CHOICE_AUTO: u8 = 0;
@@ -532,7 +534,8 @@ impl Decisions {
     /// frame to `include_floor` of the total. Where that would leave nothing, the weights stand as the engine had them.
     fn apply(&self, r: u32, wts: &mut [f32; 9], usable: &[bool; 9], n: usize) {
         let Some(choice) = self.choices.get(r as usize) else { return };
-        if choice.iter().all(|&c| c == CHOICE_AUTO) {
+        let bias = self.bias.get(r as usize).filter(|b| b.iter().any(|&x| x != 1.0));
+        if bias.is_none() && choice.iter().all(|&c| c == CHOICE_AUTO) {
             return;
         }
         let total: f32 = wts[..n].iter().sum();
@@ -542,6 +545,12 @@ impl Decisions {
                 CHOICE_EXCLUDE => out[f] = 0.0,
                 CHOICE_INCLUDE if usable[f] => out[f] = out[f].max(self.include_floor * total),
                 _ => {}
+            }
+        }
+        // the bias scales what is left: a weight of nothing (unusable, excluded) stays nothing
+        if let Some(b) = bias {
+            for f in 0..n {
+                out[f] *= b.get(f).copied().unwrap_or(1.0);
             }
         }
         if out[..n].iter().sum::<f32>() > 0.0 {
@@ -1761,7 +1770,7 @@ mod tests {
         let left: Vec<u32> = (0..quads).map(|q| ((q % (w / 2)) >= w / 4) as u32).collect();
         let run_with = |choices: Vec<Vec<u8>>| {
             let (frames, _) = bracket();
-            let d = Decisions { region_of: left.clone(), choices, include_floor: 0.15 };
+            let d = Decisions { region_of: left.clone(), choices, include_floor: 0.15, bias: Vec::new() };
             merge_set_with(frames, 0, false, Some(&d), &CancelFlag::default(), &mut |_, _| {}).unwrap()
         };
         let (frames, _) = bracket();
@@ -1779,14 +1788,33 @@ mod tests {
             assert_eq!(cut.merged.e[i], plain.merged.e[i], "pixel {i} in the other region is untouched");
         }
         // Include lifts a usable frame to the floor, leaves an unusable one at nothing, and Exclude of the only frame left changes nothing
-        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO, CHOICE_INCLUDE, CHOICE_INCLUDE]], include_floor: 0.15 };
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO, CHOICE_INCLUDE, CHOICE_INCLUDE]], include_floor: 0.15, bias: Vec::new() };
         let mut wts = [1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         d.apply(0, &mut wts, &[true, true, false, false, false, false, false, false, false], 3);
         assert!((wts[1] - 0.15 * 1.01).abs() < 1e-6 && wts[2] == 0.0, "{wts:?}");
-        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_EXCLUDE, CHOICE_EXCLUDE, CHOICE_AUTO]], include_floor: 0.15 };
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_EXCLUDE, CHOICE_EXCLUDE, CHOICE_AUTO]], include_floor: 0.15, bias: Vec::new() };
         let mut wts = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         d.apply(0, &mut wts, &[true; 9], 3);
         assert_eq!(wts[..2], [1.0, 0.5], "excluding everything that counts leaves the engine's weights");
+    }
+
+    /// Contribution (#626 4d): a bias scales a frame's computed weight in its region and moves the result
+    /// toward that frame; a clipped frame stays at nothing; bias 1 is no bias.
+    #[test]
+    fn a_bias_scales_the_computed_weight_and_never_brings_back_what_is_unusable() {
+        let mut wts = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let usable = [true, true, false, false, false, false, false, false, false];
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO; 3]], include_floor: 0.15, bias: vec![vec![1.0, 4.0, 8.0]] };
+        d.apply(0, &mut wts, &usable, 3);
+        assert_eq!(wts[..3], [1.0, 2.0, 0.0], "x4 on the second, and the third (no weight, unusable) is still nothing");
+        let mut same = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        Decisions { bias: vec![vec![1.0; 3]], ..d.clone() }.apply(0, &mut same, &usable, 3);
+        assert_eq!(same[..3], [1.0, 0.5, 0.0]);
+        // after Exclude, the bias of the rest still scales
+        let mut cut = [1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let e = Decisions { choices: vec![vec![CHOICE_EXCLUDE, CHOICE_AUTO, CHOICE_AUTO]], ..d.clone() };
+        e.apply(0, &mut cut, &[true, true, true, false, false, false, false, false, false], 3);
+        assert_eq!(cut[..3], [0.0, 2.0, 2.0]);
     }
 
     /// E4/#588 engine on synthetic data: what the merge is for. The Base clips above 1;

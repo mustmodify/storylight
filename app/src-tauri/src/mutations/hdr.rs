@@ -1054,6 +1054,20 @@ mod tests {
                 let back = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Auto }, Actor::User);
                 crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-2", back).expect("the edit is made");
                 assert_eq!(behind(&cat), json!(true), "back to Auto leaves the file behind again");
+                // Contribution (4d): a bias on the Base in that region moves its typical share up, the file is behind again
+                let share = |cat: &Catalog| {
+                    let got = call(tab::get, &ask(tab::GET, json!({ "merge": "test-merge-1" })));
+                    let at = got["regions"].as_array().unwrap().iter().position(|r| r["id"] == json!(region)).unwrap();
+                    got["weights"][at][0].as_f64().expect("the Draft is open, so the typical weights are there")
+                };
+                let before = share(&cat);
+                let weighted = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Bias { region, source: 0, bias: 4.0 }, Actor::User);
+                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-3", weighted).expect("the bias is set");
+                let after = share(&cat);
+                assert!(after > before, "x4 on the Base raises its typical share in the region: {before} -> {after}");
+                let reset = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::ResetBias { region: None }, Actor::User);
+                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-4", reset).expect("reset");
+                assert!((share(&cat) - before).abs() < 1e-9, "reset all puts the shares back");
             }
         }
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
@@ -1063,8 +1077,8 @@ mod tests {
         let mine = stacks.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a stack");
         assert!(mine.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "{:?}", mine.files);
 
-        // The two region edits above are the newest entries: undoing them is plain (nothing is deleted), and the merge is next.
-        for _ in 0..2 {
+        // The four region edits above are the newest entries: undoing them is plain (nothing is deleted), and the merge is next.
+        for _ in 0..4 {
             assert_eq!(history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).unwrap()["status"], "applied", "a region edit undoes without asking: {}", history::handle(&cat, &Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": false })), false).map_or_else(|e| e, |v| v.to_string()));
         }
         assert!(dng.exists(), "the merge's file stays");
