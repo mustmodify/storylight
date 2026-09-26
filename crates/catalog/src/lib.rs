@@ -246,6 +246,17 @@ pub struct HdrMosaicRow {
     pub label: Vec<u8>,
 }
 
+/// An AI mask's raster (schema v18): see `Catalog::mask_raster_get`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaskRasterRow {
+    pub w: u32,
+    pub h: u32,
+    /// One byte per pixel, row by row, over the EXIF-oriented picture.
+    pub alpha: Vec<u8>,
+    /// What made it, as text.
+    pub source: String,
+}
+
 /// One photo's catalog row, minus its edits ([`Catalog::photo_record`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhotoRecord {
@@ -2047,6 +2058,37 @@ impl Catalog {
     pub fn hdr_mosaic_delete(&self, merge: &str) -> Result<()> {
         self.transaction(|tx| {
             tx.tx.execute("DELETE FROM hdr_mosaics WHERE merge=?1", [merge])?;
+            Ok(())
+        })
+    }
+
+    /// An AI mask's raster (#151) by the id its edit holds.
+    pub fn mask_raster_get(&self, id: &str) -> Result<Option<MaskRasterRow>> {
+        Ok(self
+            .reader()
+            .query_row("SELECT w, h, alpha, source FROM mask_rasters WHERE id=?1", [id], |r| {
+                Ok(MaskRasterRow { w: r.get(0)?, h: r.get(1)?, alpha: r.get(2)?, source: r.get(3)? })
+            })
+            .optional()?)
+    }
+
+    /// Keep a raster a model made for a photo. A raster is written once: the same id again is the same
+    /// raster (a redo), so an existing row is left as it is.
+    pub fn mask_raster_put(&self, id: &str, photo_id: i64, w: u32, h: u32, alpha: &[u8], source: &str) -> Result<()> {
+        anyhow::ensure!(alpha.len() as u64 == w as u64 * h as u64, "a {w} x {h} raster has {} bytes", w as u64 * h as u64);
+        self.transaction(|tx| {
+            tx.tx.execute(
+                "INSERT OR IGNORE INTO mask_rasters(id, photo_id, w, h, alpha, source) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, photo_id, w, h, alpha, source],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Drop a raster (nothing refers to it any more). Fine when there is none.
+    pub fn mask_raster_delete(&self, id: &str) -> Result<()> {
+        self.transaction(|tx| {
+            tx.tx.execute("DELETE FROM mask_rasters WHERE id=?1", [id])?;
             Ok(())
         })
     }

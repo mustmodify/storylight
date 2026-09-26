@@ -118,9 +118,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         15 => v15_ops_history(tx),
         16 => v16_stack_rename(tx),
         17 => v17_hdr_mosaics(tx),
-        // v18 is Dev-1's (#151). This placeholder keeps the ladder whole until it lands; the merge
-        // that brings the real v18 replaces this arm.
-        18 => Ok(()),
+        18 => v18_mask_rasters(tx),
         19 => v19_caption(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
@@ -988,6 +986,30 @@ fn v16_stack_rename(tx: &Transaction) -> Result<()> {
                'set_piles', 'set_stacks'), '"piles"', '"stacks"'), '"pile"', '"stack"'), 'pile:', 'stack:')"#
         ))?;
     }
+    Ok(())
+}
+
+/// v18 - the rasters of AI masks (#151): where a model said the sky, the plants or the subject is.
+///
+/// One row per raster, keyed by an id the mask's edit holds (the edit says which raster, so undo and
+/// redo move between rasters without touching them: a row is written once and never changed).
+/// `alpha` is one byte per pixel, `w` x `h`, row by row, over the EXIF-oriented picture; `source` says
+/// what made it (the model and what it was asked for, as text). `photo_id` lets a photo's rasters go
+/// with it. Computed and stored with the edit (JW 178), never re-made silently.
+fn v18_mask_rasters(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS mask_rasters (
+          id TEXT PRIMARY KEY,
+          photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+          w INTEGER NOT NULL,
+          h INTEGER NOT NULL,
+          alpha BLOB NOT NULL,
+          source TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+        CREATE INDEX IF NOT EXISTS idx_mask_rasters_photo ON mask_rasters(photo_id);
+        "#,
+    )?;
     Ok(())
 }
 
