@@ -512,9 +512,48 @@ fn counted_ghost(own: f32, other: f32, base_clipped: bool) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// What the user decided per region of a merge (the Eligibility tab, #626): which region each quad
+/// of the picture is in, and per region and frame what to do with the frame there.
+#[derive(Clone, Debug, Default)]
+pub struct Decisions {
+    /// Per quad (half resolution, row by row): an index into `choices`, or `u32::MAX` for none.
+    pub region_of: Vec<u32>,
+    /// Per region, per frame: `CHOICE_AUTO`, `CHOICE_INCLUDE` or `CHOICE_EXCLUDE`.
+    pub choices: Vec<Vec<u8>>,
+    /// Include lifts a usable frame to at least this share of the weight there.
+    pub include_floor: f32,
+}
+
+pub const CHOICE_AUTO: u8 = 0;
+pub const CHOICE_INCLUDE: u8 = 1;
+pub const CHOICE_EXCLUDE: u8 = 2;
+
+impl Decisions {
+    /// The weights at a pixel of region `r` under the decisions: Exclude is zero, Include lifts a usable
+    /// frame to `include_floor` of the total. Where that would leave nothing, the weights stand as the engine had them.
+    fn apply(&self, r: u32, wts: &mut [f32; 9], usable: &[bool; 9], n: usize) {
+        let Some(choice) = self.choices.get(r as usize) else { return };
+        if choice.iter().all(|&c| c == CHOICE_AUTO) {
+            return;
+        }
+        let total: f32 = wts[..n].iter().sum();
+        let mut out = *wts;
+        for f in 0..n {
+            match choice.get(f).copied().unwrap_or(CHOICE_AUTO) {
+                CHOICE_EXCLUDE => out[f] = 0.0,
+                CHOICE_INCLUDE if usable[f] => out[f] = out[f].max(self.include_floor * total),
+                _ => {}
+            }
+        }
+        if out[..n].iter().sum::<f32>() > 0.0 {
+            *wts = out;
+        }
+    }
+}
+
 fn merge(
     frames: &[Src], base: usize, scales: &[f32], gains: &[f32], offsets: &[f32], sigma_raw: f32, shifts: &[(i32, i32)],
-    ghosts: &[Vec<f32>], cancel: &CancelFlag,
+    ghosts: &[Vec<f32>], decisions: Option<&Decisions>, cancel: &CancelFlag,
 ) -> Merged {
     let (w, h) = (frames[base].raw.width, frames[base].raw.height);
     let hw = w / 2;
@@ -539,6 +578,7 @@ fn merge(
                 let mut best = (0f32, 0usize);
                 // For the fallbacks: per frame, (missing, clipped, crushed, E).
                 let mut st = [(false, false, false, 0f32); 9];
+                let (mut wts, mut eis, mut usable) = ([0f32; 9], [0f32; 9], [false; 9]);
                 // E1b: where the Base is clipped, a wing's ghost mask counts only as far as another wing agrees.
                 let base_clipped = {
                     let b = &frames[base];
@@ -583,9 +623,22 @@ fn merge(
                         }
                         (m as f32 - f.black) / range
                     };
-                    let wt = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost) * neighbour_factor(near_max).max(1e-3);
+                    wts[i] = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost) * neighbour_factor(near_max).max(1e-3);
+                    eis[i] = ei;
+                    usable[i] = true;
+                }
+                if let Some(d) = decisions {
+                    if let Some(&r) = d.region_of.get((y / 2) * hw + x / 2) {
+                        d.apply(r, &mut wts, &usable, n.min(9));
+                    }
+                }
+                for i in 0..n.min(9) {
+                    let wt = wts[i];
+                    if wt <= 0.0 {
+                        continue;
+                    }
                     sw += wt;
-                    swe += wt * ei;
+                    swe += wt * eis[i];
                     if i == base {
                         base_weight = wt;
                     }
@@ -1258,7 +1311,14 @@ pub struct Run {
 /// `err.downcast_ref::<Cancelled>()`) and nothing is left half-made: the merge works in
 /// memory and writes nothing.
 pub fn merge_set(
-    mut frames: Vec<Src>, base: usize, calibrate: bool, cancel: &CancelFlag, on_stage: &mut dyn FnMut(&str, f64),
+    frames: Vec<Src>, base: usize, calibrate: bool, cancel: &CancelFlag, on_stage: &mut dyn FnMut(&str, f64),
+) -> anyhow::Result<Run> {
+    merge_set_with(frames, base, calibrate, None, cancel, on_stage)
+}
+
+/// [`merge_set`] under the user's decisions per region (Eligibility, #626): what the saved merge is made with.
+pub fn merge_set_with(
+    mut frames: Vec<Src>, base: usize, calibrate: bool, decisions: Option<&Decisions>, cancel: &CancelFlag, on_stage: &mut dyn FnMut(&str, f64),
 ) -> anyhow::Result<Run> {
     let mut times: Vec<(String, f64)> = Vec::new();
     // --- noise, then crop every frame to the picture --------------------------
@@ -1347,7 +1407,7 @@ pub fn merge_set(
     cancel.check()?;
 
     // --- merge --------------------------------------------------------------------------
-    let mut merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts, cancel));
+    let mut merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts, decisions, cancel));
     cancel.check()?;
     // --- noise matching in the areas only the Base covers (#629) -----------------------------
     let noise_match = stage(&mut times, on_stage, "noise matching", || match_base_only_noise(&mut merged.e, w, h, &merged.base_share, cancel));
@@ -1673,6 +1733,44 @@ mod tests {
         assert!(stats.clipped > 0.004 && stats.clipped < 0.02, "{stats:?}");
         assert!(stats.moved > 0.01 && stats.moved < 0.1, "{stats:?}");
         assert_eq!(stats.crushed, 0.0);
+    }
+
+    /// Eligibility decisions reach the saved merge (#626 4c): Exclude gives a frame no weight in its region and
+    /// the rest of the picture is untouched; all-Auto is the plain merge; Include lifts a frame that was down.
+    #[test]
+    fn region_decisions_change_the_weights_where_they_say_and_nowhere_else() {
+        let (w, h) = (128usize, 96usize);
+        let quads = (w / 2) * (h / 2);
+        // region 0 is the left half, region 1 the right
+        let left: Vec<u32> = (0..quads).map(|q| ((q % (w / 2)) >= w / 4) as u32).collect();
+        let run_with = |choices: Vec<Vec<u8>>| {
+            let (frames, _) = bracket();
+            let d = Decisions { region_of: left.clone(), choices, include_floor: 0.15 };
+            merge_set_with(frames, 0, false, Some(&d), &CancelFlag::default(), &mut |_, _| {}).unwrap()
+        };
+        let (frames, _) = bracket();
+        let plain = merge_set(frames, 0, false, &CancelFlag::default(), &mut |_, _| {}).unwrap();
+        let share = |r: &Run, f: u8, lo: usize, hi: usize| -> usize { (0..w * h).filter(|&i| (lo..hi).contains(&(i % w)) && r.merged.dominant[i] == f).count() };
+        let bright = 2u8;
+        // the plain merge leans on the bright frame in the dark left half, so there is something to take away
+        assert!(share(&plain, bright, 0, w / 2) > 100, "the bright frame carries weight on the left");
+        let auto = run_with(vec![vec![0, 0, 0], vec![0, 0, 0]]);
+        assert_eq!(auto.merged.e, plain.merged.e, "all Auto is the plain merge");
+        let cut = run_with(vec![vec![0, 0, CHOICE_EXCLUDE], vec![0, 0, 0]]);
+        assert_eq!(share(&cut, bright, 0, w / 2), 0, "Exclude: no weight for the bright frame on the left");
+        assert_eq!(share(&cut, bright, w / 2, w), share(&plain, bright, w / 2, w), "the right half is as it was");
+        for i in (0..w * h).filter(|i| i % w >= w / 2 + 2) {
+            assert_eq!(cut.merged.e[i], plain.merged.e[i], "pixel {i} in the other region is untouched");
+        }
+        // Include lifts a usable frame to the floor, leaves an unusable one at nothing, and Exclude of the only frame left changes nothing
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_AUTO, CHOICE_INCLUDE, CHOICE_INCLUDE]], include_floor: 0.15 };
+        let mut wts = [1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        d.apply(0, &mut wts, &[true, true, false, false, false, false, false, false, false], 3);
+        assert!((wts[1] - 0.15 * 1.01).abs() < 1e-6 && wts[2] == 0.0, "{wts:?}");
+        let d = Decisions { region_of: vec![0], choices: vec![vec![CHOICE_EXCLUDE, CHOICE_EXCLUDE, CHOICE_AUTO]], include_floor: 0.15 };
+        let mut wts = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        d.apply(0, &mut wts, &[true; 9], 3);
+        assert_eq!(wts[..2], [1.0, 0.5], "excluding everything that counts leaves the engine's weights");
     }
 
     /// E4/#588 engine on synthetic data: what the merge is for. The Base clips above 1;

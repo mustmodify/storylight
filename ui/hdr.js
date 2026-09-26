@@ -73,6 +73,9 @@ const HDR_WORDS = {
   eligOpening: "Preparing the Draft\u2026",
   eligOpeningStep: (done, total) => `step ${done} of ${total}`,
   eligNone: "This merge has no regions to edit.",
+  eligBehind: "The saved picture was made with other choices than these.",
+  eligUpdate: "Update the saved picture",
+  eligSaving: "Making the saved picture",
   eligFailed: (why) => `The Draft could not be made: ${why}`,
   eligPick: "No region picked yet.",
   eligRegion: (id) => `Region ${id}`,
@@ -149,7 +152,7 @@ const hdrState = {
 };
 
 /// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
-const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, selected: null, note: "", sources: 0 });
+const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, selected: null, note: "", sources: 0, behind: false, saving: null, savingDone: 0, savingTotal: 0 });
 hdrState.elig = hdrNewElig();
 
 const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
@@ -369,7 +372,12 @@ function hdrEligHtml() {
   const active = e.regions.filter((r) => r.active);
   if (!active.length) return `<p>${esc(HDR_WORDS.eligNone)}</p>`;
   const list = active.map((r) => hdrEligRegionHtml(r, r.id === e.selected)).join("");
-  return `<p>${esc(HDR_WORDS.eligHelp)}</p>${e.selected == null ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
+  const save = e.saving != null
+    ? `<p class="hdr-status"><b>${esc(HDR_WORDS.eligSaving)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.savingDone, Math.max(e.savingTotal, 1)), Math.max(e.savingTotal, 1)))}</p><progress max="${Math.max(e.savingTotal, 1)}" value="${Math.min(e.savingDone, Math.max(e.savingTotal, 1))}"></progress>`
+    : e.behind
+      ? `<p class="hdr-note">${esc(HDR_WORDS.eligBehind)} <button id="hdr-save-picture" class="hdr-btn">${esc(HDR_WORDS.eligUpdate)}</button></p>`
+      : "";
+  return `<p>${esc(HDR_WORDS.eligHelp)}</p>${save}${e.selected == null ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
 }
 
 function hdrEligWire() {
@@ -391,6 +399,19 @@ function hdrEligWire() {
       // the Base is wanted, every other exposure not: each its own step in the history, so each can be undone
       await hdrEligEdit({ region: r.id, source: base, choice: "include" });
       for (let i = 0; i < r.choice.length; i++) if (i !== base) await hdrEligEdit({ region: r.id, source: i, choice: "exclude" });
+    };
+  }
+  const savePicture = $("hdr-save-picture");
+  if (savePicture) {
+    savePicture.onclick = async () => {
+      e.note = "";
+      try {
+        const r = await Bus.request("hdr.output.render", { merge: e.merge });
+        if (r && r.task != null) Object.assign(e, { saving: r.task, savingDone: 0, savingTotal: 0 });
+      } catch (err) {
+        e.note = String((err && err.message) || err);
+      }
+      hdrRenderSide();
     };
   }
   const refine = $("hdr-refine");
@@ -450,6 +471,7 @@ async function hdrEligLoad() {
     e.regions = (g && g.regions) || [];
     e.sources = (g && g.sources) || 0;
     if (g && g.limits) e.limits = g.limits;
+    e.behind = !!(g && g.behind);
     if (g && g.map) {
       const bin = atob(g.map.ids);
       const ids = new Uint16Array(g.map.w * g.map.h);
@@ -504,6 +526,11 @@ Bus.on("hdr.regions.changed", (p) => {
 });
 Bus.on("task/progress", (p) => {
   const e = hdrState.elig;
+  if (p && e.saving != null && p.id === e.saving) {
+    Object.assign(e, { savingDone: p.done, savingTotal: p.total });
+    hdrRenderSide();
+    return;
+  }
   if (!p || e.status !== "opening" || p.id !== e.task) return;
   e.done = p.done;
   e.total = p.total;
@@ -511,11 +538,21 @@ Bus.on("task/progress", (p) => {
 });
 Bus.on("task/done", (p) => {
   const e = hdrState.elig;
+  if (p && e.saving != null && p.id === e.saving) {
+    e.saving = null;
+    hdrEligLoad();
+    return;
+  }
   if (!p || e.status !== "opening" || p.id !== e.task) return;
   hdrEligLoad();
 });
 Bus.on("task/error", (p) => {
   const e = hdrState.elig;
+  if (p && e.saving != null && p.id === e.saving) {
+    Object.assign(e, { saving: null, note: p.detail === "cancelled" ? HDR_WORDS.cancelled : HDR_WORDS.eligFailed(String(p.detail || "")) });
+    hdrRenderSide();
+    return;
+  }
   if (!p || e.status !== "opening" || p.id !== e.task) return;
   Object.assign(e, { status: "failed", note: p.detail === "cancelled" ? HDR_WORDS.cancelled : HDR_WORDS.eligFailed(String(p.detail || "")) });
   hdrRenderSide();
