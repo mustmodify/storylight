@@ -18,6 +18,13 @@ pub fn stored_face_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
     let s = m.subjects?;
     Some(s.faces.iter().map(|f| [f.rect.x1, f.rect.y1, f.rect.x2, f.rect.y2]).collect())
 }
+/// The people stored in a frame's analysis record, each as `[x1, y1, x2, y2]` fractions of the upright frame,
+/// in the order found; `None` when the frame has no record or none with detections.
+pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
+    let m = analysis::stored(path)?;
+    let s = m.subjects?;
+    Some(s.persons.iter().map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).collect())
+}
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
