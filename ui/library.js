@@ -2803,7 +2803,10 @@ function layoutDrawer() {
   if (!grid) return;
   placePreviewView(); // the drawer's side or bottom decides the room the frames have
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
-  if (winnowLayout(grid)) return;
+  if (winnowLayout(grid)) {
+    fitDrawerTiles(grid);
+    return;
+  }
   grid.classList.remove("winnow");
   grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
   // Frames hidden by the flag filter take no room, so they take no place in a row.
@@ -2868,6 +2871,17 @@ function layoutDrawer() {
       figs[k].style.width = Math.floor(h * ars[k]) + "px";
     }
     i = j + 1;
+  }
+  fitDrawerTiles(grid);
+}
+
+/// Each drawer tile asks for the picture size its drawn size needs (#645 step 0), again whenever
+/// the layout changes it: a bigger drawer, the L size, a resized window or Winnow's page.
+function fitDrawerTiles(grid) {
+  for (const fig of grid.children) {
+    if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
+    const r = fig.getBoundingClientRect();
+    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height);
   }
 }
 
