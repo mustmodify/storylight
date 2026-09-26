@@ -278,15 +278,21 @@ pub fn render(ctx: &Ctx) -> Result<Run, String> {
     let merge = merge_of(&ctx.msg.payload)?;
     let draft = draft_of(&merge).ok_or("the Draft is not ready: open it first (hdr.mosaic.open)")?;
     let mosaic = mosaic_of(ctx.cat, &merge)?;
-    let selected = ctx.msg.payload.get("selected").and_then(Value::as_u64).map(|v| v as u32);
+    // `selected` is a region id, or a list of them (all outlined)
+    let selected_ids: Vec<u32> = match ctx.msg.payload.get("selected") {
+        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_u64().map(|v| v as u32)).collect(),
+        Some(v) => v.as_u64().map(|v| vec![v as u32]).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let selected = selected_ids.first().copied();
     if ctx.msg.payload.get("crop").and_then(Value::as_bool).unwrap_or(false) {
         return render_crop(&draft, &mosaic, &merge, selected.ok_or("crop needs selected (a region id)")?);
     }
     let t = std::time::Instant::now();
     let mut rgb = draft.render(&mosaic);
-    if let Some(id) = selected {
-        if let Some(index) = mosaic.regions.iter().position(|r| r.id == id && r.active) {
-            let region_of = mosaic.pixel_regions(draft.w, draft.h);
+    let region_of = if selected_ids.is_empty() { Vec::new() } else { mosaic.pixel_regions(draft.w, draft.h) };
+    for id in &selected_ids {
+        if let Some(index) = mosaic.regions.iter().position(|r| r.id == *id && r.active) {
             outline(&mut rgb, draft.w, draft.h, &region_of, index as u32);
         }
     }

@@ -39,6 +39,8 @@ pub enum Edit {
     Choice { region: u32, source: usize, choice: Choice },
     Bias { region: u32, source: usize, bias: f32 },
     ResetBias { region: Option<u32> },
+    /// The same edit in several regions (the marquee and select-by-condition), made as one step.
+    Many(Vec<Edit>),
     Refine { region: u32 },
     Recombine { region: u32 },
 }
@@ -62,7 +64,30 @@ pub fn parse(payload: &Value) -> Result<(String, Edit, Actor), String> {
     if kinds != 1 {
         return Err("say one thing: a choice (source and choice), a bias (source and bias), reset, refine, or recombine".into());
     }
-    let region_id = payload.get("region").and_then(Value::as_u64).map(|r| r as u32);
+    // `region` is one id, or a list of them for a choice, a bias or a reset (one step in the history)
+    let (region_id, listed) = match payload.get("region") {
+        Some(Value::Array(a)) => {
+            let ids: Option<Vec<u32>> = a.iter().map(|v| v.as_u64().map(|r| r as u32)).collect();
+            let ids = ids.ok_or("region is an id or a list of ids")?;
+            if ids.is_empty() {
+                return Err("region is an id or a list of ids: the list is empty".into());
+            }
+            (ids.first().copied(), Some(ids))
+        }
+        other => (other.and_then(Value::as_u64).map(|r| r as u32), None),
+    };
+    if let Some(ids) = listed.filter(|ids| ids.len() > 1) {
+        if flag("refine") || flag("recombine") {
+            return Err("refine and recombine take one region".into());
+        }
+        let one = |region: u32| -> Result<Edit, String> {
+            let mut single = payload.clone();
+            single["region"] = json!(region);
+            parse(&single).map(|(_, e, _)| e)
+        };
+        let edits: Result<Vec<Edit>, String> = ids.into_iter().map(one).collect();
+        return Ok((merge.to_string(), Edit::Many(edits?), super::actor_of(payload)));
+    }
     if flag("reset") {
         return Ok((merge.to_string(), Edit::ResetBias { region: region_id }, super::actor_of(payload)));
     }
@@ -107,14 +132,18 @@ pub fn change(merge: String, edit: Edit, actor: Actor) -> Change {
             let row = tx.hdr_mosaic(&merge_in)?.ok_or_else(|| anyhow::anyhow!("this merge has no mosaic (it was made before regions existed, or undone)"))?;
             let mut mosaic = Mosaic::from_parts(&row.meta, &row.regions, &row.label).map_err(anyhow::Error::msg)?;
             match &edit {
-                Edit::Choice { region, source, choice } => match mosaic.set_choice(*region, *source, *choice).map_err(|e| anyhow::anyhow!("{e}"))? {
-                    ChoiceOutcome::Applied => {}
-                    ChoiceOutcome::Warned(why) => said_in.borrow_mut().warning = Some(why),
-                },
-                Edit::Bias { region, source, bias } => mosaic.set_bias(*region, *source, *bias).map_err(|e| anyhow::anyhow!("{e}"))?,
-                Edit::ResetBias { region } => mosaic.reset_bias(*region),
-                Edit::Refine { region } => said_in.borrow_mut().children = mosaic.refine(*region).map_err(|e| anyhow::anyhow!("{e}"))?,
-                Edit::Recombine { region } => mosaic.recombine(*region).map_err(|e| anyhow::anyhow!("{e}"))?,
+                Edit::Many(edits) => {
+                    for one in edits {
+                        // the first refusal stops the lot, and says which region it was
+                        let at = match one {
+                            Edit::Choice { region, .. } | Edit::Bias { region, .. } | Edit::Refine { region } | Edit::Recombine { region } => Some(*region),
+                            Edit::ResetBias { region } => *region,
+                            Edit::Many(_) => None,
+                        };
+                        make(&mut mosaic, one, &said_in).map_err(|e| anyhow::anyhow!("{}{e}", at.map_or(String::new(), |r| format!("region {r}: "))))?;
+                    }
+                }
+                one => make(&mut mosaic, one, &said_in).map_err(|e| anyhow::anyhow!("{e}"))?,
             }
             Ok(vec![Op::SetHdrRegions { merge: merge_in, regions: mosaic.regions_json() }])
         }),
@@ -133,6 +162,22 @@ pub fn change(merge: String, edit: Edit, actor: Actor) -> Change {
     }
 }
 
+/// One edit made on the mosaic; what it has to say goes to `said`.
+fn make(mosaic: &mut Mosaic, edit: &Edit, said: &Rc<RefCell<Said>>) -> Result<(), String> {
+    match edit {
+        Edit::Choice { region, source, choice } => match mosaic.set_choice(*region, *source, *choice).map_err(|e| e.to_string())? {
+            ChoiceOutcome::Applied => {}
+            ChoiceOutcome::Warned(why) => said.borrow_mut().warning = Some(why),
+        },
+        Edit::Bias { region, source, bias } => mosaic.set_bias(*region, *source, *bias).map_err(|e| e.to_string())?,
+        Edit::ResetBias { region } => mosaic.reset_bias(*region),
+        Edit::Refine { region } => said.borrow_mut().children = mosaic.refine(*region).map_err(|e| e.to_string())?,
+        Edit::Recombine { region } => mosaic.recombine(*region).map_err(|e| e.to_string())?,
+        Edit::Many(_) => return Err("an edit of several regions is not nested".into()),
+    }
+    Ok(())
+}
+
 /// "Exclude exposure 2 in region 4", "Refine region 4", "Claude: Recombine region 4".
 fn label(edit: &Edit, actor: Actor) -> String {
     let what = match edit {
@@ -147,6 +192,22 @@ fn label(edit: &Edit, actor: Actor) -> String {
         Edit::Bias { region, source, bias } => format!("Weight exposure {} x{} in region {region}", source + 1, bias_word(*bias)),
         Edit::ResetBias { region: Some(region) } => format!("Reset weights in region {region}"),
         Edit::ResetBias { region: None } => "Reset all weights".to_string(),
+        Edit::Many(edits) => {
+            let k = edits.len();
+            match edits.first() {
+                Some(Edit::Choice { source, choice, .. }) => {
+                    let verb = match choice {
+                        Choice::Auto => "Automatic for",
+                        Choice::Include => "Include",
+                        Choice::Exclude => "Exclude",
+                    };
+                    format!("{verb} exposure {} in {k} regions", source + 1)
+                }
+                Some(Edit::Bias { source, bias, .. }) => format!("Weight exposure {} x{} in {k} regions", source + 1, bias_word(*bias)),
+                Some(Edit::ResetBias { .. }) => format!("Reset weights in {k} regions"),
+                _ => format!("Edit {k} regions"),
+            }
+        }
         Edit::Refine { region } => format!("Refine region {region}"),
         Edit::Recombine { region } => format!("Recombine region {region}"),
     };
@@ -241,6 +302,60 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad} must be refused");
         }
+    }
+
+    #[test]
+    fn a_request_can_name_several_regions_and_a_single_one_stays_single() {
+        let ok = |v: Value| parse(&v).map(|(m, e, _)| (m, e));
+        let (_, many) = ok(json!({ "merge": "m", "region": [2, 5, 7], "source": 1, "choice": "exclude" })).unwrap();
+        assert_eq!(
+            many,
+            Edit::Many(vec![
+                Edit::Choice { region: 2, source: 1, choice: Choice::Exclude },
+                Edit::Choice { region: 5, source: 1, choice: Choice::Exclude },
+                Edit::Choice { region: 7, source: 1, choice: Choice::Exclude },
+            ])
+        );
+        assert_eq!(
+            ok(json!({ "merge": "m", "region": [4], "source": 0, "bias": 2.0 })),
+            Ok(("m".into(), Edit::Bias { region: 4, source: 0, bias: 2.0 })),
+            "a list of one is the one"
+        );
+        assert!(matches!(ok(json!({ "merge": "m", "region": [1, 2], "source": 0, "bias": 2.0 })), Ok((_, Edit::Many(_)))));
+        assert!(matches!(ok(json!({ "merge": "m", "region": [1, 2], "reset": true })), Ok((_, Edit::Many(_)))));
+        for bad in [
+            json!({ "merge": "m", "region": [1, 2], "refine": true }),
+            json!({ "merge": "m", "region": [1, 2], "recombine": true }),
+            json!({ "merge": "m", "region": [], "source": 0, "choice": "auto" }),
+            json!({ "merge": "m", "region": [1, "x"], "source": 0, "choice": "auto" }),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn several_regions_are_one_step_and_one_refusal_stops_them_all() {
+        let c = cat("many");
+        let m = put_mosaic(&c);
+        let right = m.regions.iter().find(|r| m.region_usable(r, 1)).unwrap().id;
+        let left = m.regions.iter().find(|r| !m.region_usable(r, 1)).unwrap().id;
+        // Auto for exposure 2 in both regions is allowed everywhere; Include in the left is only a warning
+        let reply = edit(&c, "m-many-1", Edit::Many(vec![Edit::Bias { region: right, source: 1, bias: 2.0 }, Edit::Bias { region: left, source: 0, bias: 4.0 }])).unwrap();
+        assert_eq!(reply["changed"], json!(true));
+        let s = stored(&c);
+        assert_eq!((s.region(right).unwrap().bias_of(1), s.region(left).unwrap().bias_of(0)), (2.0, 4.0));
+        let h = c.transaction(|tx| tx.history_undo_next(history::LIBRARY)).unwrap().expect("one entry");
+        assert_eq!(h.label, "Weight exposure 2 x2 in 2 regions", "{}", h.label);
+        // one step undoes both
+        let undone = history::step(&c, history::LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(undone, history::Outcome::Applied { .. }), "{undone:?}");
+        assert_eq!(stored(&c).regions, m.regions, "both regions are back with one undo");
+        assert!(c.transaction(|tx| tx.history_undo_next(history::LIBRARY)).unwrap().is_none(), "nothing else was recorded");
+        // the left region may not lose its only usable exposure: the whole edit is refused, the right one too
+        let err = edit(&c, "m-many-2", Edit::Many(vec![Edit::Choice { region: right, source: 1, choice: Choice::Exclude }, Edit::Choice { region: left, source: 0, choice: Choice::Exclude }])).unwrap_err();
+        assert!(err.contains(&format!("region {left}")) && err.contains("last usable"), "{err}");
+        assert_eq!(stored(&c).regions, m.regions, "nothing of it was made");
+        assert!(c.transaction(|tx| tx.history_undo_next(history::LIBRARY)).unwrap().is_none());
     }
 
     #[test]

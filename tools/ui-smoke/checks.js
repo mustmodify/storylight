@@ -4286,6 +4286,77 @@
         await wait(60);
         ok("when it is made the tab reads the regions again and the notice is gone", requests("hdr.mosaic.get").length === getsBefore + 1 && hdrState.elig.saving === null && !$("hdr-save-picture"), JSON.stringify(hdrState.elig.saving));
 
+        // --- several regions at once: a marquee on the picture, or "pick where ..."
+        {
+          // the picture is drawn again after every pick, so each gesture finds the one on screen
+          let img = document.querySelector("#hdr-main img.hdr-draft");
+          const r = img.getBoundingClientRect();
+          const at = (fx, fy) => ({ clientX: r.left + r.width * fx, clientY: r.top + r.height * fy, button: 0, pointerId: 7, bubbles: true });
+          const drag = (a, b) => {
+            img = document.querySelector("#hdr-main img.hdr-draft");
+            img.dispatchEvent(new PointerEvent("pointerdown", at(a[0], a[1])));
+            img.dispatchEvent(new PointerEvent("pointermove", at((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)));
+            img.dispatchEvent(new PointerEvent("pointermove", at(b[0], b[1])));
+            const box = document.querySelector(".hdr-marquee");
+            img.dispatchEvent(new PointerEvent("pointerup", at(b[0], b[1])));
+            return box;
+          };
+          const outlinedNow = () => requests("hdr.mosaic.render").filter((p) => !p.crop).slice(-1);
+          const box = drag([0.05, 0.05], [0.95, 0.95]);
+          await wait(40);
+          ok("dragging draws a rectangle that goes when it is let go", !!box && !document.querySelector(".hdr-marquee"));
+          ok("a rectangle over the whole picture picks both regions", JSON.stringify(hdrState.elig.picked) === "[0,1]" && hdrState.elig.selected === null, JSON.stringify(hdrState.elig.picked));
+          ok("they are outlined together", JSON.stringify(outlinedNow()) === JSON.stringify([{ merge: "req-50", selected: [0, 1] }]), JSON.stringify(outlinedNow()));
+          ok("one card says how many and how much of the picture", /2 regions/.test($("hdr-panel").textContent) && !!document.querySelector("#hdr-panel .hdr-multi"), $("hdr-panel").textContent.slice(0, 200));
+          ok("the click after a drag does not undo the pick", (document.querySelector("#hdr-main img.hdr-draft").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + 5, clientY: r.top + 5 })), JSON.stringify(hdrState.elig.picked) === "[0,1]"));
+          document.querySelector("#hdr-panel .hdr-multi .hdr-choice[data-source=\"1\"][data-choice=\"exclude\"]").click();
+          await wait(30);
+          ok("a choice with several regions picked is one request naming them all", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: [0, 1], source: 1, choice: "exclude" }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+          ok("Refine is off with several regions, with the reason", !!document.querySelector("#hdr-panel .hdr-multi button[disabled]") && /one region at a time/.test(document.querySelector("#hdr-panel .hdr-multi button[disabled]").title));
+          // the left half only: one region
+          drag([0.02, 0.05], [0.45, 0.95]);
+          await wait(40);
+          ok("a rectangle over one region picks that one", hdrState.elig.selected === 0 && hdrState.elig.picked.length === 0, JSON.stringify(hdrState.elig.picked) + hdrState.elig.selected);
+          ok("a rectangle that mostly misses a region does not pick it", (drag([0.55, 0.05], [0.62, 0.95]), JSON.stringify(hdrEligInRect(0.55, 0.05, 0.62, 0.95)) === "[]"));
+          // select by condition: where exposure 3 is too dark -> region 0 (90% crushed)
+          $("hdr-cond-source").value = "2";
+          $("hdr-cond-kind").value = "crushed";
+          $("hdr-cond-pick").click();
+          await wait(40);
+          ok("pick where exposure 3 is too dark picks the region it is crushed in", hdrState.elig.selected === 0 && hdrState.elig.picked.length === 0, JSON.stringify(hdrState.elig.picked) + hdrState.elig.selected);
+          $("hdr-cond-source").value = "2";
+          $("hdr-cond-kind").value = "unusable";
+          $("hdr-cond-pick").click();
+          await wait(40);
+          ok("not usable gives the same region (its second... exposure is off there)", hdrState.elig.selected === 0);
+          $("hdr-cond-source").value = "0";
+          $("hdr-cond-kind").value = "moved";
+          $("hdr-cond-pick").click();
+          await wait(40);
+          ok("a condition no region meets says so and picks nothing", /No region matches/.test($("hdr-panel").textContent) && hdrState.elig.selected === null && hdrState.elig.picked.length === 0, $("hdr-panel").textContent.slice(0, 200));
+          // both regions where exposure 1 is usable-not: use unusable on an exposure that is off in both? none; use a real two-region condition
+          hdrState.elig.regions.forEach((x) => (x.usable[0] = false));
+          $("hdr-cond-source").value = "0";
+          $("hdr-cond-kind").value = "unusable";
+          $("hdr-cond-pick").click();
+          await wait(40);
+          ok("a condition that fits two regions picks both", JSON.stringify(hdrState.elig.picked) === "[0,1]", JSON.stringify(hdrState.elig.picked));
+          hdrState.elig.regions.forEach((x) => (x.usable[0] = true));
+          // Contribution with several regions: the slider moves them all
+          document.querySelectorAll("#hdr-tabs .hdr-tab")[2].click();
+          await wait(40);
+          const many = document.querySelector("#hdr-panel .hdr-multi input.hdr-bias[data-source=\"1\"]");
+          ok("Contribution has the sliders on the several-regions card", !!many);
+          many.value = "1";
+          many.dispatchEvent(new Event("change", { bubbles: true }));
+          await wait(30);
+          ok("a slider on it sends the factor for all of them", JSON.stringify(requests("hdr.region.set").slice(-1)) === JSON.stringify([{ merge: "req-50", region: [0, 1], source: 1, bias: 2 }]), JSON.stringify(requests("hdr.region.set").slice(-1)));
+          document.querySelectorAll("#hdr-tabs .hdr-tab")[1].click();
+          await wait(40);
+          await hdrEligSelect(0); // back to the one region the checks after this expect
+          await wait(40);
+        }
+
         // a refused edit says why, and the tab goes on
         window.__SL_BUS_FAIL["hdr.region.set"] = "the last usable exposure in a region cannot be excluded";
         document.querySelectorAll("#hdr-panel .hdr-src-row")[0].querySelectorAll(".hdr-choice")[2].click();
