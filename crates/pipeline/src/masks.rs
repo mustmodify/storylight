@@ -55,6 +55,32 @@ pub enum Kind {
     /// are in the picture's own space; `rx`, `ry` are in units of the picture's HEIGHT, so equal radii
     /// are a circle.
     Radial { cx: f32, cy: f32, rx: f32, ry: f32, feather: f32 },
+    /// A stored raster a model made (sky, plants, the subject...): the alpha of layer `layer` of the
+    /// viewport's raster textures ([`MAX_RASTERS`] of them, each [`RASTER_SIZE`] square over the picture's
+    /// own space, sampled bilinearly), so it stays on its content like a gradient does.
+    Raster { layer: u32 },
+}
+
+/// How many rasters a picture's masks can use at once (the layers of the raster textures).
+pub const MAX_RASTERS: usize = 8;
+/// A raster layer's side in texels: every raster is resampled to this square over the picture.
+pub const RASTER_SIZE: u32 = 1024;
+
+/// A raster's value (0..1) at `pos` in the picture's own space, bilinear between texel centres, held at
+/// the edges: what the shader reads from a raster layer, and how a raster is resampled onto one.
+pub fn sample_raster(w: u32, h: u32, alpha: &[u8], pos: [f32; 2]) -> f32 {
+    if w == 0 || h == 0 || alpha.len() < (w as usize) * (h as usize) {
+        return 0.0;
+    }
+    let fx = (pos[0] * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+    let fy = (pos[1] * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let at = |x: u32, y: u32| alpha[(y * w + x) as usize] as f32 / 255.0;
+    let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+    let bottom = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+    top * (1.0 - ty) + bottom * ty
 }
 
 /// What a range mask reads of a pixel: its luminance, hue and saturation as the screen would show
@@ -72,11 +98,13 @@ pub struct Pixel {
     pub pos: [f32; 2],
     /// The picture's width over its height, so a gradient works in a square space.
     pub aspect: f32,
+    /// What each raster layer holds at this pixel, 0..1 (see [`sample_raster`]).
+    pub raster: [f32; MAX_RASTERS],
 }
 
 impl Default for Pixel {
     fn default() -> Self {
-        Pixel { luma: 0.0, hue: 0.0, sat: 0.0, pos: [0.5, 0.5], aspect: 1.5 }
+        Pixel { luma: 0.0, hue: 0.0, sat: 0.0, pos: [0.5, 0.5], aspect: 1.5, raster: [0.0; MAX_RASTERS] }
     }
 }
 
@@ -164,6 +192,7 @@ impl Component {
                 let d = (v[0] * v[0] + v[1] * v[1]).sqrt();
                 ease_down(1.0 - feather, 1.0, d)
             }
+            Kind::Raster { layer } => p.raster.get(layer as usize).copied().unwrap_or(0.0),
         }
     }
 }
@@ -242,7 +271,7 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 /// shadows)`, `(whites, blacks, temp, tint)`, `(saturation, vibrance, texture, clarity)`; then per
 /// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
 /// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
-/// `(cx, cy, rx, ry)` with its feather in `extra`.
+/// `(cx, cy, rx, ry)` with its feather in `extra`; 4 raster, its layer in `extra`.
 pub fn pack(masks: &[Mask]) -> Vec<f32> {
     let mut out = vec![0.0f32; BUFFER_FLOATS];
     for (i, m) in masks.iter().take(MAX_MASKS).enumerate() {
@@ -276,6 +305,9 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                 Kind::Radial { cx, cy, rx, ry, feather } => {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 3.0, feather]);
                     b[at + 4..at + 8].copy_from_slice(&[cx, cy, rx, ry]);
+                }
+                Kind::Raster { layer } => {
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, layer as f32]);
                 }
             }
         }

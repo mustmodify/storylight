@@ -27,8 +27,8 @@ fn with_row(tag: &str) -> Catalog {
 }
 
 #[test]
-fn a_catalog_is_at_schema_17_and_has_no_mosaic_to_begin_with() {
-    assert_eq!(storylight_catalog::schema::CURRENT_VERSION, 17);
+fn a_catalog_is_at_the_current_schema_and_has_no_mosaic_to_begin_with() {
+    assert_eq!(storylight_catalog::schema::CURRENT_VERSION, 18);
     let c = cat("fresh");
     assert!(c.hdr_mosaic_get(MERGE).unwrap().is_none());
 }
