@@ -46,6 +46,14 @@ pub enum Kind {
     /// over its lower half, so greys and near-greys are left out. Hue and saturation are those of the
     /// pixel as the screen would show it (sRGB-encoded, after the global Exposure).
     Hue { center: f32, width: f32, feather: f32, min_sat: f32 },
+    /// A linear gradient across the picture: full at (`x0`, `y0`), nothing at (`x1`, `y1`), eased
+    /// between, holding beyond either end. Points are in the picture's own space (0..1 of the oriented,
+    /// uncropped image), so the gradient stays on its content through a crop or a straighten.
+    Linear { x0: f32, y0: f32, x1: f32, y1: f32 },
+    /// An ellipse: selected inside, easing off over the outer `feather` (0..1) of its radius. `cx`, `cy`
+    /// are in the picture's own space; `rx`, `ry` are in units of the picture's HEIGHT, so equal radii
+    /// are a circle.
+    Radial { cx: f32, cy: f32, rx: f32, ry: f32, feather: f32 },
 }
 
 /// What a range mask reads of a pixel: its luminance, hue and saturation as the screen would show
@@ -58,6 +66,24 @@ pub struct Pixel {
     pub hue: f32,
     /// 0..1, HSV saturation of the encoded colour.
     pub sat: f32,
+    /// Where the pixel is in the picture's own space (0..1 of the oriented, uncropped image), for the
+    /// gradients.
+    pub pos: [f32; 2],
+    /// The picture's width over its height, so a gradient works in a square space.
+    pub aspect: f32,
+}
+
+impl Default for Pixel {
+    fn default() -> Self {
+        Pixel { luma: 0.0, hue: 0.0, sat: 0.0, pos: [0.5, 0.5], aspect: 1.5 }
+    }
+}
+
+impl Pixel {
+    /// This pixel at `pos` in a picture of `aspect`.
+    pub fn at(self, pos: [f32; 2], aspect: f32) -> Pixel {
+        Pixel { pos, aspect, ..self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +147,22 @@ impl Component {
                 let d = d.min(360.0 - d);
                 ease_down(width, width + feather, d) * ease_up(min_sat * 0.5, min_sat, p.sat)
             }
+            Kind::Linear { x0, y0, x1, y1 } => {
+                // in a square space: x scaled by the aspect, or the gradient's angle depends on the shape
+                let ab = [(x1 - x0) * p.aspect, y1 - y0];
+                let ap = [(p.pos[0] - x0) * p.aspect, p.pos[1] - y0];
+                let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+                if len2 < 1e-9 {
+                    return 0.0;
+                }
+                let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            }
+            Kind::Radial { cx, cy, rx, ry, feather } => {
+                let v = [(p.pos[0] - cx) * p.aspect / rx.max(1e-6), (p.pos[1] - cy) / ry.max(1e-6)];
+                let d = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                ease_down(1.0 - feather, 1.0, d)
+            }
         }
     }
 }
@@ -180,7 +222,7 @@ pub fn pixel_of(linear: [f32; 3], exposure_ev: f32) -> Pixel {
     let e = [(linear[0] * g).clamp(0.0, 1.0), (linear[1] * g).clamp(0.0, 1.0), (linear[2] * g).clamp(0.0, 1.0)];
     let luma = encode(0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]);
     let (hue, sat) = hue_sat([encode(e[0]), encode(e[1]), encode(e[2])]);
-    Pixel { luma, hue, sat }
+    Pixel { luma, hue, sat, ..Pixel::default() }
 }
 
 /// The luminance a range mask reads: the working-image luminance (linear, after the camera's white
@@ -197,7 +239,9 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 ///
 /// A block: head `(amount, invert, components, 0)`; local rows `(exposure, contrast, highlights,
 /// shadows)`, `(whites, blacks, temp, tint)`, `(saturation, vibrance, texture, clarity)`; then per
-/// component `(op, invert, kind, 0)` and `(lo, lo_feather, hi, hi_feather)`.
+/// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
+/// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
+/// `(cx, cy, rx, ry)` with its feather in `extra`.
 pub fn pack(masks: &[Mask]) -> Vec<f32> {
     let mut out = vec![0.0f32; BUFFER_FLOATS];
     for (i, m) in masks.iter().take(MAX_MASKS).enumerate() {
@@ -224,6 +268,14 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 1.0, 0.0]);
                     b[at + 4..at + 8].copy_from_slice(&[center, width, feather, min_sat]);
                 }
+                Kind::Linear { x0, y0, x1, y1 } => {
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 2.0, 0.0]);
+                    b[at + 4..at + 8].copy_from_slice(&[x0, y0, x1, y1]);
+                }
+                Kind::Radial { cx, cy, rx, ry, feather } => {
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 3.0, feather]);
+                    b[at + 4..at + 8].copy_from_slice(&[cx, cy, rx, ry]);
+                }
             }
         }
     }
@@ -236,7 +288,7 @@ mod tests {
 
     /// A grey pixel of range value `v` (no hue).
     fn grey(v: f32) -> Pixel {
-        Pixel { luma: v, hue: 0.0, sat: 0.0 }
+        Pixel { luma: v, hue: 0.0, sat: 0.0, ..Pixel::default() }
     }
 
     fn lum(lo: f32, lof: f32, hi: f32, hif: f32) -> Component {
@@ -309,18 +361,72 @@ mod tests {
         assert_eq!(m.alpha(sky), 1.0, "sky is selected");
         assert_eq!(m.alpha(px(0.8, 0.3, 0.1)), 0.0, "an orange pixel is not");
         assert_eq!(m.alpha(px(0.2, 0.2, 0.2)), 0.0, "a grey is not, whatever its hue reads");
-        let edge = m.alpha(Pixel { luma: 0.5, hue: 260.0, sat: 0.8 });
+        let edge = m.alpha(Pixel { luma: 0.5, hue: 260.0, sat: 0.8, ..Pixel::default() });
         assert!(edge > 0.0 && edge < 1.0, "on the soft edge: {edge}");
-        assert_eq!(m.alpha(Pixel { luma: 0.5, hue: 280.0, sat: 0.8 }), 0.0, "past the soft edge");
+        assert_eq!(m.alpha(Pixel { luma: 0.5, hue: 280.0, sat: 0.8, ..Pixel::default() }), 0.0, "past the soft edge");
         // the circle wraps: red at 350 degrees is near 10
         let red = mask(vec![hue(5.0, 20.0, 0.0, 0.0)]);
-        assert_eq!((red.alpha(Pixel { luma: 0.5, hue: 355.0, sat: 0.9 }), red.alpha(Pixel { luma: 0.5, hue: 20.0, sat: 0.9 })), (1.0, 1.0), "across 0/360");
-        assert_eq!(red.alpha(Pixel { luma: 0.5, hue: 100.0, sat: 0.9 }), 0.0);
+        assert_eq!((red.alpha(Pixel { luma: 0.5, hue: 355.0, sat: 0.9, ..Pixel::default() }), red.alpha(Pixel { luma: 0.5, hue: 20.0, sat: 0.9, ..Pixel::default() })), (1.0, 1.0), "across 0/360");
+        assert_eq!(red.alpha(Pixel { luma: 0.5, hue: 100.0, sat: 0.9, ..Pixel::default() }), 0.0);
         // a brightness range and a hue range intersect: bright sky only
         let mut both = mask(vec![hue(210.0, 40.0, 20.0, 0.2), lum(0.6, 0.0, 1.0, 0.0)]);
         both.components[1].op = Op::Intersect;
-        assert_eq!(both.alpha(Pixel { luma: 0.8, hue: 215.0, sat: 0.7 }), 1.0);
-        assert_eq!(both.alpha(Pixel { luma: 0.3, hue: 215.0, sat: 0.7 }), 0.0, "dark sky is out");
+        assert_eq!(both.alpha(Pixel { luma: 0.8, hue: 215.0, sat: 0.7, ..Pixel::default() }), 1.0);
+        assert_eq!(both.alpha(Pixel { luma: 0.3, hue: 215.0, sat: 0.7, ..Pixel::default() }), 0.0, "dark sky is out");
+    }
+
+    fn lin(x0: f32, y0: f32, x1: f32, y1: f32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Linear { x0, y0, x1, y1 } }
+    }
+
+    fn rad(cx: f32, cy: f32, rx: f32, ry: f32, feather: f32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Radial { cx, cy, rx, ry, feather } }
+    }
+
+    fn at(x: f32, y: f32, aspect: f32) -> Pixel {
+        Pixel::default().at([x, y], aspect)
+    }
+
+    #[test]
+    fn a_linear_gradient_is_full_at_its_start_nothing_at_its_end_and_holds_beyond() {
+        let m = mask(vec![lin(0.25, 0.5, 0.75, 0.5)]);
+        assert_eq!(m.alpha(at(0.25, 0.5, 1.5)), 1.0, "at the start");
+        assert_eq!(m.alpha(at(0.0, 0.1, 1.5)), 1.0, "beyond the start it holds");
+        assert!((m.alpha(at(0.5, 0.9, 1.5)) - 0.5).abs() < 1e-6, "halfway is a half, whatever the height");
+        assert_eq!(m.alpha(at(0.75, 0.5, 1.5)), 0.0, "at the end");
+        assert_eq!(m.alpha(at(1.0, 0.5, 1.5)), 0.0, "beyond the end");
+        let vertical = mask(vec![lin(0.5, 0.0, 0.5, 1.0)]);
+        assert!(vertical.alpha(at(0.1, 0.1, 1.5)) > 0.9 && vertical.alpha(at(0.9, 0.9, 1.5)) < 0.1, "top to bottom");
+        assert_eq!(mask(vec![lin(0.5, 0.5, 0.5, 0.5)]).alpha(at(0.5, 0.5, 1.5)), 0.0, "a gradient of no length selects nothing");
+    }
+
+    #[test]
+    fn a_gradient_works_in_a_square_space_so_its_angle_does_not_depend_on_the_picture_shape() {
+        // corner to corner of a 2:1 picture: the gradient runs along the picture's diagonal in pixels
+        let m = mask(vec![lin(0.0, 0.0, 1.0, 1.0)]);
+        let wide = m.alpha(at(1.0, 0.0, 2.0));
+        let square = m.alpha(at(1.0, 0.0, 1.0));
+        assert!((square - 0.5).abs() < 1e-6, "in a square picture the other corner is level with the middle");
+        assert!((wide - 0.104).abs() < 0.01, "in a 2:1 picture it is nearer the start's side: {wide}");
+    }
+
+    #[test]
+    fn a_radial_gradient_is_an_ellipse_in_units_of_the_pictures_height() {
+        let m = mask(vec![rad(0.5, 0.5, 0.2, 0.2, 0.5)]);
+        assert_eq!(m.alpha(at(0.5, 0.5, 1.5)), 1.0, "the centre");
+        // 0.2 of the height to the right is 0.2 / 1.5 of the width
+        assert_eq!(m.alpha(at(0.5 + 0.2 / 1.5, 0.5, 1.5)), 0.0, "on the edge the feather has eased to nothing");
+        assert_eq!(m.alpha(at(0.5, 0.5 + 0.09, 1.5)), 1.0, "inside the solid part (under half the radius)");
+        let on_feather = m.alpha(at(0.5, 0.5 + 0.15, 1.5));
+        assert!(on_feather > 0.0 && on_feather < 1.0, "on the feather: {on_feather}");
+        assert_eq!(m.alpha(at(0.9, 0.9, 1.5)), 0.0, "outside");
+        let hard = mask(vec![rad(0.5, 0.5, 0.2, 0.2, 0.0)]);
+        assert_eq!((hard.alpha(at(0.5, 0.69, 1.5)), hard.alpha(at(0.5, 0.71, 1.5))), (1.0, 0.0), "no feather is a hard edge");
+        let tall = mask(vec![rad(0.5, 0.5, 0.1, 0.4, 0.0)]);
+        assert_eq!((tall.alpha(at(0.5, 0.85, 1.5)), tall.alpha(at(0.5 + 0.15 / 1.5, 0.5, 1.5))), (1.0, 0.0), "radii are separate");
+        let mut inverted = mask(vec![rad(0.5, 0.5, 0.2, 0.2, 0.0)]);
+        inverted.components[0].invert = true;
+        assert_eq!((inverted.alpha(at(0.5, 0.5, 1.5)), inverted.alpha(at(0.9, 0.9, 1.5))), (0.0, 1.0), "inverted, everything but the ellipse");
     }
 
     #[test]

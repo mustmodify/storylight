@@ -391,6 +391,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             sample_raw(lens_read(suv_out, true, params.lens_tca_b.xyz)).b);
     }
     raw = raw * vgain;
+    G_POS = uv; // the pixel's place in the picture's own space, for the gradient masks
     var c = graded_color(raw, suv);
     let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a

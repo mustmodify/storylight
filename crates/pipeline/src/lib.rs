@@ -5699,6 +5699,11 @@ mod tests {
             amount: 0.8,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.3, lo_feather: 0.1, hi: 0.9, hi_feather: 0.1 } }],
             local: masks::Local { exposure: 0.4, highlights: -0.3, saturation: 0.2, ..Default::default() },
+        }, masks::Mask {
+            invert: false,
+            amount: 0.7,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5 } }],
+            local: masks::Local { exposure: -0.3, contrast: 0.2, ..Default::default() },
         }];
         // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
         // photosite: the 1:1 view is exact there.
@@ -6124,6 +6129,112 @@ mod tests {
         assert_ne!(cooled.rgb, cooled_masked.rgb, "cooled by the global Temp it is blue, and the mask lights it");
         // The mask's own Temp cools what it selects, but it selected nothing, so nothing changed.
         assert_eq!(own_temp.rgb, plain.rgb, "a mask's own Temp does not move what it selects");
+    }
+
+    /// #148: a grey picture of `orientation` (EXIF, 1..8) developed after `setup`.
+    fn develop_oriented(w: u32, h: u32, orientation: u32, grey: u8, setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [grey, grey, grey, 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn gradient_mask(kind: masks::Kind, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// What a grey byte becomes with `ev` stops added where the mask has alpha `a`.
+    fn lit_byte(grey: u8, a: f32, ev: f32) -> i32 {
+        let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        (to_srgb((to_lin(grey as f64 / 255.0) * 2f64.powf((a * ev) as f64)).min(1.0)) * 255.0).round() as i32
+    }
+
+    /// #148: the GPU's linear and radial gradients are the CPU mirror's, pixel for pixel, on a picture
+    /// that is not square (so the square-space maths is tested).
+    #[test]
+    fn the_gpu_gradients_match_the_cpu_mirror() {
+        let (w, h) = (128u32, 64u32);
+        let aspect = w as f32 / h as f32;
+        for (what, kind) in [
+            ("linear", masks::Kind::Linear { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.7 }),
+            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6 }),
+        ] {
+            let m = gradient_mask(kind, 1.0);
+            let m2 = m.clone();
+            let Some(img) = develop_with(w, h, |_, _| 100, move |vp| vp.masks = vec![m2]) else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let mut worst = 0;
+            let mut partial = 0;
+            for y in (0..h).step_by(3) {
+                for x in (0..w).step_by(3) {
+                    let a = m.alpha(masks::Pixel::default().at([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], aspect));
+                    if a > 0.05 && a < 0.95 {
+                        partial += 1;
+                    }
+                    let got = img.rgb[((y * w + x) * 3) as usize] as i32;
+                    worst = worst.max((got - lit_byte(100, a, 1.0)).abs());
+                }
+            }
+            eprintln!("{what} gradient, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
+            assert!(partial > 20, "{what}: the picture has an eased part");
+            assert!(worst <= 2, "{what} gradient differs from the CPU mirror by {worst} levels");
+        }
+    }
+
+    /// #148: a gradient is on the picture's own content: turning the picture (EXIF orientation 6) keeps a
+    /// top-to-bottom gradient at the top of what is shown, and a crop does not move it.
+    #[test]
+    fn a_gradient_stays_in_the_pictures_own_space_through_orientation_and_crop() {
+        let top_to_bottom = || gradient_mask(masks::Kind::Linear { x0: 0.5, y0: 0.1, x1: 0.5, y1: 0.9 }, 1.0);
+        let mean_rows = |img: &ExportImage, rows: std::ops::Range<u32>| -> f64 {
+            let mut sum = 0u64;
+            for y in rows.clone() {
+                for x in 0..img.w {
+                    sum += img.rgb[((y * img.w + x) * 3) as usize] as u64;
+                }
+            }
+            sum as f64 / (rows.len() as u64 * img.w as u64) as f64
+        };
+        for orientation in [1u32, 6, 8, 3] {
+            let Some(img) = develop_oriented(128, 64, orientation, 100, |vp| vp.masks = vec![top_to_bottom()]) else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let h = img.h;
+            let (top, bottom) = (mean_rows(&img, 0..h / 8), mean_rows(&img, h - h / 8..h));
+            // orientation 3 turns the picture 180 degrees: the gradient is on the content, which is now upside down
+            let (lit, dark) = if orientation == 3 { (bottom, top) } else { (top, bottom) };
+            assert!(lit > dark + 20.0, "orientation {orientation}: the lit end should be {} (top {top:.0}, bottom {bottom:.0})", if orientation == 3 { "the bottom" } else { "the top" });
+        }
+        // a crop to the bottom half: the gradient (0.2 -> 0.8 down the picture) is where the picture's
+        // content puts it, so the cropped frame starts at the picture's 0.5, not at 0
+        let m = gradient_mask(masks::Kind::Linear { x0: 0.5, y0: 0.2, x1: 0.5, y1: 0.8 }, 1.0);
+        let m2 = m.clone();
+        let Some(img) = develop_oriented(128, 128, 1, 100, move |vp| {
+            vp.masks = vec![m2];
+            vp.params.crop_y = 0.5;
+            vp.params.crop_h = 0.5;
+        }) else {
+            return;
+        };
+        assert_eq!((img.w, img.h), (128, 64));
+        let mut worst = 0;
+        for r in (0..img.h).step_by(4) {
+            let y = 0.5 + 0.5 * (r as f32 + 0.5) / img.h as f32;
+            let a = m.alpha(masks::Pixel::default().at([0.5, y], 1.0));
+            worst = worst.max((img.rgb[(r * img.w * 3) as usize] as i32 - lit_byte(100, a, 1.0)).abs());
+        }
+        assert!(worst <= 2, "a crop moved the gradient: off by {worst} levels");
     }
 
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ

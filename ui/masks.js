@@ -55,6 +55,29 @@ const MASK_KINDS = [
       { k: "min_sat", label: "Ignore greys", tip: "colours less saturated than this are left out (percent)", min: 0, max: 100 },
     ],
   },
+  {
+    id: "linear",
+    label: "Linear gradient",
+    defaults: { x0: 50, y0: 20, x1: 50, y1: 60 },
+    sliders: [
+      { k: "x0", label: "Start across", tip: "where the gradient starts, across the picture (percent of its width); fully selected here and before it", min: 0, max: 100 },
+      { k: "y0", label: "Start down", tip: "where it starts, down the picture (percent of its height)", min: 0, max: 100 },
+      { k: "x1", label: "End across", tip: "where the gradient ends, across the picture; nothing is selected here and beyond it", min: 0, max: 100 },
+      { k: "y1", label: "End down", tip: "where it ends, down the picture", min: 0, max: 100 },
+    ],
+  },
+  {
+    id: "radial",
+    label: "Radial gradient",
+    defaults: { cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50 },
+    sliders: [
+      { k: "cx", label: "Centre across", tip: "the centre of the ellipse, across the picture (percent of its width)", min: 0, max: 100 },
+      { k: "cy", label: "Centre down", tip: "the centre, down the picture (percent of its height)", min: 0, max: 100 },
+      { k: "rx", label: "Radius across", tip: "how far it reaches across, in percent of the picture's HEIGHT (equal radii make a circle)", min: 1, max: 100 },
+      { k: "ry", label: "Radius down", tip: "how far it reaches down, in percent of the picture's height", min: 1, max: 100 },
+      { k: "radial_feather", label: "Feather", tip: "how much of the radius, from the edge in, eases off", min: 0, max: 100 },
+    ],
+  },
 ];
 
 const MASK_OPS = [
@@ -64,12 +87,15 @@ const MASK_OPS = [
 ];
 
 /// What a double click sets a slider back to.
-const MASK_DEFS = { amount: 100, lo: 50, lo_feather: 10, hi: 100, hi_feather: 0, hue: 210, width: 40, feather: 20, min_sat: 20 };
+const MASK_DEFS = {
+  amount: 100, lo: 50, lo_feather: 10, hi: 100, hi_feather: 0, hue: 210, width: 40, feather: 20, min_sat: 20,
+  x0: 50, y0: 20, x1: 50, y1: 60, cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50,
+};
 
 const MASK_WORDS = {
   add: "Add a mask",
-  addTip: "A mask that picks part of the picture by brightness or colour, with its own sliders",
-  none: "No masks. Add one to change part of the picture by how bright or what colour it is.",
+  addTip: "A mask that picks part of the picture by brightness, colour or place, with its own sliders",
+  none: "No masks. Add one to change part of the picture by how bright or what colour it is, or where.",
   show: "Show",
   hide: "Hide",
   showTip: "Draw what this mask selects in red over the photo",
@@ -79,7 +105,7 @@ const MASK_WORDS = {
   amount: "Amount",
   full: "Limit reached: a photo has at most 8 masks.",
   addRange: "Add a range",
-  addRangeTip: "Another brightness or colour range, to add to, subtract from or intersect with the others",
+  addRangeTip: "Another range (brightness, colour or a gradient), to add to, subtract from or intersect with the others",
   delRange: "Remove range",
   adjust: "Adjustments",
 };

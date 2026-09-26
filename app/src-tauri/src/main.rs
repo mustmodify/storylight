@@ -1016,6 +1016,11 @@ pub(crate) enum KindEdit {
     /// By colour: hue within `width` degrees of `hue`, easing off over `feather` more, ignoring
     /// colours less saturated than `min_sat` percent.
     Hue,
+    /// A linear gradient from (`x0`, `y0`), full, to (`x1`, `y1`), nothing (percent of the picture).
+    Linear,
+    /// An ellipse at (`cx`, `cy`) with radii `rx`, `ry` (percent of the picture's height), easing off over
+    /// the outer `radial_feather` percent of its radius.
+    Radial,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
@@ -1035,6 +1040,17 @@ pub(crate) struct ComponentEdit {
     width: f32,
     feather: f32,
     min_sat: f32,
+    /// A linear gradient's two points and a radial gradient's centre and radii, in percent of the picture
+    /// (the radii of its height) in its own space: the oriented, uncropped image.
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    radial_feather: f32,
 }
 
 impl Default for ComponentEdit {
@@ -1051,6 +1067,15 @@ impl Default for ComponentEdit {
             width: 30.0,
             feather: 15.0,
             min_sat: 15.0,
+            x0: 50.0,
+            y0: 20.0,
+            x1: 50.0,
+            y1: 60.0,
+            cx: 50.0,
+            cy: 50.0,
+            rx: 30.0,
+            ry: 30.0,
+            radial_feather: 50.0,
         }
     }
 }
@@ -1095,6 +1120,8 @@ impl MaskEdit {
                     invert: c.invert,
                     kind: match c.kind {
                         KindEdit::Luminance => m::Kind::Luminance { lo: pct(c.lo), lo_feather: pct(c.lo_feather), hi: pct(c.hi), hi_feather: pct(c.hi_feather) },
+                        KindEdit::Linear => m::Kind::Linear { x0: c.x0 / 100.0, y0: c.y0 / 100.0, x1: c.x1 / 100.0, y1: c.y1 / 100.0 },
+                        KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather) },
                         KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
                     },
                 })
@@ -2398,6 +2425,14 @@ mod mask_tests {
         let sky: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "components": [{ "kind": "hue", "hue": 725, "width": 40, "feather": 500, "min_sat": 20 }] }] })).unwrap();
         let Kind::Hue { center, width, feather, min_sat } = sky.masks[0].to_pipeline().components[0].kind else { panic!("a hue range") };
         assert_eq!((center, width, feather, min_sat), (5.0, 40.0, 180.0, 0.2), "725 degrees is 5, the soft edge is kept inside the circle");
+        // gradients: percent of the picture become fractions, the radii of its height
+        let g: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "components": [
+            { "kind": "linear", "x0": 25, "y0": 0, "x1": 75, "y1": 100 },
+            { "kind": "radial", "cx": 40, "cy": 60, "rx": 20, "ry": 30, "radial_feather": 25 }
+        ] }] })).unwrap();
+        let comps = g.masks[0].to_pipeline().components;
+        assert_eq!(comps[0].kind, Kind::Linear { x0: 0.25, y0: 0.0, x1: 0.75, y1: 1.0 });
+        assert_eq!(comps[1].kind, Kind::Radial { cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.3, feather: 0.25 });
         // an edit stored before masks existed has none, and a mask with little in it has the defaults
         let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": 1.0 })).unwrap();
         assert!(old.masks.is_empty());

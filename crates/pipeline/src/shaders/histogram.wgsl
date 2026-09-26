@@ -85,6 +85,7 @@ fn histogram_cs(
             let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
             // The lens's falloff lifted, as on screen: the corners are not a darker tone.
             let lens_gain = select(1.0, lens_vignette_gain(suv), (i32(params.lens_geom.w) & 2) != 0);
+            G_POS = to_display(suv, i32(params.orient_wb_sat.x)); // the same content-space place display.wgsl's `uv` is
             var c = graded_color(raw * lens_gain, suv);
             c = display_encode(c);
 

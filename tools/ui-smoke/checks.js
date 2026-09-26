@@ -452,6 +452,23 @@
       ok("the hue slider moves that range only", developState.masks[0].components[1].hue === 120 && developState.masks[0].components[0].lo === 50);
       ok("...and the render is sent it", window.__SL_CALLS.filter((x) => x.cmd === "set_params").slice(-1)[0].args.edit.masks[0].components[1].hue === 120);
 
+      const k2 = host.querySelectorAll('select[data-ck="kind"]')[1];
+      k2.value = "linear";
+      k2.dispatchEvent(new Event("change", { bubbles: true }));
+      const lc = developState.masks[0].components[1];
+      ok("a linear gradient starts as a fade down the middle, and keeps its join", lc.kind === "linear" && lc.x0 === 50 && lc.y0 === 20 && lc.x1 === 50 && lc.y1 === 60 && lc.op === "subtract", JSON.stringify(lc));
+      ok("...with start and end sliders", ["x0", "y0", "x1", "y1"].every((k) => !!host.querySelector(`[data-ck="${k}"][data-ci="1"]`)));
+      const y1 = host.querySelector('[data-ck="y1"][data-ci="1"]');
+      y1.value = 80;
+      y1.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the end moves", developState.masks[0].components[1].y1 === 80 && developState.masks[0].components[1].y0 === 20);
+      const k3 = host.querySelectorAll('select[data-ck="kind"]')[1];
+      k3.value = "radial";
+      k3.dispatchEvent(new Event("change", { bubbles: true }));
+      const rc = developState.masks[0].components[1];
+      ok("a radial gradient starts as a circle in the middle", rc.kind === "radial" && rc.cx === 50 && rc.cy === 50 && rc.rx === 30 && rc.ry === 30 && rc.radial_feather === 50, JSON.stringify(rc));
+      ok("...with centre, radii and feather sliders", ["cx", "cy", "rx", "ry", "radial_feather"].every((k) => !!host.querySelector(`[data-ck="${k}"][data-ci="1"]`)));
+
       host.querySelector('[data-comp-del="1"]').click();
       ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
       for (let i = 0; i < 5; i++) {
