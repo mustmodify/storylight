@@ -356,6 +356,58 @@
     }
   });
 
+  // --- Storylight's own picture on every tile; the camera's is a marked stand-in (#645) ------
+  section("render-backed tiles and the stand-in marker", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, known: renderKnown, set: [...renderedSet], ticks: [...renderTicks] };
+    const lib = views.library, wasLib = lib.classList.contains("active");
+    try {
+      lib.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      renderedSet.clear();
+      renderTicks.clear();
+      renderKnown = false;
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/rf-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "rf", uuid: "u-rf", is_stack: true, count: 3, start: 0, end: 0, frames, name: "RF" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const src = (n) => fig(n).querySelector("img.thumb").getAttribute("src");
+      ok("before the backend has said what it has drawn, no tile is marked", ["a", "b", "c"].every((n) => !fig(n).classList.contains("standin")));
+
+      renderKnown = true;
+      renderedSet.add(renderTickKey("E:/x/rf-b.cr3"));
+      paintStandins();
+      ok("a tile whose photo has no render yet carries the stand-in dot; one with a render does not",
+        fig("a").classList.contains("standin") && !fig("b").classList.contains("standin") && fig("c").classList.contains("standin"));
+      ok("the dot is drawn, small, and takes no clicks", getComputedStyle(fig("a"), "::after").content !== "none" && getComputedStyle(fig("a"), "::after").pointerEvents === "none");
+
+      const before = { a: src("a"), c: src("c") };
+      const pxA = new URL(before.a).searchParams.get("px");
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("a render landing gives that tile a new address at the same size", src("a") !== before.a && src("a").includes("&r=1") && new URL(src("a")).searchParams.get("px") === pxA, src("a"));
+      ok("...its dot goes", !fig("a").classList.contains("standin"));
+      ok("...and no other tile is touched", src("c") === before.c && fig("c").classList.contains("standin"));
+      onRenderedReady(["e:\\x\\RF-A.CR3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
+      ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
+    } finally {
+      lib.classList.toggle("active", wasLib);
+      clearTimeout(renderReadyTimer);
+      renderReadyTimer = null;
+      renderReadyQueue = new Set();
+      removeLoupe();
+      renderKnown = saved.known;
+      renderedSet.clear();
+      for (const k of saved.set) renderedSet.add(k);
+      renderTicks.clear();
+      for (const [k, v] of saved.ticks) renderTicks.set(k, v);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+    }
+  });
+
   // --- tiles ask for a picture as large as they are drawn (#645 step 0) -------------------
   section("tile picture sizes", () => {
     ok("a 430 x 640 drawer tile at 1x wants the 640 px thumbnail (the long edge decides)", thumbPxFor(430, 640, 1) === 640);
@@ -5469,6 +5521,36 @@
       }
     } catch (e) {
       results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the render fill: started after grouping, an edit draws the photo again (#645) ----
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const savedGroupings = groupings, savedMs = RENDER_REFRESH_MS, savedKnown = renderKnown;
+      const frames = ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/ff-${n}.cr3`, captured: `10:0${n}` }));
+      try {
+        groupings = [{ key: "ff", uuid: "u-ff", is_stack: true, count: 2, start: 0, end: 0, frames, name: "FF" }];
+        await startRenderFill("E:/x");
+        const have = calls("rendered_have").slice(-1)[0], start = calls("rendered_fill_start").slice(-1)[0];
+        ok("after grouping, the backend is asked which photos have a render", !!have && JSON.stringify(have.args.paths) === JSON.stringify(frames.map((f) => f.path)), JSON.stringify(have));
+        ok("...and then to draw the missing ones, in shooting order, for that collection", !!start && start.args.collection === "E:/x" && JSON.stringify(start.args.paths) === JSON.stringify(frames.map((f) => f.path)), JSON.stringify(start));
+
+        RENDER_REFRESH_MS = 40;
+        const n0 = calls("rendered_refresh").length;
+        scheduleRenderRefresh(frames[0].path);
+        scheduleRenderRefresh(frames[0].path);
+        scheduleRenderRefresh(frames[0].path);
+        ok("an edit does not draw at once (it must rest first)", calls("rendered_refresh").length === n0);
+        await wait(160);
+        const sent = calls("rendered_refresh").slice(n0);
+        ok("...then the photo is drawn again, once for a run of edits", sent.length === 1 && sent[0].args.paths[0] === frames[0].path, JSON.stringify(sent));
+      } finally {
+        groupings = savedGroupings;
+        RENDER_REFRESH_MS = savedMs;
+        renderKnown = savedKnown;
+      }
+    } catch (e) {
+      results.push({ name: "render fill (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------

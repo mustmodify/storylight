@@ -55,6 +55,34 @@ pub fn rendered_put(key: &str, bytes: &[u8]) {
     put_in(&rendered_dir(), key, bytes);
 }
 
+/// Whether the picture for `key` is already drawn: a stat, not a read.
+pub fn rendered_has(key: &str) -> bool {
+    has_in(&rendered_dir(), key)
+}
+
+/// Note that `key` is the newest picture drawn for `path`, so a tile can keep showing it while an
+/// edit's new picture is drawn (#645).
+pub fn rendered_last_set(path: &str, key: &str) {
+    let _ = fs::create_dir_all(rendered_dir());
+    let _ = write_atomic(&last_file(&rendered_dir(), path), key.as_bytes());
+}
+
+/// The key of the newest picture drawn for `path`, if one was noted.
+pub fn rendered_last_get(path: &str) -> Option<String> {
+    let text = fs::read_to_string(last_file(&rendered_dir(), path)).ok()?;
+    let key = text.trim();
+    (!key.is_empty()).then(|| key.to_string())
+}
+
+fn has_in(dir: &std::path::Path, key: &str) -> bool {
+    fs::metadata(dir.join(format!("{key}.jpg"))).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn last_file(dir: &std::path::Path, path: &str) -> PathBuf {
+    let name = blake3::hash(pathkey::canon(path).as_bytes()).to_hex();
+    dir.join(format!("{name}.last"))
+}
+
 /// Trim the folder to `max_bytes`, oldest written first (see [`crate::thumb_cache_sweep`]).
 /// Returns `(files_removed, bytes_freed)`.
 pub fn rendered_sweep(max_bytes: u64) -> (usize, u64) {
@@ -103,6 +131,20 @@ mod tests {
         assert_eq!(try_in(&dir, &plain).as_deref(), Some(&b"jpeg one"[..]), "the old picture stays");
         assert_ne!(plain, rendered_key(&p, "", 800).unwrap(), "a size is a key");
         assert_eq!(plain, rendered_key(&p, "", 2560).unwrap(), "the same inputs, the same key");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn has_is_a_stat_and_the_last_key_of_a_path_is_kept_whatever_its_spelling() {
+        let root = scratch("last");
+        let dir = root.join("rendered");
+        assert!(!has_in(&dir, "k1"));
+        put_in(&dir, "k1", b"jpeg");
+        assert!(has_in(&dir, "k1"), "found after it is put");
+        let _ = fs::create_dir_all(&dir);
+        let _ = write_atomic(&last_file(&dir, "E:\\Shoot\\A.CR3"), b"k1");
+        let text = fs::read_to_string(last_file(&dir, "e:/shoot/a.cr3")).unwrap();
+        assert_eq!(text, "k1", "one path, one note, however it is spelled");
         let _ = fs::remove_dir_all(&root);
     }
 

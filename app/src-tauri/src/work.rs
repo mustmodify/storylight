@@ -161,6 +161,14 @@ fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
     }
 }
 
+/// Where the render fill (fill.rs) puts a photo now: the open stack first, then the stacks on
+/// screen in tile order, then the rest of the collection in `order`, and a collection the user
+/// has left behind all of those. Read each time the fill picks, so a stack opened a moment ago
+/// moves to the front.
+pub fn render_rank(photo: &str, collection: &str, order: u64) -> (Lane, u64) {
+    rank(photo, collection, Lane::Collection, order)
+}
+
 /// The lane a collection's queued work belongs in when the user is not on it: the
 /// best of its passes' lanes (`Collection` for the quality and stats passes,
 /// `Background` for the post-import analysis).

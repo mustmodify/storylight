@@ -1,0 +1,108 @@
+// Storylight's own pictures on every tile (#645, #605 steps 3-4). The backend draws each photo as
+// Develop shows it (the rendered cache) and serves the tile from that (`thumb://`), keeping the
+// camera's embedded JPEG only as a stand-in until the photo's render exists. This file is the
+// page's side of it:
+//   - after a collection is grouped, ask the backend to draw what is missing (the open stack
+//     first, then the stacks on screen, then the rest: rendered_fill_start) and learn which photos
+//     already have a render (rendered_have);
+//   - a tile still on the stand-in carries a small dot (`.standin`), so it is not mistaken for the
+//     real look;
+//   - when a render lands (`rendered/ready`) the tile asks again, under a new address, and keeps
+//     the old picture on screen until the new one has loaded, so it never blanks or moves;
+//   - when an edit settles in Develop (`develop.saved`), the photo is drawn again at once; its old
+//     render stays on the tile until then.
+
+const renderedSet = new Set(); // renderTickKey of the photos that have a render of their photo as it is now
+let renderKnown = false;       // rendered_have has answered for this collection: dots are meaningful
+let RENDER_READY_MS = 200;     // renders landing within this are repainted together
+let RENDER_REFRESH_MS = 800;   // an edit must rest this long before the photo is drawn again
+
+const hasRender = (path) => renderedSet.has(renderTickKey(path));
+
+/// The path a tile's address names, in the form renderTickKey gives.
+function renderAddressKey(src) {
+  const m = /[?&]path=([^&]*)/.exec(src || "");
+  if (!m) return null;
+  try {
+    return renderTickKey(decodeURIComponent(m[1]));
+  } catch (e) {
+    return null;
+  }
+}
+
+/// Mark the drawer's frames that still show the camera's picture. Nothing is marked until the
+/// backend has said which photos have a render: a dot on every tile for a moment would be noise.
+function paintStandins(root = document) {
+  if (!renderKnown) return;
+  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
+    fig.classList.toggle("standin", !hasRender(fig.dataset.path));
+  });
+}
+
+let renderReadyQueue = new Set();
+let renderReadyTimer = null;
+
+/// Renders landed for these photos: their tiles ask again.
+function onRenderedReady(paths) {
+  for (const p of paths) {
+    const k = renderTickKey(p);
+    renderedSet.add(k);
+    renderTicks.set(k, (renderTicks.get(k) || 0) + 1);
+    renderReadyQueue.add(k);
+  }
+  if (!renderReadyTimer) renderReadyTimer = setTimeout(flushRenderReady, RENDER_READY_MS);
+}
+
+function flushRenderReady() {
+  renderReadyTimer = null;
+  const ready = renderReadyQueue;
+  renderReadyQueue = new Set();
+  if (!ready.size) return;
+  document.querySelectorAll("img.thumb").forEach((img) => {
+    const src = img.getAttribute("src");
+    if (!src || !src.startsWith("http://thumb.localhost/")) return;
+    const k = renderAddressKey(src);
+    if (!k || !ready.has(k)) return;
+    const px = +new URL(src).searchParams.get("px") || tileDefaultPx();
+    // The old picture stays until the new address has loaded (the browser keeps an <img>'s
+    // current picture while its next src loads), so the tile keeps its place and size.
+    img.src = thumbSrc(decodeURIComponent(/[?&]path=([^&]*)/.exec(src)[1]), px);
+  });
+  paintStandins();
+}
+
+/// Ask the backend to draw what the open collection is missing, and learn what it already has.
+async function startRenderFill(collectionPath) {
+  const paths = (typeof groupings !== "undefined" ? groupings : []).flatMap((g) => (g.frames || []).map((f) => f.path));
+  if (!paths.length) return;
+  try {
+    const have = await invoke("rendered_have", { paths });
+    for (const p of have || []) renderedSet.add(renderTickKey(p));
+    renderKnown = true;
+    paintStandins();
+    await invoke("rendered_fill_start", { collection: collectionPath, paths });
+  } catch (e) {
+    slog(`render fill: ${e}`, "warn");
+  }
+}
+
+const renderRefreshTimers = new Map();
+
+/// An edit settled on `path`: draw it again once it has rested (not on every slider frame).
+function scheduleRenderRefresh(path) {
+  const k = renderTickKey(path);
+  clearTimeout(renderRefreshTimers.get(k));
+  renderRefreshTimers.set(
+    k,
+    setTimeout(() => {
+      renderRefreshTimers.delete(k);
+      invoke("rendered_refresh", { paths: [path] }).catch(() => {});
+    }, RENDER_REFRESH_MS)
+  );
+}
+
+if (window.Bus) {
+  window.Bus.on("rendered/ready", (p) => p && p.path && onRenderedReady([p.path]));
+  window.Bus.on("develop.saved", (p) => p && p.path && scheduleRenderRefresh(p.path));
+  window.Bus.on("develop.changed", (p) => p && p.path && scheduleRenderRefresh(p.path));
+}
