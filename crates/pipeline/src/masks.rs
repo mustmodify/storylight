@@ -47,8 +47,9 @@ pub enum Kind {
     /// pixel as the screen would show it (sRGB-encoded, after the global Exposure).
     Hue { center: f32, width: f32, feather: f32, min_sat: f32 },
     /// A linear gradient across the picture: full at (`x0`, `y0`), nothing at (`x1`, `y1`), eased
-    /// between, holding beyond either end. Points are in the picture's own space (0..1 of the oriented,
-    /// uncropped image), so the gradient stays on its content through a crop or a straighten.
+    /// between, holding beyond either end. Points are in the picture's own space (0..1 of the
+    /// EXIF-oriented, uncropped image), so the gradient stays on its content through a crop, a straighten
+    /// or the user's quarter-turns.
     Linear { x0: f32, y0: f32, x1: f32, y1: f32 },
     /// An ellipse: selected inside, easing off over the outer `feather` (0..1) of its radius. `cx`, `cy`
     /// are in the picture's own space; `rx`, `ry` are in units of the picture's HEIGHT, so equal radii

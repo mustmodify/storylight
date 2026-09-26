@@ -3527,7 +3527,18 @@ impl Viewport {
         data.resize(PARAMS_FLOATS - 4, 0.0);
         // masks: how many, and the one drawn as an overlay (the camera's own preview has neither)
         let mask_count = if preview { 0 } else { self.masks.len().min(masks::MAX_MASKS) };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { self.mask_overlay as f32 }, 0.0, 0.0]);
+        // z, w: the picture's EXIF orientation and its aspect so oriented, the space the gradients are in:
+        // the user's quarter-turns are NOT part of it, so a gradient stays on its content when the picture
+        // is turned (#148).
+        let (exif, exif_aspect) = match &self.image {
+            Some(img) => {
+                let odd = matches!(img.orientation, 5 | 6 | 7 | 8);
+                let (w, h) = (img.width as f32, (img.height as f32).max(1.0));
+                (img.orientation as f32, if odd { h / w.max(1.0) } else { w / h })
+            }
+            None => (1.0, 1.5),
+        };
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { self.mask_overlay as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
@@ -6234,6 +6245,39 @@ mod tests {
             worst = worst.max((img.rgb[(r * img.w * 3) as usize] as i32 - lit_byte(100, a, 1.0)).abs());
         }
         assert!(worst <= 2, "a crop moved the gradient: off by {worst} levels");
+    }
+
+    /// #148: the user's quarter-turns carry a gradient with its content: a left-to-right gradient, with the
+    /// picture turned a quarter clockwise, is a top-to-bottom one on screen (the left edge is now the top).
+    #[test]
+    fn a_gradient_turns_with_the_picture_when_the_user_rotates_it() {
+        let left_to_right = || gradient_mask(masks::Kind::Linear { x0: 0.1, y0: 0.5, x1: 0.9, y1: 0.5 }, 1.0);
+        let Some(img) = develop_oriented(128, 64, 1, 100, |vp| {
+            vp.masks = vec![left_to_right()];
+            vp.params.rotate_quarters = 1;
+        }) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!((img.w, img.h), (64, 128), "a quarter turn swaps the sides");
+        let rows = |r: std::ops::Range<u32>| -> f64 {
+            let mut sum = 0u64;
+            for y in r.clone() {
+                for x in 0..img.w {
+                    sum += img.rgb[((y * img.w + x) * 3) as usize] as u64;
+                }
+            }
+            sum as f64 / (r.len() as u64 * img.w as u64) as f64
+        };
+        let (top, bottom) = (rows(0..16), rows(112..128));
+        assert!(top > bottom + 20.0, "the picture's left is now the top (top {top:.0}, bottom {bottom:.0})");
+        // and it matches the CPU mirror in the picture's own space (the row is the picture's x)
+        let mut worst = 0;
+        for r in (0..img.h).step_by(8) {
+            let a = left_to_right().alpha(masks::Pixel::default().at([(r as f32 + 0.5) / img.h as f32, 0.5], 2.0));
+            worst = worst.max((img.rgb[(r * img.w * 3) as usize] as i32 - lit_byte(100, a, 1.0)).abs());
+        }
+        assert!(worst <= 2, "off the mirror by {worst} levels");
     }
 
     /// #148: the shown mask's gradient has its handles drawn over the photo: yellow dots at a linear

@@ -391,7 +391,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             sample_raw(lens_read(suv_out, true, params.lens_tca_b.xyz)).b);
     }
     raw = raw * vgain;
-    G_POS = uv; // the pixel's place in the picture's own space, for the gradient masks
+    // The pixel's place in the picture's own space (EXIF-oriented, uncropped, no user quarter-turns), for
+    // the gradient masks. From the source coordinate before the lens moved it, so a gradient is where the
+    // corrected picture shows it.
+    G_POS = to_display(suv_out, i32(params.masks.z));
     var c = graded_color(raw, suv);
     let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
@@ -405,7 +408,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (overlay > 0.0) {
         c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
     }
-    c = gradient_handles(c, uv);
+    c = gradient_handles(c, G_POS);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The

@@ -77,7 +77,9 @@ struct Params {
     // Vignetting k1, k2, k3 (unused w).
     lens_vig: vec4<f32>,
     // Masks (#147): x: how many (masks.rs MAX_MASKS at most), y: the mask the display
-    // draws as a red overlay, counting from 1 (0 = none; display only).
+    // draws as a red overlay, counting from 1 (0 = none; display only), z: the picture's
+    // EXIF orientation and w: its aspect so oriented (the gradients' space, without the
+    // user's quarter-turns).
     masks: vec4<f32>,
 };
 
@@ -464,9 +466,23 @@ var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
 var<private> G_MASK_S: f32 = 0.0;
-// Where this pixel is in the picture's own space (0..1 of the oriented, uncropped image), for the
+// Where this pixel is in the picture's own space (0..1 of the EXIF-oriented, uncropped image; the user's
+// quarter-turns are not in it, so a gradient stays on its content when the picture is turned), for the
 // gradients; the display and the histogram set it before graded_color.
 var<private> G_POS: vec2<f32> = vec2<f32>(0.5, 0.5);
+
+/// Image space -> display space: the inverse of the EXIF swizzle display.wgsl applies. Orientations
+/// 2,3,4,5,7 are their own inverse; 6 and 8 are the quarter-turns, and are each other's.
+fn to_display(suv: vec2<f32>, o: i32) -> vec2<f32> {
+    if (o == 2) { return vec2<f32>(1.0 - suv.x, suv.y); }
+    if (o == 3) { return vec2<f32>(1.0 - suv.x, 1.0 - suv.y); }
+    if (o == 4) { return vec2<f32>(suv.x, 1.0 - suv.y); }
+    if (o == 5) { return vec2<f32>(suv.y, suv.x); }
+    if (o == 6) { return vec2<f32>(1.0 - suv.y, suv.x); }
+    if (o == 7) { return vec2<f32>(1.0 - suv.y, 1.0 - suv.x); }
+    if (o == 8) { return vec2<f32>(suv.y, 1.0 - suv.x); }
+    return suv;
+}
 
 // smoothstep with a zero-width edge as a step (WGSL leaves smoothstep(e, e, x) undefined).
 fn ease_up(e0: f32, e1: f32, x: f32) -> f32 {
@@ -524,7 +540,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             w = ease_down(cb.y, cb.y + cb.z, d) * ease_up(cb.w * 0.5, cb.w, s);
         } else if (ca.z < 2.5) {
             // linear gradient, in a square space (x scaled by the picture's aspect)
-            let aspect = max(params.geom.z, 1e-6);
+            let aspect = max(params.masks.w, 1e-6);
             let ab = vec2<f32>((cb.z - cb.x) * aspect, cb.w - cb.y);
             let ap = vec2<f32>((G_POS.x - cb.x) * aspect, G_POS.y - cb.y);
             let len2 = dot(ab, ab);
@@ -534,7 +550,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             }
         } else {
             // radial gradient: an ellipse whose radii are in units of the picture's height
-            let aspect = max(params.geom.z, 1e-6);
+            let aspect = max(params.masks.w, 1e-6);
             let q = vec2<f32>((G_POS.x - cb.x) * aspect / max(cb.z, 1e-6), (G_POS.y - cb.y) / max(cb.w, 1e-6));
             w = ease_down(1.0 - ca.w, 1.0, length(q));
         }
@@ -612,7 +628,7 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     }
     let ca = mask_set.blocks[which - 1u].comps[2u * k];
     let cb = mask_set.blocks[which - 1u].comps[2u * k + 1u];
-    let aspect = max(params.geom.z, 1e-6);
+    let aspect = max(params.masks.w, 1e-6);
     // a square space, in units of one screen pixel
     let px = max(max(fwidth(uv.x) * aspect, fwidth(uv.y)), 1e-7);
     let p = vec2<f32>(uv.x * aspect, uv.y) / px;

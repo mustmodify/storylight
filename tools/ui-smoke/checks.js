@@ -522,6 +522,17 @@
       ok("a flipped photo mirrors where the handle is", Math.abs(flipped.x - 750) < 1e-6);
       developState.flip_h = false;
 
+      // turned a quarter clockwise, the picture's left edge is the top of the screen (the turned photo is
+      // twice as high as wide, so it fills 250 of the 1000 pixels across), and the way back holds
+      const savedQuarters = developState.rotate_quarters;
+      developState.rotate_quarters = 1;
+      const turned = maskUvToClient({ x: 0.25, y: 0.5 }, e("down", 0, 0));
+      ok("a quarter-turned photo carries the handle with its content", Math.abs(turned.x - 500) < 1e-6 && Math.abs(turned.y - 125) < 1e-6, JSON.stringify(turned));
+      const turnedBack = maskClientToUv(turned, e("down", 0, 0));
+      ok("...and the way back is the same place in the picture", Math.abs(turnedBack.x - 0.25) < 1e-9 && Math.abs(turnedBack.y - 0.5) < 1e-9, JSON.stringify(turnedBack));
+      ok("the picture's own aspect ignores the turn", maskAspect() === 2);
+      developState.rotate_quarters = savedQuarters;
+
       // a crop: the picture's 0.25..0.75 across is the whole frame
       Object.assign(developState, { crop_left: 0.25, crop_right: 0.25 });
       baseDisplayAspect = 2; // (the frame is now square-ish: 1:1 of the picture's height)

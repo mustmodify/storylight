@@ -361,10 +361,26 @@ function maskFrameFit(e) {
   return { sx: A > vp ? 1 : A / vp, sy: A > vp ? vp / A : 1, crop: cropRect() };
 }
 
-/// A place in the picture's own space (0..1, oriented, uncropped) -> a client pixel of the viewport.
+/// The picture's own space is the EXIF-oriented picture; the user's quarter-turns (clockwise) turn it on
+/// screen. A turn takes (x, y) to (1 - y, x).
+const maskQuarters = () => (((developState.rotate_quarters || 0) % 4) + 4) % 4;
+function maskToScreenSpace(p) {
+  let q = { x: p.x, y: p.y };
+  for (let i = 0; i < maskQuarters(); i++) q = { x: 1 - q.y, y: q.x };
+  return q;
+}
+function maskFromScreenSpace(p) {
+  let q = { x: p.x, y: p.y };
+  for (let i = 0; i < maskQuarters(); i++) q = { x: q.y, y: 1 - q.x };
+  return q;
+}
+/// The picture's aspect (w/h) in its own space: without the quarter-turns.
+const maskAspect = () => (maskQuarters() % 2 === 1 ? 1 / displayAspect() : displayAspect());
+
+/// A place in the picture's own space (0..1, EXIF-oriented, uncropped) -> a client pixel of the viewport.
 function maskUvToClient(uv, e) {
   const { sx, sy, crop } = maskFrameFit(e);
-  const u = { x: uv.x, y: uv.y };
+  const u = maskToScreenSpace(uv);
   if (developState.flip_h) u.x = 1 - u.x;
   if (developState.flip_v) u.y = 1 - u.y;
   const t = { x: (u.x - crop.x) / crop.w, y: (u.y - crop.y) / crop.h };
@@ -378,12 +394,12 @@ function maskClientToUv(p, e) {
   const u = { x: crop.x + t.x * crop.w, y: crop.y + t.y * crop.h };
   if (developState.flip_h) u.x = 1 - u.x;
   if (developState.flip_v) u.y = 1 - u.y;
-  return u;
+  return maskFromScreenSpace(u);
 }
 
 /// The handles of a gradient range, each with its place in the picture's space.
 function maskHandles(c) {
-  const A = displayAspect();
+  const A = maskAspect();
   if (c.kind === "linear") return [{ id: "start", uv: { x: c.x0 / 100, y: c.y0 / 100 } }, { id: "end", uv: { x: c.x1 / 100, y: c.y1 / 100 } }];
   return [
     { id: "centre", uv: { x: c.cx / 100, y: c.cy / 100 } },
@@ -396,7 +412,7 @@ const maskClampPct = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 
 /// Move handle `drag.id` of the gradient range to the picture-space place `u`.
 function maskMoveHandle(drag, u) {
-  const A = displayAspect();
+  const A = maskAspect();
   const x = maskClampPct(u.x * 100), y = maskClampPct(u.y * 100);
   editComponent(drag.mi, drag.ci, (c) => {
     if (drag.id === "start") return { ...c, x0: x, y0: y };

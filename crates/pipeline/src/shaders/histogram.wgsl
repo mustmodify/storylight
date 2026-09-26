@@ -24,20 +24,6 @@
 /// the result is exactly the same as counting globally.
 var<workgroup> local_buckets: array<atomic<u32>, 1024>;
 
-/// Image space -> display space: the inverse of the EXIF swizzle display.wgsl
-/// applies. Orientations 2,3,4,5,7 are their own inverse; 6 and 8 are the
-/// quarter-turns, and are each other's.
-fn to_display(suv: vec2<f32>, o: i32) -> vec2<f32> {
-    if (o == 2) { return vec2<f32>(1.0 - suv.x, suv.y); }
-    if (o == 3) { return vec2<f32>(1.0 - suv.x, 1.0 - suv.y); }
-    if (o == 4) { return vec2<f32>(suv.x, 1.0 - suv.y); }
-    if (o == 5) { return vec2<f32>(suv.y, suv.x); }
-    if (o == 6) { return vec2<f32>(1.0 - suv.y, suv.x); }
-    if (o == 7) { return vec2<f32>(1.0 - suv.y, 1.0 - suv.x); }
-    if (o == 8) { return vec2<f32>(suv.y, 1.0 - suv.x); }
-    return suv;
-}
-
 /// Does this image-space pixel land inside the crop? Walks display.wgsl's
 /// mapping backwards: undo the orientation, undo the flips (self-inverse), then
 /// undo the rotate-about-the-crop-centre and the crop offset to land in frame
@@ -85,7 +71,7 @@ fn histogram_cs(
             let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
             // The lens's falloff lifted, as on screen: the corners are not a darker tone.
             let lens_gain = select(1.0, lens_vignette_gain(suv), (i32(params.lens_geom.w) & 2) != 0);
-            G_POS = to_display(suv, i32(params.orient_wb_sat.x)); // the same content-space place display.wgsl's `uv` is
+            G_POS = to_display(suv, i32(params.masks.z)); // the same place display.wgsl sets: the EXIF-oriented picture
             var c = graded_color(raw * lens_gain, suv);
             c = display_encode(c);
 
