@@ -157,8 +157,9 @@ fn worker(cat: Arc<Catalog>) {
                     s = fill().1.wait(s).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
-                // At red the machine has no room for a chore: wait, and look again.
-                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red {
+                // At red the machine has no room for a chore, and in Develop the decoder and the
+                // GPU are the photo being edited's: wait, and look again.
+                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red || work::user_in_develop() {
                     s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }

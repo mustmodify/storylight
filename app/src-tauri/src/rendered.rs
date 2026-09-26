@@ -40,6 +40,38 @@ fn thumb_jpeg(rgb: &[u8], w: u32, h: u32, px: u32) -> Option<Vec<u8>> {
     encode_jpeg(small.as_raw(), nw, nh, THUMB_QUALITY, &ExportMeta::default()).ok()
 }
 
+/// Which source a photo's small picture comes from (#621, JW's names): `Generated` is Storylight's
+/// own render as Develop shows it, edits included (this cache); `Embedded` is the camera's own JPEG
+/// inside the file, in the camera's picture style, which never shows edits. A tile shows the best
+/// there is: generated when a render of the photo as it is now exists, else embedded, marked as a
+/// stand-in. The third source, `thumb_raw` (a CPU half-size decode), is internal (contact sheets,
+/// measurement): slower than embedded and still not the edited look, so it is never a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbKind {
+    Generated,
+    Embedded,
+}
+
+impl ThumbKind {
+    /// The name in tools and logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThumbKind::Generated => "thumb_generated",
+            ThumbKind::Embedded => "thumb_embedded",
+        }
+    }
+}
+
+/// The kind of picture a tile of `path` shows right now: [`ThumbKind::Generated`] when a render of
+/// the photo as it is now exists, else [`ThumbKind::Embedded`]. The one place that decides it.
+pub fn thumb_kind(cat: &Catalog, path: &str) -> ThumbKind {
+    if has_current(cat, path) {
+        ThumbKind::Generated
+    } else {
+        ThumbKind::Embedded
+    }
+}
+
 /// Whether `path` has a render of its photo as it is now (its file and its stored edit).
 pub fn has_current(cat: &Catalog, path: &str) -> bool {
     key_for(cat, path, LONG_EDGE).is_some_and(|k| rendered_has(&k))
@@ -322,6 +354,22 @@ mod tests {
                 eprintln!("round {round} {label:<14} {ms:>5} ms  {w}x{h} px, {} KB (PNG)", png.len() / 1024);
             }
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_photo_is_generated_when_a_render_of_it_as_it_is_now_exists_and_embedded_until_then() {
+        let (root, cat, coll) = fixture("kind");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        assert_eq!(thumb_kind(&cat, &a), ThumbKind::Embedded, "no render: the camera's picture, as a stand-in");
+        let drawn = encode_jpeg(&vec![90u8; 64 * 32 * 3], 64, 32, QUALITY, &ExportMeta::default()).unwrap();
+        rendered_put(&key_for(&cat, &a, LONG_EDGE).unwrap(), &drawn);
+        assert_eq!(thumb_kind(&cat, &a), ThumbKind::Generated);
+        cat.develop_set(&a, r#"{"exposure_ev":0.5}"#).unwrap();
+        assert_eq!(thumb_kind(&cat, &a), ThumbKind::Embedded, "an edit makes the render stale: embedded (marked) until the new one lands");
+        assert_eq!((ThumbKind::Generated.as_str(), ThumbKind::Embedded.as_str()), ("thumb_generated", "thumb_embedded"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -3331,6 +3331,7 @@ let gridRepainting = false;
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
 function paintGridFlags() {
+  paintStandins(); // covers still on the camera's picture carry the dot (#645)
   // What the grid shows is derived from the flags: when a flag (or the filter) changed
   // which frames a tile shows, or which stacks there are, draw the grid again (#591).
   const shown = visibleStacks(groupings, flagFilter);

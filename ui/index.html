@@ -773,6 +773,8 @@
       -webkit-user-drag: none; user-select: none;
     }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
+    /* A cover still showing the camera's picture, not Storylight's render (#645): the same dot. */
+    .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .drag-ghost {
       position: fixed; z-index: 999; pointer-events: none; opacity: .9;
       filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);

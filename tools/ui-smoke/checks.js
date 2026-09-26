@@ -393,6 +393,19 @@
       flushRenderReady();
       ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
       ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
+      ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb_generated" && thumbKind("E:/x/rf-c.cr3") === "thumb_embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb_generated");
+
+      // A stack's cover (its top sheet) carries the dot too.
+      const card = document.createElement("div");
+      card.className = "grouping";
+      card.innerHTML = `<div class="stack"><div class="sheet"><img class="thumb" data-path="E:/x/rf-c.cr3"></div><div class="sheet"><img class="thumb" data-path="E:/x/rf-a.cr3"></div></div>`;
+      $("library-body").appendChild(card);
+      paintStandins();
+      ok("a cover whose top sheet has a render has no dot", !card.querySelector(".stack").classList.contains("standin"));
+      renderedSet.delete(renderTickKey("E:/x/rf-a.cr3"));
+      paintStandins();
+      ok("...one whose top sheet is still the camera's picture has the dot", card.querySelector(".stack").classList.contains("standin"));
+      card.remove();
     } finally {
       lib.classList.toggle("active", wasLib);
       clearTimeout(renderReadyTimer);

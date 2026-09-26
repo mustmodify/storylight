@@ -108,6 +108,14 @@ struct Focus {
     /// Frame -> its place on screen (tile order, top-left first).
     visible: HashMap<String, u64>,
     collection: Option<String>,
+    /// The Develop screen is up: the GPU and the decoder are the user's.
+    develop: bool,
+}
+
+/// Whether the user is in Develop right now. The render fill (fill.rs) waits while they are: its
+/// decodes and draws would compete with the photo being edited.
+pub fn user_in_develop() -> bool {
+    lock(&FOCUS).as_ref().is_some_and(|f| f.develop)
 }
 
 static FOCUS: Mutex<Option<Focus>> = Mutex::new(None);
@@ -134,7 +142,7 @@ fn set_focus(payload: &serde_json::Value) -> bool {
         None if screen == Some("home") => None,
         None => focus.as_ref().and_then(|f| f.collection.clone()),
     };
-    let next = Focus { open, visible, collection };
+    let next = Focus { open, visible, collection, develop: screen == Some("develop") };
     let changed = focus.as_ref().map_or(true, |f| *f != next);
     *focus = Some(next);
     changed
@@ -861,9 +869,11 @@ mod tests {
         // Develop names its photo and leaves the collection alone.
         assert!(set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 })));
         assert_eq!((lane("C:/a/3.cr3", "C:/a").0, lane("C:/a/1.cr3", "C:/a").0, lane("C:/b/9.cr3", "C:/b").0), (Lane::Open, Lane::Collection, Lane::Background));
+        assert!(user_in_develop(), "Develop is up: the render fill waits");
         // Home: no collection, nothing open: no demotion.
         assert!(set_focus(&json!({ "screen": "home", "current": "C:/a/3.cr3", "sequence": [], "index": null })));
         assert_eq!((lane("C:/a/3.cr3", "C:/a").0, lane("C:/b/9.cr3", "C:/b").0), (Lane::Collection, Lane::Collection));
+        assert!(!user_in_develop(), "Home: the render fill goes on");
     }
 
     /// #45 B4 (#224): the user opens collection B while A's chores are queued: B's
