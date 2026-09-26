@@ -320,6 +320,34 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(DEVELOP_AGENT),
     },
     CommandSpec {
+        id: "develop.copy.open",
+        label: "Copy settings",
+        menu: &[],
+        bindings: &[Binding { action: "copySettings", label: "Copy settings", keys: &["ctrl+shift+c"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the copied settings live on the screen (what the sliders show): the command asks the screen to open its card
+        run: |_| {
+            crate::bus_bridge::publish("develop.copy.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
+        id: "develop.paste.run",
+        label: "Paste settings",
+        menu: &[],
+        bindings: &[Binding { action: "pasteSettings", label: "Paste settings", keys: &["ctrl+shift+v"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // paste what was copied onto the photo open in Develop, or the stacks or photos selected (Claude: develop_set with copy_from)
+        run: |_| {
+            crate::bus_bridge::publish("develop.paste.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
         id: "history.undo",
         label: "Undo",
         menu: &[],
@@ -632,6 +660,17 @@ mod tests {
         }
     }
 
+    /// Copy and paste of Develop settings are commands like the rest (#647): in the palette, with keys that can be rebound.
+    #[test]
+    fn copy_and_paste_settings_are_commands_with_rebindable_keys() {
+        let copy = find("develop.copy.open").expect("Copy settings is a command");
+        let paste = find("develop.paste.run").expect("Paste settings is a command");
+        assert_eq!((copy.label, paste.label), ("Copy settings", "Paste settings"));
+        assert_eq!(copy.bindings[0].keys, ["ctrl+shift+c"]);
+        assert_eq!(paste.bindings[0].keys, ["ctrl+shift+v"]);
+        assert_eq!((copy.bindings[0].action, paste.bindings[0].action), ("copySettings", "pasteSettings"));
+    }
+
     #[test]
     fn every_spec_schema_is_valid_json_and_an_object_schema() {
         for c in COMMANDS {
@@ -666,7 +705,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 4, "pick, reject, unflag and cover are the bound actions");
+        assert_eq!(seen, 6, "pick, reject, unflag, cover, copy settings and paste settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
