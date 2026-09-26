@@ -484,6 +484,27 @@
     }
   });
 
+  section("an AI selection in a mask", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    try {
+      developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("raster"), raster: "r1" }, newComponent("luminance")] }];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const sel = host.querySelectorAll('select[data-ck="kind"]');
+      ok("a raster range is shown as an AI selection", sel.length === 2 && [...sel[0].options].some((o) => o.value === "raster" && o.selected), sel.length);
+      ok("...which can be switched away from, but is not offered on a brightness range", ![...sel[1].options].some((o) => o.value === "raster"));
+      ok("...and has no sliders of its own", !host.querySelector('[data-ck="lo"][data-ci="0"]') && !host.querySelector('[data-ck="hue"][data-ci="0"]'));
+      ok("the raster's id rides in the edit", developState.masks[0].components[0].raster === "r1");
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("gradient handles on the photo", () => {
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;

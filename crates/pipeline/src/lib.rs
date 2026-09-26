@@ -1890,6 +1890,8 @@ pub struct Viewport {
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// What is on each raster layer, by the name the caller gave it (an empty one: nothing).
+    raster_tags: Vec<String>,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -2118,6 +2120,7 @@ impl Viewport {
             masks_buf,
             rasters_tex,
             rasters_view,
+            raster_tags: vec![String::new(); masks::MAX_RASTERS],
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -3499,10 +3502,12 @@ impl Viewport {
     /// histogram passes `PaneUniform::WHOLE`.
     /// Put a model's raster (`w` x `h` bytes, row by row, over the EXIF-oriented picture) on layer `layer`
     /// of the masks' rasters, resampled to the layer's square. A `Kind::Raster { layer }` component reads it.
-    pub fn set_mask_raster(&self, layer: usize, w: u32, h: u32, alpha: &[u8]) {
+    /// `tag` names it (the caller's id), so [`Viewport::mask_raster_tag`] says what a layer holds.
+    pub fn set_mask_raster(&mut self, layer: usize, tag: &str, w: u32, h: u32, alpha: &[u8]) {
         if layer >= masks::MAX_RASTERS || alpha.len() < (w as usize) * (h as usize) || w == 0 || h == 0 {
             return;
         }
+        self.raster_tags[layer] = tag.to_string();
         let n = masks::RASTER_SIZE;
         let mut out = vec![0u8; (n * n) as usize];
         for ty in 0..n {
@@ -3522,6 +3527,11 @@ impl Viewport {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
+    }
+
+    /// What layer `layer` of the masks' rasters holds, by the tag it was set with ("" when nothing).
+    pub fn mask_raster_tag(&self, layer: usize) -> &str {
+        self.raster_tags.get(layer).map_or("", |s| s.as_str())
     }
 
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
@@ -6295,7 +6305,8 @@ mod tests {
         };
         let (m2, a2) = (m.clone(), alpha.clone());
         let Some(img) = develop_with(w, h, |_, _| 100, move |vp| {
-            vp.set_mask_raster(2, rw, rh, &a2);
+            vp.set_mask_raster(2, "ramp", rw, rh, &a2);
+            assert_eq!(vp.mask_raster_tag(2), "ramp");
             vp.masks = vec![m2];
         }) else {
             eprintln!("skipping: no GPU adapter");

@@ -1021,6 +1021,8 @@ pub(crate) enum KindEdit {
     /// An ellipse at (`cx`, `cy`) with radii `rx`, `ry` (percent of the picture's height), easing off over
     /// the outer `radial_feather` percent of its radius.
     Radial,
+    /// A raster a model made (sky, plants, the subject...): the catalog's `mask_rasters` row `raster`.
+    Raster,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
@@ -1051,6 +1053,8 @@ pub(crate) struct ComponentEdit {
     rx: f32,
     ry: f32,
     radial_feather: f32,
+    /// A raster mask's raster: its id in the catalog (`Catalog::mask_raster_get`).
+    raster: String,
 }
 
 impl Default for ComponentEdit {
@@ -1076,6 +1080,7 @@ impl Default for ComponentEdit {
             rx: 30.0,
             ry: 30.0,
             radial_feather: 50.0,
+            raster: String::new(),
         }
     }
 }
@@ -1099,8 +1104,14 @@ pub(crate) struct LocalEdit {
 }
 
 impl MaskEdit {
-    /// The mask as the pipeline takes it.
+    /// The mask as the pipeline takes it, with no raster on any layer.
     fn to_pipeline(&self) -> storylight_pipeline::masks::Mask {
+        self.to_pipeline_with(&[])
+    }
+
+    /// The mask as the pipeline takes it; a raster component reads the layer its raster id is at in
+    /// `layers` ([`raster_layers`]), or selects nothing when it is on none.
+    fn to_pipeline_with(&self, layers: &[String]) -> storylight_pipeline::masks::Mask {
         use storylight_pipeline::masks as m;
         let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
         let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
@@ -1123,6 +1134,7 @@ impl MaskEdit {
                         KindEdit::Linear => m::Kind::Linear { x0: c.x0 / 100.0, y0: c.y0 / 100.0, x1: c.x1 / 100.0, y1: c.y1 / 100.0 },
                         KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather) },
                         KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
+                        KindEdit::Raster => m::Kind::Raster { layer: layers.iter().position(|id| *id == c.raster).map_or(u32::MAX, |i| i as u32) },
                     },
                 })
                 .collect(),
@@ -1140,6 +1152,47 @@ impl MaskEdit {
                 texture: n(l.texture),
                 clarity: n(l.clarity),
             },
+        }
+    }
+}
+
+/// The rasters the masks of an edit use, in the order they first appear: layer `i` of the viewport's
+/// rasters holds the raster with id `result[i]`. At most [`storylight_pipeline::masks::MAX_RASTERS`].
+fn raster_layers(masks: &[MaskEdit]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in masks.iter().take(storylight_pipeline::masks::MAX_MASKS) {
+        for c in m.components.iter().take(storylight_pipeline::masks::MAX_COMPONENTS) {
+            if c.kind == KindEdit::Raster && !c.raster.is_empty() && !out.contains(&c.raster) && out.len() < storylight_pipeline::masks::MAX_RASTERS {
+                out.push(c.raster.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Put the rasters of `layers` on the viewport from the catalog, those not already there. A raster the
+/// catalog does not have leaves its layer empty (the mask selects nothing).
+fn sync_mask_rasters(v: &mut Viewport, layers: &[String], cat: &storylight_catalog::Catalog) {
+    sync_mask_rasters_with(v, layers, |id| match cat.mask_raster_get(id) {
+        Ok(Some(r)) => Some((r.w, r.h, r.alpha)),
+        Ok(None) => {
+            applog::warn("mask-raster", &format!("mask raster {id} is not in the catalog"));
+            None
+        }
+        Err(e) => {
+            applog::warn("mask-raster", &format!("mask raster {id}: {e}"));
+            None
+        }
+    });
+}
+
+fn sync_mask_rasters_with(v: &mut Viewport, layers: &[String], get: impl Fn(&str) -> Option<(u32, u32, Vec<u8>)>) {
+    for (i, id) in layers.iter().enumerate() {
+        if v.mask_raster_tag(i) == id {
+            continue;
+        }
+        if let Some((w, h, alpha)) = get(id) {
+            v.set_mask_raster(i, id, w, h, &alpha);
         }
     }
 }
@@ -1216,7 +1269,13 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.rotate_quarters = edit.rotate_quarters;
     v.params.flip_h = edit.flip_h;
     v.params.flip_v = edit.flip_v;
-    v.masks = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(MaskEdit::to_pipeline).collect();
+    let layers = raster_layers(&edit.masks);
+    v.masks = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|m| m.to_pipeline_with(&layers)).collect();
+    if !layers.is_empty() {
+        if let Some(cat) = CATALOG.get() {
+            sync_mask_rasters(v, &layers, cat);
+        }
+    }
 }
 
 /// A slider edit, rendered on the render thread. Answers once the frame is
@@ -2443,6 +2502,46 @@ mod mask_tests {
         let back: DevelopEdit = serde_json::from_value(serde_json::to_value(&edit).unwrap()).unwrap();
         assert_eq!(back.masks[0].components[0].op, OpEdit::Subtract);
         assert_eq!(back.masks[0].name, "Sky");
+    }
+
+    /// #151: a raster component names its raster by id; the edit's rasters get layers in the order they
+    /// appear, the same raster shares one, and one that is on no layer selects nothing.
+    #[test]
+    fn raster_components_find_their_layers_by_id() {
+        use storylight_pipeline::masks::Kind;
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [
+            { "components": [{ "kind": "raster", "raster": "sky" }, { "kind": "luminance" }] },
+            { "components": [{ "kind": "raster", "raster": "plants" }, { "kind": "raster", "raster": "sky", "op": "subtract" }, { "kind": "raster" }] }
+        ] })).unwrap();
+        let layers = raster_layers(&edit.masks);
+        assert_eq!(layers, vec!["sky".to_string(), "plants".to_string()], "first appearance, once each, none for an empty id");
+        let (a, b) = (edit.masks[0].to_pipeline_with(&layers), edit.masks[1].to_pipeline_with(&layers));
+        assert_eq!(a.components[0].kind, Kind::Raster { layer: 0 });
+        assert_eq!((b.components[0].kind, b.components[1].kind), (Kind::Raster { layer: 1 }, Kind::Raster { layer: 0 }));
+        assert_eq!(b.components[2].kind, Kind::Raster { layer: u32::MAX }, "no id, no layer");
+        // and a pixel that a missing layer reads is nothing
+        assert_eq!(b.alpha(storylight_pipeline::masks::Pixel::default()), 0.0);
+    }
+
+    /// #151: applying an edit puts the rasters of its masks on their layers, those already there left alone.
+    #[test]
+    fn applying_an_edit_loads_its_rasters_once() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, storylight_pipeline::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let get = |id: &str| {
+            asked.borrow_mut().push(id.to_string());
+            (id == "sky").then(|| (2u32, 2u32, vec![0u8, 255, 0, 255]))
+        };
+        let layers = vec!["sky".to_string(), "gone".to_string()];
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!(vp.mask_raster_tag(0), "sky");
+        assert_eq!(vp.mask_raster_tag(1), "", "a raster that is not there leaves its layer empty");
+        asked.borrow_mut().clear();
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!(*asked.borrow(), vec!["gone".to_string()], "the one already on its layer is not read again");
     }
 
     /// #147: more masks than the shader holds are left out, not an error.

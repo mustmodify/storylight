@@ -571,7 +571,10 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             w = ease_down(1.0 - ca.w, 1.0, length(q));
         } else {
             // a stored raster: layer `ca.w`
-            w = raster_alpha(clamp(i32(ca.w + 0.5), 0, 7), G_POS);
+            // (a layer past the last is nothing: a mask whose raster is not on one selects nothing)
+            if (ca.w < 7.5) {
+                w = raster_alpha(i32(ca.w + 0.5), G_POS);
+            }
         }
         if (ca.y > 0.5) {
             w = 1.0 - w;

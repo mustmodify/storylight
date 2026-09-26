@@ -78,6 +78,15 @@ const MASK_KINDS = [
       { k: "radial_feather", label: "Feather", tip: "how much of the radius, from the edge in, eases off", min: 0, max: 100 },
     ],
   },
+  {
+    // What a model selected (sky, plants, the subject...), stored with the edit (#151). Made by the AI
+    // masks, never picked from the list, so it has no sliders and is not offered as a kind to switch to.
+    id: "raster",
+    label: "AI selection",
+    hidden: true,
+    defaults: { raster: "" },
+    sliders: [],
+  },
 ];
 
 const MASK_OPS = [
@@ -185,7 +194,7 @@ function componentHtml(c, ci, count) {
     .join("");
   return `<div class="mask-comp" data-ci="${ci}">
     <div class="mask-line">
-      <select data-ck="kind" data-ci="${ci}" aria-label="What this range selects">${MASK_KINDS.map((k) => `<option value="${k.id}"${c.kind === k.id ? " selected" : ""}>${k.label}</option>`).join("")}</select>
+      <select data-ck="kind" data-ci="${ci}" aria-label="What this range selects">${MASK_KINDS.filter((k) => !k.hidden || c.kind === k.id).map((k) => `<option value="${k.id}"${c.kind === k.id ? " selected" : ""}>${k.label}</option>`).join("")}</select>
       <select data-ck="op" data-ci="${ci}" aria-label="How this joins the mask">${MASK_OPS.map((o) => `<option value="${o.id}"${c.op === o.id ? " selected" : ""}>${o.label}</option>`).join("")}</select>
       <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-ck="invert" data-ci="${ci}"${c.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       ${count > 1 ? `<button type="button" class="link" data-comp-del="${ci}" title="${esc(MASK_WORDS.delRange)}">✕</button>` : ""}
