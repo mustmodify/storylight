@@ -6192,7 +6192,7 @@ mod tests {
     }
 
     /// #148: a gradient is on the picture's own content: turning the picture (EXIF orientation 6) keeps a
-    /// top-to-bottom gradient at the top of what is shown, and a crop does not move it.
+    /// top-to-bottom gradient at the top of what is shown (EXIF 3, 6, 8 included), and a crop does not move it.
     #[test]
     fn a_gradient_stays_in_the_pictures_own_space_through_orientation_and_crop() {
         let top_to_bottom = || gradient_mask(masks::Kind::Linear { x0: 0.5, y0: 0.1, x1: 0.5, y1: 0.9 }, 1.0);
@@ -6212,9 +6212,8 @@ mod tests {
             };
             let h = img.h;
             let (top, bottom) = (mean_rows(&img, 0..h / 8), mean_rows(&img, h - h / 8..h));
-            // orientation 3 turns the picture 180 degrees: the gradient is on the content, which is now upside down
-            let (lit, dark) = if orientation == 3 { (bottom, top) } else { (top, bottom) };
-            assert!(lit > dark + 20.0, "orientation {orientation}: the lit end should be {} (top {top:.0}, bottom {bottom:.0})", if orientation == 3 { "the bottom" } else { "the top" });
+            // the gradient is in the ORIENTED picture (what is shown), so its top is the top whatever the file stores
+            assert!(top > bottom + 20.0, "orientation {orientation}: the top should be lit (top {top:.0}, bottom {bottom:.0})");
         }
         // a crop to the bottom half: the gradient (0.2 -> 0.8 down the picture) is where the picture's
         // content puts it, so the cropped frame starts at the picture's 0.5, not at 0
