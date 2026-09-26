@@ -6046,6 +6046,43 @@
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the white balance eyedropper (#648) ----------------------------------------
+    try {
+      const savedPath = currentDevelopPath, savedLoaded = developEditLoaded;
+      try {
+        currentDevelopPath = "E:/x/wb.cr3";
+        developEditLoaded = true;
+        applyDevelop({ temp: 0, tint: 0 });
+        setDevelopTab("color");
+        ok("the White balance section has an Eyedropper button", !!document.getElementById("wb-eyedropper"));
+        setWbEyedropper(true);
+        ok("the button is on while picking", document.getElementById("wb-eyedropper").classList.contains("on") && wbEyedropperOn);
+        window.__SL_CALLS.length = 0;
+        await wbSample(0.4, 0.6);
+        const asks = window.__SL_CALLS.filter((c) => c.cmd === "wb_sample");
+        ok("a click asks for the spot, as fractions of the frame", asks.length === 1 && asks[0].args.x === 0.4 && asks[0].args.y === 0.6 && asks[0].args.path === "E:/x/wb.cr3", JSON.stringify(asks));
+        ok("both sliders take the answer", developState.temp === -12.5 && developState.tint === 3, `${developState.temp} ${developState.tint}`);
+        ok("...and show it", document.querySelector('[data-out="temp"]').textContent === "-13" && document.querySelector('[data-out="tint"]').textContent === "+3");
+        ok("one pick is one tool use: the eyedropper is off again", !wbEyedropperOn && !document.getElementById("wb-eyedropper").classList.contains("on"));
+        // A spot that cannot be judged says why and changes nothing.
+        setWbEyedropper(true);
+        window.__SL_INVOKE_FAIL = { wb_sample: "Too dark to judge a colour cast there." };
+        await wbSample(0.9, 0.9);
+        delete window.__SL_INVOKE_FAIL;
+        ok("a refused spot leaves the sliders alone", developState.temp === -12.5 && developState.tint === 3);
+        ok("...and says why", document.getElementById("wb-note").textContent.includes("Too dark"), document.getElementById("wb-note").textContent);
+        ok("...and the eyedropper stays on for another try", wbEyedropperOn);
+      } finally {
+        setWbEyedropper(false);
+        delete window.__SL_INVOKE_FAIL;
+        currentDevelopPath = savedPath;
+        developEditLoaded = savedLoaded;
+        applyDevelop(null);
+      }
+    } catch (e) {
+      results.push({ name: "white balance eyedropper (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------
     // Culling in a stack drawer and pressing Edit on the keeper was always a cold open.
     // After a pause on a frame the library says where the user is resting, as the

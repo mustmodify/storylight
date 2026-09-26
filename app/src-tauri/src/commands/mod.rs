@@ -243,6 +243,11 @@ const DEVELOP_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"With copy_from: the setting groups to carry. Default light, colour, detail, effects; geometry (the crop, straighten, turns, flips) only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
 };
 
+const WB_EYEDROPPER_AGENT: Agent = Agent {
+    about: "White balance eyedropper: set a photo's Temp and Tint from a spot that should be neutral (a white dress, a grey card, a wall). Pass `x` and `y`, the spot's position as fractions of the frame as the photo is developed (0,0 top left, 1,1 bottom right; find it on a sheet_get tile or a crop_get). The spot is a small patch, read before any white balance; clipped and black pixels are ignored. The reply gives the Temp and Tint it set and the ones the photo had. Refused, with the reason, if the spot is too dark, clipped, or a strong colour rather than a grey or white (pick another spot). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). Changes the user's edit - use it only when they asked. Other settings are untouched; if the photo is open in Develop, reopen it to see the change.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"x":{"type":"number","description":"Across, 0 = left edge, 1 = right edge of the developed frame."},"y":{"type":"number","description":"Down, 0 = top edge, 1 = bottom edge."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -318,6 +323,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::run,
         mcp: Some(DEVELOP_AGENT),
+    },
+    CommandSpec {
+        id: "develop.wb.eyedropper.run",
+        label: "White balance from a spot",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."},"actor":{"type":"string"}},"required":["path","x","y"]}"#,
+        enabled: always,
+        run: develop::wb_eyedropper_run,
+        mcp: Some(WB_EYEDROPPER_AGENT),
     },
     CommandSpec {
         id: "develop.copy.open",
@@ -766,6 +781,68 @@ mod tests {
         // The lane is usable afterwards and the flag is still one undo step.
         let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
         assert_eq!(undo["status"], "applied");
+    }
+
+    /// #648: the white balance eyedropper. A grey card under a warm cast: the picker's Temp and Tint
+    /// neutralise it (through the shader's own gains), the command sets what the app's click
+    /// reads, one click is one undo step in the photo's own history, and a clipped or dark spot is
+    /// refused with the reason and changes nothing.
+    #[test]
+    fn the_white_balance_eyedropper_neutralises_the_spot_and_is_one_undo_step() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("the_white_balance_eyedropper_neutralises_the_spot_and_is_one_undo_step") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("sl-cmd-wbpick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // 240x160: left quarter blown white, a warm "grey card" in the middle, right quarter near black.
+        let card = [150u8, 140, 128];
+        image::RgbImage::from_fn(240, 160, |x, _| match x {
+            0..=59 => image::Rgb([255, 255, 255]),
+            60..=179 => image::Rgb(card),
+            _ => image::Rgb([2, 2, 2]),
+        })
+        .save(d.join("card.png"))
+        .unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let path = d.join("card.png").to_string_lossy().replace('\\', "/");
+        let pick = |x: f64, y: f64| {
+            let m = Message::backend("develop.wb.eyedropper.run", json!({"path": path, "x": x, "y": y}));
+            execute(find("develop.wb.eyedropper.run").unwrap(), &cat, storylight_bus::bus(), &m)
+        };
+        let stored = || -> Value { serde_json::from_str(&cat.develop_get(&path).unwrap().map(|(j, _)| j).unwrap_or("{}".into())).unwrap() };
+        let number = |k: &str| stored()[k].as_f64().unwrap_or(0.0);
+
+        let reply = pick(0.5, 0.5).unwrap();
+        let (temp, tint) = (number("temp") as f32, number("tint") as f32);
+        assert!(temp < -5.0, "a warm card is cooled: temp {temp}");
+        assert_eq!((reply["temp"].as_f64().unwrap() as f32, reply["tint"].as_f64().unwrap() as f32), (temp, tint));
+        let lin = |v: u8| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let gain = storylight_pipeline::color::white_balance_gain(temp / 100.0, tint / 100.0);
+        let out: Vec<f32> = (0..3).map(|c| lin(card[c]) * gain[c]).collect();
+        let mean = out.iter().sum::<f32>() / 3.0;
+        assert!(out.iter().all(|c| (c - mean).abs() < 0.03 * mean), "the card is neutral after it: {out:?} from temp {temp} tint {tint}");
+        // The app's click reads the same two numbers as the command wrote.
+        assert_eq!(crate::mutations::develop::wb_eyedropper(&cat, &path, 0.5, 0.5).unwrap(), (temp, tint));
+
+        // One pick, one step in the photo's own history: undo puts both sliders back.
+        assert_eq!(cat.history_list(&crate::mutations::develop::scope(&path), 10).unwrap().len(), 1);
+        let undo = Message::backend("history.undo", json!({"image": path}));
+        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        assert_eq!((number("temp"), number("tint")), (0.0, 0.0), "one undo undoes both");
+
+        // Clipped and dark spots are refused with the reason, and nothing is written.
+        let e = pick(0.1, 0.5).unwrap_err();
+        assert!(e.contains("clipped"), "{e}");
+        let e = pick(0.95, 0.5).unwrap_err();
+        assert!(e.contains("black") || e.contains("dark"), "{e}");
+        assert_eq!(number("temp"), 0.0, "a refused spot changes nothing");
+        assert!(pick(1.5, 0.5).unwrap_err().contains("fractions"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

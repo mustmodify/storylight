@@ -312,6 +312,47 @@ fn compose(xyz2cam: [[f32; 3]; 4]) -> [[f32; 3]; 3] {
     }
 }
 
+/// The White Balance gains the display shader applies (`white_balance` in `pipeline_common.wgsl`)
+/// for `temp` and `tint` in -1..1, on linear RGB. The picker below inverts exactly this.
+pub fn white_balance_gain(temp: f32, tint: f32) -> [f32; 3] {
+    let (t, g) = (temp * 0.3, tint * 0.3);
+    [(1.0 + t + g * 0.15).max(0.02), (1.0 - g).max(0.02), (1.0 - t + g * 0.15).max(0.02)]
+}
+
+/// Why a patch cannot give a white balance.
+#[derive(Debug, PartialEq)]
+pub enum WbRefusal {
+    /// Too dark to tell a cast from noise.
+    TooDark,
+    /// A channel is clipped: its true value is unknown.
+    Clipped,
+    /// Even full Temp and Tint would not make it neutral: it is a colour, not a grey.
+    TooColoured,
+}
+
+/// The Temp and Tint (-1..1, as the pipeline takes them) that make a patch of linear RGB `rgb`
+/// neutral under [`white_balance_gain`]: a click on something that should be grey or white.
+/// Closed form: with `k = 0.15 g`, `r(1+t+k) = b(1-t+k) = G(1-g)` gives `t = (1+k)(b-r)/(r+b)`
+/// and `g = (G-H)/(G+0.15H)` for `H = 2rb/(r+b)`.
+pub fn white_balance_for_neutral(rgb: [f32; 3]) -> Result<(f32, f32), WbRefusal> {
+    let [r, g, b] = rgb;
+    if r.max(g).max(b) >= 0.98 {
+        return Err(WbRefusal::Clipped);
+    }
+    if r.max(g).max(b) < 0.01 || r.min(g).min(b) <= 0.0 {
+        return Err(WbRefusal::TooDark);
+    }
+    let h = 2.0 * r * b / (r + b);
+    let tint_gain = (g - h) / (g + 0.15 * h); // the shader's `g` (tint * 0.3)
+    let k = 0.15 * tint_gain;
+    let temp_gain = (1.0 + k) * (b - r) / (r + b); // the shader's `t` (temp * 0.3)
+    let (temp, tint) = (temp_gain / 0.3, tint_gain / 0.3);
+    if temp.abs() > 1.0 || tint.abs() > 1.0 {
+        return Err(WbRefusal::TooColoured);
+    }
+    Ok((temp, tint))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +492,31 @@ mod tests {
         assert_eq!(rows[0], [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(rows[1], [0.0, 1.0, 0.0, 0.0]);
         assert_eq!(rows[2], [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    /// The picker's answer neutralises the patch it was given: after the shader's gains the three
+    /// channels are equal, for casts both ways on both axes.
+    #[test]
+    fn the_white_balance_for_a_patch_makes_it_neutral() {
+        for rgb in [[0.30, 0.25, 0.18], [0.18, 0.25, 0.30], [0.25, 0.20, 0.25], [0.20, 0.25, 0.20], [0.5, 0.5, 0.5], [0.12, 0.10, 0.07]] {
+            let (t, n) = white_balance_for_neutral(rgb).unwrap_or_else(|e| panic!("{rgb:?}: {e:?}"));
+            let gain = white_balance_gain(t, n);
+            let out = [rgb[0] * gain[0], rgb[1] * gain[1], rgb[2] * gain[2]];
+            let mean = (out[0] + out[1] + out[2]) / 3.0;
+            for c in out {
+                assert!((c - mean).abs() < 0.005 * mean.max(0.1), "{rgb:?} -> temp {t}, tint {n} -> {out:?}");
+            }
+        }
+        let (t0, n0) = white_balance_for_neutral([0.2, 0.2, 0.2]).unwrap();
+        assert!(t0.abs() < 1e-4 && n0.abs() < 1e-4, "a grey needs nothing: {t0} {n0}");
+        let (warm, _) = white_balance_for_neutral([0.30, 0.25, 0.18]).unwrap();
+        assert!(warm < 0.0, "a warm (orange) patch is cooled: temp {warm}");
+    }
+
+    #[test]
+    fn a_dark_clipped_or_coloured_patch_is_refused_with_its_reason() {
+        assert_eq!(white_balance_for_neutral([0.003, 0.004, 0.002]), Err(WbRefusal::TooDark));
+        assert_eq!(white_balance_for_neutral([1.0, 0.7, 0.6]), Err(WbRefusal::Clipped));
+        assert_eq!(white_balance_for_neutral([0.9, 0.1, 0.05]), Err(WbRefusal::TooColoured));
     }
 }
