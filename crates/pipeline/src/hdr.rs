@@ -511,7 +511,6 @@ fn counted_ghost(own: f32, other: f32, base_clipped: bool) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// What the user decided per region of a merge (the Eligibility tab, #626): which region each quad
 /// of the picture is in, and per region and frame what to do with the frame there.
 #[derive(Clone, Debug, Default)]
@@ -551,6 +550,7 @@ impl Decisions {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge(
     frames: &[Src], base: usize, scales: &[f32], gains: &[f32], offsets: &[f32], sigma_raw: f32, shifts: &[(i32, i32)],
     ghosts: &[Vec<f32>], decisions: Option<&Decisions>, cancel: &CancelFlag,
