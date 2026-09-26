@@ -1082,6 +1082,17 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
     Ok(text_reply(out))
 }
 
+/// A tool's `flag` word as the stored flag: pick 1, reject -1, unflagged 0; "any" or anything
+/// else is `None` (no filter).
+fn parse_flag_filter(s: &str) -> Option<i8> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "pick" | "picked" | "p" => Some(1),
+        "reject" | "rejected" | "x" => Some(-1),
+        "unflagged" | "none" | "clear" | "u" => Some(0),
+        _ => None,
+    }
+}
+
 /// Enumerate a collection's frames with flag + camera-fact tags, optionally
 /// filtered by flag. Catalog-only (no decode), so it stays fast on a big shoot;
 /// per-frame quality is `frame_metrics_get` / `stack_rank_get`.
@@ -1089,6 +1100,7 @@ fn frame_list(
     cat: &Catalog,
     collection_id: &str,
     flag_filter: Option<i8>,
+    sort_time: bool,
     limit: usize,
 ) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
@@ -1109,7 +1121,15 @@ fn frame_list(
         })
         .collect();
 
-    let mut rows: Vec<(String, i8, String)> = Vec::new();
+    // The capture time the catalog stored (EXIF, else the grouping scan's guess): no file is read.
+    let captured: std::collections::HashMap<String, i64> = cat
+        .images_of(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| i.captured_at.map(|t| (i.path, t)))
+        .collect();
+
+    let mut rows: Vec<(String, i8, String, Option<i64>)> = Vec::new();
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
@@ -1118,15 +1138,18 @@ fn frame_list(
                 continue;
             }
         }
-        let tags = tag_map
-            .get(&pathkey::canon(ps.as_ref()))
-            .map(|t| t.join(", "))
-            .unwrap_or_default();
+        let key = pathkey::canon(ps.as_ref());
+        let tags = tag_map.get(&key).map(|t| t.join(", ")).unwrap_or_default();
         let name = p
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        rows.push((name, flag, tags));
+        rows.push((name, flag, tags, captured.get(&key).copied()));
+    }
+    if sort_time {
+        // Shoot order: the camera's counter wraps (_T1A9999 then _T1A0001), so the name is not it.
+        // A frame with no stored time goes last, by name.
+        rows.sort_by(|a, b| (a.3.is_none(), a.3, &a.0).cmp(&(b.3.is_none(), b.3, &b.0)));
     }
 
     let scope = match flag_filter {
@@ -1136,13 +1159,14 @@ fn frame_list(
         _ => "",
     };
     let total = rows.len();
+    let order = if sort_time { ", in capture-time order" } else { "" };
     let mut out = format!(
-        "{} - {total}{scope} frame(s) (of {} media files)\n\nframe | flag | tags\n",
+        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags\n",
         pathkey::display(&dir),
         files.len()
     );
-    for (name, flag, tags) in rows.iter().take(limit) {
-        out.push_str(&format!("{name} | {} | {tags}\n", flag_word(*flag)));
+    for (name, flag, tags, at) in rows.iter().take(limit) {
+        out.push_str(&format!("{name} | {} | {} | {tags}\n", flag_word(*flag), fmt_stamp(*at)));
     }
     if total > limit {
         out.push_str(&format!("... and {} more\n", total - limit));
@@ -1242,7 +1266,7 @@ fn export_dir(out_dir: Option<&str>) -> Result<std::path::PathBuf, String> {
             let p = std::path::PathBuf::from(d.trim());
             if !p.is_absolute() {
                 return Err(format!(
-                    "out_dir must be an absolute path (for example C:/Users/you/albums/june); '{d}' is relative to a folder you cannot see. Pass the full path, or leave out_dir out for a temporary folder."
+                    "out_dir must be an absolute path (for example C:/Users/you/albums/june); '{d}' is relative to a folder you cannot see. Pass the full path, or leave out_dir out for a short default folder."
                 ));
             }
             Ok(p)
@@ -1310,36 +1334,310 @@ fn write_new_jpeg(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> std::io::R
     unreachable!()
 }
 
-/// Render named frames as JPEGs, developed: each with its stored Develop edit (the defaults when
-/// it has none), as Develop shows it, fitted to a chosen long edge, into a directory, returning
-/// the written paths. A frame whose picture is smaller than the long edge is written at its own
-/// size (never enlarged) and named in the reply. Up to 4096 px the picture is drawn from the
-/// working image in one pass (about a Develop frame); a longer edge goes through the
-/// full-resolution tiles (`export.rs`). It needs the graphics device the export uses: a frame
-/// that cannot be developed is listed as failed with the plain reason. The one RPC-shaped tool
-/// here: "render at this size" has no resource behind it. Writes files (never the catalog), so it
-/// keeps the server's catalog-read-only stance.
-fn frame_render(
-    cat: &Catalog,
-    collection_id: &str,
-    filenames: &[String],
-    long_edge: u32,
-    out_dir: Option<&str>,
+/// The most frames a `frame_render` reply lists one by one; above it the reply is a summary and
+/// the per-file sizes go to `manifest.json` (`verbose: true` lists them anyway).
+const RENDER_LIST_MAX: usize = 20;
+
+/// The lowest JPEG quality `max_kb` will go down to: below it a photo looks damaged.
+const MIN_BUDGET_QUALITY: u8 = 60;
+
+/// The longest path a render may produce (Python and other tools on Windows stop at 260).
+const MAX_RENDER_PATH: usize = 240;
+
+/// What a `frame_render` call asks for.
+struct RenderRequest<'a> {
+    filenames: Vec<String>,
+    /// Render every frame with this flag (1 pick, -1 reject, 0 unflagged) instead of `filenames`.
+    flag: Option<i8>,
+    exclude: Vec<String>,
+    /// The long edges to write, largest first.
+    edges: Vec<u32>,
+    /// The caller named `long_edges`: each file carries its edge in its name (`<stem>-<edge>.jpg`).
+    several: bool,
+    quality: u8,
+    max_kb: Option<u32>,
+    out_dir: Option<&'a str>,
     min_score: Option<f32>,
-) -> Result<Value, String> {
-    let dir = collection_dir(cat, collection_id)?;
-    if filenames.is_empty() {
-        return Err("filenames is required (one or more frame filenames to render).".into());
+    verbose: bool,
+}
+
+/// One JPEG `frame_render` wrote.
+struct RenderedFile {
+    path: String,
+    source: String,
+    w: u32,
+    h: u32,
+    bytes: usize,
+    /// The quality it was encoded at, when `max_kb` chose it.
+    quality: Option<u8>,
+}
+
+/// The frames a `frame_render` call covers: the named ones, or every frame with `flag`, minus
+/// `exclude` (matched without regard to case), in filename order for a flag.
+fn select_render_frames(
+    cat: &Catalog,
+    dir: &str,
+    filenames: &[String],
+    flag: Option<i8>,
+    exclude: &[String],
+) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = match (filenames.is_empty(), flag) {
+        (false, Some(_)) => return Err("Pass filenames or flag, not both.".into()),
+        (true, None) => {
+            return Err("filenames (one or more frame filenames) or flag ('pick', 'reject' or 'unflagged') is required.".into())
+        }
+        (false, None) => filenames.to_vec(),
+        (true, Some(want)) => {
+            let flags = cat.flags_under(dir).unwrap_or_default();
+            collection_media(dir)?
+                .iter()
+                .filter(|p| flag_in(&flags, &p.to_string_lossy()) == want)
+                .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+                .collect()
+        }
+    };
+    let skip: std::collections::HashSet<String> = exclude.iter().map(|n| n.to_ascii_lowercase()).collect();
+    names.retain(|n| !skip.contains(&n.to_ascii_lowercase()));
+    if names.is_empty() {
+        return Err("No frames to render: the flag and exclude left none.".into());
     }
+    Ok(names)
+}
+
+/// Encode with `encode(quality)`. Without `max_kb` that is `quality` itself. With it, the highest
+/// quality from [`MIN_BUDGET_QUALITY`] up to `quality` whose file fits `max_kb` KB, or the lowest
+/// when none does (the last value says so). Returns the bytes, the quality used and whether it
+/// still missed the budget.
+fn encode_within<E>(
+    quality: u8,
+    max_kb: Option<u32>,
+    mut encode: impl FnMut(u8) -> Result<Vec<u8>, E>,
+) -> Result<(Vec<u8>, u8, bool), E> {
+    let Some(kb) = max_kb else {
+        return Ok((encode(quality)?, quality, false));
+    };
+    let budget = kb as usize * 1024;
+    let top = encode(quality)?;
+    if top.len() <= budget {
+        return Ok((top, quality, false));
+    }
+    let (mut lo, mut hi) = (MIN_BUDGET_QUALITY.min(quality), quality);
+    let floor = encode(lo)?;
+    if floor.len() > budget {
+        return Ok((floor, lo, true));
+    }
+    // `lo` fits and `hi` does not: narrow to the highest that does.
+    let mut best = (floor, lo);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let bytes = encode(mid)?;
+        if bytes.len() <= budget {
+            best = (bytes, mid);
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((best.0, best.1, false))
+}
+
+/// `rgb` (w x h) shrunk so its long side is `edge` pixels.
+fn shrink_rgb(rgb: &[u8], w: u32, h: u32, edge: u32) -> (Vec<u8>, u32, u32) {
+    let scale = edge as f64 / w.max(h) as f64;
+    let (nw, nh) = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+    let view = image::ImageBuffer::<image::Rgb<u8>, &[u8]>::from_raw(w, h, rgb).expect("a w x h RGB buffer");
+    let small = image::imageops::resize(&view, nw, nh, image::imageops::FilterType::Lanczos3);
+    (small.into_raw(), nw, nh)
+}
+
+/// Where a render goes when the caller named no `out_dir`: a short folder in the user's pictures,
+/// named for the collection.
+fn default_render_dir(collection_name: &str) -> std::path::PathBuf {
+    let name: String = collection_name
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '-' } else { c })
+        .take(60)
+        .collect();
+    let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    let base = std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Storylight renders"))
+        .unwrap_or_else(|| std::env::temp_dir().join("storylight-mcp-exports"));
+    base.join(if name.is_empty() { "render" } else { &name })
+}
+
+/// Refuse an `out_dir` whose longest output path would pass [`MAX_RENDER_PATH`].
+fn check_render_path(out: &std::path::Path, longest_stem: usize, several: bool) -> Result<(), String> {
+    let dir = plain_absolute(out);
+    // "\" + stem + "-<edge>" + ".jpg"
+    let longest = dir.chars().count() + 1 + longest_stem + if several { 5 } else { 0 } + 4;
+    if longest > MAX_RENDER_PATH {
+        return Err(format!(
+            "out_dir {} is too long: its longest file would be {longest} characters, past {MAX_RENDER_PATH} \
+             (Python and other tools on Windows stop at 260). Use a shorter folder, or leave out_dir out for a short default.",
+            pathkey::display(&dir)
+        ));
+    }
+    Ok(())
+}
+
+/// Add `files` to `<out>/manifest.json` (`{"files": {"name.jpg": {w, h, kb, source, quality?}}}`),
+/// keeping what an earlier render into the same folder put there.
+fn write_manifest(out: &std::path::Path, files: &[RenderedFile]) -> Result<std::path::PathBuf, String> {
+    let path = out.join("manifest.json");
+    let mut all: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("files").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    for f in files {
+        let name = std::path::Path::new(&f.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut entry = json!({ "w": f.w, "h": f.h, "kb": f.bytes / 1024, "source": f.source });
+        if let Some(q) = f.quality {
+            entry["quality"] = json!(q);
+        }
+        all.insert(name, entry);
+    }
+    let text = serde_json::to_string_pretty(&json!({ "files": all })).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("could not write {}: {e}", pathkey::display(&path.to_string_lossy())))?;
+    Ok(path)
+}
+
+/// What `frame_render` found, for the reply.
+struct RenderReport {
+    out: String,
+    edges: Vec<u32>,
+    frames: usize,
+    files: Vec<RenderedFile>,
+    not_enlarged: Vec<(String, u32, u32)>,
+    over_budget: Vec<(String, usize)>,
+    failed: Vec<(String, String)>,
+    held_back: Vec<(String, f32, String)>,
+    scores: Vec<f32>,
+    min_score: Option<f32>,
+    max_kb: Option<u32>,
+    quality: u8,
+    manifest: Option<String>,
+    manifest_error: Option<String>,
+    summary: bool,
+}
+
+fn render_reply(r: &RenderReport) -> String {
+    let edge_txt = r.edges.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", ");
+    let mut t = if r.summary {
+        let mb = r.files.iter().map(|f| f.bytes).sum::<usize>() as f64 / (1024.0 * 1024.0);
+        let mut s = format!(
+            "Rendered {} frame(s) as {} file(s), {mb:.1} MB, long edge {edge_txt}px, into {}\n",
+            r.frames - r.failed.len() - r.held_back.len(),
+            r.files.len(),
+            pathkey::display(&r.out)
+        );
+        let used: Vec<u8> = r.files.iter().filter_map(|f| f.quality).collect();
+        if let (Some(lo), Some(hi)) = (used.iter().min(), used.iter().max()) {
+            s.push_str(&format!("JPEG quality used {lo}-{hi} to fit max_kb {}.\n", r.max_kb.unwrap_or(0)));
+        } else if r.quality != 100 {
+            s.push_str(&format!("JPEG quality {}.\n", r.quality));
+        }
+        match (&r.manifest, &r.manifest_error) {
+            (Some(m), _) => s.push_str(&format!(
+                "{} lists every file's width, height and size; pass verbose: true to list them here.\n",
+                pathkey::display(m)
+            )),
+            (None, Some(e)) => s.push_str(&format!("manifest.json was not written: {e}\n")),
+            _ => {}
+        }
+        s
+    } else {
+        let mut s = format!(
+            "Rendered {} file(s) at long edge {edge_txt}px into {}\n\n",
+            r.files.len(),
+            pathkey::display(&r.out)
+        );
+        for f in &r.files {
+            let q = f.quality.map(|q| format!(" | q{q}")).unwrap_or_default();
+            s.push_str(&format!("{} | {}x{}{q} | {} KB\n", pathkey::display(&f.path), f.w, f.h, f.bytes / 1024));
+        }
+        if let Some(m) = &r.manifest {
+            s.push_str(&format!("\nThe same sizes are in {}.\n", pathkey::display(m)));
+        }
+        if let Some(e) = &r.manifest_error {
+            s.push_str(&format!("\nmanifest.json was not written: {e}\n"));
+        }
+        s
+    };
+    if !r.not_enlarged.is_empty() {
+        let line = |n: &(String, u32, u32)| format!("{} | written at {}x{}\n", n.0, n.1, n.2);
+        if r.summary && r.not_enlarged.len() > 10 {
+            t.push_str(&format!(
+                "\n{} frame(s) were smaller than a long edge and are written at their own size (see the manifest).\n",
+                r.not_enlarged.len()
+            ));
+        } else {
+            t.push_str("\nNot enlarged (the source is smaller than a long edge, so each is written at its own size):\n");
+            for n in &r.not_enlarged {
+                t.push_str(&line(n));
+            }
+        }
+    }
+    if !r.over_budget.is_empty() {
+        t.push_str(&format!(
+            "\nOver max_kb {} even at quality {MIN_BUDGET_QUALITY} (written at {MIN_BUDGET_QUALITY} anyway):\n",
+            r.max_kb.unwrap_or(0)
+        ));
+        for (n, kb) in &r.over_budget {
+            t.push_str(&format!("{n} | {kb} KB\n"));
+        }
+    }
+    if !r.failed.is_empty() {
+        t.push_str("\nFailed:\n");
+        for (n, e) in &r.failed {
+            t.push_str(&format!("{n} | {e}\n"));
+        }
+    }
+    if let Some(bar) = r.min_score {
+        t.push('\n');
+        if r.held_back.is_empty() {
+            t.push_str(&format!("Minimum-score check: every frame met min_score {bar:.1}.\n"));
+        } else {
+            t.push_str(&format!(
+                "Held back: acceptability below min_score {bar:.1}, NOT written. \
+                 Tell the user; render these without min_score only if they still want them:\n"
+            ));
+            for (n, s, why) in &r.held_back {
+                t.push_str(&format!("{n} | {s:.1} ({}) | {why}\n", Score::new(*s).letter()));
+            }
+        }
+        t.push('\n');
+        t.push_str(&grade_histogram("Acceptability of the requested frames", &r.scores));
+    }
+    t
+}
+
+#[cfg(test)]
+static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Render frames as JPEGs, developed: each with its stored Develop edit (the defaults when it
+/// has none), as Develop shows it, fitted to a chosen long edge (or several, from the one
+/// develop), into a directory, returning the written paths. The frames are named, or every frame
+/// with a flag. A frame whose picture is smaller than a long edge is written at its own size
+/// (never enlarged) and named in the reply. Up to 4096 px the picture is drawn from the working
+/// image in one pass (about a Develop frame); a longer edge goes through the full-resolution
+/// tiles (`export.rs`). `max_kb` picks the highest JPEG quality that fits. It needs the graphics
+/// device the export uses: a frame that cannot be developed is listed as failed with the plain
+/// reason. Above [`RENDER_LIST_MAX`] frames the reply is a summary and `manifest.json` in the
+/// folder lists every file. The one RPC-shaped tool here: "render at this size" has no resource
+/// behind it. Writes files (never the catalog), so it keeps the server's catalog-read-only stance.
+fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
+    let (dir, collection_name) = collection_row(cat, collection_id)?;
+    let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
     // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
     let mut scores: Vec<f32> = Vec::new();
     let mut held_back: Vec<(String, f32, String)> = Vec::new();
     let mut to_render: Vec<&String> = Vec::new();
-    for name in filenames {
+    for name in &names {
         let path = frame_file(&dir, name);
-        match (min_score, path) {
+        match (req.min_score, path) {
             (Some(bar), Some(path)) => {
                 let issues = storylight_library::frame_issues(&path.to_string_lossy());
                 let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
@@ -1358,13 +1656,24 @@ fn frame_render(
             _ => to_render.push(name),
         }
     }
-    let out = export_dir(out_dir)?;
+    let out = match out_dir_given(req.out_dir) {
+        true => export_dir(req.out_dir)?,
+        false => default_render_dir(&collection_name),
+    };
     refuse_library_dir(cat, &out)?;
+    let longest_stem = names
+        .iter()
+        .map(|n| std::path::Path::new(n).file_stem().map_or(n.chars().count(), |s| s.to_string_lossy().chars().count()))
+        .max()
+        .unwrap_or(0);
+    check_render_path(&out, longest_stem, req.several)?;
     let out_str = out.to_string_lossy().into_owned();
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
 
-    let mut written: Vec<(String, usize)> = Vec::new();
+    let big = req.edges.iter().copied().max().unwrap_or(2048);
+    let mut files: Vec<RenderedFile> = Vec::new();
     let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
+    let mut over_budget: Vec<(String, usize)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for name in to_render {
         let Some(src) = frame_file(&dir, name) else {
@@ -1372,7 +1681,10 @@ fn frame_render(
             continue;
         };
         let src_str = pathkey::canon(&src.to_string_lossy());
-        let developed = crate::export::develop_photo(cat, &src_str, Some(long_edge), &storylight_pipeline::CancelFlag::default(), &mut |_, _| true);
+        #[cfg(test)]
+        RENDER_DEVELOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // One develop at the largest edge; the smaller sizes are shrunk from it.
+        let developed = crate::export::develop_photo(cat, &src_str, Some(big), &storylight_pipeline::CancelFlag::default(), &mut |_, _| true);
         let developed = match developed {
             Ok(d) => d,
             Err(e) => {
@@ -1380,65 +1692,84 @@ fn frame_render(
                 continue;
             }
         };
-        let (w, h) = (developed.image.w, developed.image.h);
-        let bytes = match storylight_ingest::export_file::encode_jpeg(&developed.image.rgb, w, h, crate::export::JPEG_QUALITY, &developed.meta) {
-            Ok(b) => b,
-            Err(e) => {
-                failed.push((name.clone(), format!("{e:#}")));
-                continue;
-            }
-        };
+        let (dw, dh) = (developed.image.w, developed.image.h);
         let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
-        match write_new_jpeg(&out, &stem, &bytes) {
-            Ok(dest) => {
-                written.push((dest.to_string_lossy().into_owned(), bytes.len()));
-                if w.max(h) < long_edge {
-                    not_enlarged.push((name.clone(), w, h));
+        let mut frame_failed = None;
+        for &edge in &req.edges {
+            let shrunk;
+            let (rgb, w, h): (&[u8], u32, u32) = if edge >= dw.max(dh) {
+                (&developed.image.rgb, dw, dh)
+            } else {
+                shrunk = shrink_rgb(&developed.image.rgb, dw, dh, edge);
+                (&shrunk.0, shrunk.1, shrunk.2)
+            };
+            let encoded = encode_within(req.quality, req.max_kb, |q| {
+                storylight_ingest::export_file::encode_jpeg(rgb, w, h, q, &developed.meta)
+            });
+            let (bytes, used, over) = match encoded {
+                Ok(v) => v,
+                Err(e) => {
+                    frame_failed = Some(format!("{e:#}"));
+                    break;
+                }
+            };
+            let file_stem = if req.several { format!("{stem}-{edge}") } else { stem.clone() };
+            match write_new_jpeg(&out, &file_stem, &bytes) {
+                Ok(dest) => {
+                    let path = dest.to_string_lossy().into_owned();
+                    if over {
+                        over_budget.push((pathkey::display_name(&path).to_string(), bytes.len() / 1024));
+                    }
+                    files.push(RenderedFile {
+                        path,
+                        source: name.clone(),
+                        w,
+                        h,
+                        bytes: bytes.len(),
+                        quality: req.max_kb.map(|_| used),
+                    });
+                    if dw.max(dh) < edge {
+                        not_enlarged.push((name.clone(), dw, dh));
+                    }
+                }
+                Err(e) => {
+                    frame_failed = Some(format!("write failed: {e}"));
+                    break;
                 }
             }
-            Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
+        }
+        if let Some(why) = frame_failed {
+            failed.push((name.clone(), why));
         }
     }
+    not_enlarged.dedup();
 
-    let mut out_txt = format!(
-        "Rendered {} frame(s) at long edge {long_edge}px into {}\n\n",
-        written.len(),
-        pathkey::display(&out_str)
-    );
-    for (p, bytes) in &written {
-        out_txt.push_str(&format!("{} | {} KB\n", pathkey::display(p), bytes / 1024));
-    }
-    if !not_enlarged.is_empty() {
-        out_txt.push_str(&format!(
-            "\nNot enlarged (the source is smaller than long_edge {long_edge}px, so each is written at its own size):\n"
-        ));
-        for (n, w, h) in &not_enlarged {
-            out_txt.push_str(&format!("{n} | written at {w}x{h}\n"));
-        }
-    }
-    if !failed.is_empty() {
-        out_txt.push_str("\nFailed:\n");
-        for (n, e) in &failed {
-            out_txt.push_str(&format!("{n} | {e}\n"));
-        }
-    }
-    if let Some(bar) = min_score {
-        out_txt.push('\n');
-        if held_back.is_empty() {
-            out_txt.push_str(&format!("Minimum-score check: every frame met min_score {bar:.1}.\n"));
-        } else {
-            out_txt.push_str(&format!(
-                "Held back: acceptability below min_score {bar:.1}, NOT written. \
-                 Tell the user; render these without min_score only if they still want them:\n"
-            ));
-            for (n, s, why) in &held_back {
-                out_txt.push_str(&format!("{n} | {s:.1} ({}) | {why}\n", Score::new(*s).letter()));
-            }
-        }
-        out_txt.push('\n');
-        out_txt.push_str(&grade_histogram("Acceptability of the requested frames", &scores));
-    }
-    Ok(text_reply(out_txt))
+    let (manifest, manifest_error) = match write_manifest(&out, &files) {
+        Ok(p) => (Some(p.to_string_lossy().into_owned()), None),
+        Err(e) => (None, Some(e)),
+    };
+    Ok(text_reply(render_reply(&RenderReport {
+        out: out_str,
+        edges: req.edges.clone(),
+        frames: names.len(),
+        files,
+        not_enlarged,
+        over_budget,
+        failed,
+        held_back,
+        scores,
+        min_score: req.min_score,
+        max_kb: req.max_kb,
+        quality: req.quality,
+        manifest,
+        manifest_error,
+        summary: names.len() > RENDER_LIST_MAX && !req.verbose,
+    })))
+}
+
+/// Whether the caller named an `out_dir`.
+fn out_dir_given(out_dir: Option<&str>) -> bool {
+    out_dir.is_some_and(|d| !d.trim().is_empty())
 }
 
 /// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
@@ -1891,20 +2222,17 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_list") => match text("collection_id") {
                     Some(id) => {
-                        let flag_filter = match text("flag").map(|s| s.trim().to_ascii_lowercase()) {
-                            Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1i8),
-                            Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1i8),
-                            Some(s) if s == "unflagged" || s == "none" || s == "clear" || s == "u" => {
-                                Some(0i8)
-                            }
-                            _ => None, // "any" / unset
-                        };
-                        frame_list(
-                            &ctx.catalog,
-                            id,
-                            flag_filter,
-                            int("limit").unwrap_or(200).clamp(1, 5000) as usize,
-                        )
+                        let sort = text("sort").map(|s| s.trim().to_ascii_lowercase());
+                        match sort.as_deref() {
+                            None | Some("name" | "time") => frame_list(
+                                &ctx.catalog,
+                                id,
+                                text("flag").and_then(parse_flag_filter), // "any" / unset: None
+                                sort.as_deref() == Some("time"),
+                                int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                            ),
+                            Some(other) => Err(format!("sort is 'name' (the default) or 'time', not '{other}'.")),
+                        }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
@@ -1944,20 +2272,46 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_render") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
-                        if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                        let flag = match text("flag") {
+                            None => Ok(None),
+                            Some(w) => parse_flag_filter(w)
+                                .map(Some)
+                                .ok_or_else(|| format!("flag is 'pick', 'reject' or 'unflagged', not '{w}'.")),
+                        };
+                        // `long_edges` (several sizes from one develop) wins over `long_edge`.
+                        let listed: Vec<u32> = args
+                            .and_then(|a| a.get("long_edges"))
+                            .and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_i64).map(|e| e.clamp(64, 8192) as u32).collect())
+                            .unwrap_or_default();
+                        let several = !listed.is_empty();
+                        let mut edges = if several { listed } else { vec![int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32] };
+                        edges.sort_unstable_by(|a, b| b.cmp(a));
+                        edges.dedup();
+                        if edges.len() > 4 {
+                            Err("long_edges is 1 to 4 sizes.".to_string())
                         } else {
-                            frame_render(
-                                &ctx.catalog,
-                                id,
-                                &names,
-                                int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32,
-                                text("out_dir"),
-                                args.and_then(|a| a.get("min_score"))
-                                    .and_then(|v| v.as_f64())
-                                    .map(|v| v.clamp(0.0, 4.0) as f32),
-                            )
+                            flag.and_then(|flag| {
+                                frame_render(
+                                    &ctx.catalog,
+                                    id,
+                                    RenderRequest {
+                                        filenames: strings("filenames"),
+                                        flag,
+                                        exclude: strings("exclude"),
+                                        edges,
+                                        several,
+                                        quality: int("quality").unwrap_or(100).clamp(1, 100) as u8,
+                                        max_kb: int("max_kb").filter(|k| *k > 0).map(|k| k.min(u32::MAX as i64) as u32),
+                                        out_dir: text("out_dir"),
+                                        min_score: args
+                                            .and_then(|a| a.get("min_score"))
+                                            .and_then(|v| v.as_f64())
+                                            .map(|v| v.clamp(0.0, 4.0) as f32),
+                                        verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
+                                    },
+                                )
+                            })
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -2341,6 +2695,267 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #639: `max_kb` picks the highest quality that fits, never goes below 60 (and says when it
+    /// still misses), and without a budget the asked quality is used as it is.
+    #[test]
+    fn encode_within_fits_the_budget_and_never_goes_below_sixty() {
+        // A stand-in encoder whose file grows with the quality: q KB-ish, q * 1000 bytes.
+        let enc = |q: u8| -> Result<Vec<u8>, ()> { Ok(vec![0u8; q as usize * 1000]) };
+        let (b, q, over) = encode_within(100, None, enc).unwrap();
+        assert_eq!((b.len(), q, over), (100_000, 100, false), "no budget: the asked quality");
+        let (_, q, over) = encode_within(85, None, enc).unwrap();
+        assert_eq!((q, over), (85, false), "no budget: quality as given");
+        let (_, q, over) = encode_within(100, Some(200), enc).unwrap();
+        assert_eq!((q, over), (100, false), "already under budget: the top quality stays");
+        let (b, q, over) = encode_within(100, Some(80), enc).unwrap(); // 80 KB = 81920 bytes: q81 fits, q82 does not
+        assert_eq!((q, over), (81, false), "the highest quality that fits");
+        assert!(b.len() <= 80 * 1024);
+        let (_, q, over) = encode_within(100, Some(10), enc).unwrap();
+        assert_eq!((q, over), (60, true), "never below 60, and it says the budget was missed");
+        let (_, q, _) = encode_within(70, Some(65), enc).unwrap(); // 65 KB = 66560 bytes: q66 fits
+        assert_eq!(q, 66, "the highest that fits");
+        let (_, q, _) = encode_within(64, Some(65), enc).unwrap();
+        assert_eq!(q, 64, "...but never above the asked quality");
+        let tight = |q: u8| -> Result<Vec<u8>, ()> { Ok(vec![0u8; q as usize * 1000]) };
+        let (_, q, _) = encode_within(50, Some(10), tight).unwrap();
+        assert_eq!(q, 50, "a quality already below 60 is not raised");
+    }
+
+    /// A folder, three frames and two flags: the fixture of the selection tests.
+    fn flagged_shoot(tag: &str) -> (std::path::PathBuf, Arc<Catalog>, String, String) {
+        let root = std::env::temp_dir().join(format!("sl-mcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["_T1A9999.png", "_T1A0001.png", "_T1A0002.png"] {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 7])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        (root, cat, cid, dir)
+    }
+
+    /// #639: `flag` renders exactly the frames with that flag, `exclude` takes some away, and
+    /// the two ways of naming frames are not mixed.
+    #[test]
+    fn render_selects_by_flag_minus_exclude() {
+        let (root, cat, _cid, dir) = flagged_shoot("render-select");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&path("_T1A0002.png"), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+
+        let names = |v: Result<Vec<String>, String>| v.unwrap();
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
+        assert_eq!(
+            names(select_render_frames(&cat, &dir, &[], Some(1), &["_t1a0001.PNG".to_string()])),
+            ["_T1A9999.png"],
+            "exclude matches without regard to case"
+        );
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(-1), &[])), ["_T1A0002.png"]);
+        let named = ["_T1A0002.png".to_string(), "_T1A9999.png".to_string()];
+        assert_eq!(names(select_render_frames(&cat, &dir, &named, None, &["_T1A0002.png".to_string()])), ["_T1A9999.png"]);
+        assert!(select_render_frames(&cat, &dir, &named, Some(1), &[]).unwrap_err().contains("not both"));
+        assert!(select_render_frames(&cat, &dir, &[], None, &[]).unwrap_err().contains("flag"));
+        assert!(select_render_frames(&cat, &dir, &[], Some(0), &[]).is_err(), "nothing unflagged: an error, not an empty render");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #639: frame_list shows every frame's capture time and `sort: time` follows it, not the
+    /// name, across the camera's counter wrapping from _T1A9999 to _T1A0001.
+    #[test]
+    fn frame_list_sorts_by_capture_time_across_a_counter_wrap() {
+        let (root, cat, cid, dir) = flagged_shoot("list-time");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        let at = |f: &str, t: i64| storylight_catalog::LoadedImage { path: path(f), captured_at: Some(t) };
+        // Shot in this order: 9999, then the counter wraps to 0001, 0002.
+        cat.load_images(&[at("_T1A9999.png", 1_700_000_000), at("_T1A0001.png", 1_700_000_060), at("_T1A0002.png", 1_700_000_120)]).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let order = |t: &str| -> Vec<String> {
+            t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect()
+        };
+        let (by_name, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
+        assert!(!e, "{by_name}");
+        assert_eq!(order(&by_name), ["_T1A0001.png", "_T1A0002.png", "_T1A9999.png"], "the default stays filename order");
+        let (by_time, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "sort": "time"}));
+        assert!(!e, "{by_time}");
+        assert_eq!(order(&by_time), ["_T1A9999.png", "_T1A0001.png", "_T1A0002.png"], "shoot order: the wrap does not reorder it");
+        assert!(by_time.contains("captured"), "the listing has a capture-time column: {by_time}");
+        let first = by_time.lines().find(|l| l.starts_with("_T1A9999")).unwrap();
+        assert!(first.contains("20"), "the row carries the time: {first}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "sort": "sideways"}));
+        assert!(e && t.contains("sort"), "an unknown sort is refused: {t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #639: an out_dir that would make a path past 240 characters is refused with the reason,
+    /// and a normal one is not.
+    #[test]
+    fn render_refuses_a_too_long_out_dir() {
+        let short = std::path::Path::new(r"C:\albums\june");
+        assert!(check_render_path(short, 20, true).is_ok());
+        let long = std::path::PathBuf::from(format!(r"C:\{}", "deeply-nested-folder\\".repeat(11)));
+        let msg = check_render_path(&long, 20, true).unwrap_err();
+        assert!(msg.contains("too long") && msg.contains("240"), "{msg}");
+        // The file name counts: a path that is fine for a short name is too long for a long one.
+        let edge = std::path::PathBuf::from(format!(r"C:\{}x", "d\\".repeat(110)));
+        assert!(check_render_path(&edge, 4, false).is_ok());
+        assert!(check_render_path(&edge, 40, false).is_err());
+        // The default folder is short and carries the collection's name, safe for a path.
+        let d = default_render_dir("Witchy: Photo/Shoot?");
+        assert!(d.ends_with("Witchy- Photo-Shoot-"), "{}", d.display());
+        assert!(d.to_string_lossy().chars().count() < 200);
+    }
+
+    /// #639: above 20 frames the reply is a summary and manifest.json lists every file with its
+    /// size; at or below 20 (or with verbose) each file is listed with its size; a second render
+    /// into the folder adds to the manifest.
+    #[test]
+    fn render_reply_summarizes_above_twenty_and_the_manifest_lists_every_file() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let out = root.to_string_lossy().into_owned();
+        let files = |n: usize, edge: u32| -> Vec<RenderedFile> {
+            (0..n)
+                .map(|i| RenderedFile {
+                    path: root.join(format!("f{i:03}-{edge}.jpg")).to_string_lossy().into_owned(),
+                    source: format!("f{i:03}.CR3"),
+                    w: edge,
+                    h: edge * 2 / 3,
+                    bytes: 300 * 1024,
+                    quality: Some(82),
+                })
+                .collect()
+        };
+        let report = |files: Vec<RenderedFile>, frames: usize, summary: bool| RenderReport {
+            out: out.clone(),
+            edges: vec![1600],
+            frames,
+            files,
+            not_enlarged: vec![],
+            over_budget: vec![],
+            failed: vec![("bad.CR3".into(), "no device".into())],
+            held_back: vec![],
+            scores: vec![],
+            min_score: None,
+            max_kb: Some(300),
+            quality: 100,
+            manifest: Some(root.join("manifest.json").to_string_lossy().into_owned()),
+            manifest_error: None,
+            summary,
+        };
+
+        let many = files(25, 1600);
+        write_manifest(&root, &many).unwrap();
+        let m: Value = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["files"].as_object().unwrap().len(), 25, "every file is in the manifest");
+        assert_eq!(m["files"]["f007-1600.jpg"], json!({"w": 1600, "h": 1066, "kb": 300, "source": "f007.CR3", "quality": 82}));
+        let summary = render_reply(&report(many, 26, true));
+        assert!(summary.lines().count() < 8, "a summary is a few lines, not one per file: {summary}");
+        assert!(summary.contains("25 file(s)") && summary.contains("7.3 MB") && summary.contains("1600"), "{summary}");
+        assert!(summary.contains("quality used 82-82") && summary.contains("manifest.json"), "{summary}");
+        assert!(summary.contains("bad.CR3 | no device"), "failures are named: {summary}");
+        assert!(!summary.contains("f007"), "files are not listed: {summary}");
+
+        let listed = render_reply(&report(files(3, 1600), 4, false));
+        assert!(listed.contains("f002-1600.jpg | 1600x1066 | q82 | 300 KB"), "each file has its pixel size: {listed}");
+
+        // A second render into the same folder adds to the manifest.
+        write_manifest(&root, &files(2, 480)).unwrap();
+        let m: Value = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["files"].as_object().unwrap().len(), 27, "the earlier files are kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #639: through the tool, on the GPU: `long_edges` writes every size from ONE develop of
+    /// each frame, `max_kb` and `quality` make smaller files and report the quality used, and
+    /// `flag` renders exactly the picks minus `exclude`.
+    #[test]
+    fn render_frames_sizes_quality_and_flag_through_the_tool() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609)
+        if !crate::export::gpu_or_skip("render_frames_sizes_quality_and_flag_through_the_tool") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-639-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // Noisy enough that the JPEG size moves with the quality.
+        for f in ["a.png", "b.png", "c.png"] {
+            image::RgbImage::from_fn(640, 480, |x, y| {
+                let n = (x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)) as u8;
+                image::Rgb([n, n.wrapping_add(x as u8), n.wrapping_mul(3).wrapping_add(y as u8)])
+            })
+            .save(coll.join(f))
+            .unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let size = |out: &str, f: &str| image::image_dimensions(root.join(out).join(f)).unwrap();
+        let bytes = |out: &str, f: &str| std::fs::metadata(root.join(out).join(f)).unwrap().len();
+        let run = |out: &str, extra: Value| {
+            let mut args = json!({"collection_id": cid, "out_dir": root.join(out).to_string_lossy()});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&ctx, "frame_render", args)
+        };
+
+        // Two sizes, one develop per frame.
+        let before = RENDER_DEVELOPS.load(std::sync::atomic::Ordering::SeqCst);
+        let (t, e) = run("sizes", json!({"filenames": ["a.png", "b.png"], "long_edges": [480, 320]}));
+        assert!(!e, "{t}");
+        assert_eq!(RENDER_DEVELOPS.load(std::sync::atomic::Ordering::SeqCst) - before, 2, "one develop per frame, not per size: {t}");
+        assert_eq!(size("sizes", "a-480.jpg"), (480, 360), "{t}");
+        assert_eq!(size("sizes", "a-320.jpg"), (320, 240), "{t}");
+        assert_eq!(size("sizes", "b-480.jpg"), (480, 360));
+        assert!(t.contains("a-320.jpg | 320x240"), "the reply gives each file's pixel size: {t}");
+
+        // Quality and a size budget.
+        let (t, e) = run("q100", json!({"filenames": ["a.png"], "long_edge": 512}));
+        assert!(!e, "{t}");
+        let (t, e) = run("q60", json!({"filenames": ["a.png"], "long_edge": 512, "quality": 60}));
+        assert!(!e, "{t}");
+        assert!(bytes("q60", "a.jpg") < bytes("q100", "a.jpg"), "a lower quality is a smaller file");
+        let budget_kb = bytes("q100", "a.jpg") / 1024 / 2;
+        let (t, e) = run("kb", json!({"filenames": ["a.png"], "long_edge": 512, "max_kb": budget_kb}));
+        assert!(!e, "{t}");
+        let q = t.split(" | q").nth(1).and_then(|s| s.split(' ').next()).and_then(|s| s.parse::<u8>().ok());
+        assert!(q.is_some_and(|q| (60..100).contains(&q)), "the reply gives the quality used: {t}");
+        assert!(bytes("kb", "a.jpg") <= (budget_kb + 1) * 1024 || t.contains("Over max_kb"), "the file fits, or the reply says it could not: {t}");
+        let (t, e) = run("impossible", json!({"filenames": ["a.png"], "long_edge": 512, "max_kb": 1}));
+        assert!(!e && t.contains("Over max_kb 1") && t.contains("| q60 |"), "a budget it cannot meet is written at 60 and said: {t}");
+
+        // By flag, minus exclude.
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        for f in ["a.png", "b.png"] {
+            cat.set_flag(&path(f), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        }
+        let (t, e) = run("picks", json!({"flag": "pick", "exclude": ["b.png"], "long_edge": 256}));
+        assert!(!e, "{t}");
+        assert!(root.join("picks").join("a.jpg").exists() && !root.join("picks").join("b.jpg").exists() && !root.join("picks").join("c.jpg").exists(), "{t}");
+        assert!(root.join("picks").join("manifest.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #639: with no out_dir and a filenames/flag mix-up, the tool says what is wrong.
+    #[test]
+    fn render_frames_arguments_are_checked() {
+        let (root, cat, cid, _dir) = flagged_shoot("render-flag-args");
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid}));
+        assert!(e && t.contains("flag"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "flag": "pick"}));
+        assert!(e && t.contains("not both"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "flag": "sparkly"}));
+        assert!(e && t.contains("pick"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "long_edges": [100, 200, 300, 400, 500]}));
+        assert!(e && t.contains("1 to 4"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #623: histogram_get measures the picture as developed. A grey ramp comes back as a ramp, an
     /// exposure push moves it up and clips more of the top, and `edited: false` measures the
     /// photo without its edit. (The measuring itself is tested in `storylight_library::histogram`.)
@@ -2424,7 +3039,7 @@ mod tests {
         let (t, e) = call(&ctx, "frame_render", json!({"filenames": ["a.png"]}));
         assert!(e && t.contains("collection_id is required"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid}));
-        assert!(e && t.contains("filenames is required"), "{t}");
+        assert!(e && t.contains("filenames") && t.contains("flag") && t.contains("required"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png"], "out_dir": "relative/folder"}));
         assert!(e && t.contains("absolute"), "{t}");
         let _ = std::fs::remove_dir_all(&root);

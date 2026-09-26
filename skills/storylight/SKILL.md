@@ -49,7 +49,7 @@ the Storylight repo.
 |---|---|---|
 | `screen_get` | see what the user is looking at in the app | instant |
 | `collection_list` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready (start here) | instant |
-| `frame_list` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
+| `frame_list` | enumerate a collection's filenames, flags, capture times, camera-fact tags; filter `flag:"pick"` etc. `sort:"time"` gives shoot order (filename order is not, when the camera's counter wraps, e.g. _T1A9999 then _T1A0001) | catalog only, fast |
 | `sheet_list` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
 | `sheet_get` | **see** frames as a numbered contact sheet (image + key) - a stack (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
 | `crop_get` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye. With `filenames` (2-8 frames of a burst) it returns ONE numbered image of the same x/y region of each, side by side, so you can pick the sharpest, or the one with open eyes, in one look | embedded JPEG, ~1 s a frame |
@@ -59,7 +59,7 @@ the Storylight repo.
 | `frame_analysis_get` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `photo_search` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
 | `photo_search` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
 | `capture_time_list` | diagnose a wrong date (EXIF vs file time) | fast |
-| `frame_render` | export web-sized JPEGs, developed: the user's Develop edits and crops are applied; `min_score` skips soft frames. (`sheet_get` is the fast preview.) | decodes and draws on the GPU; about a second a frame up to 4096 px |
+| `frame_render` | export web-sized JPEGs, developed: the user's Develop edits and crops are applied; `min_score` skips soft frames. Name frames by `filenames` or by `flag:"pick"` (+ `exclude`); `long_edges:[1600,480]` writes several sizes from one develop (`<name>-<edge>.jpg`); `quality` / `max_kb` set the JPEG size; above 20 frames the reply is a summary and `manifest.json` in `out_dir` lists every file's pixel size. (`sheet_get` is the fast preview.) | decodes and draws on the GPU; about a second a frame up to 4096 px |
 | `develop_get` | each named photo's current Develop settings (defaults filled in, a raw's capture sharpening and colour noise reduction shown) and `changed`, the ones that differ from an untouched photo; read it before you edit, and to copy one photo's edit to others | catalog only, instant |
 | `develop_set` | put Develop settings on a photo (`filename`) or on several as ONE undoable step (`filenames`, the same settings on each; a missing photo or unknown setting refuses the whole call). `mode: "add"` adds the numbers to each photo's own value, kept in the slider's range ("brighten each by 0.3 EV": `settings: {exposure: 0.3}`, `mode: "add"`) | **writes the user's edit** (`filenames`: one library-history step, `history_undo` with no scope; `filename`: that photo's own history) |
 | `photo_flag_set` | set/clear pick/reject flags (`collection_id`, `filenames`, `flag`: `pick`, `reject` or null) | **writes the user's catalog** (one undoable step) |
@@ -105,6 +105,22 @@ Tags only exist after the collection has been opened in the app once.
    as they see the photo in Develop (a photo with no edits gets Develop's
    default look). `history_list` (`collection_id` + `filename`)
    shows what a named photo's edits were.
+
+   **Recipe: render an album's picks.** One call, no typed file list:
+   `frame_render {collection_id, flag:"pick", long_edges:[1600,480], max_kb:400, out_dir}`
+   (add `exclude:[...]` to drop some). `1600` is the lightbox image and `480`
+   the grid thumbnail, both from one develop of each frame, written as
+   `<name>-1600.jpg` and `<name>-480.jpg`. `max_kb` finds the highest JPEG
+   quality that fits (never below 60) and the reply says the quality used and
+   names any file still over. Without `quality` or `max_kb` the files are
+   quality 100: 1-2.5 MB each at 1600 px, far too big for a web album. Above 20
+   frames the reply is a summary; read `manifest.json` in `out_dir` for each
+   file's width and height (for the `<img width height>` attributes), or pass
+   `verbose:true`. Leave `out_dir` out and the files go to
+   `%USERPROFILE%\Pictures\Storylight renders\<collection name>`; a folder whose
+   longest file path would pass 240 characters is refused. To put the frames in
+   shoot order (an album reads in the order it was shot), `frame_list` with
+   `sort:"time"`: filename order breaks when the camera's counter wraps.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
 and listed by `frame_list`; the user's judgement outranks a score. Only call

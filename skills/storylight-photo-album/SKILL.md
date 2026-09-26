@@ -42,8 +42,10 @@ Workflow:
 4. **Confirm the selection** with the user (show it as a `sheet_get` of the
    chosen `filenames`). Don't flag frames in their catalog (`photo_flag_set`)
    unless they ask.
-5. **Render**: `frame_render` with the chosen `filenames`, `out_dir` = the
-   album's `images/` folder as an ABSOLUTE path (a relative one is refused), `long_edge` 2048 (the default), and - after
+5. **Render**: `frame_render` with the chosen `filenames` (or `flag:"pick"`,
+   plus `exclude`, to render every pick without typing the list), `out_dir` = the
+   album's `images/` folder as an ABSOLUTE path (a relative one is refused),
+   the sizes and size budget from section 1b, and - after
    checking the spread with `frame_metrics_get` - a `min_score` so a soft
    frame cannot slip into the album unnoticed. **Read the histogram first:**
    the sharpness score is calibrated on detailed subjects, and fog, haze, sky
@@ -67,6 +69,31 @@ Workflow:
 **Groupings.** Storylight's stacks are real sub-scenes of the shoot. They are a
 natural source of album sections (one section per stack, or "the best of each
 stack"). A suggestion, not a rule - decide with the user.
+
+## 1b. Size budget - decide it before 400 files exist
+
+A page of full-quality renders does not fit on GitHub Pages: `frame_render`
+writes JPEG quality 100 unless told otherwise, 1-2.5 MB a frame at 1600 px, so
+400 picks are over 1 GB and every one had to be re-encoded by hand. Choose the
+render settings first:
+
+- **About 300-500 KB per image** at 1600-2048 px is plenty for a web album.
+  Pass `max_kb: 400` (it finds the highest quality that fits, never below 60,
+  and reports the quality used) or `quality: 82`.
+- **The ceilings:** a GitHub Pages site is 1 GB at most, and one file 100 MB.
+  Work out `frames x sizes x ~400 KB` before rendering: 400 frames x (1600 +
+  480 px) is roughly 200 MB. If it is not comfortably under 1 GB, render fewer
+  frames or a smaller `long_edges`.
+- **Grid and lightbox from one render:** `long_edges: [1600, 480]` writes
+  `<name>-1600.jpg` (lightbox) and `<name>-480.jpg` (grid thumbnail) from one
+  develop of each frame.
+- **Pixel sizes** for the `width`/`height` attributes are in `manifest.json` in
+  `out_dir` (above 20 frames the reply itself is only a summary).
+- **Shoot order:** `frame_list` with `sort:"time"`; filename order breaks when
+  the camera's counter wraps.
+
+A call for a whole album is then one line:
+`frame_render {collection_id, flag:"pick", exclude:[...], long_edges:[1600,480], max_kb:400, out_dir:"<abs>/images"}`.
 
 ## 2. The page
 
@@ -116,14 +143,35 @@ lightboxes - choose, don't default.
       "incomplete" until scrolled to - that isn't broken).
 - [ ] Checked at standard DPI / on a second device - a high-DPI screen hides
       font and sharpness problems.
-- [ ] Repo size sensible (a 40-50 photo album at 2048 px is well under 15 MB).
+- [ ] Repo size sensible: the site under 1 GB (GitHub Pages) and every file
+      under 100 MB; 40-50 photos at 2048 px and `max_kb` 400 are about 20 MB.
 - [ ] The user knows it will be **public and indexable** - a conscious choice for
       photos of identifiable people. Nothing private in the repo.
 
 ## 4. Publish on GitHub Pages
 
 Creating a repository and pushing are outward-facing: confirm with the user
-first, and use their `gh`/git setup.
+first, and use their git setup.
+
+**Check what is available before promising anything:** run `gh --version` and
+`gh auth status` up front. The GitHub CLI is not on every machine.
+
+- **With `gh`:** steps 1-4 below as written.
+- **Without `gh`** (the user's machine may lack it): `git` with Git Credential
+  Manager still works, because a stored GitHub login usually exists
+  (`git credential-manager github list`, or a push that does not ask for a
+  password). Then:
+  - Create the repo with the GitHub REST API, authenticating with the token the
+    credential manager already holds (`printf "protocol=https\nhost=github.com\n\n" | git credential fill`
+    prints it; use it in an `Authorization` header, never write it to a file or
+    the chat): `POST https://api.github.com/user/repos` with
+    `{"name": "<repo>", "private": false}`.
+  - `git remote add origin https://github.com/<user>/<repo>.git`, then
+    `git push -u origin main`.
+  - Enable Pages with `POST https://api.github.com/repos/<user>/<repo>/pages`
+    and `{"source": {"branch": "main", "path": "/"}}`.
+  - If there is no stored login, ask the user to create the empty repo in the
+    browser and enable Pages themselves (steps 1 and 3), then push.
 
 1. Create an **empty** repo (no README/licence, so the first push is clean).
 2. Push `index.html`, `images/`, `README.md` to `main`.
