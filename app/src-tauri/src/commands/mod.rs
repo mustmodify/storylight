@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, name, order, stack};
+use crate::mutations::{cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, name, order, preset, stack};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -198,6 +198,23 @@ const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
 
+const PRESET_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the preset (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
+const PRESET_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
+const PRESET_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."}},"required":["name"]}"#;
+
+const PRESET_SAVE_AGENT: Agent = Agent {
+    about: "Save a photo's Develop settings as a named preset, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's presets are listed in Develop and by develop_preset_list; apply one with develop_preset_run. This saves a look, it changes no photo.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the preset."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
+};
+const PRESET_APPLY_AGENT: Agent = Agent {
+    about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+};
+const PRESET_LIST_AGENT: Agent = Agent {
+    about: "The user's saved Develop presets: each one's name, the groups it carries and its settings.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+
 const FLAG_AGENT: Agent = Agent {
     about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
@@ -318,6 +335,46 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::run,
         mcp: Some(DEVELOP_AGENT),
+    },
+    CommandSpec {
+        id: "develop.preset.set",
+        label: "Save preset",
+        menu: &[],
+        bindings: &[],
+        params: PRESET_SAVE_PARAMS,
+        enabled: always,
+        run: preset::save,
+        mcp: Some(PRESET_SAVE_AGENT),
+    },
+    CommandSpec {
+        id: "develop.preset.run",
+        label: "Apply preset",
+        menu: &[],
+        bindings: &[],
+        params: PRESET_APPLY_PARAMS,
+        enabled: always,
+        run: preset::apply,
+        mcp: Some(PRESET_APPLY_AGENT),
+    },
+    CommandSpec {
+        id: "develop.preset.list",
+        label: "List presets",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: preset::list,
+        mcp: Some(PRESET_LIST_AGENT),
+    },
+    CommandSpec {
+        id: "develop.preset.remove",
+        label: "Delete preset",
+        menu: &[],
+        bindings: &[],
+        params: PRESET_NAME_PARAMS,
+        enabled: always,
+        run: preset::delete,
+        mcp: None,
     },
     CommandSpec {
         id: "develop.copy.open",

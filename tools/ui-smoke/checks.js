@@ -356,6 +356,47 @@
     }
   });
 
+  // --- presets: a saved look, applied as one step (#649) -------------------------------------
+  section("presets", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const mark = window.__SL_CALLS.length;
+    const savedList = presetList.slice();
+    const savedState = { temp: developState.temp, exposure: developState.exposure };
+    try {
+      ok("the Presets button sits beside Copy and Paste settings in Develop", !!document.getElementById("settings-presets") && document.getElementById("settings-presets").parentElement === document.getElementById("settings-row"));
+      presetList = [];
+      openPresetCard();
+      ok("with none saved the card says so and offers the groups to keep", /No presets yet/.test(document.getElementById("preset-list").textContent) && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
+      paintPresetCard();
+      ok("each preset is a row with Apply and Delete", document.querySelectorAll("#preset-list .preset-row").length === 2 && /Warm/.test(document.getElementById("preset-list").textContent) && !!document.querySelector("#preset-list [data-apply='1']") && !!document.querySelector("#preset-list [data-del='0']"));
+      closePresetCard();
+
+      Object.assign(developState, { temp: 12, exposure: 0.4 });
+      const before = sentTo("develop.preset.set").length;
+      savePreset("  Cool ", ["colour"]);
+      const save = sentTo("develop.preset.set").slice(before)[0];
+      ok("Save sends the name, the groups and the values the sliders show for those groups only", !!save && save.args.payload.name === "Cool" && JSON.stringify(save.args.payload.groups) === '["colour"]' && save.args.payload.settings.temp === 12 && save.args.payload.settings.exposure === undefined, JSON.stringify(save && save.args.payload));
+      const n0 = sentTo("develop.preset.set").length;
+      savePreset("   ", ["colour"]);
+      savePreset("X", []);
+      ok("a save with no name, or no group, sends nothing", sentTo("develop.preset.set").length === n0);
+
+      const a0 = sentTo("develop.preset.run").length;
+      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      const ap = sentTo("develop.preset.run").slice(a0);
+      ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
+      applyPreset("Warm", []);
+      ok("...and nothing to apply it to sends nothing", sentTo("develop.preset.run").length === a0 + 1);
+      ok("/preset is a palette word", PALETTE_WORDS.some((w) => w.words.includes("preset") && w.command === "develop.preset.run"));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      closePresetCard();
+      presetList = savedList;
+      Object.assign(developState, savedState);
+    }
+  });
+
   // --- Storylight's own picture on every tile; the camera's is a marked stand-in (#645) ------
   section("render-backed tiles and the stand-in marker", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, known: renderKnown, set: [...renderedSet], ticks: [...renderTicks] };
@@ -2553,6 +2594,28 @@
       const cv = sent("stack.cover.set").slice(c0);
       ok("cover . 5813 pins that photo as the collection's cover", cv.length === 1 && cv[0].args.payload.cover === "E:/x/_T1A5813.CR3" && cv[0].args.payload.collection === "E:/x", JSON.stringify(cv.map((c) => c.args.payload)));
     } finally { r.done(); }
+  });
+
+  section("/preset applies a preset by name from the palette", () => {
+    const r = paletteRig();
+    const saved = presetList.slice();
+    try {
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      r.open("preset _T1A5812 warm");
+      r.key("Enter");
+      const got = sent("develop.preset.run").slice(-1)[0];
+      ok("/preset <photo> <name> applies the preset to that photo (the name is matched whatever its case)", !!got && got.args.payload.name === "Warm" && JSON.stringify(got.args.payload.paths) === '["E:/x/_T1A5812.CR3"]', got && JSON.stringify(got.args.payload));
+      const n0 = sent("develop.preset.run").length;
+      r.open("preset _T1A5812 nope");
+      r.key("Enter");
+      ok("an unknown name is refused and the presets are named", sent("develop.preset.run").length === n0 && /no preset called "nope".*Warm/.test(r.status()), r.status());
+      r.open("preset _T1A5812");
+      r.key("Enter");
+      ok("with no name it asks which", sent("develop.preset.run").length === n0 && /what\?.*Warm/.test(r.status()), r.status());
+    } finally {
+      presetList = saved;
+      r.done();
+    }
   });
 
   section("a photo token reaches only the open stack, else the open collection", () => {

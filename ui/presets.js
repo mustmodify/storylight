@@ -1,0 +1,186 @@
+// Presets (#649). A preset is a named look: the values of chosen setting groups (the same groups Copy
+// settings works by, ui/paste.js, #647), kept in the catalog. Develop has a "Presets" button beside Copy and Paste
+// settings: a card lists the presets (Apply, Delete) and saves the open photo's settings under a name. Applying one
+// is ONE develop.preset.run request with every path, so a stack, a selection or a single photo is one step in the
+// library history (Ctrl+Z undoes all of it). The palette applies one by name: /preset . warm.
+//
+// The presets themselves live in Rust (mutations/preset.rs), so Claude (develop_preset_list, develop_preset_set, develop_preset_run) and
+// this screen see the same ones. Saving from the screen sends the values the sliders show.
+
+/// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
+let presetList = [];
+
+const PRESET_WORDS = {
+  button: "Presets",
+  buttonTitle: "Save the settings of this photo as a preset, or apply one",
+  title: "Presets",
+  none: "No presets yet. Save the settings of this photo below.",
+  apply: "Apply",
+  applyTitle: (name) => `Apply "${name}" to the photo open or the photos selected`,
+  del: "Delete",
+  saveHelp: "Save this photo's settings as:",
+  namePlaceholder: "Preset name",
+  save: "Save",
+  close: "Close",
+  needName: "Give the preset a name.",
+  needGroup: "Tick a group to keep.",
+  saved: (name) => `Saved the preset ${name}`,
+  applied: (name, n) => `Applied ${name} to ${n} photo${n === 1 ? "" : "s"}`,
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a preset to.",
+  openInDevelop: "Open a photo in Develop to save its settings as a preset.",
+  deleted: (name) => `Deleted the preset ${name}`,
+};
+
+/// Read the presets again from the backend.
+async function loadPresets() {
+  try {
+    const r = await Bus.request("develop.preset.list", {});
+    presetList = (r && Array.isArray(r.presets) && r.presets) || [];
+  } catch (e) {
+    presetList = [];
+  }
+  paintPresetCard();
+  return presetList;
+}
+
+/// Where a preset would go now: the photo open in Develop, else the selected photos or stacks.
+function presetTargetPaths() {
+  if (views.develop.classList.contains("active") && currentDevelopPath) return [currentDevelopPath];
+  const t = typeof pasteTargets === "function" ? pasteTargets() : null;
+  return t ? t.paths : [];
+}
+
+/// Apply the preset `name` to `paths`: one request, one step in the history.
+async function applyPreset(name, paths) {
+  const targets = [...new Set(paths)].filter(Boolean);
+  if (!targets.length) {
+    showKeyHint(PRESET_WORDS.nowhere);
+    return false;
+  }
+  try {
+    await Bus.request("develop.preset.run", { name, paths: targets });
+    showKeyHint(PRESET_WORDS.applied(name, targets.length));
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
+/// Save the open photo's values of the groups `ids`, as the sliders show them, under `name`.
+async function savePreset(name, ids) {
+  const clean = String(name || "").trim();
+  if (!clean) {
+    showKeyHint(PRESET_WORDS.needName);
+    return false;
+  }
+  if (!ids.length) {
+    showKeyHint(PRESET_WORDS.needGroup);
+    return false;
+  }
+  try {
+    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState) });
+    showKeyHint(PRESET_WORDS.saved(clean));
+    await loadPresets();
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
+async function deletePreset(name) {
+  try {
+    await Bus.request("develop.preset.remove", { name });
+    showKeyHint(PRESET_WORDS.deleted(name));
+    await loadPresets();
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+  }
+}
+
+function closePresetCard() {
+  const c = document.getElementById("preset-card");
+  if (c) c.remove();
+}
+
+/// The card: the presets with Apply and Delete, and the form that saves a new one.
+function openPresetCard() {
+  closePresetCard();
+  const on = settingsGroupsOn();
+  const card = document.createElement("div");
+  card.id = "preset-card";
+  card.className = "copy-card preset-card";
+  card.setAttribute("role", "dialog");
+  card.innerHTML =
+    `<h3>${esc(PRESET_WORDS.title)}</h3><div class="preset-list" id="preset-list"></div>` +
+    `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
+    `<input type="text" id="preset-name" maxlength="60" placeholder="${esc(PRESET_WORDS.namePlaceholder)}" autocomplete="off">` +
+    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
+    `<div class="copy-actions"><button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button><button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
+  document.body.appendChild(card);
+  document.getElementById("preset-close").onclick = closePresetCard;
+  const save = async () => {
+    const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
+    try {
+      localStorage.setItem("sl.copyGroups", JSON.stringify(ids));
+    } catch {
+      /* the choice is just not remembered */
+    }
+    if (await savePreset(document.getElementById("preset-name").value, ids)) {
+      const n = document.getElementById("preset-name");
+      if (n) n.value = "";
+    }
+  };
+  document.getElementById("preset-save").onclick = save;
+  document.getElementById("preset-name").addEventListener("keydown", (e) => {
+    e.stopPropagation(); // typing a name is not a shortcut
+    if (e.key === "Enter") save();
+    else if (e.key === "Escape") closePresetCard();
+  });
+  paintPresetCard();
+}
+
+/// Draw the list in the open card.
+function paintPresetCard() {
+  const host = document.getElementById("preset-list");
+  if (!host) return;
+  if (!presetList.length) {
+    host.innerHTML = `<p>${esc(PRESET_WORDS.none)}</p>`;
+    return;
+  }
+  host.innerHTML = presetList
+    .map(
+      (p, i) =>
+        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}">${esc(p.name)}</span>` +
+        `<button type="button" class="btn" data-apply="${i}" title="${esc(PRESET_WORDS.applyTitle(p.name))}">${esc(PRESET_WORDS.apply)}</button>` +
+        `<button type="button" class="link" data-del="${i}">${esc(PRESET_WORDS.del)}</button></div>`
+    )
+    .join("");
+  host.querySelectorAll("[data-apply]").forEach((b) => {
+    b.onclick = () => applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
+  });
+  host.querySelectorAll("[data-del]").forEach((b) => {
+    b.onclick = () => deletePreset(presetList[+b.dataset.del].name);
+  });
+}
+
+/// Develop's button, beside Copy and Paste settings.
+function mountPresetButton() {
+  const row = document.getElementById("settings-row");
+  if (!row || document.getElementById("settings-presets")) return;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn";
+  b.id = "settings-presets";
+  b.title = PRESET_WORDS.buttonTitle;
+  b.textContent = PRESET_WORDS.button;
+  b.onclick = openPresetCard;
+  row.appendChild(b);
+}
+mountPresetButton();
+
+if (window.Bus) {
+  window.Bus.on("develop.presets.changed", () => loadPresets());
+}
+loadPresets();
