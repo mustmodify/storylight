@@ -83,6 +83,22 @@ genuine local-contrast reference — not a per-pixel fake. Encrisp is a second,
 spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
 per pixel from that same pyramid.
 
+**Highlights and Shadows weigh a pixel by its local brightness** (#650,
+@crates/pipeline/src/shaders/guided.wgsl). After the mip chain is built, a few
+small compute passes make the **base plane**: the log2 luminance of the first
+mip level of at most 1024 px on its long side, smoothed by a self-guided filter
+(LightCraft's: box radius 1.5% of the long side, epsilon 0.35 EV squared), so
+it follows an edge and does not blur across it. The shader reads it at the
+pixel's place and scales the pixel's own luminance by how much brighter its
+surroundings are (`G_RATIO`, from `graded_color`); `tone` and `top_tone` weigh
+Highlights and Shadows by that. The gain still multiplies the pixel, so the
+texture inside a bright region keeps its contrast, a bright speckle in shade
+(an edge, so its base stays bright) comes down, and no halo forms at a hard
+edge. It is built once per load (about 60 ms on a 45 MP working image), not
+when Exposure moves; it is bound as binding 5 of the display and histogram
+groups, with a one-texel stand-in (-1000) meaning "none" (the embedded preview,
+a failed build), where the pixel is weighed by itself as before.
+
 The blur level follows the screen's mip level, up to the top of the chain. The
 pixel itself is drawn from the level the picture's minification picks, so a
 blur at a fixed level would be the pixel itself once the picture is shown that
@@ -411,7 +427,8 @@ first and averaging after gives. This is read from the code, not measured.
 |---|---|---|
 | Camera white balance, highlight reconstruction, colour profile (in the demosaic) | per pixel | Done before the pyramid is built, so every level averages finished pixels |
 | White balance Temp/Tint, Exposure | per pixel, linear | Nothing: the same at any size |
-| Highlights, Shadows, Whites, Blacks, Contrast, the parametric curve, Vibrance, Saturation, the default look | per pixel | Nothing; close at any size, not exact (above) |
+| Whites, Blacks, Contrast, the parametric curve, Vibrance, Saturation, the default look | per pixel | Nothing; close at any size, not exact (above) |
+| Highlights, Shadows | per pixel gain, weighed by a neighbourhood | The base plane (above): 1.5% of the long side on a plane of at most 1024 px, the same at any zoom, built once per photo |
 | Vignette | per pixel | Position in the cropped frame, a fraction of it |
 | Crop, straighten, flips, orientation | geometry | Fractions of the frame and degrees; straighten is resampled by the sampler at the screen's level |
 | Texture | neighbourhood | Blur is the pyramid at level 2 plus `view_lod`: 4 working-image pixels at 1:1 and above, and 4 screen pixels below it (so it grows in the photo as you zoom out), until the picture is shown 64 times smaller |

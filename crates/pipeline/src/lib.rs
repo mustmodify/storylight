@@ -377,6 +377,29 @@ fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
 
 /// A `w`×`h` Rgba16Float texture for a full-resolution window, or None if the
 /// GPU refuses it (see [`allocate_image`]).
+/// The one-texel stand-in for "no base plane": log2 luminance -1000 (a half float, 0xE3D0), which
+/// pipeline_common.wgsl reads as none.
+fn no_base_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("no-base"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let texel: [u16; 4] = [0xE3D0, 0, 0, 0x3C00];
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&texel),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(1) },
+        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+    );
+    texture.create_view(&Default::default())
+}
+
 fn allocate_window(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
     allocate_image(device, w, h, 1)
 }
@@ -1083,6 +1106,183 @@ impl MipGenPass {
     }
 }
 
+/// The edge-aware base plane's compute passes (guided.wgsl; #650): a self-guided filter of the
+/// working image's log luminance, so Highlights and Shadows can weigh a pixel by its local
+/// brightness without a halo at a hard edge.
+struct BasePass {
+    /// luma, box_h, box_v, ab, final.
+    pipelines: [wgpu::ComputePipeline; 5],
+    layout: wgpu::BindGroupLayout,
+    out_layout: wgpu::BindGroupLayout,
+}
+
+impl BasePass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("guided"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/guided.wgsl").into()),
+        });
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("guided-bind"),
+            entries: &[
+                tex(0),
+                tex(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
+        });
+        let out_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("guided-out"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            }],
+        });
+        let plain = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("guided-layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let last = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("guided-final-layout"),
+            bind_group_layouts: &[&layout, &out_layout],
+            push_constant_ranges: &[],
+        });
+        let make = |entry: &str, pipeline_layout: &wgpu::PipelineLayout| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(pipeline_layout),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipelines = [
+            make("luma_cs", &plain),
+            make("box_h_cs", &plain),
+            make("box_v_cs", &plain),
+            make("ab_cs", &plain),
+            make("final_cs", &last),
+        ];
+        Self { pipelines, layout, out_layout }
+    }
+}
+
+/// The edge-aware base plane of a photo (#650): log2 luminance, one texel to the working image's
+/// 2^k texels, the red channel of an Rgba16Float texture the display and histogram sample.
+struct BasePlane {
+    /// Never read directly (the bind groups hold the live reference); kept as the owner.
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// The plane's longest side, at most: a mip level of the working image at or under it is filtered.
+const BASE_MAX_SIDE: u32 = 1024;
+/// The filter's box radius as a fraction of the plane's long side (LightCraft: sigma 1.5% of the long edge).
+const BASE_RADIUS_FRAC: f32 = 0.015;
+/// The filter's epsilon in EV squared (LightCraft's 0.35): smaller keeps more edges, larger blurs more.
+const BASE_EPS: f32 = 0.35;
+
+/// Build the edge-aware base plane of `image` (the working image with its mips built): the
+/// self-guided filter of its log luminance on the first mip level of at most [`BASE_MAX_SIDE`]
+/// pixels. Submitted, not waited on. None if the GPU refuses a plane.
+fn build_base(device: &wgpu::Device, queue: &wgpu::Queue, pass: &BasePass, image: &wgpu::Texture, w: u32, h: u32) -> Option<BasePlane> {
+    let levels = image.mip_level_count();
+    let k = (0..levels).find(|k| (w >> k).max(h >> k) <= BASE_MAX_SIDE).unwrap_or(levels.saturating_sub(1));
+    let (bw, bh) = ((w >> k).max(1), (h >> k).max(1));
+    let radius = ((bw.max(bh) as f32 * BASE_RADIUS_FRAC).round() as u32).clamp(2, 32);
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+    let scratch = |label: &str, w, h| allocate_texture(device, label, w, h, 1, wgpu::TextureFormat::Rgba32Float, usage).ok();
+    let (t0, t1, t2) = (scratch("base-0", bw, bh)?, scratch("base-1", bw, bh)?, scratch("base-2", bw, bh)?);
+    let dummy = scratch("base-dummy", 1, 1)?;
+    let out = allocate_texture(device, "base-plane", bw, bh, 1, wgpu::TextureFormat::Rgba16Float, usage).ok()?;
+    let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+    let (v0, v1, v2, vd, vout) = (view(&t0), view(&t1), view(&t2), view(&dummy), view(&out));
+    let level = image.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() });
+
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("base-params"),
+        size: 32,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let words: [u32; 8] = [bw, bh, radius, 0, BASE_EPS.to_bits(), 0, 0, 0];
+    queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+
+    let out_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("guided-out"),
+        layout: &pass.out_layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&vout) }],
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("guided") });
+    // (pipeline, source, second source, destination): one compute pass each, so a plane written by
+    // one step is read by the next in a usage scope of its own.
+    let steps: [(usize, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView); 7] = [
+        (0, &level, &level, &v0), // (L, L*L)
+        (1, &v0, &v0, &v1),       // box, across
+        (2, &v1, &v1, &v2),       // box, down: (mean L, mean L*L)
+        (3, &v2, &v2, &v1),       // a, b
+        (1, &v1, &v1, &v2),
+        (2, &v2, &v2, &v1),       // (mean a, mean b)
+        (4, &v1, &v0, &vd),       // base = mean a * L + mean b, into the plane
+    ];
+    for (index, src, src2, dst) in steps {
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("guided-bind"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src2) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(dst) },
+                wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
+            ],
+        });
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("guided"), timestamp_writes: None });
+        cp.set_pipeline(&pass.pipelines[index]);
+        cp.set_bind_group(0, &bind, &[]);
+        if index == 4 {
+            cp.set_bind_group(1, &out_bind, &[]);
+        }
+        cp.dispatch_workgroups(bw.div_ceil(8), bh.div_ceil(8), 1);
+    }
+    queue.submit([encoder.finish()]);
+    let texture = out;
+    let view = texture.create_view(&Default::default());
+    Some(BasePlane { texture, view })
+}
+
 /// Compute pass that turns a non-raw image's pixels into the working image's
 /// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
 /// applied on the GPU, not by a table on the render thread. The source is an
@@ -1179,6 +1379,17 @@ impl HistogramPass {
                         ty: wgpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // The edge-aware base plane, as the display's binding 5.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -1423,6 +1634,9 @@ struct ImagePlane {
     /// a JPEG/TIFF/PNG or a non-Bayer raw, which have no window. The pyramid
     /// Texture/Clarity/Dehaze read stays the original.
     denoised: Option<Denoised>,
+    /// The edge-aware base plane Highlights and Shadows weigh a pixel by (#650); None when it
+    /// could not be made (the display weighs the pixel by itself, as before).
+    base: Option<BasePlane>,
 }
 
 /// A denoised copy, and the noise reduction (luminance, colour) it was made
@@ -1524,6 +1738,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // The edge-aware base plane (`ImagePlane::base`), or the stand-in.
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -1595,6 +1820,13 @@ pub struct Viewport {
     denoise_refused: bool,
     /// Bound in the detail slot when there is no full-resolution window.
     no_detail: wgpu::TextureView,
+    /// Bound in the base-plane slot when there is none: one texel holding -1000 (log2 luminance),
+    /// which the shader reads as "no base".
+    no_base: wgpu::TextureView,
+    base_pass: BasePass,
+    /// Whether a loading photo gets an edge-aware base plane (#650). On; a test turns it off to
+    /// compare with weighing each pixel by itself.
+    pub edge_aware: bool,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -1780,6 +2012,8 @@ impl Viewport {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let base_pass = BasePass::new(&device);
+        let no_base = no_base_view(&device, &queue);
 
         Ok(Self {
             lost,
@@ -1804,6 +2038,9 @@ impl Viewport {
             detail_refused: None,
             denoise_refused: false,
             no_detail,
+            no_base,
+            base_pass,
+            edge_aware: true,
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -2123,7 +2360,7 @@ impl Viewport {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let view = texture.create_view(&Default::default());
-        self.preview_bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
+        self.preview_bind_group = Some(self.display_bind(&view, &view, &self.no_detail, &self.no_base));
         self.preview_dims = Some((w, h));
         self.show_preview = true;
     }
@@ -2132,7 +2369,7 @@ impl Viewport {
     /// Texture/Clarity/Dehaze pyramid), its sampler, the params, the
     /// full-resolution window (`no_detail` when there is none), and the
     /// working image's pixels as shown (`image` again unless denoised).
-    fn display_bind(&self, image: &wgpu::TextureView, pixels: &wgpu::TextureView, detail: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn display_bind(&self, image: &wgpu::TextureView, pixels: &wgpu::TextureView, detail: &wgpu::TextureView, base: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("display-bind"),
             layout: &self.bind_layout,
@@ -2142,6 +2379,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(pixels) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
             ],
         })
     }
@@ -2152,7 +2390,8 @@ impl Viewport {
         let Some(img) = &self.image else { return };
         let pixels = img.denoised.as_ref().map_or(&img.view, |d| &d.view);
         let detail = self.detail.as_ref().map_or(&self.no_detail, |d| d.shown());
-        self.bind_group = Some(self.display_bind(&img.view, pixels, detail));
+        let base = img.base.as_ref().map_or(&self.no_base, |b| &b.view);
+        self.bind_group = Some(self.display_bind(&img.view, pixels, detail, base));
     }
 
     /// With noise reduction on, keep the working image's denoised copy in
@@ -2717,11 +2956,13 @@ impl Viewport {
             .poll(wgpu::PollType::Wait)
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
         let mipgen_ms = t.elapsed().as_secs_f32() * 1000.0;
+        let base = if self.edge_aware { build_base(&self.device, &self.queue, &self.base_pass, &texture, w, h) } else { None };
 
         // Full view spans every mip — the display shader samples any LOD
         // from it via `textureSampleLevel`.
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
+        let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
+        self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -2731,6 +2972,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                 ],
             })
         });
@@ -2745,6 +2987,7 @@ impl Viewport {
             raw: true,
             base_look: d.base_look,
             denoised: None,
+            base,
         });
         self.detail = None;
         self.detail_refused = None;
@@ -2816,9 +3059,11 @@ impl Viewport {
             .poll(wgpu::PollType::Wait)
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
         let mipgen_ms = t.elapsed().as_secs_f32() * 1000.0;
+        let base = if self.edge_aware { build_base(&self.device, &self.queue, &self.base_pass, &texture, w, h) } else { None };
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
+        let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
+        self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -2828,6 +3073,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                 ],
             })
         });
@@ -2842,6 +3088,7 @@ impl Viewport {
             raw: false,
             base_look: false,
             denoised: None,
+            base,
         });
         self.detail = None;
         self.detail_refused = None;
@@ -3908,6 +4155,7 @@ mod tests {
             out,
             1,
         );
+        let no_base = no_base_view(device, queue);
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-no-detail"),
@@ -3955,6 +4203,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&no_detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&img_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
             ],
         });
 
@@ -5392,6 +5641,9 @@ mod tests {
         p.dehaze = 15.0;
         p.texture = 20.0;
         p.noise_color = 0.3;
+        // Highlights and Shadows read the edge-aware base plane (#650): the tilings must agree on it too.
+        p.highlights = -0.6;
+        p.shadows = 0.4;
         // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
         // photosite: the 1:1 view is exact there.
         (p.crop_x, p.crop_y, p.crop_w, p.crop_h) = (0.125, 0.0625, 0.75, 0.875);
@@ -5448,6 +5700,120 @@ mod tests {
         assert!(vp.export_window_rgb8([0.5, 0.5, 0.0, 0.2]).is_err(), "an empty window is refused");
         let edge = vp.export_window_rgb8([0.9, 0.9, 0.5, 0.5]).expect("a window off the edge is cut at the edge");
         assert_eq!((edge.w, edge.h), (fw - (0.9 * fw as f32).floor() as u32, fh - (0.9 * fh as f32).floor() as u32));
+    }
+
+    /// #650: an 8-bit grey picture `w` x `h` (`grey(x, y)` a byte) developed with these Highlights
+    /// and Shadows, exported whole; None with no GPU adapter. `edge_aware` false weighs each pixel
+    /// by itself (the plane is not made), as before the plane existed.
+    fn develop_grey(edge_aware: bool, w: u32, h: u32, grey: impl Fn(u32, u32) -> u8, highlights: f32, shadows: f32) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        vp.edge_aware = edge_aware;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let g = grey(x, y);
+                px.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        vp.params.highlights = highlights;
+        vp.params.shadows = shadows;
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    /// The linear value of an 8-bit sRGB byte, for ratios.
+    fn lin(v: u8) -> f64 {
+        (v as f64 / 255.0).powf(2.2)
+    }
+
+    /// #650: Highlights act on the surroundings, so the texture inside a bright region keeps its
+    /// contrast: all of it gets the same gain. Weighed by each pixel on its own, the brighter cells
+    /// of a checker are pulled down more than the darker ones and the texture flattens (here it
+    /// even inverts).
+    #[test]
+    fn highlights_keep_the_texture_inside_a_bright_region() {
+        let checker = |x: u32, y: u32| if (x / 4 + y / 4) % 2 == 0 { 240u8 } else { 220u8 };
+        let (Some(new), Some(old)) = (
+            develop_grey(true, 128, 128, checker, -1.0, 0.0),
+            develop_grey(false, 128, 128, checker, -1.0, 0.0),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let contrast = |img: &ExportImage| {
+            let (mut bright, mut dark, mut nb, mut nd) = (0.0, 0.0, 0, 0);
+            for y in 24..104u32 {
+                for x in 24..104u32 {
+                    let v = lin(img.rgb[((y * img.w + x) * 3) as usize]);
+                    if (x / 4 + y / 4) % 2 == 0 {
+                        bright += v;
+                        nb += 1;
+                    } else {
+                        dark += v;
+                        nd += 1;
+                    }
+                }
+            }
+            (bright / nb as f64) / (dark / nd as f64)
+        };
+        let input = lin(240) / lin(220);
+        let (c_new, c_old) = (contrast(&new), contrast(&old));
+        eprintln!("checker contrast: input {input:.3}, per-pixel weights {c_old:.3}, edge-aware {c_new:.3}");
+        assert!(c_new >= input * 0.97, "the texture kept its contrast: {c_new:.3} of {input:.3}");
+        assert!(c_new > c_old + 0.1, "...where weighing each pixel by itself flattened it ({c_old:.3})");
+    }
+
+    /// #650 / S2: no halo at a hard edge at -100 Highlights or +100 Shadows. A bright (or dark) region
+    /// beside a hard edge comes out the same level up to the edge as far from it, from 3 px.
+    #[test]
+    fn a_hard_edge_has_no_halo_at_plus_and_minus_100() {
+        let step = |x: u32, _y: u32| if x < 64 { 240u8 } else { 30u8 };
+        for (what, highlights, shadows) in [("Highlights -100", -1.0, 0.0), ("Shadows +100", 0.0, 1.0)] {
+            let Some(img) = develop_grey(true, 128, 64, step, highlights, shadows) else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let at = |x: u32| img.rgb[((32 * img.w + x) * 3) as usize] as i32;
+            let (far_bright, far_dark) = (at(16), at(112));
+            let worst_bright = (16..61).map(|x| (at(x) - far_bright).abs()).max().unwrap();
+            let worst_dark = (67..112).map(|x| (at(x) - far_dark).abs()).max().unwrap();
+            eprintln!("{what}: bright side worst {worst_bright} levels from 3 px off the edge, dark side {worst_dark}");
+            assert!(worst_bright <= 6 && worst_dark <= 6, "{what}: a halo at the edge: bright {worst_bright}, dark {worst_dark} levels");
+        }
+    }
+
+    /// #650: with Highlights and Shadows at 0 the plane changes nothing.
+    #[test]
+    fn the_base_plane_changes_nothing_with_highlights_and_shadows_at_zero() {
+        let ramp = |x: u32, y: u32| ((x * 2 + y) % 256) as u8;
+        let (Some(a), Some(b)) = (develop_grey(true, 128, 64, ramp, 0.0, 0.0), develop_grey(false, 128, 64, ramp, 0.0, 0.0)) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(a.rgb, b.rgb, "identical with the sliders at 0");
+    }
+
+    /// #650: what the plane costs on a 45 MP raw's 4096 x 2731 working image (measured, printed).
+    #[test]
+    fn the_base_plane_is_cheap_on_a_big_working_image() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let (w, h) = (4096u32, 2731u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, 90, 255]).collect();
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }).expect("load");
+        let img = vp.image.as_ref().expect("loaded");
+        assert!(img.base.is_some(), "a plane was made");
+        let t = Instant::now();
+        let _again = build_base(&vp.device, &vp.queue, &vp.base_pass, &img.texture, img.width, img.height).expect("a plane");
+        vp.device.poll(wgpu::PollType::Wait).expect("poll");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("base plane of {w}x{h}: {ms:.1} ms ({} adapter)", if vp.is_software { "software" } else { "hardware" });
+        if !vp.is_software {
+            assert!(ms < 100.0, "the plane took {ms:.1} ms");
+        }
     }
 
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ
