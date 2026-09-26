@@ -24,6 +24,7 @@ const DEVELOP_TABS = [
   { id: "shape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
   { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
   { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
+  { id: "masks", label: "Masks", tip: "Change part of the picture: a selection by brightness, with its own sliders" },
   { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
@@ -184,6 +185,9 @@ function isRawPath(path) {
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+// The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only
+// ever replaced, never edited in place: the undo snapshot is a shallow copy of this object.
+developState.masks = [];
 // The remembered colour profile (#124). Deliberately NOT in
 // DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
 // the group Reset, and a profile should survive both — it says which picture
@@ -1474,6 +1478,7 @@ const EXTRA_TAB = "shape";
 /// slider back to where it started empties the dot again, which is the honest
 /// reading — the group no longer affects the photo.
 function tabDirty(tabId) {
+  if (tabId === "masks") return (developState.masks || []).length > 0;
   const slider = DEVELOP_SECTIONS.some(
     (s) => s.tab === tabId && s.rows.some((r) => developState[r.k] !== r.def)
   );
@@ -1614,6 +1619,11 @@ function buildDevelopPanel() {
     host.innerHTML = "";
     return;
   }
+  if (developTab === "masks") {
+    renderMasksPanel(host); // ui/masks.js: the masks are not slider rows
+    return;
+  }
+  if (typeof maskOverlayOff === "function") maskOverlayOff(); // leaving the Masks tab takes the red overlay off
   // `si` must stay the index into DEVELOP_SECTIONS, not into the filtered list:
   // the reset buttons and the collapse toggles address sections by it.
   host.innerHTML = DEVELOP_SECTIONS.map((s, si) => [s, si])
@@ -1955,6 +1965,9 @@ function applyDevelop(edit) {
   Object.keys(DEVELOP_EXTRA_DEFAULTS).forEach((k) => {
     developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
   });
+  developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
+  if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
+  if (developTab === "masks" && document.getElementById("develop-controls")) buildDevelopPanel();
   DEVELOP_SECTIONS.forEach((s) =>
     s.rows.forEach((r) => {
       const v = edit && edit[r.k] != null ? edit[r.k] : r.def;

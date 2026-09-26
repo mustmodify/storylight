@@ -14,6 +14,7 @@ pub mod hdr;
 pub mod hdr_regions;
 pub mod lens;
 pub mod lensfun;
+pub mod masks;
 mod cancel;
 pub mod rawread;
 
@@ -1393,6 +1394,13 @@ impl HistogramPass {
                     },
                     count: None,
                 },
+                // The masks, as the display's binding 6.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
 
@@ -1471,7 +1479,7 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
 /// twenty vec4s (the last five are the lens correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 80;
+const PARAMS_FLOATS: usize = 84;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -1749,6 +1757,13 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // The masks (`masks::pack`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
         ],
     });
 
@@ -1827,6 +1842,14 @@ pub struct Viewport {
     /// Whether a loading photo gets an edge-aware base plane (#650). On; a test turns it off to
     /// compare with weighing each pixel by itself.
     pub edge_aware: bool,
+    /// The photo's masks (#147): local adjustments weighted by a per-pixel alpha. Set with the edit.
+    pub masks: Vec<masks::Mask>,
+    /// The mask the display draws as a red overlay, counting from 1 (0 = none). View state, not part
+    /// of the edit.
+    pub mask_overlay: u32,
+    /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
+    /// histogram groups.
+    masks_buf: wgpu::Buffer,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -1995,6 +2018,14 @@ impl Viewport {
             mapped_at_creation: false,
         });
 
+        let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("masks"),
+            size: (masks::BUFFER_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
+
         let demosaic = DemosaicPass::new(&device);
         let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
@@ -2041,6 +2072,9 @@ impl Viewport {
             no_base,
             base_pass,
             edge_aware: true,
+            masks: Vec::new(),
+            mask_overlay: 0,
+            masks_buf,
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -2380,6 +2414,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(pixels) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
+                wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
             ],
         })
     }
@@ -2973,6 +3008,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 ],
             })
         });
@@ -3074,6 +3110,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 ],
             })
         });
@@ -3451,7 +3488,7 @@ impl Viewport {
                     | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
-        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS] = [
+        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -3487,8 +3524,12 @@ impl Viewport {
         // The lens rows go after the array: the preview is the camera's own
         // finished JPEG, which a profile must not touch.
         let mut data = [data.as_slice(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
-        data.resize(PARAMS_FLOATS, 0.0);
+        data.resize(PARAMS_FLOATS - 4, 0.0);
+        // masks: how many, and the one drawn as an overlay (the camera's own preview has neither)
+        let mask_count = if preview { 0 } else { self.masks.len().min(masks::MAX_MASKS) };
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { self.mask_overlay as f32 }, 0.0, 0.0]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
+        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
@@ -4156,6 +4197,13 @@ mod tests {
             1,
         );
         let no_base = no_base_view(device, queue);
+        let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-no-masks"),
+            size: (masks::BUFFER_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&no_masks, 0, bytemuck::cast_slice(&masks::pack(&[])));
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-no-detail"),
@@ -4204,6 +4252,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&no_detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&img_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
+                wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
             ],
         });
 
@@ -5644,6 +5693,18 @@ mod tests {
         // Highlights and Shadows read the edge-aware base plane (#650): the tilings must agree on it too.
         p.highlights = -0.6;
         p.shadows = 0.4;
+        // A luminance mask (#147): the tilings must agree on it too.
+        vp.masks = vec![masks::Mask {
+            invert: false,
+            amount: 0.8,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.3, lo_feather: 0.1, hi: 0.9, hi_feather: 0.1 } }],
+            local: masks::Local { exposure: 0.4, highlights: -0.3, saturation: 0.2, ..Default::default() },
+        }, masks::Mask {
+            invert: false,
+            amount: 0.7,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5 } }],
+            local: masks::Local { exposure: -0.3, contrast: 0.2, ..Default::default() },
+        }];
         // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
         // photosite: the 1:1 view is exact there.
         (p.crop_x, p.crop_y, p.crop_w, p.crop_h) = (0.125, 0.0625, 0.75, 0.875);
@@ -5814,6 +5875,365 @@ mod tests {
         if !vp.is_software {
             assert!(ms < 100.0, "the plane took {ms:.1} ms");
         }
+    }
+
+    /// #147: a grey picture developed after `setup` has changed the viewport (masks, sliders).
+    fn develop_with(w: u32, h: u32, grey: impl Fn(u32, u32) -> u8, setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let g = grey(x, y);
+                px.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn lum_mask(lo: f32, lof: f32, hi: f32, hif: f32, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo, lo_feather: lof, hi, hi_feather: hif } }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// The first red-channel byte of column `x` in row 0.
+    fn at(img: &ExportImage, x: u32) -> i32 {
+        img.rgb[(x * 3) as usize] as i32
+    }
+
+    /// Four bands of grey bytes: 40, 100, 160, 220 (each 32 px wide).
+    fn bands(x: u32, _y: u32) -> u8 {
+        [40u8, 100, 160, 220][(x / 32) as usize]
+    }
+
+    /// #147: a mask with no local sliders changes nothing, and with no masks the picture is as it was.
+    #[test]
+    fn a_mask_with_no_local_sliders_changes_nothing() {
+        let (Some(none), Some(empty)) = (
+            develop_with(128, 16, bands, |_| {}),
+            develop_with(128, 16, bands, |vp| vp.masks = vec![lum_mask(0.0, 0.0, 1.0, 0.0, 0.0)]),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(none.rgb, empty.rgb, "a mask that selects everything and adds nothing");
+    }
+
+    /// #147 / #149: a luminance range mask lights only its band; invert lights the rest.
+    #[test]
+    fn a_luminance_range_mask_changes_only_its_band_and_invert_changes_the_rest() {
+        let (Some(base), Some(masked), Some(inverted)) = (
+            develop_with(128, 16, bands, |_| {}),
+            develop_with(128, 16, bands, |vp| vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 1.0)]),
+            develop_with(128, 16, bands, |vp| {
+                let mut m = lum_mask(0.5, 0.0, 1.0, 0.0, 1.0);
+                m.invert = true;
+                vp.masks = vec![m];
+            }),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let cols = [16u32, 48, 80, 112]; // the middle of each band
+        // bands 40 and 100 are below 0.5 (127.5): outside; 160 and 220 are inside
+        assert_eq!((at(&masked, 16), at(&masked, 48)), (at(&base, 16), at(&base, 48)), "the dark bands are untouched");
+        assert!(at(&masked, 80) > at(&base, 80) + 20, "the 160 band is brighter by about a stop: {} vs {}", at(&masked, 80), at(&base, 80));
+        assert!(at(&masked, 112) > at(&base, 112), "so is the 220 band (until it clips): {} vs {}", at(&masked, 112), at(&base, 112));
+        assert!(at(&inverted, 16) > at(&base, 16) && at(&inverted, 48) > at(&base, 48), "inverted, the dark bands are the ones lit");
+        assert_eq!((at(&inverted, 80), at(&inverted, 112)), (at(&base, 80), at(&base, 112)), "and the bright ones are untouched");
+        let _ = cols;
+    }
+
+    /// #147: a mask's local sliders ADD to the global ones, weighted by its alpha: a full-range mask
+    /// of 1 EV at Amount 0.5 is the same as half a stop of global Exposure.
+    #[test]
+    fn local_sliders_add_to_the_global_ones_weighted_by_amount() {
+        let ramp = |x: u32, _y: u32| (40 + x / 2) as u8;
+        let (Some(global), Some(local)) = (
+            develop_with(256, 8, ramp, |vp| vp.params.exposure_ev = 0.5),
+            develop_with(256, 8, ramp, |vp| {
+                let mut m = lum_mask(0.0, 0.0, 1.0, 0.0, 1.0);
+                m.amount = 0.5;
+                vp.masks = vec![m];
+            }),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let worst = (0..256).map(|x| (at(&global, x) - at(&local, x)).abs()).max().unwrap();
+        assert!(worst <= 1, "half of 1 EV in a mask is half a stop globally: off by {worst} levels");
+    }
+
+    /// #147: the GPU's alpha is the CPU mirror's: a feathered band on a ramp lights each pixel by
+    /// `2^alpha` stops, with `Mask::alpha` the arithmetic.
+    #[test]
+    fn the_gpu_mask_alpha_matches_the_cpu_mirror() {
+        let ramp = |x: u32, _y: u32| (60 + x / 2) as u8; // 60..187
+        let m = lum_mask(0.45, 0.12, 0.65, 0.1, 0.8);
+        let m2 = m.clone();
+        let (Some(base), Some(lit)) = (develop_with(256, 8, ramp, |_| {}), develop_with(256, 8, ramp, move |vp| vp.masks = vec![m2])) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let mut worst = 0;
+        for x in (0..256u32).step_by(4) {
+            let g = (60 + x / 2) as f64 / 255.0;
+            let lin = to_lin(g);
+            let a = m.alpha(masks::pixel_of([lin as f32; 3], 0.0)) as f64;
+            let want = (to_srgb((lin * 2f64.powf(a * 0.8)).min(1.0)) * 255.0).round() as i32;
+            worst = worst.max((at(&lit, x) - want).abs());
+        }
+        let _ = base;
+        eprintln!("GPU against the CPU mirror, worst {worst} levels");
+        assert!(worst <= 4, "the GPU's mask differs from the CPU mirror by {worst} levels");
+    }
+
+    /// #147: the overlay draws the chosen mask red where it selects, and only there.
+    #[test]
+    fn the_overlay_draws_the_mask_red_where_it_selects() {
+        let (Some(base), Some(over)) = (
+            develop_with(128, 16, bands, |_| {}),
+            develop_with(128, 16, bands, |vp| {
+                vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+                vp.mask_overlay = 1;
+            }),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
+        assert_eq!((at(&over, 16), green(&over, 16)), (at(&base, 16), green(&base, 16)), "outside the mask the picture is as it was");
+        assert!(at(&over, 112) > at(&base, 112) - 1 && green(&over, 112) < green(&base, 112) - 40, "inside it is tinted red: green {} vs {}", green(&over, 112), green(&base, 112));
+    }
+
+    /// #149: a coloured picture developed after `setup` has changed the viewport.
+    fn develop_rgb(w: u32, h: u32, pix: impl Fn(u32, u32) -> [u8; 3], setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = pix(x, y);
+                px.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn hue_mask(center: f32, width: f32, feather: f32, min_sat: f32, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Hue { center, width, feather, min_sat } }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// #149: a hue range lights the sky and leaves orange and grey alone.
+    #[test]
+    fn a_hue_range_mask_changes_only_its_colours() {
+        let bands = |x: u32, _y: u32| match x / 32 {
+            0 => [40u8, 90, 200],   // sky blue, about 220 degrees
+            1 => [200u8, 110, 40],  // orange
+            _ => [120u8, 120, 120], // grey
+        };
+        let (Some(base), Some(lit)) = (
+            develop_rgb(96, 8, bands, |_| {}),
+            develop_rgb(96, 8, bands, |vp| vp.masks = vec![hue_mask(215.0, 40.0, 20.0, 0.2, 1.0)]),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let blue = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 2) as usize] as i32;
+        assert!(blue(&lit, 16) > blue(&base, 16) + 10, "the blue is lit: {} vs {}", blue(&lit, 16), blue(&base, 16));
+        assert_eq!(&lit.rgb[(48 * 3) as usize..(48 * 3 + 3) as usize], &base.rgb[(48 * 3) as usize..(48 * 3 + 3) as usize], "orange untouched");
+        assert_eq!(&lit.rgb[(80 * 3) as usize..(80 * 3 + 3) as usize], &base.rgb[(80 * 3) as usize..(80 * 3 + 3) as usize], "grey untouched");
+    }
+
+    /// #149: the GPU's hue alpha is the CPU mirror's, around the whole hue circle.
+    #[test]
+    fn the_gpu_hue_alpha_matches_the_cpu_mirror() {
+        // a hue sweep at saturation 0.7, value 0.6
+        let sweep = |x: u32, _y: u32| {
+            let h = x as f32 * 360.0 / 256.0;
+            let (s, v) = (0.7f32, 0.6f32);
+            let c = v * s;
+            let hp = h / 60.0;
+            let xx = c * (1.0 - (hp % 2.0 - 1.0).abs());
+            let (r, g, b) = match hp as u32 { 0 => (c, xx, 0.0), 1 => (xx, c, 0.0), 2 => (0.0, c, xx), 3 => (0.0, xx, c), 4 => (xx, 0.0, c), _ => (c, 0.0, xx) };
+            let m = v - c;
+            [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+        };
+        let m = hue_mask(350.0, 30.0, 25.0, 0.3, 0.8); // red, across the 0/360 seam
+        let m2 = m.clone();
+        let Some(lit) = develop_rgb(256, 4, sweep, move |vp| vp.masks = vec![m2]) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let mut worst = 0;
+        let mut selected = 0;
+        for x in (0..256u32).step_by(3) {
+            let rgb = sweep(x, 0);
+            let lin = [to_lin(rgb[0] as f64 / 255.0), to_lin(rgb[1] as f64 / 255.0), to_lin(rgb[2] as f64 / 255.0)];
+            let a = m.alpha(masks::pixel_of([lin[0] as f32, lin[1] as f32, lin[2] as f32], 0.0)) as f64;
+            if a > 0.0 {
+                selected += 1;
+            }
+            for c in 0..3 {
+                let want = (to_srgb((lin[c] * 2f64.powf(a * 0.8)).min(1.0)) * 255.0).round() as i32;
+                worst = worst.max((lit.rgb[(x * 3) as usize + c] as i32 - want).abs());
+            }
+        }
+        eprintln!("GPU hue alpha against the CPU mirror, worst {worst} levels over {selected} selected samples");
+        assert!(selected > 10, "the sweep has reds in it");
+        assert!(worst <= 4, "the GPU's hue mask differs from the CPU mirror by {worst} levels");
+    }
+
+    /// #149: a hue range reads the picture after the GLOBAL white balance, as the screen shows it: a neutral
+    /// grey the range does not select is selected once the global Temp cools it to blue, and a mask's
+    /// own Temp does not move what it selects.
+    #[test]
+    fn a_hue_range_follows_the_global_white_balance_and_not_its_own() {
+        let neutral = |_x: u32, _y: u32| [120u8, 120, 120];
+        let blue_mask = |local_temp: f32| {
+            let mut m = hue_mask(215.0, 40.0, 20.0, 0.1, 1.0);
+            m.local.temp = local_temp;
+            m
+        };
+        let (Some(plain), Some(masked), Some(cooled), Some(cooled_masked), Some(own_temp)) = (
+            develop_rgb(8, 4, neutral, |_| {}),
+            develop_rgb(8, 4, neutral, |vp| vp.masks = vec![blue_mask(0.0)]),
+            develop_rgb(8, 4, neutral, |vp| vp.params.temp = -1.0),
+            develop_rgb(8, 4, neutral, |vp| {
+                vp.params.temp = -1.0;
+                vp.masks = vec![blue_mask(0.0)];
+            }),
+            develop_rgb(8, 4, neutral, |vp| vp.masks = vec![blue_mask(-1.0)]),
+        ) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(plain.rgb, masked.rgb, "a neutral grey is not sky blue: the mask selects nothing");
+        assert_ne!(cooled.rgb, cooled_masked.rgb, "cooled by the global Temp it is blue, and the mask lights it");
+        // The mask's own Temp cools what it selects, but it selected nothing, so nothing changed.
+        assert_eq!(own_temp.rgb, plain.rgb, "a mask's own Temp does not move what it selects");
+    }
+
+    /// #148: a grey picture of `orientation` (EXIF, 1..8) developed after `setup`.
+    fn develop_oriented(w: u32, h: u32, orientation: u32, grey: u8, setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [grey, grey, grey, 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn gradient_mask(kind: masks::Kind, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// What a grey byte becomes with `ev` stops added where the mask has alpha `a`.
+    fn lit_byte(grey: u8, a: f32, ev: f32) -> i32 {
+        let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        (to_srgb((to_lin(grey as f64 / 255.0) * 2f64.powf((a * ev) as f64)).min(1.0)) * 255.0).round() as i32
+    }
+
+    /// #148: the GPU's linear and radial gradients are the CPU mirror's, pixel for pixel, on a picture
+    /// that is not square (so the square-space maths is tested).
+    #[test]
+    fn the_gpu_gradients_match_the_cpu_mirror() {
+        let (w, h) = (128u32, 64u32);
+        let aspect = w as f32 / h as f32;
+        for (what, kind) in [
+            ("linear", masks::Kind::Linear { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.7 }),
+            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6 }),
+        ] {
+            let m = gradient_mask(kind, 1.0);
+            let m2 = m.clone();
+            let Some(img) = develop_with(w, h, |_, _| 100, move |vp| vp.masks = vec![m2]) else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let mut worst = 0;
+            let mut partial = 0;
+            for y in (0..h).step_by(3) {
+                for x in (0..w).step_by(3) {
+                    let a = m.alpha(masks::Pixel::default().at([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], aspect));
+                    if a > 0.05 && a < 0.95 {
+                        partial += 1;
+                    }
+                    let got = img.rgb[((y * w + x) * 3) as usize] as i32;
+                    worst = worst.max((got - lit_byte(100, a, 1.0)).abs());
+                }
+            }
+            eprintln!("{what} gradient, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
+            assert!(partial > 20, "{what}: the picture has an eased part");
+            assert!(worst <= 2, "{what} gradient differs from the CPU mirror by {worst} levels");
+        }
+    }
+
+    /// #148: a gradient is on the picture's own content: turning the picture (EXIF orientation 6) keeps a
+    /// top-to-bottom gradient at the top of what is shown (EXIF 3, 6, 8 included), and a crop does not move it.
+    #[test]
+    fn a_gradient_stays_in_the_pictures_own_space_through_orientation_and_crop() {
+        let top_to_bottom = || gradient_mask(masks::Kind::Linear { x0: 0.5, y0: 0.1, x1: 0.5, y1: 0.9 }, 1.0);
+        let mean_rows = |img: &ExportImage, rows: std::ops::Range<u32>| -> f64 {
+            let mut sum = 0u64;
+            for y in rows.clone() {
+                for x in 0..img.w {
+                    sum += img.rgb[((y * img.w + x) * 3) as usize] as u64;
+                }
+            }
+            sum as f64 / (rows.len() as u64 * img.w as u64) as f64
+        };
+        for orientation in [1u32, 6, 8, 3] {
+            let Some(img) = develop_oriented(128, 64, orientation, 100, |vp| vp.masks = vec![top_to_bottom()]) else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let h = img.h;
+            let (top, bottom) = (mean_rows(&img, 0..h / 8), mean_rows(&img, h - h / 8..h));
+            // the gradient is in the ORIENTED picture (what is shown), so its top is the top whatever the file stores
+            assert!(top > bottom + 20.0, "orientation {orientation}: the top should be lit (top {top:.0}, bottom {bottom:.0})");
+        }
+        // a crop to the bottom half: the gradient (0.2 -> 0.8 down the picture) is where the picture's
+        // content puts it, so the cropped frame starts at the picture's 0.5, not at 0
+        let m = gradient_mask(masks::Kind::Linear { x0: 0.5, y0: 0.2, x1: 0.5, y1: 0.8 }, 1.0);
+        let m2 = m.clone();
+        let Some(img) = develop_oriented(128, 128, 1, 100, move |vp| {
+            vp.masks = vec![m2];
+            vp.params.crop_y = 0.5;
+            vp.params.crop_h = 0.5;
+        }) else {
+            return;
+        };
+        assert_eq!((img.w, img.h), (128, 64));
+        let mut worst = 0;
+        for r in (0..img.h).step_by(4) {
+            let y = 0.5 + 0.5 * (r as f32 + 0.5) / img.h as f32;
+            let a = m.alpha(masks::Pixel::default().at([0.5, y], 1.0));
+            worst = worst.max((img.rgb[(r * img.w * 3) as usize] as i32 - lit_byte(100, a, 1.0)).abs());
+        }
+        assert!(worst <= 2, "a crop moved the gradient: off by {worst} levels");
     }
 
     /// One tile for the whole frame, the same render in one piece. Four pixels of 2.75 M differ

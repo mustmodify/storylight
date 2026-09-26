@@ -146,6 +146,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"]),
+    ("masks", "Masks", &["masks"]),
 ];
 
 /// The groups a paste carries when none are named.
@@ -490,11 +491,26 @@ mod tests {
             }
         }
         let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
-        assert!(!default.contains(&"geometry") && default.len() == GROUPS.len() - 1, "{default:?}");
+        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 2, "{default:?}");
         assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
         assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
         assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
         assert!(group_keys(&["wibble".to_string()]).unwrap_err().contains("wibble"), "an unknown group is named");
+    }
+
+    /// #147: masks are an ordinary setting: Claude sets them with develop_set, a bad one is named, and Masks is
+    /// a group of its own that a copy and paste leaves out unless it is asked for.
+    #[test]
+    fn masks_are_a_setting_with_a_group_of_their_own_and_a_bad_one_is_named() {
+        let good = json!({ "masks": [{ "name": "Sky", "components": [{ "op": "add", "kind": "luminance", "lo": 60 }] }] });
+        assert!(check_settings(good.as_object().unwrap()).is_ok());
+        let bad_op = json!({ "masks": [{ "components": [{ "op": "wibble" }] }] });
+        assert!(check_settings(bad_op.as_object().unwrap()).unwrap_err().contains("masks"), "an unknown join is refused by naming the setting");
+        let bad_kind = json!({ "masks": [{ "components": [{ "kind": "sparkle" }] }] });
+        assert!(check_settings(bad_kind.as_object().unwrap()).is_err());
+        assert!(group_keys(&["masks".to_string()]).unwrap().contains(&"masks"));
+        assert!(!group_keys(&[]).unwrap().contains(&"masks"), "a paste with no groups named never carries the masks");
+        assert!(normalize(&Value::Null).contains_key("masks"), "an edit always says what masks it has");
     }
 
     #[test]

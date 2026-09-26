@@ -13,6 +13,8 @@ const SETTINGS_GROUPS = [
   { id: "detail", name: "Detail", on: true, keys: ["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"] },
   { id: "effects", name: "Effects", on: true, keys: ["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"] },
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"] },
+  // The masks of the photo (#147): whole, as a list; off unless ticked, like the crop.
+  { id: "masks", name: "Masks", on: false, keys: ["masks"] },
 ];
 
 /// What was copied: the photo, the groups, and their values then.

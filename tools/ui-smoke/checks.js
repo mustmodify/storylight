@@ -47,14 +47,14 @@
   // --- the panel built at all ------------------------------------------
   section("nav", () => {
     const nav = document.getElementById("dev-tabs");
-    ok("nav renders six groups", nav && nav.children.length === 6, `got ${nav ? nav.children.length : "no nav"}`);
+    ok("nav renders seven groups", nav && nav.children.length === 7, `got ${nav ? nav.children.length : "no nav"}`);
     const labels = [...nav.children].map((b) => b.textContent.trim());
     ok(
-      "groups are Info/Color/Shape/Light/Detail/Other in JW's order",
-      JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Other"]),
+      "groups are Info/Color/Shape/Light/Detail/Masks/Other in JW's order",
+      JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Masks", "Other"]),
       labels.join(",")
     );
-    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 6);
+    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 7);
   });
 
   // --- switching groups -------------------------------------------------
@@ -353,6 +353,134 @@
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus; frameSelection = saved.sel;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, saved.flags);
+    }
+  });
+
+  // --- masks: brightness ranges with local sliders, in the edit (#147, #149) -------------------
+  section("the Masks tab", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    try {
+      developState.masks = [];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
+      ok("with none, the tab says so and offers to add one", /No masks/.test(host.textContent) && !!host.querySelector("#mask-add"));
+
+      host.querySelector("#mask-add").click();
+      ok("Add makes a brightness-range mask in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
+        developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
+      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 12 && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+
+      const first = developState.masks;
+      const slider = (attr, key) => host.querySelector(`[data-${attr}="${key}"]`);
+      const drag = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };
+      drag(slider("lk", "exposure"), 1.25);
+      ok("a local slider changes only that mask's value, in the edit", developState.masks[0].local.exposure === 1.25 && developState.masks[0].local.contrast === 0);
+      ok("...by replacing the masks, so the undo snapshot keeps them as they were", developState.masks !== first && first[0].local.exposure === 0);
+      drag(slider("ck", "lo"), 30);
+      ok("a range slider moves the component's edge", developState.masks[0].components[0].lo === 30);
+      drag(slider("mk", "amount"), 60);
+      ok("Amount sets how strongly the mask applies", developState.masks[0].amount === 60);
+      slider("lk", "exposure").dispatchEvent(new Event("change", { bubbles: true }));
+
+      const inv = host.querySelector("input[data-mk=invert]");
+      inv.checked = true;
+      inv.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("Invert inverts the mask", developState.masks[0].invert === true);
+      const op = host.querySelector("select[data-ck=op]");
+      op.value = "subtract";
+      op.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("a component's join is Add, Subtract or Intersect", developState.masks[0].components[0].op === "subtract");
+
+      const sent = sentTo("set_params").slice(-1)[0];
+      ok("the render is sent the masks with the rest of the edit", !!sent && Array.isArray(sent.args.edit.masks) && sent.args.edit.masks.length === 1 && sent.args.edit.masks[0].local.exposure === 1.25, JSON.stringify(sent && sent.args.edit.masks));
+
+      host.querySelector("[data-mask-show]").click();
+      const ov = sentTo("set_mask_overlay").slice(-1)[0];
+      ok("Show draws the mask red (the first mask is 1)", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-show]").classList.contains("on"));
+      setDevelopTab("light");
+      const off = sentTo("set_mask_overlay").slice(-1)[0];
+      ok("leaving the tab takes the overlay off", maskOverlay === 0 && !!off && off.args.which === 0);
+      setDevelopTab("masks");
+
+      applyDevelop({ masks: [{ id: "x", name: "From a stored edit", invert: false, amount: 80, components: [], local: { exposure: 0.5 } }] });
+      ok("a stored edit's masks are what the tab shows", developState.masks.length === 1 && /From a stored edit/.test(document.querySelector("#develop-controls .mask-name").value));
+      applyDevelop(null);
+      ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
+
+      host.querySelector("#mask-add").click();
+      host.querySelector("[data-mask-del]").click();
+      ok("Delete removes the mask", developState.masks.length === 0);
+      for (let i = 0; i < MASK_MAX; i++) host.querySelector("#mask-add").click();
+      ok("a photo has at most eight", developState.masks.length === MASK_MAX && host.querySelector("#mask-add").disabled);
+    } finally {
+      // Later sections count requests from the start: leave none of ours, except the render's (the first
+      // set_params is in flight and the "render" section looks for it).
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
+  section("mask ranges: brightness or colour, joined", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    try {
+      developState.masks = [];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      host.querySelector("#mask-add").click();
+      ok("a new mask has one brightness range", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
+      ok("with one range there is nothing to remove", host.querySelectorAll("[data-comp-del]").length === 0);
+
+      host.querySelector("[data-comp-add]").click();
+      ok("Add a range adds a second, subtracting by default", developState.masks[0].components.length === 2 && developState.masks[0].components[1].op === "subtract" && host.querySelectorAll(".mask-comp").length === 2);
+      const kind = host.querySelectorAll('select[data-ck="kind"]')[1];
+      kind.value = "hue";
+      kind.dispatchEvent(new Event("change", { bubbles: true }));
+      const c = developState.masks[0].components[1];
+      ok("a colour range starts at sky blue, and keeps its join", c.kind === "hue" && c.hue === 210 && c.width === 40 && c.min_sat === 20 && c.op === "subtract", JSON.stringify(c));
+      ok("...and shows the colour sliders", !!host.querySelector('[data-ck="hue"][data-ci="1"]') && !!host.querySelector('[data-ck="min_sat"][data-ci="1"]') && !host.querySelector('[data-ck="lo"][data-ci="1"]'));
+      const hue = host.querySelector('[data-ck="hue"][data-ci="1"]');
+      hue.value = 120;
+      hue.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the hue slider moves that range only", developState.masks[0].components[1].hue === 120 && developState.masks[0].components[0].lo === 50);
+      ok("...and the render is sent it", window.__SL_CALLS.filter((x) => x.cmd === "set_params").slice(-1)[0].args.edit.masks[0].components[1].hue === 120);
+
+      const k2 = host.querySelectorAll('select[data-ck="kind"]')[1];
+      k2.value = "linear";
+      k2.dispatchEvent(new Event("change", { bubbles: true }));
+      const lc = developState.masks[0].components[1];
+      ok("a linear gradient starts as a fade down the middle, and keeps its join", lc.kind === "linear" && lc.x0 === 50 && lc.y0 === 20 && lc.x1 === 50 && lc.y1 === 60 && lc.op === "subtract", JSON.stringify(lc));
+      ok("...with start and end sliders", ["x0", "y0", "x1", "y1"].every((k) => !!host.querySelector(`[data-ck="${k}"][data-ci="1"]`)));
+      const y1 = host.querySelector('[data-ck="y1"][data-ci="1"]');
+      y1.value = 80;
+      y1.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the end moves", developState.masks[0].components[1].y1 === 80 && developState.masks[0].components[1].y0 === 20);
+      const k3 = host.querySelectorAll('select[data-ck="kind"]')[1];
+      k3.value = "radial";
+      k3.dispatchEvent(new Event("change", { bubbles: true }));
+      const rc = developState.masks[0].components[1];
+      ok("a radial gradient starts as a circle in the middle", rc.kind === "radial" && rc.cx === 50 && rc.cy === 50 && rc.rx === 30 && rc.ry === 30 && rc.radial_feather === 50, JSON.stringify(rc));
+      ok("...with centre, radii and feather sliders", ["cx", "cy", "rx", "ry", "radial_feather"].every((k) => !!host.querySelector(`[data-ck="${k}"][data-ci="1"]`)));
+
+      host.querySelector('[data-comp-del="1"]').click();
+      ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
+      for (let i = 0; i < 5; i++) {
+        const b = host.querySelector("[data-comp-add]");
+        if (!b.disabled) b.click();
+      }
+      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
     }
   });
 
@@ -4728,7 +4856,7 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the five groups, Geometry unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,detail+,effects+,geometry-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the six groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
@@ -6125,7 +6253,8 @@
         const asks = window.__SL_CALLS.filter((c) => c.cmd === "wb_sample");
         ok("a click asks for the spot, as fractions of the frame", asks.length === 1 && asks[0].args.x === 0.4 && asks[0].args.y === 0.6 && asks[0].args.path === "E:/x/wb.cr3", JSON.stringify(asks));
         ok("both sliders take the answer", developState.temp === -12.5 && developState.tint === 3, `${developState.temp} ${developState.tint}`);
-        ok("...and show it", document.querySelector('[data-out="temp"]').textContent === "-13" && document.querySelector('[data-out="tint"]').textContent === "+3");
+        // Math.round(-12.5) is -12: the same whole-number readout the slider itself gives.
+        ok("...and show it", document.querySelector('[data-out="temp"]').textContent === "-12" && document.querySelector('[data-out="tint"]').textContent === "+3");
         ok("one pick is one tool use: the eyedropper is off again", !wbEyedropperOn && !document.getElementById("wb-eyedropper").classList.contains("on"));
         // A spot that cannot be judged says why and changes nothing.
         setWbEyedropper(true);
