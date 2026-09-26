@@ -15,6 +15,7 @@ mod mcp;
 mod mutations;
 mod previews;
 mod rendered;
+mod fill;
 mod ingest_cmds;
 mod landing;
 mod lens;
@@ -1602,7 +1603,12 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
         return match made {
-            Ok(Ok(bytes)) => thumb_ok(bytes),
+            Ok(Ok(bytes)) => tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store") // 16 MB, and the next window is another address
+                .body(bytes)
+                .unwrap_or_else(|_| thumb_not_found()),
             Ok(Err(why)) => {
                 applog::warn("rendered", &why);
                 thumb_not_found()
@@ -1646,6 +1652,15 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         return thumb_not_found();
     };
     let px = px.clamp(16, 1024);
+
+    // Storylight's own picture first (#645): the tile made from the photo's render, as Develop
+    // shows it, edits included. The camera's JPEG below is only the stand-in until one is drawn.
+    if let Some(cat) = CATALOG.get() {
+        let (c, p) = (cat.clone(), path.clone());
+        if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::thumb(&c, &p, px)).await {
+            return thumb_ok(bytes);
+        }
+    }
 
     // Fast path: cache read only, no permit — hits never queue behind decodes.
     let p = path.clone();
@@ -2032,6 +2047,9 @@ fn main() {
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_dims,
+            fill::rendered_fill_start,
+            fill::rendered_have,
+            fill::rendered_refresh,
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,

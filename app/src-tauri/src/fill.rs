@@ -1,0 +1,251 @@
+//! The render fill (#645, #605 step 3): a background chore that draws every photo of the open
+//! collection that has no render of its photo as it is now, so every tile can be Storylight's own
+//! picture instead of the camera's JPEG. The open stack's frames go first, then the stacks on
+//! screen in tile order, then the rest in shooting order (`work::render_rank`, the same places the
+//! per-photo work queue uses), and it follows the screen: a stack opened a moment ago moves to the
+//! front. It draws one photo at a time on its own low-priority thread (each draw takes the GPU
+//! engine and a decode), waits behind the thumbnail decodes for the GpuDecode permit, and stops
+//! while the machine is at red. When a photo's render lands the UI hears `rendered/ready`.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use storylight_catalog::Catalog;
+use storylight_library::work::Lane;
+use storylight_metrics::Band;
+
+use crate::{rendered, tasks, work};
+
+/// One photo waiting to be drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    photo: String,
+    collection: String,
+    /// Its place in the collection's shooting order.
+    order: u64,
+    /// An edit just settled on it: draw it before anything else.
+    urgent: bool,
+}
+
+#[derive(Default)]
+struct State {
+    todo: Vec<Item>,
+    /// The Tasks panel entry, while there is work.
+    task: Option<tasks::Active>,
+    total: usize,
+    done: usize,
+    started: Option<Instant>,
+    worker: bool,
+}
+
+static FILL: OnceLock<(Mutex<State>, Condvar)> = OnceLock::new();
+
+fn fill() -> &'static (Mutex<State>, Condvar) {
+    FILL.get_or_init(|| (Mutex::new(State::default()), Condvar::new()))
+}
+
+fn lock() -> MutexGuard<'static, State> {
+    fill().0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The item to draw next: the best place by `rank` (lower is better), the first queued on a tie.
+fn best(items: &[Item], rank: &dyn Fn(&Item) -> (Lane, u64)) -> Option<usize> {
+    items
+        .iter()
+        .enumerate()
+        .min_by_key(|(i, it)| {
+            let (lane, order) = if it.urgent { (Lane::Action, 0) } else { rank(it) };
+            (lane, order, *i)
+        })
+        .map(|(i, _)| i)
+}
+
+/// Queue the photos of `collection` (in shooting order) that have no current render; a photo
+/// already waiting keeps its place. Returns how many were queued.
+pub fn start(cat: &Arc<Catalog>, collection: &str, paths: &[String]) -> usize {
+    let missing: Vec<(usize, &String)> = paths.iter().enumerate().filter(|(_, p)| !rendered::has_current(cat, p)).collect();
+    let n = missing.len();
+    if n == 0 {
+        return 0;
+    }
+    {
+        let mut s = lock();
+        let waiting: std::collections::HashSet<String> = s.todo.iter().map(|i| i.photo.clone()).collect();
+        let mut added = 0;
+        for (order, p) in missing {
+            if waiting.contains(p) {
+                continue;
+            }
+            s.todo.push(Item { photo: p.clone(), collection: collection.to_string(), order: order as u64, urgent: false });
+            added += 1;
+        }
+        if added > 0 {
+            if s.task.is_none() {
+                s.task = Some(tasks::Active::start(&tasks::Spec {
+                    kind: "render",
+                    label: format!("Draw pictures for {}", crate::applog::base(collection)),
+                    resource: tasks::Resource::GpuDecode,
+                    class: tasks::Class::Chore,
+                    total: 0,
+                }));
+                s.total = 0;
+                s.done = 0;
+                s.started = Some(Instant::now());
+            }
+            s.total += added;
+        }
+    }
+    ensure_worker(cat.clone());
+    fill().1.notify_all();
+    n
+}
+
+/// An edit settled on these photos: draw them now (their old render stays on the tile until it
+/// lands).
+pub fn refresh(cat: &Arc<Catalog>, paths: &[String]) {
+    {
+        let mut s = lock();
+        for p in paths {
+            match s.todo.iter_mut().find(|i| i.photo == *p) {
+                Some(it) => it.urgent = true,
+                None => {
+                    s.todo.push(Item { photo: p.clone(), collection: String::new(), order: 0, urgent: true });
+                    s.total += 1;
+                }
+            }
+        }
+        if s.task.is_none() && !s.todo.is_empty() {
+            s.task = Some(tasks::Active::start(&tasks::Spec {
+                kind: "render",
+                label: "Draw pictures".to_string(),
+                resource: tasks::Resource::GpuDecode,
+                class: tasks::Class::Chore,
+                total: 0,
+            }));
+            s.total = s.todo.len();
+            s.done = 0;
+            s.started = Some(Instant::now());
+        }
+    }
+    ensure_worker(cat.clone());
+    fill().1.notify_all();
+}
+
+fn ensure_worker(cat: Arc<Catalog>) {
+    let mut s = lock();
+    if s.worker {
+        return;
+    }
+    s.worker = true;
+    drop(s);
+    let _ = std::thread::Builder::new().name("render-fill".into()).spawn(move || {
+        storylight_pipeline::lower_current_thread_priority();
+        worker(cat);
+    });
+}
+
+fn worker(cat: Arc<Catalog>) {
+    loop {
+        let item = {
+            let mut s = lock();
+            loop {
+                if s.todo.is_empty() {
+                    if let Some(active) = s.task.take() {
+                        let ms = s.started.map_or(0, |t| t.elapsed().as_millis());
+                        active.finish(&format!("{} drawn in {:.0} s", s.done, ms as f64 / 1000.0));
+                    }
+                    s = fill().1.wait(s).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                // At red the machine has no room for a chore: wait, and look again.
+                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red {
+                    s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
+                    continue;
+                }
+                let i = best(&s.todo, &|it| work::render_rank(&it.photo, &it.collection, it.order)).unwrap_or(0);
+                break s.todo.remove(i);
+            }
+        };
+        // Behind the thumbnail decodes and the like for the GPU, and the health trickle at orange.
+        let permit = tauri::async_runtime::block_on(tasks::acquire(tasks::Resource::GpuDecode));
+        if !item.urgent {
+            tasks::trickle_for_item(tasks::Resource::GpuDecode);
+        }
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rendered::render(&cat, &item.photo, rendered::LONG_EDGE)));
+        drop(permit);
+        let ok = matches!(made, Ok(Ok(_)));
+        if !ok {
+            if let Ok(Err(why)) = &made {
+                crate::applog::warn("render-fill", &format!("{}: {why}", crate::applog::base(&item.photo)));
+            }
+        }
+        {
+            let mut s = lock();
+            s.done += 1;
+            if let Some(active) = s.task.as_ref() {
+                tasks::progress(active.id(), s.done);
+            }
+        }
+        if ok {
+            crate::bus_bridge::publish("rendered/ready", serde_json::json!({ "path": item.photo }));
+        }
+    }
+}
+
+/// Queue a collection's missing renders (the UI calls this once the collection's stacks are in).
+/// `paths` are in shooting order. Returns how many photos had no current render.
+#[tauri::command(async)]
+pub fn rendered_fill_start(cat: tauri::State<'_, crate::CatalogState>, collection: String, paths: Vec<String>) -> usize {
+    start(&cat.0, &collection, &paths)
+}
+
+/// Which of these photos have a render of their photo as it is now (the others are still the
+/// camera's picture on screen).
+#[tauri::command(async)]
+pub fn rendered_have(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter(|p| rendered::has_current(&cat.0, p)).collect()
+}
+
+/// An edit settled on these photos (Develop saved): draw them again now.
+#[tauri::command(async)]
+pub fn rendered_refresh(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) {
+    refresh(&cat.0, &paths);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(photo: &str, order: u64) -> Item {
+        Item { photo: photo.into(), collection: "c".into(), order, urgent: false }
+    }
+
+    #[test]
+    fn the_open_stack_then_the_screen_then_the_rest_in_shooting_order() {
+        let items = vec![item("rest2", 2), item("rest1", 1), item("screen9", 9), item("screen3", 3), item("open", 7)];
+        let rank = |it: &Item| match it.photo.as_str() {
+            "open" => (Lane::Open, it.order),
+            "screen9" => (Lane::Visible, 1),
+            "screen3" => (Lane::Visible, 0),
+            _ => (Lane::Collection, it.order),
+        };
+        let mut left = items;
+        let mut order = Vec::new();
+        while let Some(i) = best(&left, &rank) {
+            order.push(left.remove(i).photo);
+        }
+        assert_eq!(order, ["open", "screen3", "screen9", "rest1", "rest2"], "open stack, stacks on screen in tile order, then shooting order");
+    }
+
+    #[test]
+    fn an_edited_photo_goes_before_everything_and_a_tie_keeps_the_queue_order() {
+        let mut edited = item("edited", 99);
+        edited.urgent = true;
+        let items = vec![item("a", 5), item("b", 5), edited];
+        let rank = |it: &Item| (Lane::Open, it.order);
+        assert_eq!(best(&items, &rank), Some(2), "an edit that just settled is drawn first, even before the open stack");
+        let items = vec![item("a", 5), item("b", 5)];
+        assert_eq!(best(&items, &rank), Some(0), "equal places: the one queued first");
+        assert_eq!(best(&[], &rank), None);
+    }
+}
