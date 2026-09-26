@@ -326,6 +326,18 @@ fn row(id: &str, name: &str, value: Option<f64>, unit: &str, grade: Option<f32>,
     }
 }
 
+/// "bird 0.82 (14% of frame); dog 0.53 (23%)", or "none".
+fn objects_text(s: &crate::subjects::Subjects) -> String {
+    if s.objects.is_empty() {
+        return "none".to_string();
+    }
+    s.objects
+        .iter()
+        .map(|o| format!("{} {:.2} ({:.0}% of frame)", o.class, o.score, o.rect.area() * 100.0))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn text_row(id: &str, name: &str, value: Option<String>, grade: Option<f32>, note: &str) -> Row {
     Row {
         id: id.into(),
@@ -675,7 +687,7 @@ impl SectionPresenter for SubjectsSummary {
             (None, Ok(_)) => "available; this frame hasn't been measured yet".to_string(),
             (None, Err(why)) => format!("detector not available: {why}"),
         };
-        let note = "Found on a 1280 px upright copy of the camera's embedded preview. Faces: YuNet, confidence 0.6 or more. People, when the person model is installed: RT-DETRv2 r18, 0.4 or more (0.6 for a box under 1% of the frame). Eyes, when the eye models are installed: MediaPipe Face Mesh and Blendshapes on each face 64 px or taller.";
+        let note = "Found on a 1280 px upright copy of the camera's embedded preview. Faces: YuNet, confidence 0.6 or more. People, when the person model is installed: RT-DETRv2 r18, 0.4 or more (0.6 for a box under 1% of the frame), or 0.25 or more for a box of a tenth of the frame or more; a face with no person box also counts as a person. Eyes, when the eye models are installed: MediaPipe Face Mesh and Blendshapes on each face 64 px or taller.";
         let people = s.filter(|s| s.persons_searched).map(|s| s.persons.len() as f64);
         let tiled_note = if s.map_or(true, |s| s.persons_searched) {
             "Runs only when a person is found and no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass; a face only it finds is kept from 0.8."
@@ -694,6 +706,13 @@ impl SectionPresenter for SubjectsSummary {
                     "RT-DETRv2's people. A dash when the person model isn't installed: people weren't looked for.",
                 ),
                 row("faces", "Faces found", s.map(|s| s.faces.len() as f64), "faces", None, note),
+                text_row(
+                    "objects",
+                    "Objects found",
+                    s.filter(|s| s.persons_searched).map(objects_text),
+                    None,
+                    "Animals and things RT-DETRv2 found, each with its confidence and share of the frame (animals from 0.5, other things from 0.75; an animal mostly inside a person's box is dropped as a costume). A tag from a low score is a guess: judge it by eye.",
+                ),
                 text_row("tiled", "Tiled face pass", s.map(|s| yes_no(s.tiled)), None, tiled_note),
                 text_row("models", "Models", s.map(|s| s.models.clone()), None, "The model files (sha256 prefix) and detection rules that produced these detections. A change re-measures the frame."),
             ],
@@ -1239,6 +1258,24 @@ mod tests {
 
     fn ids(r: &Report) -> Vec<&str> {
         r.sections.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    /// #640: the report lists each object with its confidence, so a reader can judge a tag.
+    #[test]
+    fn the_report_lists_each_object_with_its_confidence() {
+        let mut m = with_subjects(vec![], vec![]);
+        m.subjects.as_mut().unwrap().objects = vec![
+            crate::subjects::Object { class: "bird".into(), animal: true, rect: crate::subjects::Rect { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.5 }, score: 0.82 },
+            crate::subjects::Object { class: "dog".into(), animal: true, rect: crate::subjects::Rect { x1: 0.5, y1: 0.5, x2: 0.7, y2: 0.7 }, score: 0.53 },
+        ];
+        let r = report(m);
+        let text = match &find(sec(&r, "subjects"), "objects").unwrap().value {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text, "bird 0.82 (12% of frame); dog 0.53 (4% of frame)");
+        let none = report(with_subjects(vec![], vec![]));
+        assert_eq!(find(sec(&none, "subjects"), "objects").unwrap().value, Some(Value::Text("none".into())));
     }
 
     /// A record made with the face model alone: people are a dash (not looked

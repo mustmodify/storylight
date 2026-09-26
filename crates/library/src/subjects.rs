@@ -57,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 3;
+pub const RULES_VERSION: u32 = 4;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -70,6 +70,41 @@ pub const PERSON_THRESHOLD: f32 = 0.4;
 /// [`SMALL_PERSON_THRESHOLD`]: the false boxes seen were all small.
 pub const SMALL_PERSON: f32 = 0.01;
 pub const SMALL_PERSON_THRESHOLD: f32 = 0.6;
+/// A person box that is large is kept from this lower score: on the 56 Witchy frames tagged
+/// `no-people`, Em was found at 0.10 to 0.39 (dark clothes against dark woods, hat brim, a prop in
+/// her lap), 39 of them in a box of a tenth of the frame or more. On Alderbrook Beach (no people in
+/// 17 of 18 frames) the rule adds no false person (todo #640).
+pub const PERSON_LOW_THRESHOLD: f32 = 0.25;
+pub const PERSON_LOW_AREA: f32 = 0.10;
+
+/// Whether a person box of this `score` and share of the frame (0..1) is kept: the usual floors
+/// ([`PERSON_THRESHOLD`], [`SMALL_PERSON_THRESHOLD`] for a small box), or the lower floor for a
+/// box of [`PERSON_LOW_AREA`] or more.
+pub fn keeps_person(score: f32, area: f32) -> bool {
+    (score >= PERSON_THRESHOLD && (score >= SMALL_PERSON_THRESHOLD || area >= SMALL_PERSON))
+        || (score >= PERSON_LOW_THRESHOLD && area >= PERSON_LOW_AREA)
+}
+
+/// An animal box this much inside a person box is the person (a costume, a hat, a cape), not an
+/// animal: on the Witchy shoot a witch read as bird, dog, cow, bear and horse. Things (a wine
+/// glass, a tie) are not dropped: a person holds them. Over 376 Alderbrook and 205 Safari frames
+/// it drops 2 boxes, both on a false person.
+pub const ANIMAL_IN_PERSON: f32 = 0.5;
+
+/// The share of `inner` that lies inside `outer`.
+fn share_inside(inner: &Rect, outer: &Rect) -> f32 {
+    let (w, h) = ((inner.x2.min(outer.x2) - inner.x1.max(outer.x1)).max(0.0), (inner.y2.min(outer.y2) - inner.y1.max(outer.y1)).max(0.0));
+    if inner.area() <= 0.0 { 0.0 } else { w * h / inner.area() }
+}
+
+/// `objects` without the animals that are mostly inside a person box.
+pub fn drop_costume_animals(objects: Vec<Object>, persons: &[Person]) -> Vec<Object> {
+    objects
+        .into_iter()
+        .filter(|o| !(o.animal && persons.iter().any(|p| share_inside(&o.rect, &p.rect) >= ANIMAL_IN_PERSON)))
+        .collect()
+}
+
 /// RT-DETR confidence kept for an animal in [`OBJECT_CLASSES`]. Over a sample
 /// of Safari birds and giraffes (2026-09-05, `examples/objects_probe.rs`) the
 /// true ones scored 0.52 to 0.98.
@@ -695,8 +730,8 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         let mut st = StageMs::default();
         let (persons, objects) = match pair.person.as_mut() {
             Some(model) => {
-                let (mut p, objects) = model.detect_all(&small, PERSON_THRESHOLD, object_threshold)?;
-                p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
+                let (mut p, objects) = model.detect_all(&small, PERSON_LOW_THRESHOLD, object_threshold)?;
+                p.dets.retain(|d| keeps_person(d.score, d.bbox.area() / (uw * uh)));
                 st.person = p.timing.total_ms();
                 (p.dets, objects)
             }
@@ -739,6 +774,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
             Object { class: tag.to_string(), animal, rect: frac(&o.detection), score: o.detection.score }
         })
         .collect();
+    let objects = drop_costume_animals(objects, &persons);
 
     // The downscale's linear brightness, once, for every face's "rest of the
     // frame".
@@ -971,6 +1007,8 @@ pub fn tags_of(s: &Subjects) -> Vec<String> {
     let mut t = Vec::new();
     match s.persons.len() {
         _ if !s.persons_searched => {}
+        // A face is a person even when the person box was missed (a hat brim, dark clothes).
+        0 if !s.faces.is_empty() => t.push("person"),
         0 => t.push("no-people"),
         1 => t.push("person"),
         _ => {
@@ -1073,6 +1111,61 @@ mod tests {
         assert!(old.persons_searched);
         assert_eq!(tags_of(&old), ["no-people"]);
         assert!(old.objects.is_empty());
+    }
+
+    fn person_at(x1: f32, y1: f32, x2: f32, y2: f32) -> Person {
+        Person { rect: Rect { x1, y1, x2, y2 }, score: 0.9, blown: None }
+    }
+
+    /// #640: a person box scoring 0.10 to 0.39 is kept when it is large (the Witchy frames tagged
+    /// no-people), and not when it is small; the old floors stand for the rest.
+    #[test]
+    fn a_large_low_scoring_person_box_is_kept_a_small_one_is_not() {
+        assert!(keeps_person(0.30, 0.17), "Em at 0.30 in 17% of the frame");
+        assert!(!keeps_person(0.30, 0.05), "a small low box is a prop, as before");
+        assert!(!keeps_person(0.20, 0.30), "under the lower floor");
+        assert!(keeps_person(0.45, 0.02) && !keeps_person(0.45, 0.005), "the old small-box rule");
+        assert!(keeps_person(0.65, 0.001), "a sure small person");
+    }
+
+    /// #640: an animal box mostly inside a person box is dropped (a costume, a hat); one beside
+    /// the person, or a thing the person holds, stays.
+    #[test]
+    fn an_animal_inside_a_person_is_dropped_a_thing_or_a_beside_animal_stays() {
+        let persons = [person_at(0.2, 0.2, 0.6, 0.9)];
+        let at = |class: &str, animal: bool, r: (f32, f32, f32, f32)| Object { class: class.into(), animal, rect: Rect { x1: r.0, y1: r.1, x2: r.2, y2: r.3 }, score: 0.9 };
+        let kept = drop_costume_animals(
+            vec![
+                at("bird", true, (0.3, 0.2, 0.5, 0.4)),   // the hat: inside
+                at("dog", true, (0.5, 0.5, 0.7, 0.7)),    // half in, half out: dropped at 50%
+                at("horse", true, (0.7, 0.3, 0.95, 0.9)), // beside the person
+                at("wine-glass", false, (0.3, 0.4, 0.4, 0.5)), // held
+            ],
+            &persons,
+        );
+        let names: Vec<&str> = kept.iter().map(|o| o.class.as_str()).collect();
+        assert_eq!(names, ["horse", "wine-glass"], "{names:?}");
+    }
+
+    /// #640: a face with no person box is still a person.
+    #[test]
+    fn a_face_without_a_person_box_tags_person() {
+        let face = Face {
+            rect: Rect { x1: 0.4, y1: 0.2, x2: 0.5, y2: 0.35 },
+            score: 0.9,
+            landmarks: None,
+            tiled: false,
+            px: (800, 800),
+            luma: None,
+            vs_rest_ev: None,
+            spread_ev: None,
+            left_right_ev: None,
+            top_bottom_ev: None,
+            sharp: None,
+            eyes: None,
+        };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![face], tiled: false, persons_searched: true, objects: vec![] };
+        assert_eq!(tags_of(&s), ["person", "face"]);
     }
 
     fn object(class: &str, animal: bool, score: f32) -> Object {
