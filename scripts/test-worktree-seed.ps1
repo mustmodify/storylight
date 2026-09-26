@@ -77,6 +77,44 @@ try {
     } else {
         Write-Host 'skip  worktree.cmd is not in this checkout'
     }
+
+    # 5. done (#633): a throwaway repo with its own copy of the script (the script finds its
+    # repo from where it lives), so the real worktrees are never in play.
+    $repo = Join-Path $tmp 'repo'
+    New-Item -ItemType Directory -Force -Path (Join-Path $repo 'scripts') | Out-Null
+    Copy-Item $ps1 (Join-Path $repo 'scripts\worktree.ps1')
+    $git = { param($d, $a) & git -C $d -c user.name=t -c user.email=t@t @a 2>&1 | Out-Null }
+    & $git $repo @('init', '-q', '-b', 'main')
+    Set-Content -LiteralPath (Join-Path $repo 'a.txt') -Value 'one'
+    & $git $repo @('add', '-A')
+    & $git $repo @('commit', '-q', '-m', 'first')
+    $rps1 = Join-Path $repo 'scripts\worktree.ps1'
+    function RunHere([string]$verb, [string]$arg) {
+        $p = Start-Process powershell -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$rps1`"", $verb, $arg `
+            -RedirectStandardOutput (Join-Path $tmp 'o.txt') -RedirectStandardError (Join-Path $tmp 'e.txt')
+        return @{ code = $p.ExitCode; out = ((Get-Content -Raw (Join-Path $tmp 'o.txt')) + (Get-Content -Raw (Join-Path $tmp 'e.txt'))) }
+    }
+    $rroot = "$repo-wt"
+    $env:STORYLIGHT_WT_ROOT = $rroot
+    [void](RunHere 'new' 'feat')
+    $wt = Join-Path $rroot 'feat'
+    Check 'new made the worktree' (Test-Path (Join-Path $wt '.git'))
+    New-Item -ItemType Directory -Force -Path (Join-Path $wt 'target\debug') | Out-Null
+    Set-Content -LiteralPath (Join-Path $wt 'target\debug\big.bin') -Value 'build output'
+    Set-Content -LiteralPath (Join-Path $wt 'b.txt') -Value 'work'
+    $r = RunHere 'done' 'feat'
+    Check 'done refuses a tree with uncommitted changes' ($r.code -ne 0 -and (Test-Path $wt))
+    & $git $wt @('add', '-A')
+    & $git $wt @('commit', '-q', '-m', 'work')
+    $r = RunHere 'done' 'feat'
+    Check "done refuses a branch that is not in main yet ($($r.out.Trim()))" ($r.code -ne 0 -and (Test-Path $wt) -and ($r.out -match 'not in main'))
+    & $git $repo @('merge', '-q', '--ff-only', 'wt/feat')
+    $r = RunHere 'done' 'feat'
+    Check "done removes a landed worktree ($($r.out.Trim()))" ($r.code -eq 0 -and -not (Test-Path $wt))
+    $left = (& git -C $repo branch --list 'wt/feat') -join ''
+    Check 'and its branch' ($left -eq '')
+    $r = RunHere 'done' 'staging'
+    Check 'done never touches staging' ($r.code -ne 0)
 }
 finally {
     Remove-Item Env:STORYLIGHT_WT_ROOT -ErrorAction SilentlyContinue

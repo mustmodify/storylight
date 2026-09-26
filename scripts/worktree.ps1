@@ -5,6 +5,8 @@
 #   .\scripts\worktree.ps1 seed [<checkout>] # refresh the seed from a checkout's target\ (default: the
 #                                            # staging worktree, after a green staging run)
 #   .\scripts\worktree.ps1 staging           # create the staging branch + worktree if missing (seeded)
+#   .\scripts\worktree.ps1 done <name>       # after landing: remove worktree <name>, its target\ and its branch,
+#                                            # refused unless wt/<name> is in main and the tree is clean (#633)
 #
 # <root> is the worktree root, <main checkout>-wt (the dev tools' default).
 #
@@ -29,7 +31,7 @@
 # it rebuilds it under the same name (a changed compiler or tracked
 # environment variable); if a seeded worktree ever behaves oddly, `seed` again.
 param(
-    [Parameter(Position = 0, Mandatory = $true)][ValidateSet('new', 'seed', 'staging')] [string]$Action,
+    [Parameter(Position = 0, Mandatory = $true)][ValidateSet('new', 'seed', 'staging', 'done')] [string]$Action,
     [Parameter(Position = 1)] [string]$Arg
 )
 
@@ -138,6 +140,32 @@ switch ($Action) {
         if (Test-Path $seed) { Remove-Item -Recurse -Force $seed }  # removes links only; the source keeps its files
         Rename-Item $tmp (Split-Path -Leaf $seed)
         Write-Host "seed $seed refreshed from $src ($n files linked, our crates removed)"
+    }
+
+    'done' {
+        # A landed worktree's target\ is 10 to 100 GB; C: hit 0 bytes free on 2026-09-20 (#633).
+        if (-not $Arg) { throw "usage: worktree.ps1 done <name>" }
+        if ($Arg -in 'staging', 'green', '_deps') { throw "'$Arg' is not a builder worktree" }
+        $dir = Join-Path $root $Arg
+        $branch = "wt/$Arg"
+        if (-not (Test-Path (Join-Path $dir '.git'))) { throw "no worktree at $dir" }
+        $dirty = @(Native { git -C $dir status --porcelain })
+        if ($dirty.Count -gt 0) { throw "$dir has uncommitted changes; commit or discard them first:`n$($dirty -join "`n")" }
+        Native { git -C $repo merge-base --is-ancestor $branch main } | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "$branch is not in main yet (land it first); nothing removed" }
+        $target = Join-Path $dir 'target'
+        $before = (Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($dir).Substring(0, 1))).Free
+        if (Test-Path $target) {
+            # cmd's rmdir is much faster than Remove-Item on a build folder; hard links drop one name each.
+            cmd /c rmdir /s /q "$target"
+            if (Test-Path $target) { throw "could not remove $target (is a build or an exe still running there?)" }
+        }
+        Native { git -C $repo worktree remove --force $dir }
+        if ($LASTEXITCODE -ne 0) { throw "git worktree remove failed" }
+        Native { git -C $repo branch -d $branch }
+        if ($LASTEXITCODE -ne 0) { throw "git branch -d $branch failed" }
+        $after = (Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($dir).Substring(0, 1))).Free
+        Write-Host ("removed worktree {0} and branch {1}; {2:N1} GB freed ({3:N1} GB free now)" -f $dir, $branch, (($after - $before) / 1GB), ($after / 1GB))
     }
 
     'new' {

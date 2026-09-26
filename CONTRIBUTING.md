@@ -22,7 +22,11 @@ JW runs the app from its `target/`.
 
 ```powershell
 scripts\worktree.cmd new <name>    # from any checkout of the repo
-```
+scripts\worktree.cmd done <name>   # right after the landing: removes the worktree, its branch and its target\n```
+
+A worktree's `target\` is 10 to 100 GB and C: hit 0 bytes free on 2026-09-20 (#633), so run `done` as
+soon as the branch is in main. It refuses a branch that is not in main and a tree with uncommitted
+changes, and prints the GB it freed. The build lease also refuses to start below 20 GB free.
 
 `scripts\worktree.cmd` runs `worktree.ps1` with the execution policy set, so
 the same line works from cmd, PowerShell and a session's Bash or PowerShell

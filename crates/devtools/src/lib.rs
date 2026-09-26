@@ -241,6 +241,69 @@ pub fn save_store_settings(s: &DevSettings) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------------ free disk space
+
+/// A build lease is refused below this much free space on the build's drive: 2026-09-20 C: hit 0
+/// bytes free in the middle of a build (LNK1180, "no space on device") with 24 to 98 GB targets
+/// of landed worktrees still on it (#633). A cold build writes 10 to 25 GB.
+pub const LEASE_MIN_FREE_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// What the drive reports in a test: plenty, unless a test says otherwise.
+    static FREE_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn set_free_bytes(v: Option<u64>) {
+    FREE_OVERRIDE.with(|f| f.set(v));
+}
+
+#[cfg(windows)]
+mod disk {
+    extern "system" {
+        pub fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+}
+
+/// Bytes free to this user on the drive holding `path` (its nearest existing folder), or None when
+/// it cannot be read (then nothing is refused: a broken check must not stop the builds).
+fn free_bytes(path: &str) -> Option<u64> {
+    #[cfg(test)]
+    {
+        if let Some(v) = FREE_OVERRIDE.with(|f| f.get()) {
+            return Some(v);
+        }
+        let _ = path;
+        return Some(u64::MAX);
+    }
+    #[cfg(not(test))]
+    disk_free_bytes(path)
+}
+
+/// The drive's real free bytes (what [`free_bytes`] answers outside a test).
+fn disk_free_bytes(path: &str) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut p = std::path::PathBuf::from(path);
+        while !p.exists() {
+            if !p.pop() {
+                return None;
+            }
+        }
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut avail = 0u64;
+        let ok = unsafe { disk::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(avail)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 // ------------------------------------------------------------------ clock
 
 #[cfg(test)]
@@ -1928,6 +1991,15 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     let wt = args.req("worktree_path", "the folder the build runs in")?;
     let cmd = args.req("command", "the cargo command you will run, e.g. cargo test -j 2 -p storylight")?;
     let est = estimate(args)?.ok_or("estimate_min is required: how long the command will take, generously (a cold -j 2 build is ~13 min before tests).")?;
+    if let Some(free) = free_bytes(wt) {
+        if free < LEASE_MIN_FREE_BYTES {
+            return Err(format!(
+                "Refused: only {:.1} GB is free on the drive of {wt}, under the {} GB a build needs (C: hit 0 bytes free on 2026-10-27, #633). Free space first: `scripts/worktree.cmd done <name>` removes the target folder of a worktree that has landed.",
+                free as f64 / (1u64 << 30) as f64,
+                LEASE_MIN_FREE_BYTES >> 30
+            ));
+        }
+    }
     let tx = immediate(conn)?;
     tick(&tx, max)?;
     let live: Option<(i64, String)> = tx
@@ -2984,6 +3056,26 @@ mod tests {
     /// #606 (JW, 2026-09-13, "a cold build always runs alone"): a cold lease uses
     /// every core, so while one holds no other lease does, and it starts holding
     /// only when none does. Warm leases still hold two at a time.
+    /// #633: a build lease is refused below the free-space floor, naming how much is free, and
+    /// granted again once there is room.
+    #[test]
+    fn a_build_lease_is_refused_when_the_drive_is_nearly_full() {
+        let w = World::new("lease-free-space");
+        let args = json!({"agent": "a", "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30});
+        set_free_bytes(Some(5 * 1024 * 1024 * 1024));
+        w.refused("build_lease_add", args.clone(), "5.0 GB is free");
+        set_free_bytes(Some(LEASE_MIN_FREE_BYTES));
+        w.ok("build_lease_add", args);
+        set_free_bytes(None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_drive_reports_its_free_space_for_a_folder_that_does_not_exist_yet() {
+        let free = disk_free_bytes(&std::env::temp_dir().join("no-such-folder").join("x").to_string_lossy()).expect("a reading");
+        assert!(free > 0, "{free}");
+    }
+
     fn add_lease(w: &World, agent: &str, cold: bool) -> i64 {
         lease_id(&w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30, "cold": cold})))
     }
