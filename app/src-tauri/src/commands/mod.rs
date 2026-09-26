@@ -360,6 +360,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
+        id: "hdr.output.render",
+        label: "Make an HDR merge's picture again under its choices",
+        menu: &[],
+        bindings: &[],
+        params: HDR_MOSAIC_PARAMS,
+        enabled: always,
+        run: hdr::render,
+        mcp: None,
+    },
+    CommandSpec {
         id: "hdr.mosaic.open",
         label: "Open an HDR merge's Draft",
         menu: &[],

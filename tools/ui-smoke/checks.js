@@ -356,6 +356,52 @@
     }
   });
 
+  // --- tiles ask for a picture as large as they are drawn (#645 step 0) -------------------
+  section("tile picture sizes", () => {
+    ok("a 430 x 640 drawer tile at 1x wants the 640 px thumbnail (the long edge decides)", thumbPxFor(430, 640, 1) === 640);
+    ok("...at 1.5x the 1024 one, and at 2x the rendered picture", thumbPxFor(430, 640, 1.5) === 1024 && thumbPxFor(430, 640, 2) === 0);
+    ok("a 210 px stack card wants 256 at 1x and 420 at 2x", thumbPxFor(210, 210, 1) === 256 && thumbPxFor(210, 210, 2) === 420);
+    ok("an unknown size is the old 320", thumbPxFor(0, 0) === 320);
+    ok("the default tile is never below 320", tileDefaultPx() >= 320 && thumbSrc("E:/x/a.cr3").includes("px=" + tileDefaultPx()));
+    ok("size 0 is the rendered picture", tileSrc("E:/x/a.cr3", 0).startsWith("http://rendered.localhost/") && tileSrc("E:/x/a.cr3", 640).startsWith("http://thumb.localhost/"));
+
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
+    const lib = views.library, wasLib = lib.classList.contains("active");
+    try {
+      lib.classList.add("active"); // the drawer has a size only while the Library shows
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/ts-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "ts", uuid: "u-ts", is_stack: true, count: 2, start: 0, end: 0, frames, name: "TS" };
+      expandStack(g, null);
+      const grid = document.querySelector(".stack-loupe .frame-grid");
+      const fig = grid.querySelector('figure[data-file="a.cr3"]');
+      const img = fig.querySelector("img.thumb");
+      const pxOf = (el) => +new URL(el.src).searchParams.get("px");
+      const r = fig.getBoundingClientRect();
+      const need = thumbPxFor(r.width, r.height);
+      ok("a drawer tile asks for what its drawn size needs", r.width > 0 && img.dataset.px === String(need === 0 ? 0 : Math.max(need, 320)), `${r.width}x${r.height} ${img.dataset.px} ${img.src}`);
+      fig.style.width = "430px";
+      fig.style.height = "640px";
+      fitDrawerTiles(grid);
+      ok("a 430 x 640 tile (at this screen's scale) asks for the size that covers it", img.dataset.px === String(Math.max(320, thumbPxFor(430, 640))), img.dataset.px);
+      fig.style.width = "900px";
+      fig.style.height = "1300px";
+      fitDrawerTiles(grid);
+      ok("a tile larger than the biggest thumbnail asks for the rendered picture", img.src.startsWith("http://rendered.localhost/") && img.dataset.px === "0", img.src);
+      const before = img.src;
+      fitDrawerTiles(grid);
+      ok("...and asking again for the same size changes nothing", img.src === before);
+      fig.style.width = "150px";
+      fig.style.height = "100px";
+      fitDrawerTiles(grid);
+      ok("a small tile goes back to 320, not below", pxOf(img) === 320 && img.src.startsWith("http://thumb.localhost/"), img.src);
+    } finally {
+      lib.classList.toggle("active", wasLib);
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+    }
+  });
+
   // --- zoom in full-view, with the percent of full resolution (#605, #624) ---------------
   section("full-view zoom", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
@@ -4218,6 +4264,24 @@
         fact("hdr.regions.changed", { merge: "someone-else" });
         await wait(30);
         ok("...another merge's change is not this tab's", requests("hdr.mosaic.get").length === gets1 + 1);
+
+        // the saved picture behind the choices: the tab says so and offers to make it again
+        ok("a picture made with these choices shows no notice", !$("hdr-save-picture") && !/other choices/.test($("hdr-panel").textContent));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = { ...got(false), behind: true };
+        window.__SL_BUS_REPLY["hdr.output.render"] = { task: 77 };
+        fact("hdr.regions.changed", { merge: "req-50" });
+        await wait(40);
+        ok("when the saved picture is behind the choices the tab says so and offers the update", !!$("hdr-save-picture") && /other choices/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(0, 200));
+        $("hdr-save-picture").click();
+        await wait(30);
+        ok("Update asks for the picture again by the merge id and follows its task", JSON.stringify(requests("hdr.output.render").slice(-1)) === JSON.stringify([{ merge: "req-50" }]) && hdrState.elig.saving === 77, JSON.stringify(hdrState.elig.saving));
+        fact("task/progress", { id: 77, label: "x", done: 4, total: 12 });
+        ok("its progress shows", /Making the saved picture/.test($("hdr-panel").textContent) && /step 4 of 12/.test($("hdr-panel").textContent), $("hdr-panel").textContent.slice(0, 200));
+        window.__SL_BUS_REPLY["hdr.mosaic.get"] = got(false);
+        const getsBefore = requests("hdr.mosaic.get").length;
+        fact("task/done", { id: 77, label: "x", detail: "C:/p/m1-SL-HDR.dng" });
+        await wait(60);
+        ok("when it is made the tab reads the regions again and the notice is gone", requests("hdr.mosaic.get").length === getsBefore + 1 && hdrState.elig.saving === null && !$("hdr-save-picture"), JSON.stringify(hdrState.elig.saving));
 
         // a refused edit says why, and the tab goes on
         window.__SL_BUS_FAIL["hdr.region.set"] = "the last usable exposure in a region cannot be excluded";

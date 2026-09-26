@@ -100,10 +100,44 @@ function noteThumbVersions(frames) {
 /// own disk cache (keyed by path+mtime+size) has already regenerated it.
 /// Backend side the extra parameter is ignored, so an unversioned URL still
 /// works.
-const thumbSrc = (path, px = 320) => {
+const thumbSrc = (path, px = tileDefaultPx()) => {
   const v = thumbVersions.get(path);
   return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}`;
 };
+
+// A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
+// drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
+// looked blurry enough that JW could not pick from them). The sizes the thumbnail cache holds
+// (ingest THUMB_SIZES), then the 2560 px rendered picture above the largest.
+const THUMB_SIZES = [200, 256, 320, 420, 640, 1024];
+const THUMB_FLOOR = 320; // no tile asks for less: the sizes in use stay few
+
+/// The smallest thumbnail size covering a `cssW` x `cssH` tile at `dpr` device pixels per CSS
+/// pixel (the long edge decides: a thumbnail is sized by its long edge); 0 when even the largest
+/// is too small and the rendered picture is the one to ask for. 320 when the size is unknown.
+function thumbPxFor(cssW, cssH, dpr = window.devicePixelRatio || 1) {
+  const need = Math.max(cssW, cssH) * dpr;
+  if (!(need > 0)) return THUMB_FLOOR;
+  for (const s of THUMB_SIZES) if (s >= need) return s;
+  return 0;
+}
+
+/// What a grid tile (a stack card, about 210 CSS px) asks for on this screen.
+const tileDefaultPx = () => Math.max(THUMB_FLOOR, thumbPxFor(220, 220));
+
+/// The address of a tile's picture at thumbnail size `px`, or the rendered picture for 0.
+const tileSrc = (path, px) => (px ? thumbSrc(path, px) : renderedSrc(path));
+
+/// Point a tile's <img> at the size its drawn size needs. True when that changed its address.
+function fitTileImg(img, path, cssW, cssH) {
+  if (!img || !path || !(cssW > 0) || !(cssH > 0)) return false;
+  const px = thumbPxFor(cssW, cssH);
+  const want = px === 0 ? 0 : Math.max(px, THUMB_FLOOR);
+  if (img.dataset.px === String(want)) return false;
+  img.dataset.px = String(want);
+  img.src = tileSrc(path, want);
+  return true;
+}
 
 // The wait before anything that shouldn't kick off during the app's own initial
 // bootstrap (e.g. a fast collection streaming its first few partials before
