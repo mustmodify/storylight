@@ -416,6 +416,13 @@
       ok("unzoomed, the picture stays centred whatever the centre said", t0.s === 1 && Math.abs(t0.tx) < 1e-6 && Math.abs(t0.ty) < 1e-6 && t0.cx === 0.5 && t0.cy === 0.5);
       const t2 = fullViewTransform(1200, 800, 1.5, 2, 0, 1);
       ok("zoomed 4x, the centre is held inside the picture so no gap opens", Math.abs(t2.cx - 0.125) < 1e-9 && Math.abs(t2.cy - 0.875) < 1e-9 && Math.abs(t2.tx) < 1e-6);
+      const vis0 = fullViewVisible(fullViewTransform(1200, 800, 1.5, 2, 0.5, 0.5), 1200, 800);
+      ok("zoomed 4x, a quarter of the picture is in view, from the centre", vis0.every((v, i) => Math.abs(v - [0.375, 0.375, 0.25, 0.25][i]) < 1e-9), JSON.stringify(vis0));
+      const dw = fullViewDeepWindow([0.4, 0.4, 0.2, 0.2]);
+      ok("the full-resolution window reaches a margin past the view", dw.every((v, i) => Math.abs(v - [0.36, 0.36, 0.28, 0.28][i]) < 1e-9), JSON.stringify(dw));
+      ok("...and stops at the picture's edge", JSON.stringify(fullViewDeepWindow([0, 0, 0.1, 0.1]).map((v) => +v.toFixed(6))) === "[0,0,0.12,0.12]");
+      ok("a window covers a view inside it and not one that has moved out", fullViewCovers(dw, [0.4, 0.4, 0.2, 0.2]) && !fullViewCovers(dw, [0.45, 0.4, 0.2, 0.2]) && !fullViewCovers(null, [0, 0, 1, 1]));
+      ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=E%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
       const at = fullViewPointAt(fullViewTransform(1200, 800, 1.5, 1, 0.5, 0.5), 600, 400);
       ok("the window's centre is the picture's centre at any zoom", Math.abs(at.x - 0.5) < 1e-9 && Math.abs(at.y - 0.5) < 1e-9);
       ok("2560 px of an 8192 px photo reads 31%", fullViewPercent(2560, 8192) === "31%");
@@ -467,13 +474,8 @@
       }
       ok("zoom stops at 8x of the fitted size", fullView.level === FV_ZOOM_MAX, String(fullView.level));
       const longDevice = Math.max(fullView.t.s * fullView.t.fw, fullView.t.s * fullView.t.fh) * dpr;
-      ok("zoomed past the rendered picture's resolution, the raw is asked for, once, as the deeper render",
-        longDevice > FV_RENDER_PX && fullView.deepAsks === 1 && (el.querySelector(".fv-deep").getAttribute("src") || "").includes("px=" + FV_DEEP_PX), `${longDevice} ${fullView.deepAsks}`);
-      fullViewApply(true);
-      ptr("pointerdown", 300, 300);
-      ptr("pointermove", 250, 250);
-      ptr("pointerup", 250, 250);
-      ok("...and not again for more zoom or a pan", fullView.deepAsks === 1);
+      ok("zoomed past the rendered picture's resolution, the full-resolution window is on its way once the view rests (not asked for per click)",
+        longDevice > FV_RENDER_PX && fullView.deepTimer !== null && fullView.deepAsks === 0, `${longDevice} ${fullView.deepAsks}`);
       flagGlowPaint(el, frames[0].path);
       ok("the flag glow is off while zoomed", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
 
@@ -5536,6 +5538,46 @@
       }
     } catch (e) {
       results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the full-resolution window: asked for once the view rests, again only when the view
+    //     leaves it (#636) -------------------------------------------------------------
+    try {
+      const savedMs = FV_DEEP_MS;
+      const frames = ["a"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/zd-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "fvd", uuid: "u-fvd", is_stack: true, count: 1, start: 0, end: 0, frames, name: "FVD" };
+      try {
+        FV_DEEP_MS = 20;
+        dimsMap[frames[0].path.toLowerCase()] = [8192, 5464];
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
+        ok("clicks in a row make one request, not one each", fullView.deepAsks === 0 && fullView.deepTimer !== null);
+        await wait(120);
+        ok("a rested view asks for the window of the photo in view, at 1:1", fullView.deepAsks === 1 && fullView.deepUrl.includes("win=") && fullView.deepUrl.includes(encodeURIComponent(frames[0].path)), fullView.deepUrl);
+        // As if it had arrived: the window is now the one drawn.
+        fullView.deep = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        const w = fullView.deep.slice();
+        fullView.cx += w[2] * 0.05;
+        fullViewApply(false);
+        ok("a short pan inside the window's margin asks for nothing", fullView.deepTimer === null && fullView.deepAsks === 1);
+        fullView.cx += w[2] * 0.5;
+        fullViewApply(false);
+        ok("a pan out of it asks again once the view rests", fullView.deepTimer !== null);
+        await wait(120);
+        ok("...for the new part", fullView.deepAsks === 2 && fullView.deepUrl.includes("win="));
+        fullViewZoomOut();
+        fullViewZoomOut();
+        fullViewZoomOut();
+        ok("fitted again, the window is gone and nothing is pending", fullView.deep === null && fullView.deepTimer === null && !el.querySelector(".fv-deep").classList.contains("shown"));
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[frames[0].path.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------

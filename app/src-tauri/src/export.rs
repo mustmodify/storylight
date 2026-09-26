@@ -178,6 +178,36 @@ pub fn develop_photo_as(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     with_edit: bool,
 ) -> Result<Developed, Failure> {
+    let mut developed = develop_with(cat, src, cancel, with_edit, &mut |vp| match long_edge {
+        Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
+        _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
+    })?;
+    if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < developed.image.w.max(developed.image.h)) {
+        developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
+    }
+    Ok(developed)
+}
+
+/// One window of the developed photo at 1:1 (`win`: x, y, w, h as fractions of the frame; see
+/// `Viewport::export_window_rgb8`), the full-resolution pixels of that part with the stored edit.
+/// Larger than `max_edge` on its long side, it is shrunk to that. #636.
+pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<Developed, Failure> {
+    let mut developed = develop_with(cat, src, cancel, true, &mut |vp| vp.export_window_rgb8(win))?;
+    if developed.image.w.max(developed.image.h) > max_edge {
+        developed.image = shrink(developed.image, max_edge).map_err(|e| failed(format!("{e:#}")))?;
+    }
+    Ok(developed)
+}
+
+/// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`
+/// on the engine; what [`develop_photo_as`] and [`develop_window`] do before they differ.
+fn develop_with(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    with_edit: bool,
+    draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
+) -> Result<Developed, Failure> {
     let edit = if with_edit { crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default() } else { Default::default() };
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
@@ -195,19 +225,13 @@ pub fn develop_photo_as(
         // As Develop shows it: a raw's lens correction goes on too.
         vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
         crate::apply_edit(&mut vp, &edit);
-        match long_edge {
-            Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
-            _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
-        }
+        draw(&mut vp)
     })();
     park(vp);
-    let mut image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
+    let image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
     })?;
-    if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < image.w.max(image.h)) {
-        image = shrink(image, le).map_err(|e| failed(format!("{e:#}")))?;
-    }
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
         flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
