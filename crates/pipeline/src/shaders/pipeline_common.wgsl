@@ -8,6 +8,18 @@
 // -- they belong to display.wgsl only, since a content histogram shouldn't
 // move because of corner shading.
 
+// The edge-aware base plane (#650, guided.wgsl): the log2 luminance of the working image smoothed
+// along edges, at most about 1024 px on its long side, sampled bilinear over the frame. A stand-in
+// of one texel holding -1000 means there is none (a preview, a failed build).
+@group(0) @binding(5) var base_img: texture_2d<f32>;
+
+// How much brighter the pixel's local surroundings are than the pixel itself (>1 for a pixel in a
+// bright neighbourhood darker than it), set by graded_color for this invocation and read by `tone`
+// and `top_tone`: Highlights and Shadows weigh `luma(c) * G_RATIO`, the pixel's own luminance
+// scaled to its local base, so the gain follows the neighbourhood (edge-aware) and the detail
+// inside it keeps its contrast. 1.0 = weigh the pixel by itself, as before the plane existed.
+var<private> G_RATIO: f32 = 1.0;
+
 struct Params {
     // x: exposure (EV), y: contrast, zw: letterbox scale
     ev_contrast: vec4<f32>,
@@ -117,8 +129,9 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: 
     let highlights = select(highlights_in, 0.0, raw_look);
     let whites = select(whites_in, 0.0, raw_look);
 
-    let hw = smoothstep(0.35, 1.0, l);
-    let sw = 1.0 - smoothstep(0.0, 0.55, l);
+    let lb = l * G_RATIO; // the local brightness the weights read (#650)
+    let hw = smoothstep(0.35, 1.0, lb);
+    let sw = 1.0 - smoothstep(0.0, 0.55, lb);
     col = col * exp2(highlights * hw * 1.2);
     col = col * exp2(shadows * sw * 1.2);
 
@@ -138,7 +151,7 @@ const RAW_HIGHLIGHTS_STRENGTH = 0.8;
 const RAW_WHITES_STRENGTH = 0.4;
 fn top_tone(c: vec3<f32>, highlights: f32, whites: f32) -> vec3<f32> {
     var col = c;
-    let hw = smoothstep(0.35, 1.0, luma(col));
+    let hw = smoothstep(0.35, 1.0, luma(col) * G_RATIO);
     col = col * exp2(highlights * hw * RAW_HIGHLIGHTS_STRENGTH);
     let ww = smoothstep(0.5, 1.0, luma(col));
     col = col * (1.0 + whites * RAW_WHITES_STRENGTH * ww);
@@ -434,6 +447,12 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
 
     c = white_balance(c, params.orient_wb_sat.y, params.orient_wb_sat.z);
     c = c * exp2(params.ev_contrast.x);
+    // The local base (#650): how bright this pixel's surroundings are, in proportion to the pixel.
+    G_RATIO = 1.0;
+    let base_log = textureSampleLevel(base_img, samp, suv, 0.0).r;
+    if (base_log > -100.0) {
+        G_RATIO = clamp(exp2(base_log) / max(raw_luma, 1e-4), 0.125, 8.0);
+    }
     c = tone(c, params.vib_tone.y, params.vib_tone.z, params.vib_tone.w, params.blacks_curve.x);
 
     // Contrast pivots on middle grey so it does not shift overall brightness.
