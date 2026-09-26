@@ -5,6 +5,8 @@
 #   .\scripts\worktree.ps1 seed [<checkout>] # refresh the seed from a checkout's target\ (default: the
 #                                            # staging worktree, after a green staging run)
 #   .\scripts\worktree.ps1 staging           # create the staging branch + worktree if missing (seeded)
+#   .\scripts\worktree.ps1 prune [<checkout>]  # delete a checkout's target\debug\incremental and examples (default: staging):
+#                                            # about a third of a 60 GB staging target, rebuilt on the next run (#633)
 #   .\scripts\worktree.ps1 done <name>       # after landing: remove worktree <name>, its target\ and its branch,
 #                                            # refused unless wt/<name> is in main and the tree is clean (#633)
 #
@@ -31,7 +33,7 @@
 # it rebuilds it under the same name (a changed compiler or tracked
 # environment variable); if a seeded worktree ever behaves oddly, `seed` again.
 param(
-    [Parameter(Position = 0, Mandatory = $true)][ValidateSet('new', 'seed', 'staging', 'done')] [string]$Action,
+    [Parameter(Position = 0, Mandatory = $true)][ValidateSet('new', 'seed', 'staging', 'done', 'prune')] [string]$Action,
     [Parameter(Position = 1)] [string]$Arg
 )
 
@@ -88,6 +90,24 @@ function Copy-Linked([string]$from, [string]$to) {
     return $n
 }
 
+
+# A checkout's target\debug\examples (every example links the whole library: 18 GB of staging's 60) and
+# target\debug\incremental (9 GB) are only caches of work cargo repeats on the next run. Remove them and
+# say how much that freed. #633.
+function Prune-Target([string]$checkout) {
+    $debug = Join-Path (Join-Path $checkout 'target') 'debug'
+    $freed = 0
+    foreach ($sub in 'examples', 'incremental') {
+        $dir = Join-Path $debug $sub
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $size = (Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        cmd /c rmdir /s /q "$dir"
+        if (Test-Path -LiteralPath $dir) { throw "could not remove $dir (is a build running there?)" }
+        $freed += $size
+    }
+    Write-Host ("pruned {0}: {1:N1} GB freed (examples and incremental; the next build recreates them)" -f $checkout, ($freed / 1GB))
+}
+
 function Ensure-Staging {
     $dir = Join-Path $root 'staging'
     Native { git -C $repo rev-parse --verify --quiet refs/heads/staging } | Out-Null
@@ -140,6 +160,9 @@ switch ($Action) {
         if (Test-Path $seed) { Remove-Item -Recurse -Force $seed }  # removes links only; the source keeps its files
         Rename-Item $tmp (Split-Path -Leaf $seed)
         Write-Host "seed $seed refreshed from $src ($n files linked, our crates removed)"
+        # The seed is done with the source's examples and incremental folders: below 100 GB free they go.
+        $free = (Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($src).Substring(0, 1))).Free
+        if ($free -lt 100GB) { Prune-Target $from }
     }
 
     'done' {
@@ -166,6 +189,11 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw "git branch -d $branch failed" }
         $after = (Get-PSDrive -Name ([System.IO.Path]::GetPathRoot($dir).Substring(0, 1))).Free
         Write-Host ("removed worktree {0} and branch {1}; {2:N1} GB freed ({3:N1} GB free now)" -f $dir, $branch, (($after - $before) / 1GB), ($after / 1GB))
+    }
+
+    'prune' {
+        $from = if ($Arg) { $Arg } else { Join-Path $root 'staging' }
+        Prune-Target $from
     }
 
     'new' {

@@ -115,6 +115,17 @@ try {
     Check 'and its branch' ($left -eq '')
     $r = RunHere 'done' 'staging'
     Check 'done never touches staging' ($r.code -ne 0)
+
+    # 6. prune (#633): examples and incremental go, the dependencies stay
+    $pc = Join-Path $tmp 'prunable'
+    foreach ($d in 'examples', 'incremental', 'deps') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $pc "target\debug\$d") | Out-Null
+        Set-Content -LiteralPath (Join-Path $pc "target\debug\$d\f.bin") -Value 'x'
+    }
+    $err = Hosted 'prune' $pc
+    Check "prune finishes with no error ($($err -join ' | '))" ($err.Count -eq 0)
+    Check 'prune removes examples and incremental' (-not (Test-Path (Join-Path $pc 'target\debug\examples')) -and -not (Test-Path (Join-Path $pc 'target\debug\incremental')))
+    Check 'prune keeps the dependencies' (Test-Path (Join-Path $pc 'target\debug\deps\f.bin'))
 }
 finally {
     Remove-Item Env:STORYLIGHT_WT_ROOT -ErrorAction SilentlyContinue
