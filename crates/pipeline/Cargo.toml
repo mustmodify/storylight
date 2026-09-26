@@ -15,6 +15,8 @@ rayon = "1"
 raw-window-handle = "0.6"
 # The lensfun lens-profile reader (src/lensfun.rs, #604); the version the catalog crate pins.
 quick-xml = "0.41"
+# The packed merge DNG (src/dngpack.rs, #628) holds Deflate tiles; the format probe (examples/hdr_format_probe.rs) uses it too.
+flate2 = "1"
 # A float raw (an HDR merge) reaches the GPU as half floats (lib.rs `finish_raw`).
 half = { version = "2", features = ["bytemuck"] }
 # The HDR mosaic of regions (src/hdr_regions.rs) is persisted as text.
@@ -38,8 +40,6 @@ features = ["Win32_Foundation", "Win32_System_Threading"]
 
 [dev-dependencies]
 walkdir = "2"
-# The format probe (examples/hdr_format_probe.rs, WP6) compresses a merged plane as a DNG Deflate strip does.
-flate2 = "1"
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
 storylight-library = { path = "../library" }
