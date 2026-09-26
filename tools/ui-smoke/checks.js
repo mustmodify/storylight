@@ -356,6 +356,52 @@
     }
   });
 
+  // --- tiles ask for a picture as large as they are drawn (#645 step 0) -------------------
+  section("tile picture sizes", () => {
+    ok("a 430 x 640 drawer tile at 1x wants the 640 px thumbnail (the long edge decides)", thumbPxFor(430, 640, 1) === 640);
+    ok("...at 1.5x the 1024 one, and at 2x the rendered picture", thumbPxFor(430, 640, 1.5) === 1024 && thumbPxFor(430, 640, 2) === 0);
+    ok("a 210 px stack card wants 256 at 1x and 420 at 2x", thumbPxFor(210, 210, 1) === 256 && thumbPxFor(210, 210, 2) === 420);
+    ok("an unknown size is the old 320", thumbPxFor(0, 0) === 320);
+    ok("the default tile is never below 320", tileDefaultPx() >= 320 && thumbSrc("E:/x/a.cr3").includes("px=" + tileDefaultPx()));
+    ok("size 0 is the rendered picture", tileSrc("E:/x/a.cr3", 0).startsWith("http://rendered.localhost/") && tileSrc("E:/x/a.cr3", 640).startsWith("http://thumb.localhost/"));
+
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
+    const lib = views.library, wasLib = lib.classList.contains("active");
+    try {
+      lib.classList.add("active"); // the drawer has a size only while the Library shows
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/ts-${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "ts", uuid: "u-ts", is_stack: true, count: 2, start: 0, end: 0, frames, name: "TS" };
+      expandStack(g, null);
+      const grid = document.querySelector(".stack-loupe .frame-grid");
+      const fig = grid.querySelector('figure[data-file="a.cr3"]');
+      const img = fig.querySelector("img.thumb");
+      const pxOf = (el) => +new URL(el.src).searchParams.get("px");
+      const r = fig.getBoundingClientRect();
+      const need = thumbPxFor(r.width, r.height);
+      ok("a drawer tile asks for what its drawn size needs", r.width > 0 && img.dataset.px === String(need === 0 ? 0 : Math.max(need, 320)), `${r.width}x${r.height} ${img.dataset.px} ${img.src}`);
+      fig.style.width = "430px";
+      fig.style.height = "640px";
+      fitDrawerTiles(grid);
+      ok("a 430 x 640 tile (at this screen's scale) asks for the size that covers it", img.dataset.px === String(Math.max(320, thumbPxFor(430, 640))), img.dataset.px);
+      fig.style.width = "900px";
+      fig.style.height = "1300px";
+      fitDrawerTiles(grid);
+      ok("a tile larger than the biggest thumbnail asks for the rendered picture", img.src.startsWith("http://rendered.localhost/") && img.dataset.px === "0", img.src);
+      const before = img.src;
+      fitDrawerTiles(grid);
+      ok("...and asking again for the same size changes nothing", img.src === before);
+      fig.style.width = "150px";
+      fig.style.height = "100px";
+      fitDrawerTiles(grid);
+      ok("a small tile goes back to 320, not below", pxOf(img) === 320 && img.src.startsWith("http://thumb.localhost/"), img.src);
+    } finally {
+      lib.classList.toggle("active", wasLib);
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+    }
+  });
+
   // --- zoom in full-view, with the percent of full resolution (#605, #624) ---------------
   section("full-view zoom", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
