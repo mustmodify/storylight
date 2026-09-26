@@ -137,6 +137,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #636, measured: how long a full-resolution window of a real raw takes, the part of
+    /// "click to sharp" that is ours (the page adds its 180 ms rest and the image decode).
+    /// `SL_REAL_RAW=<a .CR3> cargo test -p storylight --bin storylight window_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn window_timing_on_a_real_raw() {
+        let Ok(raw) = std::env::var("SL_REAL_RAW") else {
+            eprintln!("skipping: SL_REAL_RAW names no raw");
+            return;
+        };
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("window_timing_on_a_real_raw") {
+            return;
+        }
+        let (root, cat, _coll) = fixture("window-timing");
+        // What a 2560x1440 view asks for (the view and 20% of it past each side), as fractions of a
+        // 45 MP frame: 100% shows 2560 of 8192 photosites across; 8x of fitted shows an eighth.
+        let cases = [("100%, centre", [0.28, 0.31, 0.44, 0.37]), ("100%, panned", [0.0, 0.0, 0.44, 0.37]), ("8x, centre", [0.41, 0.41, 0.175, 0.175]), ("8x, other", [0.20, 0.55, 0.175, 0.175])];
+        for round in 0..2 {
+            for (label, win) in cases {
+                let t = std::time::Instant::now();
+                let jpeg = render_window(&cat, &raw, win).expect("a window of the raw");
+                let img = image::load_from_memory(&jpeg).unwrap();
+                eprintln!("round {round} {label:<14} {:>5} ms  {}x{} px, {} KB", t.elapsed().as_millis(), img.width(), img.height(), jpeg.len() / 1024);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The launch sweep takes a folder over its cap down under it, oldest first, and leaves one
     /// under its cap alone.
     #[test]
