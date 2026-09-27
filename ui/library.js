@@ -2765,18 +2765,32 @@ function wireLoupeResize(loupe, stackId) {
   const stored = storedLoupeH(stackId);
   if (stored) loupe.style.height = clampLoupeH(stored) + "px";
   let dragging = false;
+  // Where the bar was grabbed (px below the drawer's top edge) and where the drawer's bottom is: the top edge stays
+  // under the pointer by that much, so the first move does not jump by where on the bar it was grabbed (#654).
+  let grab = 0;
+  let bottom = 0;
   handle.addEventListener("pointerdown", (e) => {
     // Full height is a CSS !important 100vh: a drag would store an inline
     // height that is hidden now and surprises the next normal open.
     if (loupe.classList.contains("full")) return;
+    const r = loupe.getBoundingClientRect();
+    grab = e.clientY - r.top;
+    bottom = r.bottom;
     dragging = true;
     try { handle.setPointerCapture(e.pointerId); } catch (er) {}
     loupe.style.transition = "none";
     e.preventDefault();
+    e.stopPropagation(); // the press is the bar's: nothing behind it (the selection rectangle) starts from it
   });
   handle.addEventListener("pointermove", (e) => {
     if (!dragging) return;
-    loupe.style.height = clampLoupeH(window.innerHeight - e.clientY) + "px";
+    // A move with no button down means the release was missed (the capture was taken, or the button let go outside
+    // the window): the drag is over, or the drawer would go on following the mouse over the bar.
+    if (e.buttons === 0) {
+      end(e);
+      return;
+    }
+    loupe.style.height = clampLoupeH(bottom - (e.clientY - grab)) + "px";
     layoutDrawer();
   });
   const end = (e) => {
@@ -2789,6 +2803,7 @@ function wireLoupeResize(loupe, stackId) {
   };
   handle.addEventListener("pointerup", end);
   handle.addEventListener("pointercancel", end);
+  handle.addEventListener("lostpointercapture", end);
 }
 
 // Each frame's true aspect, for the justified-rows layout.
@@ -4968,7 +4983,7 @@ document.addEventListener(
   let rb = null;
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest("input, textarea, button, a, select")) return;
+    if (e.target.closest("input, textarea, button, a, select, .loupe-resize")) return; // the drawer's grab bar is not empty space (#654)
     const ctx = contextFor(e.target);
     if (!ctx || e.target.closest(ctx.tileSelector)) return;
     const sc = scrollerOf(ctx);

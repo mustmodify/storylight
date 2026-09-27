@@ -5153,6 +5153,95 @@
       results.push({ name: "copy and paste settings keys (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the drawer's grab bar (#654) ------------------------------------------------------------------
+    // JW: near the top centre of the drawer it "shrinks, seemingly to avoid" the mouse, and grabbing the bar also
+    // drag-selects. The press on the bar started the rubber band as well; the band takes pointer capture on the page
+    // on its first move, so the bar never saw the release and stayed "dragging": the drawer then followed the mouse
+    // over the bar with no button down. The bar's drag also set the height from the pointer alone, so the first move
+    // jumped by where on the bar it was grabbed.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), frames: frameSelection };
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = [mk("g0", 6), mk("g1", 6), mk("g2", 6)];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        selectedGroupings.clear();
+        frameSelection = new Set();
+        selectedGroupings.add("g1");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
+        await wait(700); // the drawer has finished opening
+        selectedGroupings.clear();
+        const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+        ok("(a stack is open)", !!loupe);
+        loupe.style.height = "340px"; // off the smallest size, so a jump is not hidden by the limit
+        await wait(50);
+        const handle = loupe.querySelector(".loupe-resize");
+        const ptr = (type, target, x, y, extra = {}) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 21, buttons: type === "pointerup" ? 0 : 1, ...extra }));
+        const height = () => loupe.getBoundingClientRect().height;
+        const top = () => loupe.getBoundingClientRect().top;
+        const x = loupe.getBoundingClientRect().left + loupe.getBoundingClientRect().width / 2;
+
+        // the log the Tech Lead asked for: what the drawer's box and the page's pointer-capture do during a drag
+        const log = [`inner=${window.innerWidth}x${window.innerHeight} loupe=${Math.round(loupe.getBoundingClientRect().top)}..${Math.round(loupe.getBoundingClientRect().bottom)}`];
+        const watch = new MutationObserver(() => log.push(`h=${Math.round(height())}`));
+        watch.observe(loupe, { attributes: true, attributeFilter: ["style", "class"] });
+
+        // 1. a press on the bar starts no rectangle and selects nothing
+        const grabAt = top() + 3; // three pixels into the bar: not on its edge
+        const h0 = height();
+        const top0 = top();
+        ptr("pointerdown", handle, x, grabAt);
+        ptr("pointermove", handle, x, grabAt); // not moved: the bar must not jump to the pointer
+        const jump = Math.abs(height() - h0);
+        ptr("pointermove", handle, x, grabAt - 2);
+        ptr("pointermove", handle, x, grabAt - 30);
+        await wait(30);
+        ok("grabbing the bar draws no selection rectangle", !document.querySelector(".rubber-band"), log.join(" "));
+        ok("...and selects no stack and no frame", selectedGroupings.size === 0 && frameSelection.size === 0, `${[...selectedGroupings]} ${[...frameSelection]}`);
+        // 2. no jump: where on the bar it was grabbed does not change the height; the height then follows the distance moved
+        ok("a press on the bar that has not moved changes nothing (no jump for where it was grabbed)", jump <= 1, `height ${Math.round(h0 + jump)} from ${Math.round(h0)}`);
+        ok("the height then follows the pointer by the distance moved", Math.abs(height() - (h0 + 30)) <= 2, `height ${Math.round(height())} from ${Math.round(h0)}`);
+        ptr("pointerup", handle, x, grabAt - 30);
+        await wait(20);
+        const h1 = height();
+        // 3. released: moving over the bar with no button down does nothing
+        for (const dy of [0, 10, -10, 40]) ptr("pointermove", handle, x, top() + dy, { buttons: 0 });
+        await wait(20);
+        ok("after the release the drawer does not follow the mouse over the bar", Math.abs(height() - h1) <= 1, `height ${Math.round(height())} after ${Math.round(h1)}; ${log.slice(-6).join(" ")}`);
+        // 4. a lost release (the capture taken from the bar, the button let go elsewhere) ends the drag too
+        ptr("pointerdown", handle, x, top() + 3);
+        ptr("pointermove", handle, x, top() - 10);
+        handle.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 21 }));
+        const h2 = height();
+        for (const dy of [0, 20, -20]) ptr("pointermove", handle, x, top() + dy, { buttons: 0 });
+        await wait(20);
+        ok("a drag whose release was lost does not leave the bar following the mouse", Math.abs(height() - h2) <= 1, `height ${Math.round(height())} after ${Math.round(h2)}`);
+        ptr("pointerup", document.body, x, top());
+        // 5. a drag in the drawer's empty space still draws the frames' rectangle (the bar's fix must not break it)
+        watch.disconnect();
+      } finally {
+        closeLoupe();
+        document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
+        selectedGroupings.clear();
+        frameSelection = saved.frames;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "the drawer's grab bar (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
