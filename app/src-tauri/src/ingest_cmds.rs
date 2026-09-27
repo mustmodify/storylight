@@ -274,7 +274,15 @@ fn finish_import(
         let mut rec = cat.import_get(key).map_err(err)?.ok_or_else(|| {
             "Cannot make another copy before the first import succeeds.".to_string()
         })?;
-        rec.copies.push(outcome.destination.clone());
+        // Only a copy that worked is a copy, and once per folder, however its path is spelled (#290): a
+        // backup that failed after 300 of 1,800 files must not read "1 extra copy" from then on. When a
+        // verify will run on the fresh files, the copy is noted when that verify passes ([`finish_verify`]),
+        // not before: a copy that fails its check is no backup either.
+        let spelled = |p: &str| ing::pathkey::canon(p);
+        let verify_pending = verify_after_copy && !outcome.copied_files.is_empty();
+        if outcome.failures.is_empty() && !verify_pending && !rec.copies.iter().any(|c| spelled(c) == spelled(&outcome.destination)) {
+            rec.copies.push(outcome.destination.clone());
+        }
         rec
     } else {
         let copies = cat.import_get(key).map_err(err)?.map(|r| r.copies).unwrap_or_default();
@@ -701,6 +709,12 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
             &format!("verify: {} copies moved or removed since the copy, not checked: {}", report.moved.len(), listed(report.moved.clone())),
         );
     }
+    // An extra copy counts once its verify passed: every file hashed clean, and none failed to copy (#290).
+    if job.extra_copy && !job.had_failures && report.checked > 0 && report.bad.is_empty() {
+        if let Err(e) = cat.import_add_copy(&job.key, &job.destination) {
+            crate::applog::warn("proc", &format!("verify: could not note the extra copy {} on {}: {e}", job.destination, job.key));
+        }
+    }
     if may_mark_verified(job, report) {
         // One conditional UPDATE, not a read and a rewrite of the whole row:
         // the verify holds no import key, so an extra copy, a relink or a new
@@ -1030,6 +1044,32 @@ mod verify_tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// #290: "Make another copy" is recorded only when it worked, and once per folder. A backup that failed
+    /// after 300 of 1,800 files used to read "1 extra copy" from then on, a false record of a backup.
+    #[test]
+    fn an_extra_copy_is_recorded_only_when_it_worked_and_once_per_folder() {
+        let (cat, dir) = catalog("extra-copies");
+        finish_import(&cat, KEY, "hash".into(), &outcome(&["IMG_0001.CR3"], 0, &[], false), false, false, WHEN.into()).unwrap();
+        let to = |dest: &str, failures: &[&str]| {
+            let mut o = outcome(&["IMG_0001.CR3"], 0, failures, false);
+            o.destination = dest.into();
+            o
+        };
+        // A copy that failed part-way is not a copy.
+        finish_import(&cat, KEY, "hash".into(), &to("F:/Backup/Shoot", &["IMG_0002.CR3: disk full"]), true, false, WHEN.into()).unwrap();
+        assert!(stored(&cat).copies.is_empty(), "a failed backup is not recorded: {:?}", stored(&cat).copies);
+        // One that worked is.
+        finish_import(&cat, KEY, "hash".into(), &to("F:/Backup/Shoot", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies, vec!["F:/Backup/Shoot".to_string()]);
+        // The same folder again, spelled another way, is the same copy.
+        finish_import(&cat, KEY, "hash".into(), &to(r"f:\backup\shoot\", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies.len(), 1, "{:?}", stored(&cat).copies);
+        // A second folder is a second copy.
+        finish_import(&cat, KEY, "hash".into(), &to("G:/Other/Shoot", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies.len(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// One file failing does not leave the event's other copies unchecked: the
     /// job still runs and still names a bad copy, but the import is not verified.
     #[test]
@@ -1242,6 +1282,36 @@ mod verify_tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// #290: with a verify to run, an extra copy is noted only when the verify passes: one that fails its check,
+    /// or had a file fail to copy, is no backup, and a clean one is noted once.
+    #[test]
+    fn an_extra_copy_counts_only_when_its_verify_passes() {
+        let (cat, dir) = catalog("extra-verify");
+        finish_import(&cat, KEY, "hash".into(), &outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false), false, false, WHEN.into()).unwrap();
+        let backup = |dest: &str| {
+            let mut o = outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false);
+            o.destination = dest.into();
+            o
+        };
+        // A copy whose verify found a bad file.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("F:/Backup/Shoot"), true, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(2, &["IMG_0001.CR3"], &[]));
+        assert!(stored(&cat).copies.is_empty(), "a backup that fails its check is not one: {:?}", stored(&cat).copies);
+        // The same folder, copied again and clean.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("F:/Backup/Shoot"), true, true, WHEN.into()).unwrap();
+        let job = job.unwrap();
+        finish_verify(&cat, &job, &report(2, &[], &[]));
+        assert_eq!(stored(&cat).copies, vec!["F:/Backup/Shoot".to_string()]);
+        // Verified twice is still one copy.
+        finish_verify(&cat, &job, &report(2, &[], &[]));
+        assert_eq!(stored(&cat).copies.len(), 1);
+        // One whose verify reached nothing (every file moved away) is not noted either.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("G:/Other/Shoot"), true, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(0, &[], &["IMG_0001.CR3", "IMG_0002.CR3"]));
+        assert_eq!(stored(&cat).copies.len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn an_extra_copy_never_changes_the_primary_record() {
         let (cat, dir) = catalog("extra");
@@ -1253,13 +1323,13 @@ mod verify_tests {
         let (record, job) = finish_import(&cat, KEY, "ignored".into(), &extra, true, true, "2026-10-24 13:00:00".into()).unwrap();
         let job = job.expect("an extra copy is verified too");
         assert!(job.extra_copy);
-        assert_eq!((record.destination.as_str(), record.imported_at.as_str(), record.copies.clone()), (DEST, WHEN, vec!["F:/Backup/Shoot".to_string()]));
+        assert_eq!((record.destination.as_str(), record.imported_at.as_str(), record.copies.clone()), (DEST, WHEN, Vec::<String>::new()), "not counted until its verify passes");
 
         let event = finish_verify(&cat, &job, &report(1, &[], &[]));
         assert_eq!(event["ok"].as_bool(), Some(true), "the event still says how the extra copy went");
         assert_eq!(event["destination"].as_str(), Some("F:/Backup/Shoot"));
         let s = stored(&cat);
-        assert!(!s.verified, "a clean extra copy does not verify the primary import");
+        assert!(!s.verified, "a clean extra copy does not verify the primary import (and it is counted now that it passed)");
         assert_eq!((s.destination.as_str(), s.imported_at.as_str(), s.copies), (DEST, WHEN, vec!["F:/Backup/Shoot".to_string()]));
         std::fs::remove_dir_all(dir).ok();
     }

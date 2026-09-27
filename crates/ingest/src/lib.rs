@@ -252,33 +252,48 @@ fn ext_of(p: &Path) -> Option<String> {
     p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
 }
 
-fn vol_output(root: &str) -> Option<String> {
-    let out = std::process::Command::new("cmd")
-        .args(["/C", "vol", root.trim_end_matches('\\')])
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+/// A volume's label and serial number as the app has always spelled them (the label as typed, the serial
+/// as `vol` prints it: `1234-ABCD`), read with one call to Windows (#294). It used to run `cmd /C vol`
+/// twice per card: two console windows flashed per card in the release build, and the English-only text
+/// was parsed (a localized Windows gave a sentence for the label and no serial, so the volume id fell back
+/// to the drive letter and the same card under another letter looked never imported). Event keys hold the
+/// serial, so its spelling must not change.
+#[derive(Debug, PartialEq, Eq)]
+struct VolumeInfo {
+    label: Option<String>,
+    serial: String,
+}
+
+/// `vol`'s spelling of a serial number: the high and low words in hex, upper case.
+fn serial_text(serial: u32) -> String {
+    format!("{:04X}-{:04X}", serial >> 16, serial & 0xFFFF)
+}
+
+#[cfg(windows)]
+fn volume_info(root: &str) -> Option<VolumeInfo> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut label = [0u16; 261];
+    let mut serial = 0u32;
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the buffers are the sizes the call is told.
+    unsafe { GetVolumeInformationW(PCWSTR(wide.as_ptr()), Some(&mut label), Some(&mut serial as *mut u32), None, None, None) }.ok()?;
+    let end = label.iter().position(|&c| c == 0).unwrap_or(label.len());
+    let label = String::from_utf16_lossy(&label[..end]).trim().to_string();
+    Some(VolumeInfo { label: (!label.is_empty()).then_some(label), serial: serial_text(serial) })
+}
+
+#[cfg(not(windows))]
+fn volume_info(_root: &str) -> Option<VolumeInfo> {
+    None
 }
 
 fn volume_label(root: &str) -> Option<String> {
-    // `vol` prints: "Volume in drive D is CANON_DC"
-    let text = vol_output(root)?;
-    let line = text.lines().next()?;
-    if line.contains("has no label") {
-        return None;
-    }
-    let label = line.rsplit(" is ").next()?.trim().to_string();
-    if label.is_empty() {
-        None
-    } else {
-        Some(label)
-    }
+    volume_info(root)?.label
 }
 
 fn volume_serial(root: &str) -> Option<String> {
-    let text = vol_output(root)?;
-    let line = text.lines().find(|l| l.contains("Serial Number"))?;
-    Some(line.rsplit(' ').next()?.trim().to_string())
+    volume_info(root).map(|v| v.serial)
 }
 
 // ---------------------------------------------------------------- group scan
@@ -3732,6 +3747,43 @@ mod crop_tests {
             assert!((centre[0] as f32 - want_r).abs() <= 255.0 * 1.5 / w as f32 + 1.0, "{w}x{h}: red {} at {left},{top}", centre[0]);
             assert!((centre[1] as f32 - want_g).abs() <= 255.0 * 1.5 / h as f32 + 1.0, "{w}x{h}: green {}", centre[1]);
         }
+    }
+
+    /// `vol`'s text for a drive, parsed the old way (what the app did before #294): the compatibility check.
+    fn vol_the_old_way(root: &str) -> (Option<String>, Option<String>) {
+        let out = std::process::Command::new("cmd").args(["/C", "vol", root.trim_end_matches('\\')]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let label = text.lines().next().filter(|l| !l.contains("has no label")).and_then(|l| l.rsplit(" is ").next()).map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+        let serial = text.lines().find(|l| l.contains("Serial Number")).and_then(|l| l.rsplit(' ').next()).map(|l| l.trim().to_string());
+        (label, serial)
+    }
+
+    /// #294: a serial number is spelled the way `vol` prints it, so every event key already stored stays valid.
+    #[test]
+    fn a_serial_is_spelled_as_vol_prints_it() {
+        assert_eq!(serial_text(0x1234_ABCD), "1234-ABCD");
+        assert_eq!(serial_text(0x0000_00FF), "0000-00FF");
+        assert_eq!(serial_text(0xDEAD_0001), "DEAD-0001");
+    }
+
+    /// #294: the label and serial from one call to Windows are what `cmd /C vol` says, on every drive
+    /// this machine has (the same text, so no stored volume id changes).
+    #[cfg(windows)]
+    #[test]
+    fn the_volume_info_is_what_vol_says_for_every_drive_here() {
+        let mut checked = 0;
+        for letter in 'C'..='Z' {
+            let root = format!("{letter}:\\");
+            if !Path::new(&root).exists() {
+                continue;
+            }
+            let (label, serial) = vol_the_old_way(&root);
+            let Some(info) = volume_info(&root) else { continue };
+            assert_eq!(Some(info.serial.clone()), serial, "serial of {root}");
+            assert_eq!(info.label, label, "label of {root}");
+            checked += 1;
+        }
+        assert!(checked >= 1, "no drive to compare");
     }
 
     /// #295: what a card holds beyond raws and JPEGs. The R5's HDR stills (HIF), raw video (CRM) and voice
