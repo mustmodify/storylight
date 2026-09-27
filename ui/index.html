@@ -462,6 +462,8 @@
     .info-k { color: var(--faint); flex: 0 0 64px; }
     /* The value column may shrink and truncate; the label column never does. */
     .info-v { color: var(--dim); min-width: 0; flex: 1 1 auto; }
+    .info-caption { width: 100%; box-sizing: border-box; resize: vertical; min-height: 2.6em; font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line, #3a3a40); border-radius: 4px; padding: 3px 5px; }
+    .info-caption:focus { outline: 1px solid var(--accent, #d9a441); }
     .info-link {
       background: none; border: 0; padding: 0; font: inherit; color: var(--dim);
       cursor: pointer; text-align: left; max-width: 100%; overflow: hidden;

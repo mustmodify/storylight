@@ -1274,6 +1274,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
       ${row("File", `<button class="info-link" id="info-export" title="Save this photo with its edits as a full-size JPEG">Export...</button> <button class="info-link" id="info-export-folder" title="Choose the folder exports go to, then export this photo there">Change folder...</button>`)}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
       <!-- Crop diagram: the whole picture faded, with the kept region outlined.
@@ -1302,12 +1303,64 @@ function renderInfoCard(ctx) {
   const stack = el.querySelector("#info-stack");
   if (coll) coll.onclick = () => backToCollection();
   if (stack) stack.onclick = () => backToGrouping();
+  wireCaption(el, frame.path || null);
   updateCropPreview();
   const prev = el.querySelector("#info-prev");
   const next = el.querySelector("#info-next");
   if (prev) prev.onclick = () => stepDevelop(-1);
   if (next) next.onclick = () => stepDevelop(1);
   renderTechCard(frame.path || null);
+}
+
+// ---- caption (#529) ---------------------------------------------------------
+// The Info card's caption field: loaded from the catalog when the card is built, saved on blur through
+// `photo.caption.set` (one undo step, the same command Claude uses), and kept current when the caption
+// changes any other way (an undo, Claude, a sidecar reseed) through `photo.caption.changed`.
+let captionPath = null; // the photo whose caption the field shows
+let captionSaved = ""; // what the catalog holds for it, to tell an edit from a blur with nothing new
+
+function wireCaption(el, path) {
+  const box = el.querySelector("#info-caption");
+  captionPath = path;
+  captionSaved = "";
+  if (!box || !path) {
+    if (box) box.disabled = true;
+    return;
+  }
+  invoke("photo_caption_get", { path })
+    .then((c) => {
+      if (captionPath !== path) return; // the photo changed while this was asked
+      captionSaved = c || "";
+      if (document.activeElement !== box) box.value = captionSaved;
+    })
+    .catch(() => {});
+  const save = () => {
+    const text = box.value.trim();
+    if (text === captionSaved) return;
+    captionSaved = text;
+    Bus.request("photo.caption.set", { paths: [path], caption: text || null }).catch((e) => slog(`caption: ${e}`, "warn"));
+  };
+  box.addEventListener("blur", save);
+  // Enter saves (a caption is a line or two); Shift+Enter is a newline.
+  box.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // typing here is not a Develop or Library key
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      box.blur();
+    } else if (e.key === "Escape") {
+      box.value = captionSaved;
+      box.blur();
+    }
+  });
+}
+
+if (window.Bus) {
+  window.Bus.on("photo.caption.changed", (p) => {
+    if (!p || !captionPath || (p.path || "").toLowerCase() !== captionPath.toLowerCase().replace(/\\/g, "/")) return;
+    captionSaved = p.caption || "";
+    const box = $("info-caption");
+    if (box && document.activeElement !== box) box.value = captionSaved;
+  });
 }
 
 // ---- technical card ------------------------------------------------------

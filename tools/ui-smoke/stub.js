@@ -206,6 +206,8 @@ window.__TAURI__ = {
         }
         return Promise.resolve(args.id);
       }
+      // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
+      if (cmd === "photo_caption_get") return Promise.resolve(window.__SL_CAPTION === undefined ? null : window.__SL_CAPTION);
       // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets
       // window.__SL_WB = { temp, tint }, or makes it reject with __SL_INVOKE_FAIL.
       if (cmd === "wb_sample") return Promise.resolve(window.__SL_WB || { temp: -12.5, tint: 3 });
