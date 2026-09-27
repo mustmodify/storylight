@@ -199,6 +199,13 @@ const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
 
+const HUE_GET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."}},"required":["path","x","y"]}"#;
+
+const HUE_GET_AGENT: Agent = Agent {
+    about: "The hue a hue-range mask would see at a spot of a photo: pass `x` and `y`, the spot's position as fractions of the frame as the photo is developed (0,0 top left, 1,1 bottom right; read them off frame_render or a sheet). Answers the hue in degrees (0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta) and the saturation in percent, measured as a range mask measures (after the photo's own white balance and Exposure, as the screen encodes it, over a small patch), so setting a hue range to that hue selects that colour. Use it to set a mask's `hue` (develop_set `masks`, kind hue) from something you can see. Reads only; changes nothing. A spot that is blown out, black or grey has no hue and is refused with the reason.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
+};
+
 const MASK_ADD_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","group"]}"#;
 
 const MASK_ADD_AGENT: Agent = Agent {
@@ -377,6 +384,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::wb_eyedropper_run,
         mcp: Some(WB_EYEDROPPER_AGENT),
+    },
+    CommandSpec {
+        id: "develop.hue.get",
+        label: "Read a hue",
+        menu: &[],
+        bindings: &[],
+        params: HUE_GET_PARAMS,
+        enabled: always,
+        run: develop::hue_get_run,
+        mcp: Some(HUE_GET_AGENT),
     },
     CommandSpec {
         id: "develop.mask.add",
@@ -913,6 +930,42 @@ mod tests {
         // The lane is usable afterwards and the flag is still one undo step.
         let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
         assert_eq!(undo["status"], "applied");
+    }
+
+    /// #151: the hue eyedropper reads the hue a range mask would see: a blue spot and a green one on the
+    /// same photo give their own hues (to a degree or two), a grey spot has none, and the command is a read.
+    #[test]
+    fn the_hue_eyedropper_reads_the_hue_of_the_spot_and_refuses_a_grey() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("the_hue_eyedropper_reads_the_hue_of_the_spot_and_refuses_a_grey") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("sl-cmd-huepick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // 300x100: a sky blue third, a leaf green third, a mid grey third
+        image::RgbImage::from_fn(300, 100, |x, _| match x {
+            0..=99 => image::Rgb([90u8, 140, 230]),
+            100..=199 => image::Rgb([60, 160, 50]),
+            _ => image::Rgb([128, 128, 128]),
+        })
+        .save(d.join("hues.png"))
+        .unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let path = d.join("hues.png").to_string_lossy().replace('\\', "/");
+        let (blue, sat) = crate::mutations::develop::hue_at(&cat, &path, 1.0 / 6.0, 0.5).unwrap();
+        assert!((blue - 218.6).abs() < 2.5, "a sky blue: {blue}");
+        assert!((sat - 60.9).abs() < 3.0, "its saturation: {sat}");
+        let (green, _) = crate::mutations::develop::hue_at(&cat, &path, 0.5, 0.5).unwrap();
+        assert!((green - 114.5).abs() < 2.5, "a leaf green: {green}");
+        let grey = crate::mutations::develop::hue_at(&cat, &path, 5.0 / 6.0, 0.5).unwrap_err();
+        assert!(grey.contains("grey"), "{grey}");
+        assert!(crate::mutations::develop::hue_at(&cat, &path, 1.5, 0.5).is_err(), "a spot outside the frame is refused");
+        // the command answers the same, and changes nothing
+        let m = Message::backend("develop.hue.get", json!({"path": path, "x": 1.0 / 6.0, "y": 0.5}));
+        let reply = execute(find("develop.hue.get").unwrap(), &cat, storylight_bus::bus(), &m).unwrap();
+        assert_eq!(reply["hue"].as_f64().unwrap() as f32, blue);
+        assert!(cat.develop_get(&path).unwrap().is_none(), "a read leaves no edit behind");
     }
 
     /// #648: the white balance eyedropper. A grey card under a warm cast: the picker's Temp and Tint

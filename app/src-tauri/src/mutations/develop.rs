@@ -398,6 +398,43 @@ pub fn wb_eyedropper(cat: &Catalog, path: &str, x: f32, y: f32) -> Result<(f32, 
     Ok((round(t), round(n)))
 }
 
+/// The hue (degrees) and saturation (percent) of the spot at (`x`, `y`) of `path`, fractions of the developed
+/// frame, as a hue range mask would read it there: after the photo's own global White Balance and Exposure,
+/// as the screen encodes it (#151). A spot with no hue to speak of (blown, black, or grey) is refused with
+/// the reason, so a range is never set from a colour it cannot select by.
+pub fn hue_at(cat: &Catalog, path: &str, x: f32, y: f32) -> Result<(f32, f32), String> {
+    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("x and y are fractions of the frame, 0 to 1 (0,0 is the top left).".into());
+    }
+    let patch = crate::export::develop_patch_shown(cat, path, x, y, &storylight_pipeline::CancelFlag::default()).map_err(|f| f.message())?;
+    if patch.encoded_used * 2 < patch.of {
+        return Err(format!(
+            "Not a usable spot: {} of the {} pixels there are blown out or black, so its colour cannot be judged. Pick a spot with a colour that is not clipped.",
+            patch.of - patch.encoded_used,
+            patch.of
+        ));
+    }
+    hue_of_encoded(patch.encoded)
+}
+
+/// The hue and saturation of an encoded colour, or why it has none worth selecting by (a grey).
+pub fn hue_of_encoded(c: [f32; 3]) -> Result<(f32, f32), String> {
+    let (h, s) = storylight_pipeline::masks::hue_sat(c);
+    if s < 0.08 {
+        return Err("That spot is grey, so it has no hue to select by. Pick something with a colour.".into());
+    }
+    Ok(((h * 10.0).round() / 10.0, (s * 1000.0).round() / 10.0))
+}
+
+/// `develop.hue.get` (#151): the hue and saturation at a spot, to set a hue range from. Reads only.
+/// Payload: `path`, `x`, `y`.
+pub fn hue_get_run(c: &Ctx) -> Result<Run, String> {
+    let path = c.msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
+    let coord = |k: &str| c.msg.payload.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or(format!("{k} is required (0 to 1, a fraction of the frame)"));
+    let (hue, sat) = hue_at(c.cat, path, coord("x")?, coord("y")?)?;
+    Ok(Run::Done(json!({ "path": path, "hue": hue, "saturation": sat })))
+}
+
 /// `develop.wb.eyedropper.run`: set the photo's Temp and Tint from a spot that should be neutral, as one undo
 /// step in that photo's own Develop history (what moving the two sliders is). Payload: `path`, `x`, `y`.
 pub fn wb_eyedropper_run(c: &Ctx) -> Result<Run, String> {
@@ -469,6 +506,18 @@ fn label(keys: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// #151: a hue picked off the photo is the hue a range mask reads: pure red is 0, a sky blue is near 210,
+    /// and a grey (or nothing) has none to select by.
+    #[test]
+    fn a_hue_is_read_from_the_encoded_colour_and_a_grey_has_none() {
+        assert_eq!(hue_of_encoded([0.9, 0.1, 0.1]).unwrap().0, 0.0);
+        let (h, s) = hue_of_encoded([0.35, 0.55, 0.9]).unwrap();
+        assert!((h - 218.2).abs() < 0.1 && (s - 61.1).abs() < 0.1, "{h} {s}");
+        assert!(hue_of_encoded([0.5, 0.5, 0.5]).unwrap_err().contains("grey"));
+        assert!(hue_of_encoded([0.50, 0.52, 0.5]).is_err(), "a nearly grey spot has no hue worth selecting by");
+        assert!(hue_of_encoded([0.0, 0.0, 0.0]).is_err());
+    }
+
     use super::*;
 
     /// The number after `label` in `line` (`min: -100`), if there is one.
