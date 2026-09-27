@@ -197,3 +197,37 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption, None, "cleared here, removed there");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #265: a change that lands while the drain is reading must leave the photo dirty. The drain reads the state
+/// and the stamps in two steps; with the state first, a flag changed between them gave the old state with the
+/// new stamp, the old flag was written to the sidecar and the newer one marked clean (and so never written).
+#[test]
+fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
+    let dir = scratch("race");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap();
+    let key = media.to_string_lossy().into_owned();
+    let canon = storylight_catalog::canon(&key);
+
+    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20)); // distinct edited_at stamps (they are milliseconds)
+    let (state, stamps) = cat
+        .sidecar_state_hooked(&key, || {
+            // the user rejects the photo while the drain is between its two reads
+            cat.set_flag(&key, -1, Actor::User, SeqId::next()).unwrap();
+        })
+        .unwrap();
+    xmp::write_sidecar(&media, &state).unwrap();
+    cat.sidecar_mark_clean(&key, &stamps).unwrap();
+
+    assert!(cat.sidecar_dirty().unwrap().contains(&canon), "the newer flag is still waiting for its drain (the sidecar got flag {})", state.flag);
+    // ...and the next drain writes it.
+    let (state, stamps) = cat.sidecar_state(&key).unwrap();
+    assert_eq!(state.flag, -1);
+    xmp::write_sidecar(&media, &state).unwrap();
+    cat.sidecar_mark_clean(&key, &stamps).unwrap();
+    assert!(cat.sidecar_dirty().unwrap().is_empty());
+}
