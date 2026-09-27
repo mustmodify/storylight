@@ -1391,8 +1391,7 @@ fn crop_one(
             Err(f) => why = Some(f.message()),
         }
     }
-    let rgb = storylight_ingest::preview_rgb_full(src).map_err(|e| e.to_string())?;
-    let (crop, dims, corner) = storylight_ingest::crop_rgb(&rgb, x, y, size);
+    let (crop, dims, corner) = storylight_ingest::preview_crop_rgb(src, x, y, size).map_err(|e| e.to_string())?;
     Ok((crop, dims, corner, ThumbKind::Embedded, why))
 }
 
