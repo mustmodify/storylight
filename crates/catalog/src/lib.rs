@@ -3396,34 +3396,52 @@ impl Catalog {
     }
 
     /// Everything the sidecar of one photo should carry right now, plus the
-    /// `edited_at` stamps the state was read at — pass these back to
+    /// `edited_at` stamps read just before the state — pass these back to
     /// `sidecar_mark_clean` so a change landing mid-write isn't marked clean
     /// out from under it.
     pub fn sidecar_state(&self, path: &str) -> Result<(xmp::SidecarState, SidecarStamps)> {
+        self.sidecar_state_hooked(path, || {})
+    }
+
+    /// [`Self::sidecar_state`] with `between` run once between its two reads (the stamps and the state),
+    /// so a test can make a change land exactly there (#265). Not for the app.
+    ///
+    /// The stamps are read FIRST. The reads are separate snapshots, so a change can land between them:
+    /// read in this order it leaves a state newer than its stamps, and `sidecar_mark_clean` (which wants the
+    /// stamp to still match) leaves the row dirty for one more write. Read the other way round, the old
+    /// state came with the new stamp: the old flag went to the sidecar and the newer one was marked clean
+    /// and never written.
+    #[doc(hidden)]
+    pub fn sidecar_state_hooked(&self, path: &str, between: impl FnOnce()) -> Result<(xmp::SidecarState, SidecarStamps)> {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
+        let (photo_edited_at, develop_edited_at) = {
+            let conn = self.reader();
+            let photo_edited_at: Option<f64> = conn
+                .query_row(
+                    "SELECT edited_at FROM photos WHERE path=?1",
+                    [pathkey::canon(path)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let develop_edited_at: Option<f64> = conn
+                .query_row(
+                    "SELECT edited_at FROM develop_edits WHERE path=?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            (photo_edited_at, develop_edited_at)
+        };
+        between();
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
-        let conn = self.reader();
-        let caption: Option<String> = conn
+        let caption: Option<String> = self
+            .reader()
             .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
-        let photo_edited_at: Option<f64> = conn
-            .query_row(
-                "SELECT edited_at FROM photos WHERE path=?1",
-                [pathkey::canon(path)],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let develop_edited_at: Option<f64> = conn
-            .query_row(
-                "SELECT edited_at FROM develop_edits WHERE path=?1",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()?;
         Ok((
             xmp::SidecarState {
                 flag,
