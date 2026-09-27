@@ -154,41 +154,70 @@ fn is_media(p: &Path) -> bool {
     is_media_path(p)
 }
 
+/// One media file of a folder, as one directory enumeration gives it (#299).
+#[derive(Clone, Debug)]
+pub struct MediaEntry {
+    pub path: PathBuf,
+    /// Modification time, unix seconds; `None` when the file system gave none.
+    pub mtime: Option<i64>,
+    pub size: u64,
+}
+
+/// A folder's own media files (not its subfolders'), from ONE enumeration: the entry's own file type and
+/// metadata, which the directory read already carries on Windows, so there is no stat per file. Home used to
+/// read each recent folder three times, with a stat or two per file each time (`is_file`, `metadata`), and
+/// every collection's folder again for its count. A symlink is not followed (it is not a file here).
+pub fn media_listing(dir: &str) -> Vec<MediaEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.filter_map(|e| e.ok())
+        .filter_map(|e| {
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let path = e.path();
+            if !is_media(&path) {
+                return None;
+            }
+            let md = e.metadata().ok();
+            let mtime = md.as_ref().and_then(|m| m.modified().ok()).map(|t| DateTime::<Local>::from(t).timestamp());
+            Some(MediaEntry { path, mtime, size: md.map_or(0, |m| m.len()) })
+        })
+        .collect()
+}
+
+/// How many media files a folder holds directly: the entry's file type only, nothing statted.
+pub fn count_media(dir: &str) -> usize {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && is_media(&e.path())).count())
+        .unwrap_or(0)
+}
+
 /// Summarise a folder as a collection without hashing anything. `cover_override`
 /// wins over the auto-picked (earliest-modified) frame when set.
 pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) -> Collection {
+    describe_collection_from(dir, name, cover_override, &media_listing(dir))
+}
+
+/// [`describe_collection`] over a listing the caller already has (Home shares one between the description
+/// and the samples).
+pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&str>, files: &[MediaEntry]) -> Collection {
     let p = PathBuf::from(dir);
-    let mut count = 0usize;
     let mut bytes = 0u64;
     let mut first: Option<i64> = None;
     let mut last: Option<i64> = None;
     let mut cover: Option<(i64, String)> = None;
-    if p.is_dir() {
-        for e in walkdir::WalkDir::new(&p)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !e.file_type().is_file() || !is_media(e.path()) {
-                continue;
-            }
-            count += 1;
-            if let Ok(md) = e.metadata() {
-                bytes += md.len();
-                if let Ok(m) = md.modified() {
-                    let t: DateTime<Local> = m.into();
-                    let s = t.timestamp();
-                    first = Some(first.map_or(s, |f: i64| f.min(s)));
-                    last = Some(last.map_or(s, |l: i64| l.max(s)));
-                    // Cover = the frame a third of the way in: past the throwaway
-                    // first shots, before the shoot winds down.
-                    if cover.as_ref().map_or(true, |(t, _)| s < *t) {
-                        cover = Some((s, storylight_ingest::pathkey::from_path(e.path())));
-                    }
-                }
+    for f in files {
+        bytes += f.size;
+        if let Some(s) = f.mtime {
+            first = Some(first.map_or(s, |a: i64| a.min(s)));
+            last = Some(last.map_or(s, |b: i64| b.max(s)));
+            // Cover = the earliest frame (the one before the shoot got going).
+            if cover.as_ref().map_or(true, |(t, _)| s < *t) {
+                cover = Some((s, storylight_ingest::pathkey::from_path(&f.path)));
             }
         }
     }
+    let count = files.len();
     let fmt = |e: Option<i64>| {
         e.and_then(|s| DateTime::from_timestamp(s, 0))
             .map(|t| {
@@ -208,6 +237,41 @@ pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) 
         start: fmt(first),
         end: fmt(last),
         cover: cover_override.map(String::from).or(cover.map(|(_, p)| p)),
+    }
+}
+
+#[cfg(test)]
+mod media_listing_tests {
+    use super::*;
+
+    /// #299: one listing says what the three old reads said: the folder's own media files (not its subfolders'
+    /// or other kinds), counted, sized and dated, and the count alone agrees.
+    #[test]
+    fn a_listing_is_the_folders_own_media_files_and_describes_the_collection() {
+        let d = std::env::temp_dir().join(format!("sl-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        for (name, bytes) in [("a.cr3", 10usize), ("b.JPG", 20), ("notes.txt", 5), ("c.mp4", 7)] {
+            std::fs::write(d.join(name), vec![0u8; bytes]).unwrap();
+        }
+        std::fs::write(d.join("sub").join("deep.cr3"), b"x").unwrap();
+        let dir = d.to_string_lossy().into_owned();
+
+        let files = media_listing(&dir);
+        let mut names: Vec<String> = files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["a.cr3", "b.JPG"], "raws and pictures of the folder itself, nothing deeper, no text or video");
+        assert_eq!(count_media(&dir), 2);
+        assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), 30);
+        assert!(files.iter().all(|f| f.mtime.is_some()));
+
+        let c = describe_collection_from(&dir, "Shoot", None, &files);
+        let again = describe_collection(&dir, "Shoot", None);
+        assert_eq!((c.count, c.total_bytes), (2, 30));
+        assert_eq!((c.count, c.total_bytes, c.start.clone(), c.end.clone(), c.cover.clone()), (again.count, again.total_bytes, again.start, again.end, again.cover));
+        assert!(c.present && c.cover.is_some());
+        assert!(media_listing(&format!("{dir}/nowhere")).is_empty() && count_media(&format!("{dir}/nowhere")) == 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

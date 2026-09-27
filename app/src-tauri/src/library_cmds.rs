@@ -121,14 +121,15 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
                 return None;
             }
-            let mut c = lib::describe_collection(&p, &name, cover.as_deref());
+            let files = lib::media_listing(&p); // one read of the folder for all three (#299)
+            let mut c = lib::describe_collection_from(&p, &name, cover.as_deref(), &files);
             apply_exif_dates(cat, &mut c); // #307: the shoot's dates, as on Welcome
             Some(CollCard {
                 count: c.count,
                 start: c.start,
                 end: c.end,
-                sample: sample_frames(&p, 6),
-                stacks: scene_samples(&p, 4, 120),
+                sample: sample_frames(&files, 6),
+                stacks: scene_samples(&files, 4, 120),
                 portrait: portrait_of(cat, &p),
                 path: c.path,
                 name: c.name,
@@ -1143,20 +1144,9 @@ fn is_media_file(p: &Path) -> bool {
 /// Stacks are found by capture-time gaps only — cheap, no image decoding — and
 /// each nominee is the scene's middle frame. Lightweight stand-in until the real
 /// visual grouping + "best frame" (sharpness) picks it.
-fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
-    let mut files: Vec<(i64, PathBuf)> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| is_media_file(p))
-            .filter_map(|p| {
-                let m = std::fs::metadata(&p).ok()?;
-                let epoch = chrono::DateTime::<chrono::Local>::from(m.modified().ok()?).timestamp();
-                Some((epoch, p))
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+fn scene_samples(listing: &[lib::MediaEntry], k: usize, gap_secs: i64) -> Vec<String> {
+    // From the folder's one listing (#299): a file with no modification time is left out, as before.
+    let mut files: Vec<(i64, PathBuf)> = listing.iter().filter_map(|f| Some((f.mtime?, f.path.clone()))).collect();
     files.sort_by_key(|(e, _)| *e);
     if files.is_empty() {
         return Vec::new();
@@ -1220,15 +1210,8 @@ pub struct HomeData {
 }
 
 /// Up to `k` media paths spread evenly across a folder, by sorted filename.
-fn sample_frames(dir: &str, k: usize) -> Vec<String> {
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| is_media_file(p))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
+    let mut files: Vec<PathBuf> = listing.iter().map(|f| f.path.clone()).collect();
     files.sort();
     if files.is_empty() {
         return Vec::new();
@@ -1272,7 +1255,10 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
         .map(|p| {
-            let mut c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            // The folder is read ONCE for the description and both samples (#299): it was three reads,
+            // each with a stat or two per file.
+            let files = lib::media_listing(p);
+            let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), &files);
             apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
             CollCard {
                 path: c.path,
@@ -1283,10 +1269,10 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 // The slideshow uses the first six; the rest feed the Welcome
                 // screen's 1x1 filler pool (so a fresh catalog with no develop
                 // history still fills the grid). Same directory read either way.
-                sample: sample_frames(p, 20),
+                sample: sample_frames(&files, 20),
                 // Up to six per-scene nominees for the tile's strip; smaller
                 // tiles show fewer.
-                stacks: scene_samples(p, 6, 120),
+                stacks: scene_samples(&files, 6, 120),
                 // One aggregate over the stored dimensions replaces six off-DOM
                 // thumbnail loads per tile (#141); None until the EXIF pass runs.
                 portrait: portrait_of(&cat.0, p),
@@ -1379,10 +1365,9 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
         .unwrap_or_default()
         .into_iter()
         .map(|(path, ..)| {
-            let n = std::fs::read_dir(&path)
-                .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| is_media_file(&e.path())).count() as u32)
-                .unwrap_or(0);
-            (ing::pathkey::canon(&path), n)
+            // The entry's own file type, nothing statted: the old read statted every file of every
+            // collection on each Home visit (#299).
+            (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
         })
         .collect())
 }
