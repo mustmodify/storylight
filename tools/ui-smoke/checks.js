@@ -7000,6 +7000,29 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a second card with the same file names shows its own pictures, not the first card's (#292) ------
+    try {
+      const path = "D:/DCIM/100CANON/IMG_0001.CR3";
+      const card = (epoch) => [{
+        key: `vol|IMG_0001.CR3|${epoch}`, name: null, start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 1, total_bytes: 10,
+        shots: [{ path, filename: "IMG_0001.CR3", captured: "2026-10-29 10:00:00", epoch, size: 10, is_raw: true }], imported: null, changed_since_import: false,
+      }];
+      const savedGroups = groups;
+      const savedVersion = thumbVersions.get(path);
+      groups = card(5000);
+      window.render(); // the harness has its own render() above
+      ok("a card's thumbnail address carries the file's time", /[?&]v=5000(&|$)/.test(thumbSrc(path)), thumbSrc(path));
+      ok("and the event's own images use it", /v=5000/.test(document.querySelector("#groups img.thumb")?.getAttribute("src") || ""), document.querySelector("#groups img.thumb")?.getAttribute("src"));
+      groups = card(9000); // another card, the same path
+      window.render(); // the harness has its own render() above
+      ok("another card at the same path gets a new address, so the first card's picture is not reused", /[?&]v=9000(&|$)/.test(thumbSrc(path)) && !/v=5000/.test(thumbSrc(path)), thumbSrc(path));
+      groups = savedGroups;
+      if (savedVersion === undefined) thumbVersions.delete(path); else thumbVersions.set(path, savedVersion);
+      window.render(); // the harness has its own render() above
+    } catch (e) {
+      results.push({ name: "card thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- frames shot into an already imported event can be imported (#291) ---------------------------
     try {
       const shot = (n) => ({ path: `D:/DCIM/IMG_${n}.CR3`, filename: `IMG_${n}.CR3`, captured: "2026-10-29 10:00:00", epoch: 1000 + n, size: 10, is_raw: true });

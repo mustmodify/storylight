@@ -712,6 +712,11 @@ async function scan() {
 
 function render() {
   doneCards.clear(); // every done card is wiped with the rest of the screen
+  // A card's files have no version until told: without one a thumbnail's address is only its path, the
+  // webview keeps the first picture it fetched for it for the life of the page, and a second card with the
+  // same file names (the counter restarted, another body) showed the first card's pictures (#292). The
+  // shot's `epoch` is its file's time. Every path that reloads the groups ends here.
+  noteThumbVersions(groups.flatMap((g) => g.shots || []));
   if (!groups.length) {
     $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + `<div class="empty">No photos on this card.</div>`;
     return;
