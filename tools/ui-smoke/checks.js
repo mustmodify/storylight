@@ -895,6 +895,24 @@
       ptr("pointerdown", vw * 0.7, vh * 0.4);
       ptr("pointerup", vw * 0.7, vh * 0.4);
       ok("a click zooms in one level", fullView.level === 1 && stage.style.transform.includes("scale(2)"), stage.style.transform);
+      // The flag glow stays while zoomed (#636): a box the size of the picture as the zoom placed it, not the scaled drop-shadow.
+      const glow = el.querySelector(".fv-glow");
+      const wasGlow = { flag: el.dataset.flag, on: el.classList.contains("flag-glow") };
+      el.classList.add("flag-glow");
+      el.dataset.flag = "pick";
+      fullViewApply(false);
+      const gr = glow.getBoundingClientRect(), tt = fullView.t;
+      ok("zoomed, a picked photo has its glow, around the picture's rectangle where the zoom put it",
+        getComputedStyle(glow).display === "block" && Math.abs(gr.left - (tt.tx + tt.s * tt.left)) < 0.5 && Math.abs(gr.width - tt.s * tt.fw) < 0.5 && Math.abs(gr.height - tt.s * tt.fh) < 0.5 && /rgb|color/.test(getComputedStyle(glow).boxShadow), `${gr.left} ${gr.width} ${getComputedStyle(glow).boxShadow}`);
+      ok("...the picture's own drop-shadow stays off (it would scale with the zoom)", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
+      el.dataset.flag = "reject";
+      ok("...red for a reject", /rgb/.test(getComputedStyle(glow).boxShadow));
+      el.dataset.flag = "none";
+      ok("...and none for an unflagged photo", getComputedStyle(glow).display === "none");
+      el.classList.toggle("flag-glow", wasGlow.on);
+      if (wasGlow.flag === undefined) delete el.dataset.flag;
+      else el.dataset.flag = wasGlow.flag;
+      fullViewApply(false);
       ok("...on the point clicked: it was right of and above the centre", fullView.cx > 0.5 && fullView.cy < 0.5, `${fullView.cx},${fullView.cy}`);
       ok("...and the percent doubles", pct.textContent === fullViewPercent(2 * fit.fw * dpr, 8192), pct.textContent);
 

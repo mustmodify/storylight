@@ -881,9 +881,14 @@
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
     .flag-glow[data-flag="pick"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--good) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--good) 50%, transparent)); }
     .flag-glow[data-flag="reject"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--bad) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--bad) 50%, transparent)); }
-    /* Zoom (#605): the stage holds the pictures and is scaled and moved as a whole. The glow is
-       off while zoomed: a drop-shadow of a scaled stage would be as large as the zoom. */
+    /* Zoom (#605): the stage holds the pictures and is scaled and moved as a whole. A drop-shadow of
+       the scaled stage would be as large as the zoom, so while zoomed the glow is a box the size of
+       the picture as the zoom has placed it (fullViewApply), behind the stage: the same glow, the
+       same size, around the picture's edge wherever it is on screen (#636). */
     .fullview { touch-action: none; }
+    .fullview .fv-glow { position: absolute; pointer-events: none; display: none; }
+    .fullview.fv-zoomed.flag-glow[data-flag="pick"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--good) 50%, transparent), 0 0 22px color-mix(in srgb, var(--good) 50%, transparent); }
+    .fullview.fv-zoomed.flag-glow[data-flag="reject"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--bad) 50%, transparent), 0 0 22px color-mix(in srgb, var(--bad) 50%, transparent); }
     .fullview .fv-stage { position: absolute; inset: 0; transform-origin: 0 0; }
     .fullview.fv-zoomed[data-flag] img { filter: none; }
     .fullview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
