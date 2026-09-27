@@ -219,12 +219,85 @@ struct DrainLock(std::sync::Arc<Mutex<()>>);
 
 // ------------------------------------------------------------- xmp sidecars
 
-/// Write every stale sidecar (dirty flag or develop edit). Returns how many
-/// were written. Missing media files (unplugged drive) stay dirty and retry
-/// on a later drain; write failures are logged once per path.
+/// The sidecars that could not be written, and when each may be tried again (#331). A failed write used
+/// to be retried by every pass (about every 30 s, and once more at exit) for as long as the session ran,
+/// on a locked card or a read-only share, with nobody told. Now each path waits 1 minute after its first
+/// failure, then twice as long after each next one, up to 30 minutes; a write that works forgets it.
+#[derive(Default)]
+struct SidecarFailures {
+    by_path: std::collections::HashMap<String, (u32, std::time::Instant)>,
+    /// The count last announced on the bus, so only a change is announced.
+    announced: usize,
+}
+
+impl SidecarFailures {
+    const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+    /// May `path` be tried at `now`?
+    fn due(&self, path: &str, now: std::time::Instant) -> bool {
+        self.by_path.get(path).map_or(true, |(_, next)| now >= *next)
+    }
+
+    /// `path`'s write failed at `now`. True the first time (that is when it is logged).
+    fn failed(&mut self, path: &str, now: std::time::Instant) -> bool {
+        let n = self.by_path.get(path).map_or(0, |f| f.0) + 1;
+        let wait = Self::FIRST_WAIT.saturating_mul(1u32 << (n - 1).min(16)).min(Self::MAX_WAIT);
+        self.by_path.insert(path.to_string(), (n, now + wait));
+        n == 1
+    }
+
+    fn written(&mut self, path: &str) {
+        self.by_path.remove(path);
+    }
+
+    /// Up to three folders holding unwritable sidecars, for the notice.
+    fn folders(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = self
+            .by_path
+            .keys()
+            .map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs.truncate(3);
+        dirs
+    }
+
+    /// Tell the UI when the number of unwritable sidecars changed (0 clears its notice).
+    fn announce(&mut self) {
+        let count = self.by_path.len();
+        if count != self.announced {
+            self.announced = count;
+            crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": self.folders() }));
+        }
+    }
+}
+
+/// The failures of this session's drains, shared by the writer thread and the exit drain (which hold the
+/// drain lock, so the two never use it at once).
+static SIDECAR_FAILURES: Mutex<Option<SidecarFailures>> = Mutex::new(None);
+
+/// The longest the drain at exit may take: it runs on the event loop's thread, and an offline share can
+/// make each file wait for the network's timeout.
+const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The shared drain: this session's failures table, and the exit's time budget if `budget` is given.
+fn drain_sidecars_shared(cat: &storylight_catalog::Catalog, budget: Option<std::time::Duration>) -> usize {
+    let mut guard = SIDECAR_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    drain_sidecars(cat, guard.get_or_insert_with(SidecarFailures::default), now, budget.map(|b| now + b))
+}
+
+/// Write every stale sidecar (dirty flag or develop edit). Returns how many were written. Missing
+/// media files (unplugged drive) stay dirty and retry on a later drain; a write that fails is logged
+/// once, announced to the UI, and retried only when its backoff is over ([`SidecarFailures`]). Past
+/// `deadline` the rest wait for the next drain.
 fn drain_sidecars(
     cat: &storylight_catalog::Catalog,
-    warned: &mut std::collections::HashSet<String>,
+    failures: &mut SidecarFailures,
+    now: std::time::Instant,
+    deadline: Option<std::time::Instant>,
 ) -> usize {
     // Settings live in the catalog, so this is re-read each drain rather than
     // captured once — toggling it in Settings takes effect on the next pass,
@@ -233,8 +306,17 @@ fn drain_sidecars(
         return 0; // rows stay dirty, and are written if it is switched back on
     }
     let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
+    // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
+    let still: std::collections::HashSet<&String> = dirty.iter().collect();
+    failures.by_path.retain(|p, _| still.contains(p));
     let mut written = 0usize;
-    for path in dirty {
+    for path in dirty.iter().cloned() {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break;
+        }
+        if !failures.due(&path, now) {
+            continue; // it failed lately: not again yet
+        }
         let media = PathBuf::from(&path);
         if !media.is_file() {
             continue; // removable-media path — recover when it comes back
@@ -253,15 +335,17 @@ fn drain_sidecars(
         match storylight_catalog::xmp::write_sidecar(&media, &state) {
             Ok(()) => {
                 let _ = cat.sidecar_mark_clean(&path, &stamps);
+                failures.written(&path);
                 written += 1;
             }
             Err(e) => {
-                if warned.insert(path.clone()) {
+                if failures.failed(&path, now) {
                     applog::warn("xmp", &format!("sidecar write failed for {path}: {e}"));
                 }
             }
         }
     }
+    failures.announce();
     written
 }
 
@@ -2198,7 +2282,6 @@ fn main() {
                     std::thread::spawn(move || {
                         const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
                         const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
-                        let mut warned = std::collections::HashSet::new();
                         let (lock, cv) = &*wake;
                         loop {
                             {
@@ -2222,7 +2305,7 @@ fn main() {
                                 *fired = false; // anything during the debounce is covered by this drain
                             }
                             let _guard = drain_lock.lock().expect("drain lock poisoned");
-                            let n = drain_sidecars(&cat, &mut warned);
+                            let n = drain_sidecars_shared(&cat, None);
                             if n > 0 {
                                 applog::proc(&format!("xmp sidecars written: {n}"));
                             }
@@ -2400,9 +2483,9 @@ fn main() {
                 if let Some(cat) = app.try_state::<CatalogState>() {
                     if let Some(lock) = app.try_state::<DrainLock>() {
                         let _guard = lock.0.lock().expect("drain lock poisoned");
-                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
                     } else {
-                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
                     }
                     match cat.0.backup_rotate() {
                         Ok(()) => applog::sys("catalog backup rotated on exit"),
@@ -2629,6 +2712,59 @@ mod nit_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #331: a sidecar that cannot be written is tried again when its backoff is over, not on every pass.
+    /// The write fails here because a folder stands where the sidecar goes.
+    #[test]
+    fn an_unwritable_sidecar_waits_out_its_backoff_and_is_written_when_it_can_be() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("sl-sidecar-backoff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+        let media = dir.join("IMG_0001.CR3");
+        std::fs::write(&media, b"raw").unwrap();
+        let key = media.to_string_lossy().into_owned();
+        cat.set_flag(&key, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        let blocker = storylight_catalog::xmp::sidecar_path(&media);
+        std::fs::create_dir_all(&blocker).unwrap();
+
+        let (t0, mut failures) = (Instant::now(), super::SidecarFailures::default());
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0, None), 0, "the write fails");
+        assert_eq!(failures.by_path.len(), 1);
+        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1, "it stays dirty");
+
+        // The problem goes away, but the path is still inside its minute: not tried.
+        std::fs::remove_dir_all(&blocker).unwrap();
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(10), None), 0, "not retried inside its backoff");
+        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1);
+        assert!(!blocker.exists());
+
+        // Its time comes: written, and forgotten.
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(61), None), 1);
+        assert!(cat.sidecar_dirty().unwrap().is_empty() && blocker.is_file());
+        assert!(failures.by_path.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #331: the wait doubles with each failure, to a cap, and a photo that is no longer dirty is dropped.
+    #[test]
+    fn the_backoff_doubles_to_a_cap() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut f = super::SidecarFailures::default();
+        assert!(f.failed("a", t), "the first failure is the one that is logged");
+        assert!(!f.due("a", t + Duration::from_secs(59)) && f.due("a", t + Duration::from_secs(60)));
+        assert!(!f.failed("a", t), "the second is not logged again");
+        assert!(!f.due("a", t + Duration::from_secs(119)) && f.due("a", t + Duration::from_secs(120)));
+        for _ in 0..20 {
+            f.failed("a", t);
+        }
+        assert!(!f.due("a", t + Duration::from_secs(30 * 60 - 1)) && f.due("a", t + Duration::from_secs(30 * 60)), "capped at 30 minutes");
+        assert!(f.due("other", t), "a path that never failed is always due");
+        f.written("a");
+        assert!(f.due("a", t));
+    }
+
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
     #[test]
     fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {

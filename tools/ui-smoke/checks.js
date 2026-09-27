@@ -6883,6 +6883,26 @@
       results.push({ name: "develop keys in the keymap (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the notice for sidecars that could not be written (#331) -----------------------------------
+    try {
+      const el = document.getElementById("sidecar-notice");
+      ok("the sidecar notice is there and hidden", !!el && el.hidden);
+      updateSidecarNotice({ count: 3, folders: ["e:/shoot"] });
+      ok("three unwritable sidecars show it, naming the folder", !el.hidden && /3 Lightroom sidecars/.test(el.textContent) && /e:\/shoot/.test(el.textContent), el.textContent);
+      updateSidecarNotice({ count: 1, folders: [] });
+      ok("one reads in the singular", /1 Lightroom sidecar(?!s)/.test(el.textContent), el.textContent);
+      document.getElementById("sidecar-notice-close").click();
+      ok("dismissing hides it", el.hidden);
+      updateSidecarNotice({ count: 1, folders: [] });
+      ok("the same count does not bring it back", el.hidden);
+      updateSidecarNotice({ count: 2, folders: [] });
+      ok("more failures do", !el.hidden);
+      updateSidecarNotice({ count: 0 });
+      ok("none clears it", el.hidden);
+    } catch (e) {
+      results.push({ name: "sidecar notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a path's key is the backend's, so a folder with a capital É keeps its picks after a restart (#266) ---
     try {
       // What the catalog sends back for E:/Photography/2026/Évora/IMG_1.CR3: slashes forward, ASCII capitals lowered, É kept.
