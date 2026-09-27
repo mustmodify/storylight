@@ -56,7 +56,7 @@ function previewViewChooseLayout(g) {
   const stored = previewLayoutStored(previewViewStackId(g));
   if (stored) return { layout: stored, manual: true };
   const ars = g.frames.map((f) => {
-    const d = dimsMap[(f.path || "").toLowerCase()];
+    const d = dimsMap[pathKey((f.path || ""))];
     return d && d[0] > 0 && d[1] > 0 ? d[0] / d[1] : 1.5;
   });
   return { layout: previewLayoutFor(ars, window.innerWidth, window.innerHeight), manual: false };

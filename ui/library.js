@@ -56,7 +56,7 @@ const RAW_EXTS = ["cr2","cr3","nef","nrw","arw","srf","sr2","raf","orf","rw2","d
 
 /// Is this file one we know we can't open?
 function isUndecodable(path) {
-  return !!(path && undecodable[String(path).toLowerCase()]);
+  return !!(path && undecodable[pathKey(String(path))]);
 }
 
 // Welcome is a shop window: it shows ONLY images that actually display. That
@@ -154,7 +154,7 @@ This can be undone from the Recycle Bin.`, { okLabel: "Recycle", cancelLabel: "K
 /// stack and collection, so read the stacks again: the stack on screen still named
 /// it, and its tile stayed, picture-less, until the next rescan.
 async function afterRecycle(full) {
-  delete undecodable[String(full).toLowerCase()];
+  delete undecodable[pathKey(String(full))];
   if (!openCollection) return showHome();
   const path = openCollection.path;
   try {
@@ -193,7 +193,7 @@ let dimsMap = {};
 // base frame with a badge and keeps the rest tucked behind it.
 let bracketMap = {};
 const expandedBrackets = new Set(); // bracket ids the user opened
-const bracketOf = (f) => bracketMap[(f.path || "").toLowerCase()];
+const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
 /// Adobe's DNG, Lightroom's or a camera's: it gets a "DNG" label (JW, 2026-09-06).
@@ -253,7 +253,7 @@ function flagForRequest(n) {
 /// What the flag map holds for these paths now, to put back if the catalog
 /// refuses the change: path (lower-cased, the map's key) -> flag or undefined.
 function flagSnapshot(paths) {
-  return new Map(paths.map((p) => [p.toLowerCase(), flagMap[p.toLowerCase()]]));
+  return new Map(paths.map((p) => [pathKey(p), flagMap[pathKey(p)]]));
 }
 
 /// Send a flag change the caller has already painted. Nothing waits for the
@@ -663,7 +663,7 @@ const EMPTY_COLLECTION_TEXT = {
 /// lowercase canonical; the Library root: forward-slash keep-case) (#214).
 class PathMap extends Map {
   static key(path) {
-    return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    return pathKey(path);
   }
   get(path) { return super.get(PathMap.key(path)); }
   set(path, value) { return super.set(PathMap.key(path), value); }
@@ -767,7 +767,7 @@ async function stackRequest({ path, uuid = null, images = null }) {
 }
 
 const samePath = (a, b) =>
-  String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
+  pathKey(a) === pathKey(b);
 
 /// Take stacks the backend sent for `path` (the collection the request was made
 /// for, captured BEFORE the await). They are remembered for that collection
@@ -1104,7 +1104,7 @@ function reorderGroupings(list, movedKeys, targetKey, after) {
 /// grouping hasn't handled): per collection path (lowercased), each
 /// grouping's filenames in the order the user left them.
 const heldOrders = new Map();
-const heldKey = (path) => String(path || "").replace(/\\/g, "/").toLowerCase();
+const heldKey = (path) => pathKey(path);
 
 /// Re-impose a held order on a fresh list of groupings (a partial, or the
 /// scan's result): the ones that share a photo with a held grouping take the
@@ -2879,7 +2879,7 @@ function wireLoupeResize(loupe, stackId, keepHeight) {
 function probeDrawerAspects(panel) {
   let needsLayout = false;
   panel.querySelectorAll("figure").forEach((fig) => {
-    const d = dimsMap[(fig.dataset.path || "").toLowerCase()];
+    const d = dimsMap[pathKey((fig.dataset.path || ""))];
     if (d && d[0] > 0 && d[1] > 0) {
       fig.dataset.ar = (d[0] / d[1]).toFixed(4);
       needsLayout = true;
@@ -3289,7 +3289,7 @@ function expandStack(g0, stackEl, keep) {
 
 // --- pick / reject flags ------------------------------------------------
 
-const flagOf = (path) => flagMap[path.toLowerCase()] || 0;
+const flagOf = (path) => flagMap[pathKey(path)] || 0;
 /// A photo's flag in words, as Develop's Info card shows it.
 const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "none";
 
@@ -3444,8 +3444,8 @@ async function applyFlag(flag, advance = false) {
   const paths = withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean);
   const was = flagSnapshot(paths);
   for (const p of paths) {
-    if (flag === 0) delete flagMap[p.toLowerCase()];
-    else flagMap[p.toLowerCase()] = flag;
+    if (flag === 0) delete flagMap[pathKey(p)];
+    else flagMap[pathKey(p)] = flag;
   }
   paintFlags(panel);
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
@@ -3571,8 +3571,8 @@ async function applyGridFlag(flag, keys) {
   if (!paths.length) return;
   const was = flagSnapshot(paths);
   for (const p of paths) {
-    if (flag === 0) delete flagMap[p.toLowerCase()];
-    else flagMap[p.toLowerCase()] = flag;
+    if (flag === 0) delete flagMap[pathKey(p)];
+    else flagMap[pathKey(p)] = flag;
   }
   paintGridFlags();
   applyFlagFilter();
@@ -3587,7 +3587,7 @@ async function applyGridFlag(flag, keys) {
 if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
   if (!p || !Array.isArray(p.changes)) return;
   for (const c of p.changes) {
-    const k = String(c.path).toLowerCase();
+    const k = pathKey(c.path);
     if (c.after === 0) delete flagMap[k];
     else flagMap[k] = c.after;
   }
@@ -3865,8 +3865,8 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   const path = currentDevelopPath;
   const was = flagSnapshot([path]);
-  if (flag === 0) delete flagMap[path.toLowerCase()];
-  else flagMap[path.toLowerCase()] = flag;
+  if (flag === 0) delete flagMap[pathKey(path)];
+  else flagMap[pathKey(path)] = flag;
   paintDevelopFlag();
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
   sendFlag([path], flag, was, paintDevelopFlag, "flag set in Develop");
@@ -5221,7 +5221,7 @@ async function showHome() {
       homeCountByPath = new Map();
       for (const [p, n] of homeCounts) {
         homeCountByPath.set(p, n);
-        homeCountByPath.set((p || "").toLowerCase(), n);
+        homeCountByPath.set(pathKey(p), n);
       }
       homeHist = buildCountHistogram(homeCounts.map((r) => r[1]));
       if (views.home.classList.contains("active")) renderHome();
@@ -5427,7 +5427,7 @@ function tierForBin(b) {
 /// histogram population (so the metric matches the bins), falling back to the
 /// on-disk count the card already carries if the catalog has no row yet.
 function countForCollection(c) {
-  const key = (c.path || "").toLowerCase();
+  const key = pathKey(c.path);
   const n = homeCountByPath.get(c.path);
   return n != null ? n : homeCountByPath.get(key) != null ? homeCountByPath.get(key) : c.count || 0;
 }
@@ -5864,14 +5864,14 @@ function markTarget(paths) {
   document.querySelectorAll(".palette-target").forEach((n) => n.classList.remove("palette-target"));
   let first = null;
   for (const p of paths || []) {
-    const lower = String(p).toLowerCase();
+    const lower = pathKey(p);
     let el = null;
     const open = paletteOpenStack();
     if (open) {
-      const f = open.frames.find((x) => x.path.toLowerCase() === lower);
+      const f = open.frames.find((x) => pathKey(x.path) === lower);
       if (f) el = document.querySelector(`.stack-loupe figure[data-file="${CSS.escape(f.filename)}"]`);
     } else {
-      const g = groupings.find((x) => x.frames.some((f) => f.path.toLowerCase() === lower));
+      const g = groupings.find((x) => x.frames.some((f) => pathKey(f.path) === lower));
       if (g) el = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     }
     if (el) {
@@ -5885,10 +5885,10 @@ function markTarget(paths) {
 /// Go to a photo and select it: Develop opens it; Library opens its stack if it has one,
 /// then selects the frame (or the single's tile) and scrolls to it.
 function paletteGoTo(path) {
-  const lower = String(path).toLowerCase();
-  const g = groupings.find((x) => x.frames.some((f) => f.path.toLowerCase() === lower));
+  const lower = pathKey(path);
+  const g = groupings.find((x) => x.frames.some((f) => pathKey(f.path) === lower));
   if (!g) return false;
-  const frame = g.frames.find((f) => f.path.toLowerCase() === lower);
+  const frame = g.frames.find((f) => pathKey(f.path) === lower);
   if (views.develop.classList.contains("active")) {
     openInDevelop(frame.path, g);
     return true;

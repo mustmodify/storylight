@@ -109,8 +109,14 @@ const thumbSrc = (path, px = tileDefaultPx()) => {
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
 /// a new render is a new address and the webview's per-address image cache cannot hold the old one.
 const renderTicks = new Map();
-/// A photo's path as the render bookkeeping keys it: either slash, any case.
-const renderTickKey = (path) => String(path).replace(/\\/g, "/").toLowerCase();
+/// The key a path has everywhere in the app: the backend's `pathkey::canon` (slashes forward, no trailing slash,
+/// ASCII capitals lowercased and nothing else). JavaScript's toLowerCase also lowercases É, Ö, Å, so a key made
+/// with it never matches the catalog's for a folder like "Évora" (#266). Every map keyed by a path and every
+/// comparison of two paths goes through this.
+function pathKey(path) {
+  return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+const renderTickKey = (path) => pathKey(path);
 
 // A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
 // drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
