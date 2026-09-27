@@ -4435,17 +4435,21 @@ mod tests {
         let (cat, dir) = bulk_catalog("cp-free", 4000);
         // Let the setup's own writes settle, then make the next checkpoint a long one.
         settle(&cat);
-        let runs = cat.checkpointer.runs();
         cat.checkpointer.pause_inside_checkpoints(60_000);
         grow_the_log(&cat, 4000);
         // Wait for the pause itself, not for a wake count: a wake from the setup's writes can
         // still be in flight when the pause is set and reach it first, and the count of the
         // wake this test caused would then never move.
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
-        assert_eq!(cat.checkpointer.runs(), runs, "the thread is still inside its checkpoint");
+        // The count is read only once the thread is known to be inside the pause: a checkpoint that was
+        // already under way when the pause was set can finish (and count) before it, so a count taken
+        // earlier raced with it (34 against 33 under load). From here the thread is stuck, so the count
+        // cannot move until the pause ends.
+        let runs = cat.checkpointer.runs();
         let t = std::time::Instant::now();
         cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
-        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the press did not wait for the checkpoint");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "the press did not wait for the checkpoint (it is paused for 60 s: a press that waited would take that long)");
+        assert!(cat.checkpointer.is_paused() && cat.checkpointer.runs() == runs, "the thread was inside its checkpoint the whole time the press went through");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
