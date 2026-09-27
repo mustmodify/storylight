@@ -1839,6 +1839,89 @@ impl Catalog {
         Ok(())
     }
 
+    /// Point an import at the folder its photos were moved to, and move the collection and everything
+    /// keyed by its paths with it, in ONE transaction (#276): the import record, the collection, its
+    /// photos, edits and recents, the cover, and the last-change marks. Refused, with nothing changed, when
+    /// the new folder is already a collection or already has photo rows or edits (a row there used to be
+    /// skipped by `UPDATE OR IGNORE`, stranding the old row with its flag under a folder that is gone).
+    /// The edit stamps do not move with the path: a relink is not an edit, so a sidecar written before it
+    /// still looks current to the seed.
+    pub fn relink_import(&self, key: &str, new_path: &str) -> Result<()> {
+        let rec = self.import_get(key)?.ok_or_else(|| anyhow::anyhow!("No import record for this event."))?;
+        let old_path = pathkey::canon_keep_case(&rec.destination);
+        let new_path_kept = pathkey::canon_keep_case(new_path);
+        let old_prefix = pathkey::dir_prefix(&old_path);
+        let new_prefix = pathkey::dir_prefix(&new_path_kept);
+
+        let mut conn = self.writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
+        if old_prefix.as_str() != new_prefix.as_str() {
+            let taken: bool = tx
+                .query_row("SELECT 1 FROM collections WHERE path=?1 COLLATE NOCASE", [&new_path_kept], |_| Ok(true))
+                .optional()?
+                .unwrap_or(false);
+            anyhow::ensure!(!taken, "{new_path} is already a collection in Storylight; remove it there first, or choose another folder.");
+            let mut rows = 0i64;
+            for table in ["photos", "develop_edits"] {
+                rows += tx.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE substr(path, 1, length(?1)) = ?1"),
+                    [new_prefix.as_str()],
+                    |r| r.get::<_, i64>(0),
+                )?;
+            }
+            anyhow::ensure!(rows == 0, "{new_path} already has {rows} photo or edit rows in Storylight; relinking would strand the old ones. Remove them first, or choose another folder.");
+        }
+        let n = tx.execute("UPDATE imports SET destination=?2 WHERE key=?1", params![key, new_path])?;
+        anyhow::ensure!(n == 1, "No import record for this event.");
+        tx.execute("UPDATE collections SET path=?2 WHERE path=?1", params![old_path, new_path_kept])?;
+        // The collection's own recents row is its folder, not a file under it: the prefix below misses it.
+        tx.execute(
+            "UPDATE OR IGNORE recents SET path=?2 WHERE kind='collection' AND path=?1 COLLATE NOCASE",
+            params![old_path, new_path_kept],
+        )?;
+        // Re-root every path-keyed row. `substr` past the old prefix keeps the rest of the path
+        // (subfolders and filename). The edit stamps are put back after: the path column is content, so
+        // moving it would bump them.
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS relink_stamps(tbl TEXT NOT NULL, path TEXT NOT NULL, edited_at REAL, PRIMARY KEY(tbl, path)); DELETE FROM relink_stamps;")?;
+        for table in ["photos", "develop_edits"] {
+            tx.execute(
+                &format!(
+                    "INSERT INTO relink_stamps SELECT '{table}', ?2 || substr(path, length(?1) + 1), edited_at FROM {table}
+                     WHERE substr(path, 1, length(?1)) = ?1"
+                ),
+                params![old_prefix.as_str(), new_prefix.as_str()],
+            )?;
+        }
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path")] {
+            tx.execute(
+                &format!(
+                    "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
+                     WHERE substr({column}, 1, length(?1)) = ?1"
+                ),
+                // NOT canon()'d again: `dir_prefix` already carries the trailing separator that stops this
+                // from also re-rooting a sibling collection whose name starts the same way (finding #8).
+                params![old_prefix.as_str(), new_prefix.as_str()],
+            )?;
+        }
+        for table in ["photos", "develop_edits"] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET edited_at = (SELECT s.edited_at FROM relink_stamps s WHERE s.tbl='{table}' AND s.path={table}.path)
+                     WHERE path IN (SELECT path FROM relink_stamps WHERE tbl='{table}')"
+                ),
+                [],
+            )?;
+        }
+        tx.execute_batch("DROP TABLE relink_stamps;")?;
+        tx.execute(
+            "UPDATE collections SET cover_path = ?2 || substr(cover_path, length(?1) + 1)
+             WHERE lower(replace(substr(cover_path, 1, length(?1)), char(92), '/')) = ?1",
+            params![old_prefix.as_str(), new_prefix.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The collection that is `photo_path`'s own folder (case-insensitive; a
     /// drive-root collection is stored with its trailing '/').
     fn collection_for_photo(conn: &Connection, photo_path: &str) -> Option<i64> {

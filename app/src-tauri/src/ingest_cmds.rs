@@ -160,15 +160,8 @@ pub fn ingest_relink(
             return Err(format!("{new_path} is on the card this event came from; choose a folder on your library drive."));
         }
     }
-    let mut rec = cat
-        .0
-        .import_get(&key)
-        .map_err(err)?
-        .ok_or("No import record for this event.")?;
-    let old = rec.destination.clone();
-    rec.destination = new_path.clone();
-    cat.0.import_put(&key, &rec).map_err(err)?;
-    cat.0.collection_relink(&old, &new_path).map_err(err)?;
+    // The import record, the collection and every row keyed by its paths move together or not at all (#276).
+    cat.0.relink_import(&key, &new_path).map_err(err)?;
     Ok(())
 }
 
