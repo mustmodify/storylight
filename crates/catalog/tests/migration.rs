@@ -272,6 +272,7 @@ fn seeded_edits_are_stored_under_the_canonical_key() {
             label: None,
             params_json: Some(r#"{"exposure":1.25}"#.into()),
             params_version: 1,
+            caption: None,
         },
     )
     .unwrap();
@@ -304,6 +305,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
             label: None,
             params_json: Some(r#"{"exposure":1.25}"#.into()),
             params_version: 1,
+            caption: None,
         },
     )
     .unwrap();

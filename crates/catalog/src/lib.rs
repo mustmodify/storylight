@@ -492,6 +492,29 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
+    /// The caption on one photo (None when it has none, was cleared, or is unknown). In the column,
+    /// NULL means Storylight never had a say (a sidecar's description is left alone) and `''` means
+    /// the caption was cleared here (the sidecar's is removed): both read as no caption.
+    pub fn caption_of(&self, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten()
+            .filter(|c| !c.is_empty()))
+    }
+
+    /// Set (or, with None, clear: stores `''`, which tells the sidecar drain to remove its description) a
+    /// photo's caption. The photo must exist: a caption never makes a row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
+    /// `edited_at`.
+    pub fn set_caption(&self, path: &str, caption: Option<&str>) -> Result<()> {
+        self.tx.execute(
+            "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
+            params![pathkey::canon(path), caption.unwrap_or("")],
+        )?;
+        Ok(())
+    }
+
     /// The members (bare filenames) of collection `coll` that have no photo
     /// row, i.e. are no longer there. Restoring a stack that names one would
     /// create a row, and a phantom frame, for a file that is gone.
@@ -1674,7 +1697,7 @@ impl Catalog {
 
     /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
     /// over catalog columns only — collection names, stack names, photo filenames
-    /// — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
+    /// and captions (#529) — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
     /// and `\` in `text` are literal. Never reads an analysis record (the
     /// auto-tags are not in the catalog). Blank text matches nothing.
     pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -1723,7 +1746,7 @@ impl Catalog {
         )?;
         run(
             "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
-             WHERE ph.filename LIKE ?1 ESCAPE '\\' ORDER BY ph.id LIMIT ?2",
+             WHERE (ph.filename LIKE ?1 ESCAPE '\\' OR ph.caption LIKE ?1 ESCAPE '\\') ORDER BY ph.id LIMIT ?2",
             SearchKind::Photo,
             &mut out,
         )?;
@@ -1893,6 +1916,24 @@ impl Catalog {
             .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// The captions of the photos under `dir` (the whole catalog when `dir` is empty), by canonical
+    /// path; only photos that have one (#529).
+    pub fn captions_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut out = BTreeMap::new();
+        let mut st = conn.prepare("SELECT path, caption FROM photos WHERE caption IS NOT NULL AND caption != '' AND path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (p, c) = row?;
+            out.insert(p, c);
+        }
+        Ok(out)
     }
 
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
@@ -3352,6 +3393,10 @@ impl Catalog {
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
         let conn = self.reader();
+        let caption: Option<String> = conn
+            .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
         let photo_edited_at: Option<f64> = conn
             .query_row(
                 "SELECT edited_at FROM photos WHERE path=?1",
@@ -3372,6 +3417,7 @@ impl Catalog {
                 label,
                 params_json: dev.as_ref().map(|(j, _)| j.clone()),
                 params_version: dev.map(|(_, v)| v).unwrap_or(1),
+                caption,
             },
             SidecarStamps { photo_edited_at, develop_edited_at },
         ))
@@ -3461,6 +3507,11 @@ impl Catalog {
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         for Found { media, key, side_ms, read } in found {
+            // When the row was last edited, before this photo's flag or label is seeded (which
+            // re-stamps it): the caption below asks the same freshness question.
+            let edited_before: Option<(f64, Option<String>)> = tx
+                .query_row("SELECT edited_at, caption FROM photos WHERE path=?1", [&key], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
@@ -3522,6 +3573,24 @@ impl Catalog {
                         }
                         flags += 1;
                     }
+                }
+            }
+            // The caption (#529): `dc:description`, where the catalog has no fresher row. A sidecar newer
+            // than the row that has none takes the caption away (it was removed in Lightroom); one
+            // that says what the row already says is not news.
+            if edited_before.as_ref().map_or(true, |(secs, _)| *secs < side_ms as f64 / 1000.0) {
+                let had = edited_before.as_ref().and_then(|(_, c)| c.clone()).filter(|c| !c.is_empty());
+                if read.caption != had && (read.caption.is_some() || had.is_some()) {
+                    let filename = media.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let coll = Self::collection_for_photo(&tx, &key);
+                    tx.execute(
+                        "INSERT INTO photos(path, collection_id, filename, caption, edited_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 0)
+                         ON CONFLICT(path) DO UPDATE SET caption=excluded.caption,
+                           edited_at=unixepoch('subsec'), xmp_dirty=0",
+                        params![key, coll, filename, read.caption.as_deref().unwrap_or("")],
+                    )?;
+                    flags += 1;
                 }
             }
             if let Some(json) = read.params_json {
@@ -4006,7 +4075,7 @@ mod tests {
         for i in 1..=3 {
             let media = shoot.join(format!("IMG_000{i}.CR3"));
             std::fs::write(&media, b"raw").unwrap();
-            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1 }).unwrap();
+            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None }).unwrap();
         }
         LOCK_HELD_AT_READ.store(0, Ordering::SeqCst);
         LOCK_FREE_AT_READ.store(0, Ordering::SeqCst);
@@ -4366,17 +4435,21 @@ mod tests {
         let (cat, dir) = bulk_catalog("cp-free", 4000);
         // Let the setup's own writes settle, then make the next checkpoint a long one.
         settle(&cat);
-        let runs = cat.checkpointer.runs();
         cat.checkpointer.pause_inside_checkpoints(60_000);
         grow_the_log(&cat, 4000);
         // Wait for the pause itself, not for a wake count: a wake from the setup's writes can
         // still be in flight when the pause is set and reach it first, and the count of the
         // wake this test caused would then never move.
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
-        assert_eq!(cat.checkpointer.runs(), runs, "the thread is still inside its checkpoint");
+        // The count is read only once the thread is known to be inside the pause: a checkpoint that was
+        // already under way when the pause was set can finish (and count) before it, so a count taken
+        // earlier raced with it (34 against 33 under load). From here the thread is stuck, so the count
+        // cannot move until the pause ends.
+        let runs = cat.checkpointer.runs();
         let t = std::time::Instant::now();
         cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
-        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the press did not wait for the checkpoint");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "the press did not wait for the checkpoint (it is paused for 60 s: a press that waited would take that long)");
+        assert!(cat.checkpointer.is_paused() && cat.checkpointer.runs() == runs, "the thread was inside its checkpoint the whole time the press went through");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

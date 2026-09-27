@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 18;
+pub const CURRENT_VERSION: i64 = 19;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -119,6 +119,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         16 => v16_stack_rename(tx),
         17 => v17_hdr_mosaics(tx),
         18 => v18_mask_rasters(tx),
+        19 => v19_caption(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1031,5 +1032,20 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
           updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
         "#,
     )?;
+    Ok(())
+}
+
+/// v19 — a photo's caption (#529): `photos.caption`, text the user wrote, `NULL` for none.
+///
+/// A caption is a user edit, so `photos_edited` fires on it: that bumps `edited_at` and the sidecar
+/// drain writes it (`dc:description`). The trigger is recreated with `caption` in its column list.
+fn v19_caption(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(&format!(
+        "ALTER TABLE photos ADD COLUMN caption TEXT;
+         DROP TRIGGER IF EXISTS photos_edited;
+         CREATE TRIGGER photos_edited AFTER UPDATE OF path, mtime, size, flag, label_slot, decode_error, caption ON photos
+           WHEN NEW.edited_at IS OLD.edited_at
+           BEGIN UPDATE photos SET edited_at = {NOW_SUBSEC} WHERE rowid = NEW.rowid; END;"
+    ))?;
     Ok(())
 }

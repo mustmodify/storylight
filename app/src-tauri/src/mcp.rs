@@ -645,14 +645,44 @@ fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>) -> Vec<String> 
 fn photo_search(
     cat: &Catalog,
     collection_id: Option<&str>,
-    tag: &str,
+    tag: Option<&str>,
+    caption: Option<&str>,
     limit: usize,
 ) -> Result<Value, String> {
-    let want = tag.trim().to_ascii_lowercase();
     let scope = match collection_id {
         Some(id) => collection_dir(cat, id)?,
         None => String::new(), // whole catalog
     };
+    // A caption search reads the catalog only (#529): the photos whose caption contains the text.
+    let by_caption: Option<std::collections::BTreeMap<String, String>> = match caption.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(text) => {
+            let needle = text.to_lowercase();
+            Some(
+                cat.captions_under(&scope)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|(_, c)| c.to_lowercase().contains(&needle))
+                    .collect(),
+            )
+        }
+        None => None,
+    };
+    let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
+        let found = by_caption.ok_or("tag or caption is required.")?;
+        let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
+        let mut out = format!("{} photo(s) in {where_} whose caption contains '{}'.\n", found.len(), caption.unwrap_or("").trim());
+        if !found.is_empty() {
+            out.push_str("\nphoto | caption\n");
+            for (p, c) in found.iter().take(limit) {
+                out.push_str(&format!("{} | {}\n", pathkey::display(p), c.replace('\n', " ")));
+            }
+            if found.len() > limit {
+                out.push_str(&format!("... and {} more\n", found.len() - limit));
+            }
+        }
+        return Ok(text_reply(out));
+    };
+    let want = tag.to_ascii_lowercase();
     let rows = cat.analysis_under(&scope).map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply(
@@ -665,7 +695,9 @@ fn photo_search(
         .into_iter()
         .filter_map(|(p, exif, stats)| {
             let tags = tags_for(&p, exif.as_deref(), stats.as_deref());
-            tags.iter().any(|t| *t == want).then_some((p, tags))
+            // With a caption too, both must hold.
+            let captioned = by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(&p)));
+            (captioned && tags.iter().any(|t| *t == want)).then_some((p, tags))
         })
         .collect();
     matches.sort();
@@ -1283,7 +1315,8 @@ fn frame_list(
         .filter_map(|i| i.captured_at.map(|t| (i.path, t)))
         .collect();
 
-    let mut rows: Vec<(String, i8, String, Option<i64>)> = Vec::new();
+    let captions = cat.captions_under(&dir).unwrap_or_default();
+    let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new();
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
@@ -1298,7 +1331,7 @@ fn frame_list(
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        rows.push((name, flag, tags, captured.get(&key).copied()));
+        rows.push((name, flag, tags, captured.get(&key).copied(), captions.get(&key).cloned().unwrap_or_default()));
     }
     if sort_time {
         // Shoot order: the camera's counter wraps (_T1A9999 then _T1A0001), so the name is not it.
@@ -1314,13 +1347,17 @@ fn frame_list(
     };
     let total = rows.len();
     let order = if sort_time { ", in capture-time order" } else { "" };
+    // A caption column only when a frame of the folder has one (photo_caption_set writes them).
+    let with_captions = !captions.is_empty();
     let mut out = format!(
-        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags\n",
+        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags{}\n",
         pathkey::display(&dir),
-        files.len()
+        files.len(),
+        if with_captions { " | caption" } else { "" }
     );
-    for (name, flag, tags, at) in rows.iter().take(limit) {
-        out.push_str(&format!("{name} | {} | {} | {tags}\n", flag_word(*flag), fmt_stamp(*at)));
+    for (name, flag, tags, at, caption) in rows.iter().take(limit) {
+        let cap = if with_captions { format!(" | {}", caption.replace('\n', " ")) } else { String::new() };
+        out.push_str(&format!("{name} | {} | {} | {tags}{cap}\n", flag_word(*flag), fmt_stamp(*at)));
     }
     if total > limit {
         out.push_str(&format!("... and {} more\n", total - limit));
@@ -2197,6 +2234,34 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 num("was_tint"),
             )))
         }
+        "photo.caption.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to caption (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let caption = args.and_then(|a| a.get("caption")).cloned().ok_or("caption is required: the text, or null to clear it.")?;
+            let reply = bus_request(
+                crate::mutations::caption::TOPIC,
+                json!({ "paths": paths, "caption": caption, "actor": Actor::Assistant }),
+            )?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let said = reply
+                .get("caption")
+                .and_then(Value::as_str)
+                .map(|c| format!("Captioned \"{c}\" on"))
+                .unwrap_or_else(|| "Cleared the caption on".to_string());
+            Ok(text_reply(if n == 0 {
+                format!("Nothing changed: {} photo(s) already had that caption.", names.len())
+            } else {
+                format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            }))
+        }
         "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = match args.and_then(|a| a.get("filename")) {
@@ -2536,14 +2601,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     })
                 }
-                Some("photo_search") => match text("tag") {
-                    Some(tag) => photo_search(
+                Some("photo_search") => match (text("tag"), text("caption")) {
+                    (tag, caption) if tag.is_some() || caption.is_some() => photo_search(
                         &ctx.catalog,
                         text("collection_id"),
                         tag,
+                        caption,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".into()),
+                    _ => Err("tag or caption is required. caption: text a photo's caption contains. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
@@ -2964,6 +3030,39 @@ mod tests {
         assert!(refuse_library_dir(&cat, &elsewhere.join("renders")).is_ok(), "a plain folder outside the library is fine");
         // Remove the junction itself, never what it points at.
         let _ = std::process::Command::new("cmd").args(["/C", "rmdir"]).arg(&link).output();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #529: photo_search finds photos by caption text (catalog only), alone or with a tag; frame_list
+    /// shows a caption column once a frame has one.
+    #[test]
+    fn captions_are_searchable_and_listed() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-captions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_pixel(32, 32, image::Rgb([90, 90, 90])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        for p in [&a, &pathkey::canon(&coll.join("b.png").to_string_lossy())] {
+            cat.set_flag(p, 0, Actor::User, SeqId::next()).unwrap();
+        }
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
+        assert!(t.contains("frame | flag | captured | tags\n"), "no caption column while nothing has a caption: {t}");
+        cat.transaction(|tx| tx.set_caption(&a, Some("Em at the cauldron\nmisty morning"))).unwrap();
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
+        assert!(!e && t.contains("tags | caption\n") && t.contains("Em at the cauldron misty morning"), "{t}");
+        let (t, e) = call(&ctx, "photo_search", json!({"caption": "CAULDRON"}));
+        assert!(!e && t.starts_with("1 photo(s) in the catalog whose caption contains 'CAULDRON'") && t.contains("a.png"), "{t}");
+        let (t, _) = call(&ctx, "photo_search", json!({"collection_id": cid, "caption": "nothing like it"}));
+        assert!(t.starts_with("0 photo(s)"), "{t}");
+        let (t, e) = call(&ctx, "photo_search", json!({}));
+        assert!(e && t.contains("tag or caption is required"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

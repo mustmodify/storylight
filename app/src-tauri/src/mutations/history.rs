@@ -104,6 +104,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["edit"] = json!(edit);
                     }
                     Fact::HdrRegions { merge } => reply["merge"] = json!(merge),
+                    Fact::Caption { path, caption } => {
+                        reply["path"] = json!(path);
+                        reply["caption"] = json!(caption);
+                    }
                 }
             }
             Ok(reply)

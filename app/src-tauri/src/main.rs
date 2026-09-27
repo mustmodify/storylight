@@ -697,6 +697,12 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Opt
     stored_edit(&cat.0, &path)
 }
 
+/// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
+#[tauri::command(async)]
+fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
+    cat.0.transaction(|tx| tx.caption_of(&path)).map_err(|e| e.to_string())
+}
+
 /// An open's decode, in two steps: the stored edit (it settles which profile to
 /// decode with), then the wanted list's decode of the photo (decodes.rs). The
 /// pool makes the position Develop on this photo, recomputes the list, and
@@ -2243,6 +2249,7 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
+            photo_caption_get,
             wb_sample,
             winnow_points,
             develop_peek,

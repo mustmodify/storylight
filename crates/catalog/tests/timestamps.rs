@@ -338,3 +338,29 @@ fn a_bookkeeping_row_is_never_newer_than_a_sidecar() {
         assert!(coll.is_some(), "{name}: a drive-root collection finds its photo");
     }
 }
+
+/// #529: a caption is an edit the sidecar carries (`dc:description`): setting one moves `edited_at`
+/// (the `photos_edited` trigger lists `caption`) and marks the sidecar dirty; clearing it is an edit too.
+#[test]
+fn a_caption_change_moves_edited_at_and_marks_the_sidecar_dirty() {
+    let db = tmpdir("caption-edit").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    cat.set_flag("e:/photos/shoot/a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    drop(cat);
+    let conn = Connection::open(&db).unwrap();
+    let state = |conn: &Connection| -> (f64, i64, Option<String>) {
+        conn.query_row("SELECT edited_at, xmp_dirty, caption FROM photos WHERE path='e:/photos/shoot/a.cr3'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+    };
+    conn.execute("UPDATE photos SET edited_at=1000.5, xmp_dirty=0 WHERE path='e:/photos/shoot/a.cr3'", []).unwrap();
+    // The drain's own write is not an edit...
+    assert_eq!(state(&conn).0, 1000.5);
+    // ...a caption is.
+    conn.execute("UPDATE photos SET caption='misty morning' WHERE path='e:/photos/shoot/a.cr3'", []).unwrap();
+    let (edited, _, caption) = state(&conn);
+    assert!(edited > 1000.5, "a caption change is an edit: edited_at {edited}");
+    assert_eq!(caption.as_deref(), Some("misty morning"));
+    conn.execute("UPDATE photos SET edited_at=1000.5 WHERE path='e:/photos/shoot/a.cr3'", []).unwrap();
+    conn.execute("UPDATE photos SET caption=NULL WHERE path='e:/photos/shoot/a.cr3'", []).unwrap();
+    assert!(state(&conn).0 > 1000.5, "clearing it is an edit too");
+}

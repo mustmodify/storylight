@@ -39,7 +39,7 @@ fn a_seed_reports_the_flags_it_really_changed() {
         std::fs::write(m, b"raw").unwrap();
     }
     let sidecar = |m: &std::path::Path, flag: i8| {
-        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1 }).unwrap()
+        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None }).unwrap()
     };
     sidecar(&a, 1);
     sidecar(&b, 0); // a sidecar that says "no flag" for a photo the catalog has never flagged: no change
@@ -88,7 +88,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     xmp::write_sidecar(
         &media,
-        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1 },
+        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1, caption: None },
     )
     .unwrap();
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
@@ -100,12 +100,100 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     xmp::write_sidecar(
         &media,
-        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":1.5}"#.into()), params_version: 1 },
+        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":1.5}"#.into()), params_version: 1, caption: None },
     )
     .unwrap();
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (0, 1));
     assert!(cat.develop_get(&key).unwrap().unwrap().0.contains("1.5"));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #529: a caption set in the app reaches the sidecar on the drain, survives a reseed unchanged (it is
+/// Storylight's own, so not news), a caption typed elsewhere is taken in, and one removed elsewhere
+/// is cleared.
+#[test]
+fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
+    let dir = scratch("caption");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap();
+    let key = media.to_string_lossy().into_owned();
+    let canon = storylight_catalog::canon(&key);
+    let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&canon)).unwrap();
+
+    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.transaction(|tx| tx.set_caption(&canon, Some("misty morning"))).unwrap();
+    assert!(cat.sidecar_dirty().unwrap().iter().any(|p| storylight_catalog::canon(p) == canon), "a caption marks the sidecar dirty");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drain(&cat, &media);
+    assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("misty morning"), "the drain writes dc:description");
+
+    let edited = cat.photo_edited_at(&key).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "its own sidecar seeds nothing");
+    assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
+    assert_eq!(caption(&cat).as_deref(), Some("misty morning"));
+
+    // Typed in Lightroom (the sidecar is newer than the row): taken in.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let state = xmp::SidecarState { flag: 1, caption: Some("typed in Lightroom".into()), ..Default::default() };
+    xmp::write_sidecar(&media, &state).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (1, 0));
+    assert_eq!(caption(&cat).as_deref(), Some("typed in Lightroom"));
+
+    // Removed there: cleared here.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    xmp::write_sidecar(&media, &xmp::SidecarState { flag: 1, caption: Some(String::new()), ..Default::default() }).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (1, 0));
+    assert_eq!(caption(&cat), None);
+
+    // A caption the catalog changed after the sidecar was written is not overwritten by it.
+    cat.transaction(|tx| tx.set_caption(&canon, Some("newer in the app"))).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0));
+    assert_eq!(caption(&cat).as_deref(), Some("newer in the app"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #529: a NULL caption means Storylight has no say. A Lightroom caption in a sidecar the reseed never took
+/// in (the row is newer than the sidecar, a flag is pending) survives the drain; only a caption cleared in
+/// Storylight (stored as the empty marker) removes it.
+#[test]
+fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
+    let dir = scratch("caption-lr");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap();
+    let key = media.to_string_lossy().into_owned();
+    let canon = storylight_catalog::canon(&key);
+
+    // A sidecar with a caption typed in Lightroom, written first...
+    let lr = xmp::SidecarState { flag: 0, caption: Some("typed in Lightroom".into()), ..Default::default() };
+    xmp::write_sidecar(&media, &lr).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    // ...then a catalog row NEWER than it, with no caption (so the reseed would never take it in), and a
+    // flag change waiting to be drained.
+    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "the newer row wins: nothing is seeded");
+    assert_eq!(cat.transaction(|tx| tx.caption_of(&canon)).unwrap(), None);
+    drain(&cat, &media);
+    let after = xmp::read_sidecar(&media).unwrap();
+    assert_eq!(after.caption.as_deref(), Some("typed in Lightroom"), "the drain left the Lightroom caption alone");
+    assert_eq!(after.flag, Some(1), "...while writing the flag");
+
+    // Setting a caption here replaces it; clearing it here removes it; clearing a caption that was never
+    // set changes nothing.
+    cat.transaction(|tx| tx.set_caption(&canon, Some("ours"))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drain(&cat, &media);
+    assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
+    cat.transaction(|tx| tx.set_caption(&canon, None)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drain(&cat, &media);
+    assert_eq!(xmp::read_sidecar(&media).unwrap().caption, None, "cleared here, removed there");
     let _ = std::fs::remove_dir_all(&dir);
 }

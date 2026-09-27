@@ -2730,7 +2730,7 @@ mod seed_fact_tests {
             std::fs::write(&media, b"raw").unwrap();
             storylight_catalog::xmp::write_sidecar(
                 &media,
-                &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1 },
+                &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None },
             )
             .unwrap();
             keys.push(storylight_catalog::canon(&media.to_string_lossy()));

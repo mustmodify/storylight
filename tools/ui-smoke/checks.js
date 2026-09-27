@@ -6334,6 +6334,41 @@
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Info card's caption field (#529) ---------------------------------------
+    try {
+      window.__SL_CAPTION = "misty morning";
+      const frames = [{ path: "E:/x/cap.cr3", filename: "cap.cr3" }];
+      renderInfoCard({ collection: { name: "Shoot", path: "E:/x" }, title: "t", frames, index: 0 });
+      await wait(20);
+      const box = document.getElementById("info-caption");
+      ok("the Info card has a caption field", !!box);
+      ok("it shows the photo's caption from the catalog", box && box.value === "misty morning", box && box.value);
+      window.__SL_CALLS.length = 0;
+      // A headless page has no focus to lose: send the blur the browser would.
+      const leave = (b) => { b.dispatchEvent(new Event("blur")); b.blur(); };
+      box.focus();
+      box.value = "Em at the cauldron";
+      leave(box);
+      const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.caption.set");
+      ok("leaving the field saves the caption through photo.caption.set, once", sets().length === 1 && sets()[0].args.payload.caption === "Em at the cauldron" && sets()[0].args.payload.paths[0] === "E:/x/cap.cr3", JSON.stringify(sets().map((c) => c.args.payload)));
+      box.focus();
+      leave(box);
+      ok("a blur with nothing new asks for nothing", sets().length === 1);
+      box.focus();
+      box.value = "   ";
+      leave(box);
+      ok("a blank caption clears it (null)", sets().length === 2 && sets()[1].args.payload.caption === null, JSON.stringify(sets().map((c) => c.args.payload)));
+      // The fact (an undo, Claude) updates the field when it is not being typed in.
+      window.__SL_EMIT("bus://message", { topic: "photo.caption.changed", payload: { path: "e:/x/cap.cr3", caption: "set elsewhere" }, origin: "backend" });
+      await wait(20);
+      ok("a caption change from elsewhere shows in the field", document.getElementById("info-caption").value === "set elsewhere", document.getElementById("info-caption").value);
+    } catch (e) {
+      results.push({ name: "info card caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_CAPTION;
+      renderInfoCard(null);
+    }
+
     // --- the white balance eyedropper (#648) ----------------------------------------
     try {
       const savedPath = currentDevelopPath, savedLoaded = developEditLoaded;

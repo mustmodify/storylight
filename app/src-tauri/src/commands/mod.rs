@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, name, order, preset, stack};
+use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, name, order, preset, stack};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -145,6 +145,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Develop { path, edit } => develop::publish_changed(path, edit),
             Fact::Cover { collection, cover } => cover::publish_changed(collection, cover.as_deref()),
             Fact::HdrRegions { merge } => hdr_region::publish_changed(merge),
+            Fact::Caption { path, caption } => caption::publish_changed(path, caption.as_deref()),
         }
     }
 }
@@ -269,6 +270,11 @@ const WB_EYEDROPPER_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"x":{"type":"number","description":"Across, 0 = left edge, 1 = right edge of the developed frame."},"y":{"type":"number","description":"Down, 0 = top edge, 1 = bottom edge."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
 };
 
+const CAPTION_AGENT: Agent = Agent {
+    about: "Set, or clear, the caption of photos: a line of text about the photo (for example misty morning, Em at the cauldron), kept in the catalog, found by photo_search, and written to the photo's Lightroom sidecar as its description. Pass `caption` (the text; null or an empty string clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for captions.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -284,6 +290,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| flag::run(c.msg),
         mcp: Some(FLAG_AGENT),
+    },
+    CommandSpec {
+        id: "photo.caption.set",
+        label: "Set caption",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"caption":{"type":["string","null"],"description":"The caption; null or empty clears it."},"actor":{"type":"string"}},"required":["paths","caption"]}"#,
+        enabled: always,
+        run: |c| caption::run(c.msg),
+        mcp: Some(CAPTION_AGENT),
     },
     CommandSpec {
         id: "stack.set",
@@ -903,6 +919,43 @@ mod tests {
         assert!(e.contains("black") || e.contains("dark"), "{e}");
         assert_eq!(number("temp"), 0.0, "a refused spot changes nothing");
         assert!(pick(1.5, 0.5).unwrap_err().contains("fractions"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #529: a caption on several photos is one step, a repeat records nothing, undo and redo put it
+    /// back, and a photo the catalog does not have is not made.
+    #[test]
+    fn a_caption_is_one_undo_step_for_all_its_photos() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-caption-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
+        for p in [a, b] {
+            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+        }
+        let spec = find("photo.caption.set").unwrap();
+        let send = |caption: Value| {
+            let m = Message::backend("photo.caption.set", json!({"paths": [a, b], "caption": caption}));
+            execute(spec, &cat, storylight_bus::bus(), &m)
+        };
+        let caption = |p: &str| cat.transaction(|tx| tx.caption_of(p)).unwrap();
+        let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
+        let before = steps(&cat);
+        assert_eq!(send(json!("misty morning")).unwrap()["count"], 2);
+        assert_eq!((caption(a).as_deref(), caption(b).as_deref()), (Some("misty morning"), Some("misty morning")));
+        assert_eq!(steps(&cat), before + 1, "two photos, one step");
+        assert_eq!(send(json!("misty morning")).unwrap()["count"], 0, "the same caption again changes nothing");
+        assert_eq!(steps(&cat), before + 1, "...and is not a step");
+        let undo = Message::backend("history.undo", json!({"scope": "library"}));
+        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        assert_eq!((caption(a), caption(b)), (None, None), "one undo takes both back");
+        let redo = Message::backend("history.redo", json!({"scope": "library"}));
+        execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
+        assert_eq!(caption(b).as_deref(), Some("misty morning"));
+        assert_eq!(send(Value::Null).unwrap()["count"], 2, "null clears");
+        assert_eq!(caption(a), None);
+        assert!(send(json!(7)).is_err(), "a caption that is not text is refused, not taken as a clear");
         let _ = std::fs::remove_dir_all(&d);
     }
 
