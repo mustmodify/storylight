@@ -93,7 +93,10 @@
     /* A quiet bordered chip: the colour rides a small dot, not the whole fill,
        so it reads at a glance without shouting. The dot and border colour are
        set from the score by SLScore (ui/score.js); the number stays plain text. */
+    /* Its own font size (#409): the narrow-window rule above hides the words by giving #health-label a font size of 0,
+       which the pill and its number would inherit, and the score would go with the words. */
     #health-pill {
+      font-size: 13px;
       display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
       padding: 2px 9px 2px 8px; border-radius: 999px;
       border: 1px solid var(--line); color: var(--text);

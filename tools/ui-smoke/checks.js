@@ -3839,6 +3839,28 @@
     lastOpenStack = "";
   });
 
+  section("the health score survives a narrow window (#409)", () => {
+    // Below 1050 px the words "System Health:" are hidden by `font-size: 0` on #health-label (index.html). The pill and its
+    // number are inside it, so unless the pill sets its own size they inherit 0 and the score disappears with the words.
+    // Looked for in the style sheet itself, so it holds whatever width this page is run at.
+    const rules = [];
+    const walk = (list) => {
+      for (const r of list) {
+        if (r.cssRules && !(r instanceof CSSStyleRule)) walk(r.cssRules);
+        else if (r instanceof CSSStyleRule) rules.push(r);
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { walk(sheet.cssRules); } catch (_) { /* a sheet from another origin */ }
+    }
+    const hides = rules.some((r) => r.selectorText === "#health-label" && r.style.fontSize === "0px");
+    ok("the narrow-window rule hides the words with a zero font size on the label", hides);
+    const own = rules.find((r) => r.selectorText === "#health-pill" && r.style.fontSize);
+    ok("...so the pill sets a font size of its own, or its number would be hidden too", !!own && parseFloat(own.style.fontSize) > 0, own ? own.style.fontSize : "none");
+    const num = document.getElementById("health-num");
+    ok("the number takes a visible size at this window's width", parseFloat(getComputedStyle(num).fontSize) > 0, getComputedStyle(num).fontSize);
+  });
+
   section("keys with Settings open (#408, #410)", () => {
     const dlg = $("settings");
     const savedKeys = JSON.stringify(KEYMAP);
