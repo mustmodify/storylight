@@ -13,6 +13,23 @@ use std::time::Duration;
 #[derive(Debug)]
 pub struct Held;
 
+/// What a launch that could not start tells the person (it would otherwise be a click and nothing).
+pub const STILL_CLOSING: &str = "Storylight is still closing; try again in a moment.";
+
+/// Say [`STILL_CLOSING`] in a native message box, and return when it is dismissed.
+pub fn tell_still_closing() {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        const MB_OK: u32 = 0;
+        const MB_ICONINFORMATION: u32 = 0x40;
+        unsafe { MessageBoxW(0, wide(STILL_CLOSING).as_ptr(), wide("Storylight").as_ptr(), MB_OK | MB_ICONINFORMATION) };
+    }
+}
+
 /// The lock, held until it is dropped or the process ends.
 pub struct ProcessLock {
     #[cfg(windows)]
@@ -102,5 +119,14 @@ mod tests {
         release_tx.send(()).unwrap();
         holder.join().unwrap();
         assert!(waiter.join().unwrap(), "the waiting launch starts once the exiting one has let go");
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    /// The words a launch that did not start says; plain and without a way forward missing.
+    #[test]
+    fn the_still_closing_message_says_what_to_do() {
+        assert_eq!(super::STILL_CLOSING, "Storylight is still closing; try again in a moment.");
     }
 }

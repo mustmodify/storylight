@@ -2172,6 +2172,8 @@ fn main() {
         Ok(lock) => lock,
         Err(process_lock::Held) => {
             eprintln!("Another Storylight is still running or still closing (saving and backing up the catalog); not starting a second one.");
+            // Not silent: a double-click that starts nothing looks like a broken app.
+            process_lock::tell_still_closing();
             std::process::exit(0);
         }
     };
