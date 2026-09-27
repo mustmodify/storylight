@@ -730,12 +730,18 @@ function importUnfinished(g) {
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 
+/// The kinds the Library lists as photos: the camera's other kinds an import copies along (HIF, CRM, WAV,
+/// video) are files, not photos (#295).
+const PHOTO_EXT = /\.(cr2|cr3|nef|nrw|arw|srf|sr2|raf|orf|rw2|dng|pef|srw|3fr|iiq|jpe?g|png|tiff?)$/i;
+
 function groupHtml(g) {
   const title = g.name || prettyDate(g.start);
   const imported = g.imported;
   const isOpen = expanded.has(g.key);
   const shown = isOpen ? g.shots : sampleAcross(g.shots, 6);
   const raws = g.shots.filter((s) => s.is_raw).length;
+  const others = g.shots.filter((s) => !PHOTO_EXT.test(s.filename || "")).length;
+  const photos = g.count - others;
 
   let badges = "";
   if (imported) {
@@ -755,9 +761,9 @@ function groupHtml(g) {
   const meta = `
     <div class="event-meta">
       <span>${esc(dateAndRange(g.start, g.end))}</span>
-      <span>${g.count} photo${g.count === 1 ? "" : "s"}${
-    raws && raws !== g.count ? ` (${raws} raw)` : ""
-  }</span>
+      <span>${photos} photo${photos === 1 ? "" : "s"}${
+    raws && raws !== photos ? ` (${raws} raw)` : ""
+  }${others ? `, ${others} other file${others === 1 ? "" : "s"}` : ""}</span>
       <span>${fmtBytes(g.total_bytes)}</span>
       ${badges}
     </div>`;
@@ -804,7 +810,16 @@ function groupHtml(g) {
     // ran (the setting was off, the app closed), ended without marking it, or
     // found a bad copy. Verifying again compares every file with the card's.
     const verifiable = !imported.verified && !verifyRunning(g.key, imported.destination);
+    // Frames shot into the event since the import (the card has more than the record counted): import them
+    // into the same folder. The copy skips what is already there and the record is written again (#291).
+    const added = g.count - imported.file_count;
+    const importMore = g.changed_since_import
+      ? `<button class="btn primary" data-act="more" title="Copies the new files into ${esc(imported.destination)}; the ones already there are skipped">${
+          added > 0 ? `Import ${added} new ${others ? "file" : "photo"}${added === 1 ? "" : "s"}` : "Import again"
+        }</button>`
+      : "";
     actions = `
+      ${importMore}
       <button class="btn" data-act="open">Open collection</button>
       ${
         verifiable
@@ -817,7 +832,7 @@ function groupHtml(g) {
       <span class="dest">${esc(imported.destination)}</span>`;
   } else {
     actions = `
-      <button class="btn primary" data-act="import">Import ${plural(g.count, "photo")}</button>
+      <button class="btn primary" data-act="import">Import ${others ? plural(g.count, "file") : plural(g.count, "photo")}</button>
       ${more} ${mergeBox}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
@@ -874,6 +889,8 @@ function wireGroup(g) {
   if (imp) imp.onclick = () => runImport(g, root, false);
   const fin = act("finish");
   if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
+  const more = act("more");
+  if (more) more.onclick = () => runImport(g, root, false, g.imported.destination);
   const ver = act("verify");
   if (ver) ver.onclick = () => runImport(g, root, false, g.imported.destination);
 
