@@ -471,6 +471,43 @@ fn label(keys: &[String]) -> String {
 mod tests {
     use super::*;
 
+    /// The number after `label` in `line` (`min: -100`), if there is one.
+    fn number_after(line: &str, label: &str) -> Option<f64> {
+        let rest = &line[line.find(label)? + label.len()..];
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.')).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    }
+
+    /// #637: `range_of` is a Rust copy of the slider ranges in ui/develop.js's table, so `develop_set`'s add mode
+    /// clamps where the slider stops. A change to one without the other fails here, both ways round.
+    #[test]
+    fn range_of_matches_the_slider_ranges_in_develop_js() {
+        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/develop.js")).unwrap();
+        let mut js: Vec<(String, f64, f64)> = Vec::new();
+        for line in ui.lines() {
+            let Some(at) = line.find("{ k: \"") else { continue };
+            let key: String = line[at + 6..].chars().take_while(|c| *c != '"').collect();
+            if let (Some(lo), Some(hi)) = (number_after(line, "min: "), number_after(line, "max: ")) {
+                js.push((key, lo, hi));
+            }
+        }
+        assert!(js.len() >= 25, "found only {} sliders in ui/develop.js: did its table's shape change?", js.len());
+        let mut wrong = Vec::new();
+        for (key, lo, hi) in &js {
+            match range_of(key) {
+                None => wrong.push(format!("{key}: a slider in develop.js ({lo}..{hi}) with no range_of")),
+                Some(r) if r != (*lo, *hi) => wrong.push(format!("{key}: develop.js {lo}..{hi}, range_of {}..{}", r.0, r.1)),
+                Some(_) => {}
+            }
+        }
+        for key in normalize(&Value::Null).keys() {
+            if range_of(key).is_some() && !js.iter().any(|(k, _, _)| k == key) {
+                wrong.push(format!("{key}: in range_of but no slider of that name in develop.js"));
+            }
+        }
+        assert!(wrong.is_empty(), "range_of and develop.js's sliders disagree:\n{}", wrong.join("\n"));
+    }
+
     /// A stored edit counts as an edit only when it changes the picture from
     /// what Develop shows for an untouched photo of that kind. Develop saves
     /// the whole panel on every save (ui/develop.js), so a row can say a lot and
