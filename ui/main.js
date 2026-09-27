@@ -302,6 +302,28 @@ $("red-notice-close")?.addEventListener("click", () => {
   $("red-notice").hidden = true;
 });
 
+// Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
+// and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
+// folders; 0 clears it. Dismissable until more fail.
+let sidecarNoticeDismissed = 0; // the count the user dismissed
+function updateSidecarNotice(p) {
+  const el = $("sidecar-notice");
+  if (!el) return;
+  const count = (p && p.count) || 0;
+  if (count === 0) sidecarNoticeDismissed = 0;
+  const folders = ((p && p.folders) || []).join(", ");
+  const text = $("sidecar-notice-text");
+  if (text && count) {
+    text.textContent = `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`;
+  }
+  el.hidden = count === 0 || count <= sidecarNoticeDismissed;
+}
+Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+$("sidecar-notice-close")?.addEventListener("click", () => {
+  sidecarNoticeDismissed = Number(($("sidecar-notice-text")?.textContent || "").match(/Couldn't write (\d+)/)?.[1]) || 0;
+  $("sidecar-notice").hidden = true;
+});
+
 // The component-score dropdown: click the pill to open a small panel listing
 // each subsystem's score (coloured by the same SLScore mapping) and its raw
 // reading. No nav — just the numbers behind the whole-machine score.
