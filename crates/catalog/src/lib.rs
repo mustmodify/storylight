@@ -2800,6 +2800,25 @@ impl Catalog {
         Ok(changed > 0)
     }
 
+    /// Note an extra copy of an import's event (#290), once per folder however its path is spelled. A
+    /// read and a write in one transaction, so a copy another import added meanwhile is kept. False when
+    /// there is no record for `key` or the folder is already listed.
+    pub fn import_add_copy(&self, key: &str, folder: &str) -> Result<bool> {
+        let mut conn = self.writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
+        let Some(json) = tx.query_row("SELECT copies FROM imports WHERE key=?1", [key], |r| r.get::<_, String>(0)).optional()? else {
+            return Ok(false);
+        };
+        let mut copies: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+        if copies.iter().any(|c| pathkey::canon(c) == pathkey::canon(folder)) {
+            return Ok(false);
+        }
+        copies.push(folder.to_string());
+        tx.execute("UPDATE imports SET copies=?2 WHERE key=?1", params![key, serde_json::to_string(&copies)?])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     // ------------------------------------------------------------------ names
 
     pub fn names(&self, scope: &str) -> Result<BTreeMap<String, String>> {
