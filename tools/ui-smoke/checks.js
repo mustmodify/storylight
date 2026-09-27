@@ -6802,6 +6802,8 @@
       const stored = "e:/photography/2026/Évora/img_1.cr3";
       ok("pathKey is the backend's canon: ASCII lowered, É kept", pathKey("E:\\Photography\\2026\\Évora\\IMG_1.CR3") === stored, pathKey("E:\\Photography\\2026\\Évora\\IMG_1.CR3"));
       ok("a trailing slash is not part of the key", pathKey("E:/Photography/") === "e:/photography");
+      ok("a bare drive root keeps its separator, as canon does", pathKey("E:\\") === "e:/" && pathKey("E:/") === "e:/" && pathKey("e:") === "e:/", [pathKey("E:\\"), pathKey("E:/"), pathKey("e:")].join(" "));
+      ok("...and so does a card's root in a PathMap", (() => { const m = new PathMap(); m.set("E:\\", 7); return m.get("e:/") === 7; })());
       const saved = { ...flagMap }, savedDims = { ...dimsMap };
       try {
         for (const k of Object.keys(flagMap)) delete flagMap[k];

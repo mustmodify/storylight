@@ -114,7 +114,10 @@ const renderTicks = new Map();
 /// with it never matches the catalog's for a folder like "Évora" (#266). Every map keyed by a path and every
 /// comparison of two paths goes through this.
 function pathKey(path) {
-  return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const trimmed = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  // A bare drive root keeps its separator ("e:/"), as pathkey::canon does: "e:" is not a path.
+  const key = /^[A-Za-z]:$/.test(trimmed) ? trimmed + "/" : trimmed;
+  return key.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 const renderTickKey = (path) => pathKey(path);
 
