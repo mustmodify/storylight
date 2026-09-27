@@ -165,6 +165,13 @@ pub fn ingest_relink(
     Ok(())
 }
 
+/// The files on the card at `root` that an import leaves behind (#295): shown above the events and in the
+/// Delete from card question.
+#[tauri::command(async)]
+pub fn ingest_skipped(root: String) -> Vec<ing::SkippedFile> {
+    ing::scan_skipped(&root)
+}
+
 /// Where a group would land, given its name and the folder template.
 #[tauri::command(async)]
 pub fn ingest_destination(
@@ -450,6 +457,11 @@ async fn run_import(
                 },
                 crate::tasks::pace,
                 |landed| {
+                    // Only what the Library reads gets a catalog row: a video, an HIF or a voice memo
+                    // is copied along with the event and is not a photo to list (and to badge as undecodable).
+                    if !ing::is_media_path(std::path::Path::new(&landed.path)) {
+                        return;
+                    }
                     if let Some(b) = &batcher {
                         b.borrow_mut().landed(landed, std::time::Instant::now());
                     }

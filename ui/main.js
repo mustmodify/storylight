@@ -675,11 +675,33 @@ async function loadDevices() {
   await scan();
 }
 
+/// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
+/// (HIF, CRM, WAV), which are copied along (#295).
+let cardSkipped = [];
+
+/// The notice above the events for those files: how many, and which, so a card is never formatted with
+/// something on it that nothing imported.
+function skippedNoticeHtml(list) {
+  if (!list || !list.length) return "";
+  const names = list.slice(0, 6).map((f) => esc(f.name)).join(", ");
+  return `<div class="card-skipped"><b>${list.length} file${list.length === 1 ? "" : "s"} on this card ${list.length === 1 ? "is" : "are"} not imported</b>
+    (a kind Storylight does not read or copy): ${names}${list.length > 6 ? `, and ${list.length - 6} more` : ""}.
+    They stay on the card, and no import backs them up.</div>`;
+}
+
+/// The sentence Delete from card adds when such files are on the card.
+function skippedDeleteWarning(list) {
+  if (!list || !list.length) return "";
+  return `\n\n${list.length} file${list.length === 1 ? "" : "s"} on this card (${list.slice(0, 3).map((f) => f.name).join(", ")}${list.length > 3 ? ", …" : ""}) ` +
+    `${list.length === 1 ? "is" : "are"} not imported and not touched here. If you format the card afterwards, ${list.length === 1 ? "it is" : "they are"} lost.`;
+}
+
 async function scan() {
   if (!device) return;
   $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`;
   try {
     groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
     render();
   } catch (e) {
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
@@ -691,10 +713,10 @@ async function scan() {
 function render() {
   doneCards.clear(); // every done card is wiped with the rest of the screen
   if (!groups.length) {
-    $("groups").innerHTML = `<div class="empty">No photos on this card.</div>`;
+    $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + `<div class="empty">No photos on this card.</div>`;
     return;
   }
-  $("groups").innerHTML = groups.map(groupHtml).join("");
+  $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + groups.map(groupHtml).join("");
   groups.forEach(wireGroup);
 }
 
@@ -708,12 +730,18 @@ function importUnfinished(g) {
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 
+/// The kinds the Library lists as photos: the camera's other kinds an import copies along (HIF, CRM, WAV,
+/// video) are files, not photos (#295).
+const PHOTO_EXT = /\.(cr2|cr3|nef|nrw|arw|srf|sr2|raf|orf|rw2|dng|pef|srw|3fr|iiq|jpe?g|png|tiff?)$/i;
+
 function groupHtml(g) {
   const title = g.name || prettyDate(g.start);
   const imported = g.imported;
   const isOpen = expanded.has(g.key);
   const shown = isOpen ? g.shots : sampleAcross(g.shots, 6);
   const raws = g.shots.filter((s) => s.is_raw).length;
+  const others = g.shots.filter((s) => !PHOTO_EXT.test(s.filename || "")).length;
+  const photos = g.count - others;
 
   let badges = "";
   if (imported) {
@@ -733,9 +761,9 @@ function groupHtml(g) {
   const meta = `
     <div class="event-meta">
       <span>${esc(dateAndRange(g.start, g.end))}</span>
-      <span>${g.count} photo${g.count === 1 ? "" : "s"}${
-    raws && raws !== g.count ? ` (${raws} raw)` : ""
-  }</span>
+      <span>${photos} photo${photos === 1 ? "" : "s"}${
+    raws && raws !== photos ? ` (${raws} raw)` : ""
+  }${others ? `, ${others} other file${others === 1 ? "" : "s"}` : ""}</span>
       <span>${fmtBytes(g.total_bytes)}</span>
       ${badges}
     </div>`;
@@ -782,7 +810,16 @@ function groupHtml(g) {
     // ran (the setting was off, the app closed), ended without marking it, or
     // found a bad copy. Verifying again compares every file with the card's.
     const verifiable = !imported.verified && !verifyRunning(g.key, imported.destination);
+    // Frames shot into the event since the import (the card has more than the record counted): import them
+    // into the same folder. The copy skips what is already there and the record is written again (#291).
+    const added = g.count - imported.file_count;
+    const importMore = g.changed_since_import
+      ? `<button class="btn primary" data-act="more" title="Copies the new files into ${esc(imported.destination)}; the ones already there are skipped">${
+          added > 0 ? `Import ${added} new ${others ? "file" : "photo"}${added === 1 ? "" : "s"}` : "Import again"
+        }</button>`
+      : "";
     actions = `
+      ${importMore}
       <button class="btn" data-act="open">Open collection</button>
       ${
         verifiable
@@ -795,7 +832,7 @@ function groupHtml(g) {
       <span class="dest">${esc(imported.destination)}</span>`;
   } else {
     actions = `
-      <button class="btn primary" data-act="import">Import ${plural(g.count, "photo")}</button>
+      <button class="btn primary" data-act="import">Import ${others ? plural(g.count, "file") : plural(g.count, "photo")}</button>
       ${more} ${mergeBox}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
@@ -852,6 +889,8 @@ function wireGroup(g) {
   if (imp) imp.onclick = () => runImport(g, root, false);
   const fin = act("finish");
   if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
+  const more = act("more");
+  if (more) more.onclick = () => runImport(g, root, false, g.imported.destination);
   const ver = act("verify");
   if (ver) ver.onclick = () => runImport(g, root, false, g.imported.destination);
 
@@ -1318,8 +1357,9 @@ async function confirmDelete(g) {
   const ok = await askUser(
     `Delete from the card the photos that have an identical copy at:\n${g.imported.destination}\n\n` +
       `Each is compared with its copy first, which can take a few minutes for a full card. ` +
-      `Any photo without a copy stays on the card.\n\n` +
-      `Cards have no Recycle Bin — this cannot be undone.`,
+      `Any photo without a copy stays on the card.` +
+      skippedDeleteWarning(cardSkipped) +
+      `\n\nCards have no Recycle Bin — this cannot be undone.`,
     { title: "Delete from card", okLabel: "Delete from card", cancelLabel: "Keep them" }
   );
   if (!ok) return;

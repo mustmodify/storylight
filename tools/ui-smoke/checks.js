@@ -7000,6 +7000,48 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- frames shot into an already imported event can be imported (#291) ---------------------------
+    try {
+      const shot = (n) => ({ path: `D:/DCIM/IMG_${n}.CR3`, filename: `IMG_${n}.CR3`, captured: "2026-10-29 10:00:00", epoch: 1000 + n, size: 10, is_raw: true });
+      const imported = { destination: "E:/Photos/Concert", imported_at: "2026-10-29 11:00:00", file_count: 3, verified: true, content_hash: "old", copies: [] };
+      const event = (count, changed) => ({
+        key: "vol|IMG_1.CR3|1000", name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count,
+        total_bytes: count * 10, shots: Array.from({ length: count }, (_, i) => shot(i + 1)), imported, changed_since_import: changed,
+      });
+      const same = groupHtml(event(3, false));
+      ok("an imported, unchanged event offers no import of new photos", !/Import \d+ new/.test(same), same.slice(0, 0));
+      const grown = groupHtml(event(5, true));
+      ok("the same event with 2 more frames on the card offers to import them", /data-act="more"[^>]*>Import 2 new photos/.test(grown), (grown.match(/<button[^>]*data-act="[a-z]+"[^>]*>[^<]*/g) || []).join(" | "));
+      ok("...and still offers Open collection", /data-act="open"/.test(grown));
+      // The camera's other kinds are files, not photos (#295): HIF, CRM, WAV are copied along.
+      const mixed = event(3, false);
+      mixed.shots[1].filename = "IMG_2.HIF";
+      mixed.shots[2].filename = "MVI_3.CRM";
+      mixed.shots[1].is_raw = false;
+      mixed.shots[2].is_raw = false;
+      const mixedHtml = groupHtml(mixed);
+      ok("an event with a HIF and a CRM says 1 photo, 2 other files", /1 photo,\s*2 other files/.test(mixedHtml), (mixedHtml.match(/<div class="event-meta">[\s\S]*?<\/div>/) || [""])[0].replace(/\s+/g, " "));
+      ok("an all-photo event keeps saying photos", /3 photos/.test(same) && !/other file/.test(same));
+      const fewer = groupHtml(event(2, true));
+      ok("an event with FEWER frames than imported says import again, not -1 new", !/Import -?\d+ new/.test(fewer) && /data-act="more"/.test(fewer));
+    } catch (e) {
+      results.push({ name: "import new frames (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- files on the card that nothing imports are named, above the events and in Delete from card (#295) ---
+    try {
+      ok("no unknown files, no notice", skippedNoticeHtml([]) === "" && skippedDeleteWarning([]) === "");
+      const one = skippedNoticeHtml([{ name: "NOTES.XYZ" }]);
+      ok("one file is named and said to stay on the card", /1 file on this card is not imported/.test(one) && /NOTES\.XYZ/.test(one) && /stay on the card/.test(one), one);
+      const many = skippedNoticeHtml(Array.from({ length: 9 }, (_, i) => ({ name: `F${i}.XYZ` })));
+      ok("many are counted and the first few named", /9 files on this card are not imported/.test(many) && /F0\.XYZ/.test(many) && /and 3 more/.test(many), many);
+      ok("a name with markup is escaped", !/<img/.test(skippedNoticeHtml([{ name: "<img src=x>" }])));
+      const warn = skippedDeleteWarning([{ name: "A.XYZ" }, { name: "B.XYZ" }]);
+      ok("Delete from card warns that formatting loses them", /2 files on this card/.test(warn) && /format the card/.test(warn) && /lost/.test(warn), warn);
+    } catch (e) {
+      results.push({ name: "skipped files notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a photo whose copy failed the verify is badged, with Copy again and Dismiss (#565) ----------
     try {
       const path = "E:/Photos/Shoot/IMG_0001.CR3";
