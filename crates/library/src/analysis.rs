@@ -56,7 +56,12 @@ pub(crate) struct Want {
 /// own version is versioned on its own instead: the tone measurement carries
 /// `crate::tone::STATS_VERSION`. A change to a rubric needs no bump: the record
 /// holds measurements, and scores are judged from them on every read.
-const ANALYSIS_VERSION: u32 = 1;
+///
+/// 2: sharpness and blown area are read from one shared box-averaged downscale of the preview instead of each from the
+/// full-size picture with its own Triangle resize (#369), about 1.1 s a frame quicker; their values moved a little
+/// (docs/design/analysis-shrink.md). It also ends the reading of the legacy `.txt` sharpness
+/// ([`legacy_sharpness_applies`]), which was measured the old way.
+const ANALYSIS_VERSION: u32 = 2;
 
 fn current_version() -> u32 {
     ANALYSIS_VERSION
@@ -381,15 +386,15 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
         m.undecodable = decoded.is_none() && fs::File::open(path).is_ok() && stamp(path) == Some((mtime, len));
         if let Some(rgb) = decoded {
             // Luma and blown first: the thumbnail takes the full image by value.
-            let rgb = if m.sharp.is_none() {
-                let (luma, rgb) = crate::full_luma(&canon, rgb);
-                m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&luma));
-                rgb
-            } else {
-                rgb
-            };
-            if want.blown && m.blown.is_none() {
-                m.blown = crate::blown::blown_of(&crate::rgb_for_blown(&rgb));
+            // One shared downscale (#369): sharpness and blown area are read from it, not each from the full frame.
+            {
+                let small = crate::analysis_small(&rgb);
+                if m.sharp.is_none() {
+                    m.sharp = crate::sharpness_shrunk(&crate::luma_for_sharpness(&crate::small_luma(&canon, &small)));
+                }
+                if want.blown && m.blown.is_none() {
+                    m.blown = crate::blown::blown_of(&crate::rgb_for_blown(&small));
+                }
             }
             if need_subjects {
                 match crate::subjects::measure(&canon, &rgb) {
@@ -1172,8 +1177,9 @@ pub(crate) mod tests {
         assert!(!legacy_sharpness_applies(ANALYSIS_VERSION + 1));
     }
 
+    /// After the bump to 2 the old `.txt` number does not stand in: the frame is decoded and measured the new way.
     #[test]
-    fn the_old_sharpness_cache_is_used_before_decoding() {
+    fn the_old_sharpness_cache_is_not_used_after_the_bump() {
         let p = frame("old-cache");
         let (mtime, len) = stamp(&p).unwrap();
         // The old cache keyed on walkdir's spelling (dir + '\' + name), lowercased.
@@ -1183,8 +1189,9 @@ pub(crate) mod tests {
         fs::write(dir.join(format!("{}.txt", key(&walkdir.to_ascii_lowercase(), mtime, len))), "11.5 222.25").unwrap();
 
         let m = measure(Path::new(&walkdir), Want { sharp: true, ..Default::default() });
-        assert_eq!(m.sharp, Some(Sharpness { overall: 11.5, best_region: 222.25 }));
-        assert_eq!(decodes_of(&p), 0);
+        assert_ne!(m.sharp, Some(Sharpness { overall: 11.5, best_region: 222.25 }), "the legacy number is not carried into version 2");
+        assert!(m.sharp.is_some(), "the frame is measured");
+        assert_eq!(decodes_of(&p), 1, "by decoding it");
     }
 
     #[test]

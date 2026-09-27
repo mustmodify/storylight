@@ -1386,7 +1386,8 @@ pub struct Sharpness {
 }
 
 pub fn assess_sharpness(path: &str) -> Option<Sharpness> {
-    sharpness_of(&preview_luma(path)?)
+    let rgb = guarded_decode(path, preview_full_rgb_inner)?;
+    sharpness_shrunk(&luma_for_sharpness(&small_luma(path, &analysis_small(&rgb))))
 }
 
 /// [`Sharpness`] of a preview already shrunk to the 1000 x 1000 luma the
@@ -1448,26 +1449,6 @@ fn guarded_decode<T>(path: &str, decode: impl FnOnce(&Path) -> Option<T>) -> Opt
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(p))).ok().flatten()
 }
 
-fn preview_luma(path: &str) -> Option<image::GrayImage> {
-    guarded_decode(path, preview_luma_inner)
-}
-
-fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        // (The header check lives in `guarded_decode`.)
-        let rgb = rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8();
-        image::imageops::grayscale(&rgb)
-    } else {
-        image::open(p).ok()?.to_luma8()
-    };
-    Some(luma_for_sharpness(&gray))
-}
-
 /// The full-size luma squeezed to the fixed 1000 x 1000 grid that
 /// [`sharpness_score`]'s thresholds were fitted on. Changing this changes every
 /// score.
@@ -1475,24 +1456,86 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
     image::imageops::resize(gray, 1000, 1000, image::imageops::FilterType::Triangle)
 }
 
-/// The full-size luma of a decoded preview, made exactly as
-/// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
-/// to its numbers. A raw's preview is made luma with plain Rec. 709 weights
-/// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
-/// 0.25's `to_luma8` converts through the colour space and comes out slightly
-/// different, so only a non-raw goes through it.
-///
-/// Takes the picture and gives it back with its luma, so a non-raw's 134 MB RGB is lent to `DynamicImage` for
-/// `to_luma8` and taken back, not cloned for it (#296, #369): the same luma, a full-size copy less held at the peak.
-fn full_luma(path: &str, rgb: image::RgbImage) -> (image::GrayImage, image::RgbImage) {
+/// The long side the shared downscale of a measure aims at: a whole-number box average (`subjects::box_down`) of the
+/// decoded preview to between this and twice this, once, from which sharpness (to its 1000 x 1000 grid), blown area (to
+/// its 512 x 512 grid) and the thumbnail's neighbours are made (#369). The two Triangle resizes from the full 45 MP
+/// frame cost ~680 and ~780 ms of a frame's ~2.1 s measure (dev profile, a portrait R5); from this they cost ~100 and
+/// ~50, with the box average ~160. The values move a little (the filters are not the same), so this came with a
+/// `ANALYSIS_VERSION` bump and a before/after on real shoots (docs/design/analysis-shrink.md).
+const ANALYSIS_LONG: u32 = 2048;
+
+/// What the shared downscale costs the sharpness reading, put back: read from the box-averaged picture the variance
+/// of the Laplacian comes out about 10% lower than from the full-size picture (a median ratio of 0.88 on Witchy
+/// and 0.91 on Pisgah, 0.92 at the soft end and 0.87 at the sharp end; 588 frames, docs/design/analysis-shrink.md),
+/// because the average takes a little more of the fine detail out before the 1000 px grid. The thresholds were
+/// fitted on the old numbers, so the reading is multiplied by this gain: with it 7 of 349 Pisgah frames and 1 of 239
+/// Witchy frames change grade (65 and 4 without it), and the order of frames, which a gain cannot change, stays.
+const SHRINK_GAIN: f64 = 1.11;
+
+/// [`sharpness_of`] of the 1000 x 1000 luma made from the shared downscale, in the units the thresholds were fitted in.
+fn sharpness_shrunk(grid: &image::GrayImage) -> Option<Sharpness> {
+    sharpness_of(grid).map(|s| Sharpness { overall: s.overall * SHRINK_GAIN, best_region: s.best_region * SHRINK_GAIN })
+}
+
+/// `rgb` as the measures read it: the picture itself when it is under twice [`ANALYSIS_LONG`] on its long side, else
+/// its whole-number box average down to about [`ANALYSIS_LONG`].
+fn analysis_small(rgb: &image::RgbImage) -> std::borrow::Cow<'_, image::RgbImage> {
+    let k = (rgb.width().max(rgb.height()) / ANALYSIS_LONG).max(1);
+    if k > 1 {
+        std::borrow::Cow::Owned(subjects::box_down(rgb, k))
+    } else {
+        std::borrow::Cow::Borrowed(rgb)
+    }
+}
+
+/// The luma of a (shrunk) decoded preview as the sharpness thresholds read it. A raw's preview is made luma with plain
+/// Rec. 709 weights (`imageops::grayscale`); `image` 0.25's `to_luma8` converts through the colour space and comes out
+/// slightly different, so only a non-raw goes through it, as it always has.
+fn small_luma(path: &str, small: &image::RgbImage) -> image::GrayImage {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        (image::imageops::grayscale(&rgb), rgb)
+        image::imageops::grayscale(small)
     } else {
-        let d = image::DynamicImage::ImageRgb8(rgb);
-        let luma = d.to_luma8();
-        (luma, d.into_rgb8())
+        image::DynamicImage::ImageRgb8(small.clone()).to_luma8()
     }
+}
+
+/// Sharpness and blown area of `rgb` the way the measure made them before the shared downscale (#369): each from the
+/// full-size picture with its own Triangle resize. Kept for the before/after comparison only.
+#[doc(hidden)]
+pub fn measure_full_size(path: &str, rgb: &image::RgbImage) -> (Option<Sharpness>, Option<blown::BlownArea>) {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let luma = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        image::imageops::grayscale(rgb)
+    } else {
+        image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8()
+    };
+    (sharpness_of(&luma_for_sharpness(&luma)), blown::blown_of(&rgb_for_blown(rgb)))
+}
+
+/// The same two measures as the analysis makes them now: from the shared downscale.
+#[doc(hidden)]
+pub fn measure_shrunk(path: &str, rgb: &image::RgbImage) -> (Option<Sharpness>, Option<blown::BlownArea>) {
+    let small = analysis_small(rgb);
+    (sharpness_shrunk(&luma_for_sharpness(&small_luma(path, &small))), blown::blown_of(&rgb_for_blown(&small)))
+}
+
+/// The decoded preview a measure reads, for the comparison probe.
+#[doc(hidden)]
+pub fn measure_decode(path: &str) -> Option<image::RgbImage> {
+    guarded_decode(path, preview_full_rgb_inner)
+}
+
+/// The sharpness score's bucket of a `best_region` (0..4), for the probe's counts.
+#[doc(hidden)]
+pub fn sharpness_bucket(best_region: f64) -> u8 {
+    sharpness_score(best_region) as u8
+}
+
+/// Whether a blown area is penalised (an issue below a clean 4.0), for the probe's counts.
+#[doc(hidden)]
+pub fn blown_is_issue(a: &blown::BlownArea) -> bool {
+    rubric::blown::score_area(a).get() < 4.0
 }
 
 /// Convenience for the eval harness / callers that just want one number.
@@ -3053,24 +3096,46 @@ mod background_mode_tests {
 }
 
 #[cfg(test)]
-mod full_luma_tests {
+mod shared_downscale_tests {
     use super::*;
 
-    fn pic() -> image::RgbImage {
-        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x * y) % 256) as u8]))
+    fn pic(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x * y) % 256) as u8]))
     }
 
-    /// #296 / #369: lending the picture for its luma gives the same luma as cloning it did, and the same picture back,
-    /// for a raw (Rec. 709 weights) and for a non-raw (`to_luma8`): the sharpness thresholds are fitted to these numbers.
+    /// The luma of the (shrunk) preview is a raw's Rec. 709 luma and a non-raw's `to_luma8`, as it always was.
     #[test]
-    fn the_luma_is_the_same_without_the_clone_and_the_picture_comes_back() {
-        let rgb = pic();
-        let (luma, back) = full_luma("a.jpg", rgb.clone());
-        assert_eq!(luma, image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8(), "a non-raw is to_luma8, as before");
-        assert_eq!(back, rgb, "and the picture is handed back untouched");
-        let (luma, back) = full_luma("a.cr3", rgb.clone());
-        assert_eq!(luma, image::imageops::grayscale(&rgb), "a raw is the plain Rec. 709 luma, as before");
-        assert_eq!(back, rgb);
+    fn the_luma_is_a_raws_rec709_and_a_non_raws_to_luma8() {
+        let rgb = pic(64, 48);
+        assert_eq!(small_luma("a.jpg", &rgb), image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8());
+        assert_eq!(small_luma("a.cr3", &rgb), image::imageops::grayscale(&rgb));
+    }
+
+    /// #369: a picture under twice the aim is left as it is; a bigger one is box-averaged by a whole number to about
+    /// the aim, so it reaches the two resizes at 2048 px or a little under 4096, never full size.
+    #[test]
+    fn a_big_preview_is_averaged_down_once_and_a_small_one_is_left() {
+        let small = pic(3000, 2000);
+        assert!(matches!(analysis_small(&small), std::borrow::Cow::Borrowed(_)), "under 4096 long: untouched");
+        let big = pic(8192, 5464);
+        let s = analysis_small(&big);
+        assert_eq!(s.dimensions(), (2048, 1366), "8192 wide is averaged by 4");
+        let portrait = pic(5464, 8192);
+        assert_eq!(analysis_small(&portrait).dimensions(), (1366, 2048));
+    }
+
+    /// Sharpness read through the shared downscale is the sharpness of the same picture read from full size, to
+    /// within a few percent, on a picture with detail at several scales (the thresholds step by about 1.7x).
+    #[test]
+    fn the_shared_downscale_keeps_sharpness_close_to_the_full_size_reading() {
+        let big = image::RgbImage::from_fn(4200, 2800, |x, y| {
+            let v = 128.0 + 60.0 * ((x as f32 * 0.013).sin() * (y as f32 * 0.011).cos()) + 40.0 * ((x as f32 * 0.21).sin() * (y as f32 * 0.19).sin());
+            image::Rgb([v as u8, (v * 0.9) as u8, (v * 0.8) as u8])
+        });
+        let (old, _) = measure_full_size("a.jpg", &big);
+        let (new, _) = measure_shrunk("a.jpg", &big);
+        let (old, new) = (old.unwrap().best_region, new.unwrap().best_region);
+        assert!((new / old - 1.0).abs() < 0.35, "full size {old:.1}, shared downscale {new:.1}");
     }
 }
 

@@ -665,7 +665,7 @@ pub(crate) fn upright(img: RgbImage, o: u32) -> RgbImage {
 /// `img` shrunk by the whole factor `k`: each output pixel the mean of a k x k
 /// block (a ragged right or bottom edge is dropped, under k px). One pass over
 /// the source, summing rows into a buffer.
-fn box_down(img: &RgbImage, k: u32) -> RgbImage {
+pub(crate) fn box_down(img: &RgbImage, k: u32) -> RgbImage {
     let (w, h) = (img.width() / k, img.height() / k);
     let mut out = RgbImage::new(w.max(1), h.max(1));
     if w == 0 || h == 0 {
