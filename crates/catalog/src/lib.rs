@@ -492,22 +492,25 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
-    /// The caption on one photo (None when it has none or is unknown).
+    /// The caption on one photo (None when it has none, was cleared, or is unknown). In the column,
+    /// NULL means Storylight never had a say (a sidecar's description is left alone) and `''` means
+    /// the caption was cleared here (the sidecar's is removed): both read as no caption.
     pub fn caption_of(&self, path: &str) -> Result<Option<String>> {
         Ok(self
             .tx
             .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
             .optional()?
-            .flatten())
+            .flatten()
+            .filter(|c| !c.is_empty()))
     }
 
-    /// Set (or, with None, clear) a photo's caption. The photo must exist: a caption never makes a
-    /// row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
+    /// Set (or, with None, clear: stores `''`, which tells the sidecar drain to remove its description) a
+    /// photo's caption. The photo must exist: a caption never makes a row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
     /// `edited_at`.
     pub fn set_caption(&self, path: &str, caption: Option<&str>) -> Result<()> {
         self.tx.execute(
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
-            params![pathkey::canon(path), caption],
+            params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
         Ok(())
     }
@@ -1921,7 +1924,7 @@ impl Catalog {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
         let mut out = BTreeMap::new();
-        let mut st = conn.prepare("SELECT path, caption FROM photos WHERE caption IS NOT NULL AND path >= ?1 AND path < ?2")?;
+        let mut st = conn.prepare("SELECT path, caption FROM photos WHERE caption IS NOT NULL AND caption != '' AND path >= ?1 AND path < ?2")?;
         let (lo, hi) = match prefix_upper(&prefix) {
             Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
             _ => (String::new(), String::from("\u{10ffff}")),
@@ -3576,7 +3579,7 @@ impl Catalog {
             // than the row that has none takes the caption away (it was removed in Lightroom); one
             // that says what the row already says is not news.
             if edited_before.as_ref().map_or(true, |(secs, _)| *secs < side_ms as f64 / 1000.0) {
-                let had = edited_before.as_ref().and_then(|(_, c)| c.clone());
+                let had = edited_before.as_ref().and_then(|(_, c)| c.clone()).filter(|c| !c.is_empty());
                 if read.caption != had && (read.caption.is_some() || had.is_some()) {
                     let filename = media.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let coll = Self::collection_for_photo(&tx, &key);
@@ -3585,7 +3588,7 @@ impl Catalog {
                          VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 0)
                          ON CONFLICT(path) DO UPDATE SET caption=excluded.caption,
                            edited_at=unixepoch('subsec'), xmp_dirty=0",
-                        params![key, coll, filename, read.caption],
+                        params![key, coll, filename, read.caption.as_deref().unwrap_or("")],
                     )?;
                     flags += 1;
                 }

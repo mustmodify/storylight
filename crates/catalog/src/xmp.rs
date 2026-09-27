@@ -46,8 +46,10 @@ pub struct SidecarState {
     /// Full develop-edit JSON (UI units), verbatim.
     pub params_json: Option<String>,
     pub params_version: i64,
-    /// The photo's caption (#529), written as `dc:description`. None takes the sidecar's away: the
-    /// catalog is the authority for what a sidecar Storylight writes carries.
+    /// The photo's caption (#529), written as `dc:description`. Three states: None leaves whatever
+    /// description the sidecar has exactly as it is (Storylight has no say: a caption typed in
+    /// Lightroom is never lost to a drain that never saw it), `Some("")` removes it (the caption was
+    /// cleared here), `Some(text)` replaces it.
     pub caption: Option<String>,
 }
 
@@ -233,7 +235,7 @@ fn fresh_sidecar(s: &SidecarState) -> String {
     for p in ["xmp", "xmpDM", "crs", "storylight"] {
         desc.push_attribute((format!("xmlns:{p}").as_str(), ns_uri(p)));
     }
-    if s.caption.is_some() {
+    if s.caption.as_deref().is_some_and(|c| !c.is_empty()) {
         desc.push_attribute(("xmlns:dc", NS_DC));
     }
     for (prefix, local, value) in our_props(s) {
@@ -250,7 +252,7 @@ fn fresh_sidecar(s: &SidecarState) -> String {
         format!(r#"rdf:RDF xmlns:rdf="{NS_RDF}""#),
         7,
     )));
-    match &s.caption {
+    match s.caption.as_deref().filter(|c| !c.is_empty()) {
         Some(text) => {
             let _ = w.write_event(Event::Start(desc));
             for e in caption_events("dc", "rdf", text) {
@@ -273,7 +275,7 @@ fn fresh_sidecar(s: &SidecarState) -> String {
 fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
     let props = our_props(s);
     let is_ours = |uri: &str, local: &str| {
-        (uri == NS_DC && local == "description")
+        (uri == NS_DC && local == "description" && s.caption.is_some())
             || (matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
                 && props.iter().any(|(p, l, _)| *l == local && ns_uri(p) == uri))
     };
@@ -385,7 +387,7 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
                         }
                         // The caption goes in as an element inside this first description (its
                         // prefix for Dublin Core: the one the document has, else dc).
-                        if let Some(text) = &s.caption {
+                        if let Some(text) = s.caption.as_deref().filter(|c| !c.is_empty()) {
                             let dc = match declared.get(NS_DC) {
                                 Some(p) => p.clone(),
                                 None => {
@@ -827,8 +829,11 @@ mod tests {
         assert_eq!(merged.matches("dc:description>").count(), 2, "one description element, open and close: {merged}");
         assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
 
-        // Cleared: gone from the file.
-        write_sidecar(&media, &SidecarState { caption: None, ..state() }).unwrap();
+        // No say (None): the description stays exactly as it is, whatever else is written.
+        write_sidecar(&media, &SidecarState { caption: None, flag: -1, ..state() }).unwrap();
+        assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"), "None leaves the description alone");
+        // Cleared here (Some("")): gone from the file.
+        write_sidecar(&media, &SidecarState { caption: Some(String::new()), ..state() }).unwrap();
         let cleared = std::fs::read_to_string(sidecar_path(&media)).unwrap();
         assert!(!cleared.contains("dc:description") && cleared.contains(r#"photoshop:City="Asheville""#), "{cleared}");
         assert_eq!(read_sidecar(&media).unwrap().caption, None);

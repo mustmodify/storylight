@@ -146,7 +146,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
 
     // Removed there: cleared here.
     std::thread::sleep(std::time::Duration::from_millis(60));
-    xmp::write_sidecar(&media, &xmp::SidecarState { flag: 1, caption: None, ..Default::default() }).unwrap();
+    xmp::write_sidecar(&media, &xmp::SidecarState { flag: 1, caption: Some(String::new()), ..Default::default() }).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (1, 0));
     assert_eq!(caption(&cat), None);
 
@@ -154,5 +154,46 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     cat.transaction(|tx| tx.set_caption(&canon, Some("newer in the app"))).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0));
     assert_eq!(caption(&cat).as_deref(), Some("newer in the app"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #529: a NULL caption means Storylight has no say. A Lightroom caption in a sidecar the reseed never took
+/// in (the row is newer than the sidecar, a flag is pending) survives the drain; only a caption cleared in
+/// Storylight (stored as the empty marker) removes it.
+#[test]
+fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
+    let dir = scratch("caption-lr");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap();
+    let key = media.to_string_lossy().into_owned();
+    let canon = storylight_catalog::canon(&key);
+
+    // A sidecar with a caption typed in Lightroom, written first...
+    let lr = xmp::SidecarState { flag: 0, caption: Some("typed in Lightroom".into()), ..Default::default() };
+    xmp::write_sidecar(&media, &lr).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    // ...then a catalog row NEWER than it, with no caption (so the reseed would never take it in), and a
+    // flag change waiting to be drained.
+    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "the newer row wins: nothing is seeded");
+    assert_eq!(cat.transaction(|tx| tx.caption_of(&canon)).unwrap(), None);
+    drain(&cat, &media);
+    let after = xmp::read_sidecar(&media).unwrap();
+    assert_eq!(after.caption.as_deref(), Some("typed in Lightroom"), "the drain left the Lightroom caption alone");
+    assert_eq!(after.flag, Some(1), "...while writing the flag");
+
+    // Setting a caption here replaces it; clearing it here removes it; clearing a caption that was never
+    // set changes nothing.
+    cat.transaction(|tx| tx.set_caption(&canon, Some("ours"))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drain(&cat, &media);
+    assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
+    cat.transaction(|tx| tx.set_caption(&canon, None)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drain(&cat, &media);
+    assert_eq!(xmp::read_sidecar(&media).unwrap().caption, None, "cleared here, removed there");
     let _ = std::fs::remove_dir_all(&dir);
 }
