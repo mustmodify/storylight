@@ -2093,15 +2093,18 @@ pub fn library_recycle_file(
 ///
 /// It never deletes for good (SPEC N-4): a card, a USB stick or a network share has no
 /// Recycle Bin, so those are refused up front ([`recycle_refusal`]); `FOF_WANTNUKEWARNING`
-/// makes the shell ask before it destroys a file it could not recycle on a drive where the
-/// bin is off or full (#253). The catalog's path has forward slashes and the shell wants
-/// native ones (#254).
+/// partly overrides `FOF_NOCONFIRMATION`, so the shell asks nothing on a normal recycle (our
+/// own dialog already did) but warns before it destroys a file it could not recycle on a
+/// drive where the bin is off or full (#253). The catalog's path has forward slashes and the
+/// shell wants native ones (#254).
+fn recycle_flags() -> u16 {
+    use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING};
+    (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16
+}
+
 fn recycle(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE,
-        SHFILEOPSTRUCTW,
-    };
+    use windows::Win32::UI::Shell::{SHFileOperationW, FO_DELETE, SHFILEOPSTRUCTW};
 
     let native = native_path(path);
     if let Some(why) = recycle_refusal(&native, drive_type_of(&native)) {
@@ -2114,7 +2117,7 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE as u32,
         pFrom: windows::core::PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16,
+        fFlags: recycle_flags(),
         ..Default::default()
     };
     let rc = unsafe { SHFileOperationW(&mut op) };
@@ -2166,6 +2169,8 @@ mod recycle_tests {
     /// slashes become the shell's backslashes.
     #[test]
     fn recycle_refuses_a_drive_without_a_bin_and_a_long_path_and_uses_native_slashes() {
+        // Undo (the bin), no prompt on a normal recycle, a warning before any permanent destroy, no progress box.
+        assert_eq!(recycle_flags(), 0x0040 | 0x0010 | 0x4000 | 0x0004, "FOF_ALLOWUNDO | NOCONFIRMATION | WANTNUKEWARNING | SILENT");
         assert_eq!(native_path(std::path::Path::new("E:/Photos/a.cr3")), "E:\\Photos\\a.cr3");
         assert!(recycle_refusal("E:\\Photos\\a.cr3", 3).is_none());
         for kind in [0, 1, 2, 4, 5] {
