@@ -6796,6 +6796,29 @@
       results.push({ name: "develop keys in the keymap (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a path's key is the backend's, so a folder with a capital É keeps its picks after a restart (#266) ---
+    try {
+      // What the catalog sends back for E:/Photography/2026/Évora/IMG_1.CR3: slashes forward, ASCII capitals lowered, É kept.
+      const stored = "e:/photography/2026/Évora/img_1.cr3";
+      ok("pathKey is the backend's canon: ASCII lowered, É kept", pathKey("E:\\Photography\\2026\\Évora\\IMG_1.CR3") === stored, pathKey("E:\\Photography\\2026\\Évora\\IMG_1.CR3"));
+      ok("a trailing slash is not part of the key", pathKey("E:/Photography/") === "e:/photography");
+      const saved = { ...flagMap }, savedDims = { ...dimsMap };
+      try {
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        flagMap[stored] = 1; // as library_flags sends it
+        ok("a pick the catalog sent is found by the UI's lookup", flagOf("E:/Photography/2026/Évora/IMG_1.CR3") === 1, String(flagOf("E:/Photography/2026/Évora/IMG_1.CR3")));
+        ok("...in either spelling of the path", flagOf("e:\\photography\\2026\\Évora\\img_1.cr3") === 1);
+        ok("two spellings of one path are the same path", samePath("E:\\Photography\\Évora\\a.cr3", "e:/photography/Évora/A.CR3"));
+      } finally {
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, saved);
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, savedDims);
+      }
+    } catch (e) {
+      results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Info card's caption field (#529) ---------------------------------------
     try {
       window.__SL_CAPTION = "misty morning";

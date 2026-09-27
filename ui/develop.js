@@ -1369,7 +1369,7 @@ function wireCaption(el, path) {
 
 if (window.Bus) {
   window.Bus.on("photo.caption.changed", (p) => {
-    if (!p || !captionPath || (p.path || "").toLowerCase() !== captionPath.toLowerCase().replace(/\\/g, "/")) return;
+    if (!p || !captionPath || pathKey(p.path) !== pathKey(captionPath)) return;
     captionSaved = p.caption || "";
     const box = $("info-caption");
     if (box && document.activeElement !== box) box.value = captionSaved;
@@ -1828,7 +1828,7 @@ let touchedBeforePicture = false;
 
 const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
 const PEEK_MAX = 12; // ...and only this many are kept
-const peekKey = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+const peekKey = (p) => pathKey(p);
 const peekCache = new Map(); // key -> { edit, at }
 const peekInflight = new Map(); // key -> Promise
 let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
@@ -2131,7 +2131,7 @@ function redoDevelop() {
 // An undo or redo of this photo (from Ctrl+Z or from Claude) arrives as the
 // photo's whole edit: show it and render it. It is already saved.
 const sameDevPath = (a, b) =>
-  String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
+  pathKey(a) === pathKey(b);
 if (window.Bus) window.Bus.on("develop.changed", (p) => {
   if (!p || !p.edit || !sameDevPath(p.path, currentDevelopPath)) return;
   if (!developEditLoaded) {

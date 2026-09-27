@@ -218,7 +218,7 @@ function fullViewShow() {
 /// The photo's full-resolution size, for the percentage and for knowing when the raw is worth
 /// asking for; read from the catalog's dimensions and the stored edit.
 function fullViewLoadSize(path) {
-  const dims = dimsMap[path.toLowerCase()];
+  const dims = dimsMap[pathKey(path)];
   peekEdit(path)
     .catch(() => null)
     .then((edit) => {
@@ -439,8 +439,8 @@ function fullViewFlag(flag) {
   if (!fullView) return;
   const path = fullView.frames[fullView.index].path;
   const was = flagSnapshot([path]);
-  if (flag === 0) delete flagMap[path.toLowerCase()];
-  else flagMap[path.toLowerCase()] = flag;
+  if (flag === 0) delete flagMap[pathKey(path)];
+  else flagMap[pathKey(path)] = flag;
   fullViewPaintFlag();
   slog(`flag ${flagForRequest(flag) || "clear"} in full-view: ${path.split(/[\\/]/).pop()}`);
   sendFlag([path], flag, was, fullViewPaintFlag, "flag set in full-view");
