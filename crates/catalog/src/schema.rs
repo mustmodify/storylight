@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 19;
+pub const CURRENT_VERSION: i64 = 20;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -120,6 +120,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         17 => v17_hdr_mosaics(tx),
         18 => v18_mask_rasters(tx),
         19 => v19_caption(tx),
+        20 => v20_verify_failed(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1032,6 +1033,14 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
           updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
         "#,
     )?;
+    Ok(())
+}
+
+/// v20 — a copy that failed the background verify (#565): `photos.verify_failed`, the reason (text), `NULL`
+/// for a photo that did not. Not in `photos_edited`'s column list: a note about how a copy went is not an edit
+/// of the photo, so it does not bump `edited_at` or make its sidecar stale.
+fn v20_verify_failed(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_failed TEXT;")?;
     Ok(())
 }
 

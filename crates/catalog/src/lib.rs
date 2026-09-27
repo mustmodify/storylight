@@ -2001,6 +2001,48 @@ impl Catalog {
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
     }
 
+    /// Remember that these copies failed the background verify (#565): `(path, reason)` for each. Only a
+    /// photo the catalog already has is marked (the landed files have rows); no row is made for a path it has
+    /// never seen. Returns how many were marked. Not an edit: `edited_at` and the sidecar are left alone.
+    pub fn set_verify_failed(&self, rows: &[(String, String)]) -> Result<usize> {
+        let conn = self.writer();
+        let mut marked = 0;
+        for (path, reason) in rows {
+            marked += conn.execute("UPDATE photos SET verify_failed=?2 WHERE path=?1", params![pathkey::canon(path), reason])?;
+        }
+        Ok(marked)
+    }
+
+    /// Dismiss a photo's failed-copy mark.
+    pub fn clear_verify_failed(&self, path: &str) -> Result<()> {
+        self.writer().execute("UPDATE photos SET verify_failed=NULL WHERE path=?1", [pathkey::canon(path)])?;
+        Ok(())
+    }
+
+    /// The photos under `dir` whose copy failed the verify, by canonical path, with the reason.
+    pub fn verify_failed_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, verify_failed FROM photos
+             WHERE verify_failed IS NOT NULL AND substr(lower(path), 1, length(?1)) = ?1",
+        )?;
+        let rows = st
+            .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// Every photo in the catalog whose copy failed the verify (Home shows tiles from many collections).
+    pub fn verify_failed_all(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, verify_failed FROM photos WHERE verify_failed IS NOT NULL")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
     /// The captions of the photos under `dir` (the whole catalog when `dir` is empty), by canonical
     /// path; only photos that have one (#529).
     pub fn captions_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
@@ -2476,11 +2518,11 @@ impl Catalog {
     /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
     /// scan's, so a reopened collection can version its thumbnails by them. A file whose mtime
     /// changed loses its recorded decode failure: it is a different file now (replaced, re-copied,
-    /// repaired), so it is tried again (#261).
+    /// repaired), so it is tried again (#261); the same goes for a failed-copy mark (#565).
     pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
         self.in_chunks(rows, MTIME_CHUNK, |tx, (path, mtime)| {
             tx.tx.execute(
-                "UPDATE photos SET decode_error = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE decode_error END, mtime = ?2 WHERE path = ?1",
+                "UPDATE photos SET decode_error = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE decode_error END, verify_failed = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE verify_failed END, mtime = ?2 WHERE path = ?1",
                 params![pathkey::canon(path), mtime],
             )?;
             Ok(())

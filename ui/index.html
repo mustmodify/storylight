@@ -1501,6 +1501,15 @@
       border-radius: 4px; border: 1px solid #7a5c00; background: #3a2d00; color: #ffc83d;
       font-size: 13px; cursor: pointer; }
     .decode-warn:hover { background: #574200; }
+    /* A photo whose copy did not match the card (#565): the same amber, bottom left, so the two never overlap. */
+    .verify-warn { position: absolute; left: 4px; bottom: 4px; z-index: 30;
+      width: 20px; height: 20px; padding: 0; line-height: 18px; text-align: center;
+      border-radius: 4px; border: 1px solid #7a5c00; background: #3a2d00; color: #ffc83d;
+      font-size: 14px; font-weight: 700; cursor: pointer; }
+    .verify-warn:hover { background: #574200; }
+    .snip .verify-warn { left: 1px; bottom: 1px; width: 15px; height: 15px;
+      line-height: 13px; font-size: 11px; border-radius: 3px; }
+    .info-warn { color: #ffc83d; }
     /* The nominee snips are only 58x44 — a full-size badge would swamp them. */
     .snip .decode-warn { right: 1px; bottom: 1px; width: 15px; height: 15px;
       line-height: 13px; font-size: 10px; border-radius: 3px; }

@@ -7000,6 +7000,39 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a photo whose copy failed the verify is badged, with Copy again and Dismiss (#565) ----------
+    try {
+      const path = "E:/Photos/Shoot/IMG_0001.CR3";
+      const saved = { ...verifyFailed };
+      for (const k of Object.keys(verifyFailed)) delete verifyFailed[k];
+      ok("no failed copy, no badge", verifyBadge(path) === "" && verifyFailedOf(path) === "");
+      verifyFailed[pathKey(path)] = "differs from what came off the card (100 bytes, was 200)";
+      ok("a failed copy has a badge that says why", /verify-warn/.test(verifyBadge(path)) && /100 bytes/.test(verifyBadge(path)));
+      const host = document.createElement("div");
+      host.innerHTML = verifyBadge(path);
+      document.body.appendChild(host);
+      host.querySelector(".verify-warn").click();
+      const menu = document.querySelector(".decode-menu");
+      ok("clicking it opens the menu", !!menu);
+      ok("the menu offers Copy again and Dismiss", !!menu?.querySelector('[data-act="again"]') && !!menu?.querySelector('[data-act="dismiss"]'));
+      ok("and says nothing is blocked", /nothing is blocked/.test(menu?.textContent || ""));
+      window.__SL_CALLS.length = 0;
+      menu.querySelector('[data-act="dismiss"]').click();
+      await wait(20);
+      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "library_verify_dismiss") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
+      // The Info card names it too.
+      verifyFailed[pathKey(path)] = "differs";
+      renderInfoCard({ collection: { name: "Shoot", path: "E:/Photos/Shoot" }, title: "t", frames: [{ path, filename: "IMG_0001.CR3" }], index: 0 });
+      ok("the Info card has a Copy check line", /Copy check/.test(document.getElementById("info-card")?.textContent || "") && /Did not match the card/.test(document.getElementById("info-card")?.textContent || ""));
+      renderInfoCard(null);
+      host.remove();
+      document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
+      for (const k of Object.keys(verifyFailed)) delete verifyFailed[k];
+      Object.assign(verifyFailed, saved);
+    } catch (e) {
+      results.push({ name: "failed-copy badge (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Info card's caption field (#529) ---------------------------------------
     try {
       window.__SL_CAPTION = "misty morning";

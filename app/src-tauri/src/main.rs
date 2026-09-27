@@ -2471,6 +2471,8 @@ fn main() {
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
+            library_cmds::library_verify_failures,
+            library_cmds::library_verify_dismiss,
             library_cmds::library_recycle_file,
             library_cmds::library_new_stack,
             library_cmds::library_dissolve_stack,

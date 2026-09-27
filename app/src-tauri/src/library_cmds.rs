@@ -2060,6 +2060,25 @@ pub fn library_undecodable(
     }
 }
 
+/// Photos whose copy failed the background verify after an import (#565), as lowercased absolute
+/// paths -> reason; `path` scopes it to one collection, `None` is the whole catalog (Home).
+#[tauri::command(async)]
+pub fn library_verify_failures(
+    cat: tauri::State<'_, CatalogState>,
+    path: Option<String>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    match path {
+        Some(p) => cat.0.verify_failed_under(&p).map_err(err),
+        None => cat.0.verify_failed_all().map_err(err),
+    }
+}
+
+/// Dismiss a photo's failed-copy badge. The file is as it was; only the note goes.
+#[tauri::command(async)]
+pub fn library_verify_dismiss(cat: tauri::State<'_, CatalogState>, path: String) -> Result<(), String> {
+    cat.0.clear_verify_failed(&path).map_err(err)
+}
+
 /// Send one undecodable file to the Recycle Bin.
 ///
 /// Deliberately NOT a hard delete: this app's whole posture is that it never
