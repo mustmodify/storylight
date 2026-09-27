@@ -1291,6 +1291,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
       ${row("File", `<button class="info-link" id="info-export" title="Save this photo with its edits as a full-size JPEG">Export...</button> <button class="info-link" id="info-export-folder" title="Choose the folder exports go to, then export this photo there">Change folder...</button>`)}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
