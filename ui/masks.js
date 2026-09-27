@@ -250,6 +250,7 @@ const MASK_AI_GROUPS = [
   { id: "water", label: "Water" },
   { id: "building", label: "Building" },
   { id: "ground", label: "Ground" },
+  { id: "subject", label: "Subject" },
 ];
 
 /// Ask for an AI mask of the photo open in Develop: the model runs once, on the Rust side, and the mask is

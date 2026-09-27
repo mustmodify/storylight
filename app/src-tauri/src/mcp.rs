@@ -2298,7 +2298,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "develop.mask.add" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = text("filename").ok_or("filename is required: the photo to make the mask of (see frame_list).")?;
-            let group = text("group").ok_or("group is required: sky, plants, person, water, building or ground.")?;
+            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
                 crate::mutations::mask::ADD,

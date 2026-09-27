@@ -496,7 +496,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const sel = host.querySelector("#mask-ai");
-      ok("the Masks tab offers to select with AI, the six groups", !!sel && [...sel.options].map((o) => o.value).join() === ",sky,plants,person,water,building,ground");
+      ok("the Masks tab offers to select with AI, the seven groups", !!sel && [...sel.options].map((o) => o.value).join() === ",sky,plants,person,water,building,ground,subject");
       const n0 = sentTo("develop.mask.add").length;
       sel.value = "plants";
       sel.dispatchEvent(new Event("change", { bubbles: true }));
