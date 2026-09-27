@@ -835,7 +835,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 6, "pick, reject, unflag, cover, copy settings and paste settings are the bound actions");
+        assert_eq!(seen, 8, "pick, reject, unflag, cover, copy settings, paste settings, the crop tool and the eyedropper are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
