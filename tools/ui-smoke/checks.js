@@ -5657,6 +5657,164 @@
       results.push({ name: "drawer docking (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Ctrl+Right / Ctrl+Left: the next and the previous stack (#657) --------------------------------
+    // From the drawer, preview-view and full-view. Next lands on the next stack's first photo, previous on the
+    // previous stack's LAST photo; the grid's order and filter decide what is next; the ends stop; plain arrows
+    // keep stopping at the ends of a stack.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), filter: flagFilter, keys: { n: KEYMAP.nextStack, p: KEYMAP.prevStack } };
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 6 }, (_, i) => mk(`n${i}`, 4));
+        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} });
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g));
+        selectedGroupings.clear();
+        flagFilter = "all";
+        const noMotion = document.createElement("style");
+        noMotion.id = "next-test-style";
+        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
+        document.head.appendChild(noMotion);
+        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const key = (k, mods = {}, target = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
+        const ctrl = (k) => key(k, { ctrlKey: true });
+        // a switch is a fade out, a rebuild and a fade in: wait for the drawer to be on the stack, then let the fade finish
+        const settle = async (want) => {
+          for (let i = 0; i < 300 && !(drawer() && openGrouping === want && drawer().querySelector(".loupe-scroll").getAnimations().length === 0 && drawer().querySelector(".loupe-title")?.textContent === `Stack ${want}`); i++) {
+            drawer()?.querySelector(".loupe-scroll")?.getAnimations().forEach((a) => a.finish());
+            await wait(10);
+          }
+          await wait(30);
+        };
+        const open = async (k) => { expandStack(groupings.find((g) => g.key === k), null); await wait(250); };
+
+        ok("the keymap has next stack and previous stack on Ctrl+Right and Ctrl+Left, with names", JSON.stringify(KEYMAP.nextStack) === '["ctrl+ArrowRight"]' && JSON.stringify(KEYMAP.prevStack) === '["ctrl+ArrowLeft"]' && KEYMAP_LABELS.nextStack === "Next stack" && KEYMAP_LABELS.prevStack === "Previous stack", JSON.stringify([KEYMAP.nextStack, KEYMAP.prevStack]));
+        const ev = (k, mods = {}) => new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods });
+        ok("the keys read as those actions, and the plain arrows are still next and previous frame", keyAction(ev("ArrowRight", { ctrlKey: true })) === "nextStack" && keyAction(ev("ArrowLeft", { ctrlKey: true })) === "prevStack" && keyAction(ev("ArrowRight")) === "next" && keyAction(ev("ArrowLeft")) === "prev");
+        ok("a combo with an arrow reads on screen as words", keyLabel("ctrl+arrowright") === "Ctrl+\u2192", keyLabel("ctrl+arrowright"));
+
+        // in the drawer
+        await open("n2");
+        ok("(n2 is open, focus on its first photo)", openGrouping === "n2" && focusFile === "n2-0.cr3", `${openGrouping} ${focusFile}`);
+        ctrl("ArrowRight");
+        await settle("n3");
+        ok("Ctrl+Right switches the drawer to the next stack, focus on its first photo", openGrouping === "n3" && focusFile === "n3-0.cr3", `${openGrouping} ${focusFile}`);
+        ctrl("ArrowLeft");
+        await settle("n2");
+        ok("Ctrl+Left goes to the previous stack with the focus on its LAST photo", openGrouping === "n2" && focusFile === "n2-3.cr3", `${openGrouping} ${focusFile}`);
+        ok("...and the last photo is the one the drawer shows focused", drawer().querySelector("figure.focus")?.dataset.file === "n2-3.cr3", drawer().querySelector("figure.focus")?.dataset.file);
+        // plain arrows stop at the end of a stack
+        key("ArrowRight");
+        await wait(30);
+        ok("a plain Right at the last photo stays in the stack", openGrouping === "n2" && focusFile === "n2-3.cr3", `${openGrouping} ${focusFile}`);
+        // quick presses chain
+        ctrl("ArrowRight");
+        ctrl("ArrowRight");
+        await settle("n4");
+        ok("two quick presses go two stacks on", openGrouping === "n4", openGrouping);
+
+        // the filter: a stack the grid hides is skipped
+        Object.keys(flagMap).forEach((k) => delete flagMap[k]);
+        for (const g of groupings) if (g.key !== "n5") for (const f of g.frames) flagMap[f.path.toLowerCase()] = 1;
+        flagFilter = "picks";
+        ok("(the filter hides n5)", !visibleStacks(groupings, flagFilter).some((g) => g.key === "n5"));
+        ctrl("ArrowRight");
+        await wait(500);
+        ok("at the last visible stack Ctrl+Right stops: nothing changes and it says so", openGrouping === "n4" && /last stack/i.test((document.querySelector(".key-hint")?.textContent || "") + (drawer()?.querySelector(".loupe-sub")?.textContent || "")), `${openGrouping} ${document.querySelector(".key-hint")?.textContent}`);
+        flagFilter = "all";
+        Object.keys(flagMap).forEach((k) => delete flagMap[k]);
+        for (const g of groupings) if (g.key !== "n3") for (const f of g.frames) flagMap[f.path.toLowerCase()] = 1;
+        flagFilter = "picks"; // n3 hidden now
+        await open("n2");
+        // (n4 was open; open() on another stack switches) — settle on n2
+        await settle("n2");
+        ctrl("ArrowRight");
+        await settle("n4");
+        ok("a stack the filter hides is skipped (n3)", openGrouping === "n4", openGrouping);
+        flagFilter = "all";
+        Object.keys(flagMap).forEach((k) => delete flagMap[k]);
+        // the first stack: Ctrl+Left stops
+        await open("n0");
+        await settle("n0");
+        ctrl("ArrowLeft");
+        await wait(500);
+        ok("at the first stack Ctrl+Left stops and says so", openGrouping === "n0" && /first stack/i.test((document.querySelector(".key-hint")?.textContent || "") + (drawer()?.querySelector(".loupe-sub")?.textContent || "")), `${openGrouping} ${document.querySelector(".key-hint")?.textContent}`);
+        // in a text field Ctrl+arrows keep their word-jump meaning
+        const input = document.createElement("input");
+        input.type = "text";
+        document.body.appendChild(input);
+        key("ArrowRight", { ctrlKey: true }, input);
+        await wait(400);
+        input.remove();
+        ok("in a text field Ctrl+Right does not switch stacks", openGrouping === "n0", openGrouping);
+
+        // preview-view follows
+        await open("n2");
+        await settle("n2");
+        previewViewOpen("E:/x/n2-1.cr3", groupings.find((g) => g.key === "n2"));
+        ok("(preview-view is open on n2)", previewViewIsOpen());
+        ctrl("ArrowRight");
+        await settle("n3");
+        await wait(100);
+        ok("in preview-view Ctrl+Right shows the next stack's first photo", previewViewIsOpen() && previewView.path === "E:/x/n3-0.cr3", previewView && previewView.path);
+        ctrl("ArrowLeft");
+        await settle("n2");
+        await wait(100);
+        ok("...and Ctrl+Left the previous stack's last photo", previewViewIsOpen() && previewView.path === "E:/x/n2-3.cr3", previewView && previewView.path);
+        previewViewClose();
+
+        // full-view
+        fullViewOpen("E:/x/n2-1.cr3", groupings.find((g) => g.key === "n2"));
+        ok("(full-view is open on n2)", fullViewIsOpen());
+        ctrl("ArrowRight");
+        await wait(500);
+        ok("in full-view Ctrl+Right shows the next stack's first photo", fullViewIsOpen() && fullView.g.key === "n3" && fullView.frames[fullView.index].path === "E:/x/n3-0.cr3", fullView && `${fullView.g.key} ${fullView.frames[fullView.index].path}`);
+        key("ArrowRight");
+        ok("...and plain Right then steps inside that stack", fullView.frames[fullView.index].path === "E:/x/n3-1.cr3", fullView.frames[fullView.index].path);
+        ctrl("ArrowLeft");
+        await wait(500);
+        ok("Ctrl+Left shows the previous stack's last photo", fullViewIsOpen() && fullView.g.key === "n2" && fullView.frames[fullView.index].path === "E:/x/n2-3.cr3", fullView && `${fullView.g.key} ${fullView.frames[fullView.index].path}`);
+        key("ArrowRight");
+        ok("...and plain Right at its last photo stays", fullView.frames[fullView.index].path === "E:/x/n2-3.cr3");
+        key("Escape");
+        await wait(100);
+        ok("Back leaves full-view for that stack's drawer", !fullViewIsOpen() && openGrouping === "n2" && !!drawer(), `${openGrouping}`);
+
+        // rebinding
+        KEYMAP.nextStack = ["ctrl+alt+n"];
+        ctrl("ArrowRight");
+        await wait(400);
+        ok("rebound to Ctrl+Alt+N: the old combo does nothing", openGrouping === "n2", openGrouping);
+        key("n", { ctrlKey: true, altKey: true });
+        await settle("n3");
+        ok("...and the new one goes to the next stack", openGrouping === "n3", openGrouping);
+      } finally {
+        document.getElementById("next-test-style")?.remove();
+        KEYMAP.nextStack = saved.keys.n;
+        KEYMAP.prevStack = saved.keys.p;
+        flagFilter = saved.filter;
+        try { fullViewClose(false); } catch {}
+        previewViewClose();
+        closeLoupe();
+        for (let i = 0; i < 6; i++) { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-n${i}`); } catch {} }
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

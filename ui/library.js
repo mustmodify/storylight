@@ -311,6 +311,9 @@ const KEYMAP = {
   pasteSettings: ["ctrl+shift+v"],
   crop: ["r"],
   eyedropper: ["i"],
+  // From the stack drawer, preview-view and full-view: the next stack (its first photo) and the previous one (its last).
+  nextStack: ["ctrl+ArrowRight"],
+  prevStack: ["ctrl+ArrowLeft"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -419,6 +422,8 @@ const KEYMAP_LABELS = {
   pasteSettings: "Paste settings",
   crop: "Crop tool",
   eyedropper: "White balance eyedropper",
+  nextStack: "Next stack",
+  prevStack: "Previous stack",
 };
 
 /// The drawer's flag legend, "P pick  X reject  U clear", from the keymap so it says what the keys really are.
@@ -434,7 +439,8 @@ function keyLabel(k) {
   if (k.length > 1 && k.includes("+") && !k.endsWith("++")) {
     return k.split("+").map((part) => (part === "ctrl" || part === "alt" || part === "shift" ? part[0].toUpperCase() + part.slice(1) : keyLabel(part))).join("+");
   }
-  return { ArrowRight: "→", ArrowLeft: "←", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Enter: "Enter", " ": "Space" }[k] || k.toUpperCase();
+  const names = { arrowright: "→", arrowleft: "←", arrowup: "↑", arrowdown: "↓", escape: "Esc", enter: "Enter", " ": "Space" };
+  return names[k.toLowerCase()] || k.toUpperCase();
 }
 
 /// The key of a keydown as the keymap spells it: "p", "ArrowLeft", or with Ctrl or Alt held "ctrl+shift+c" (Shift
@@ -443,7 +449,7 @@ function keyOf(e) {
   if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return null;
   const base = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const mods = (e.ctrlKey || e.metaKey ? "ctrl+" : "") + (e.altKey ? "alt+" : "");
-  return mods ? mods + (e.shiftKey ? "shift+" : "") + base : base;
+  return mods ? (mods + (e.shiftKey ? "shift+" : "") + base).toLowerCase() : base;
 }
 /// A key in the keymap, spelled the way `keyOf` spells it.
 const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b);
@@ -3176,6 +3182,70 @@ if (window.Bus) window.Bus.on("quality/stale", (p) => {
   if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection);
 });
 
+/// The stack Ctrl+Right (dir 1) or Ctrl+Left (dir -1) goes to from `fromKey`: the next one in the grid's order, among
+/// the ones the filter shows (the current one need not be shown), or null at the end (#657).
+function neighbourStack(fromKey, dir) {
+  const order = groupings.map((g) => g.key);
+  const at = order.indexOf(fromKey);
+  const shown = visibleStacks(groupings, flagFilter);
+  const after = (g) => (dir > 0 ? order.indexOf(g.key) > at : order.indexOf(g.key) < at);
+  const candidates = shown.filter(after);
+  return (dir > 0 ? candidates[0] : candidates[candidates.length - 1]) || null;
+}
+
+/// Say that Ctrl+Right or Ctrl+Left has nowhere to go: in the drawer's header, and as a hint.
+function sayStackEnd(dir) {
+  const text = dir > 0 ? "Last stack" : "First stack";
+  showKeyHint(text);
+  const sub = document.querySelector(".stack-loupe:not(.leaving) .loupe-sub");
+  if (!sub) return;
+  const was = sub.innerHTML;
+  sub.textContent = text.toLowerCase();
+  setTimeout(() => { if (sub.isConnected && sub.textContent === text.toLowerCase()) sub.innerHTML = was; }, 1500);
+}
+
+/// Ctrl+Right / Ctrl+Left: to the next / previous stack from the drawer, preview-view or full-view (#657). The drawer
+/// switches in place as a click on the stack would; the photo it lands on is the first (next) or the last (previous),
+/// and preview-view and full-view show it.
+function goToStack(dir) {
+  const current = switchTarget || (fullViewIsOpen() ? fullView.g.key : openGrouping);
+  if (!current) return;
+  const target = neighbourStack(current, dir);
+  if (!target) return void sayStackEnd(dir);
+  const focus = dir > 0 ? "first" : "last";
+  const prev = document.querySelector(".stack-loupe:not(.leaving)");
+  if (fullViewIsOpen()) {
+    // the drawer behind is switched at once (no fade, nothing to see), then full-view opens on the photo it landed on
+    // there, so Back returns to this stack's drawer
+    fullViewClose(false);
+    const keep = { height: prev ? prev.getBoundingClientRect().height : 320, full: !!prev && prev.classList.contains("full"), focus, instant: true };
+    expandStack(target, null, keep);
+    const shown = loupeFrames.filter((f) => !isIgnored(f) && framePasses(f.path));
+    const photo = focus === "last" ? shown[shown.length - 1] : shown[0];
+    if (photo) fullViewOpen(photo.path, target);
+    return;
+  }
+  if (!prev) return;
+  switchStack(target, prev, { focus, preview: previewViewIsOpen() });
+}
+
+// The keys: the keymap's (Settings > Keyboard rebinds them). Capture phase, before the drawer's own arrow handling.
+// In a text field Ctrl+arrows keep their word-jump meaning.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.target && e.target.matches && e.target.matches("input, textarea, select, [contenteditable]")) return;
+    const act = keyAction(e);
+    if (act !== "nextStack" && act !== "prevStack") return;
+    if (!views.library.classList.contains("active")) return;
+    if (!(document.querySelector(".stack-loupe:not(.leaving)") || fullViewIsOpen())) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    goToStack(act === "nextStack" ? 1 : -1);
+  },
+  true
+);
+
 /// A switch's number: a click on another stack while one is fading goes to the newest.
 let switchSeq = 0;
 /// The stack a switch in progress is going to (a second click on it does nothing).
@@ -3188,7 +3258,7 @@ const SWITCH_IN_MS = 200;
 
 /// The drawer is open on another stack: fade its photos out, then (the header changing while they are out) put the
 /// new stack in the same drawer at the same height and fade its photos in once its first tiles have loaded.
-function switchStack(g, prev) {
+function switchStack(g, prev, extra) {
   const mine = ++switchSeq;
   switchTarget = g.key;
   lastSwitchAt = performance.now();
@@ -3201,7 +3271,7 @@ function switchStack(g, prev) {
     if (mine !== switchSeq) return; // a newer click took over, or the drawer was closed
     const now = document.querySelector(".stack-loupe:not(.leaving)");
     if (!now) return;
-    const keep = { height: now.getBoundingClientRect().height, full: now.classList.contains("full") };
+    const keep = { height: now.getBoundingClientRect().height, full: now.classList.contains("full"), ...(extra || {}) };
     switchTarget = null;
     expandStack(g, null, keep);
   }, SWITCH_OUT_MS);
@@ -3234,7 +3304,11 @@ function expandStack(g0, stackEl, keep) {
   loupeFrames = gd.frames;
   frameSelection = new Set();
   frameAnchor = null;
-  focusFile = gd.frames[0] ? gd.frames[0].filename : null;
+  // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
+  // plain open on the first (#657)
+  const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
+  const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
+  focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   const rect = stackEl && !keep ? stackEl.getBoundingClientRect() : null;
@@ -3282,7 +3356,7 @@ function expandStack(g0, stackEl, keep) {
   previewViewDock(loupe, g); // where preview-view will be, from the start (#656)
   wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
   winnowMount(loupe, g);
-  if (keep) {
+  if (keep && !keep.instant) {
     // the new photos start faded out; they fade in once the first screenful of tiles has loaded
     const scroll = loupe.querySelector(".loupe-scroll");
     if (scroll) scroll.style.opacity = "0";
@@ -3344,6 +3418,14 @@ function expandStack(g0, stackEl, keep) {
   if (!Object.keys(qualityScores).length) ensureQuality(openCollection.path);
 
   scrollOpenStackIntoView(); // the card of the open stack above the drawer, on a fresh open and after each switch
+  if (keep && keep.focus) {
+    // the photo it landed on is the one shown focused, in view; preview-view, if it was showing, shows it (#657)
+    paintFrameSelection(panel);
+    const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile || "")}"]`);
+    if (fig) fig.scrollIntoView({ block: "nearest" });
+    const landed = loupeFrames.find((f) => f.filename === focusFile);
+    if (keep.preview && landed) previewViewOpen(landed.path, g);
+  }
   // Fly-out: FLIP the on-screen figures from the stack's rect into their cells.
   requestAnimationFrame(() => {
     loupe.classList.remove("entering");
