@@ -753,9 +753,13 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
         }
     }
 
-    if out.flag.is_none() {
-        if let Some(p) = pick_fallback {
-            out.flag = Some(p.clamp(-1, 1));
+    // We always write `storylight:Flag` and `xmpDM:pick` together. When they differ, something else set the
+    // pick after our write and left our attribute alone (it does not know it), so the pick is the newer value
+    // and the flag we would otherwise prefer is stale (#333).
+    if let Some(p) = pick_fallback {
+        let p = p.clamp(-1, 1);
+        if out.flag != Some(p) {
+            out.flag = Some(p);
             out.foreign = true;
         }
     }
@@ -1234,6 +1238,28 @@ mod tests {
         .unwrap();
         let r = read_sidecar(&media).unwrap();
         assert_eq!(r.flag, Some(1));
+        assert!(r.foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #333: Storylight writes `storylight:Flag` and `xmpDM:pick` together. When they disagree, someone else
+    /// changed the pick after our write (and kept our namespace, which it does not know): the pick is the newer
+    /// value, not the stale `storylight:Flag`.
+    #[test]
+    fn an_outside_pick_beats_our_stale_flag() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-outside-pick-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0033.CR3");
+        write_sidecar(&media, &SidecarState { flag: 1, ..state() }).unwrap();
+        let ours = read_sidecar(&media).unwrap();
+        assert_eq!(ours.flag, Some(1));
+        assert!(!ours.foreign, "what we wrote reads back as ours");
+        // An outside tool rejects the photo: it sets the pick and leaves our attribute alone.
+        let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(text.contains(r#"xmpDM:pick="1""#), "{text}");
+        std::fs::write(sidecar_path(&media), text.replace(r#"xmpDM:pick="1""#, r#"xmpDM:pick="-1""#)).unwrap();
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(-1), "the pick changed outside Storylight is the newer one");
         assert!(r.foreign);
         let _ = std::fs::remove_dir_all(&dir);
     }
