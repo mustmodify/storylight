@@ -12,6 +12,7 @@ pub mod dcp;
 pub mod dngpack;
 pub mod hdr;
 pub mod hdr_regions;
+pub mod rcd;
 pub mod lens;
 pub mod lensfun;
 pub mod masks;
