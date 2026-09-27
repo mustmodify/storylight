@@ -5202,6 +5202,7 @@ dependencies = [
  "rawler",
  "serde",
  "serde_json",
+ "sha2",
  "storylight-bus",
  "storylight-catalog",
  "storylight-devtools",
@@ -5209,6 +5210,7 @@ dependencies = [
  "storylight-library",
  "storylight-metrics",
  "storylight-pipeline",
+ "storylight-vision",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -5365,7 +5367,9 @@ dependencies = [
  "image",
  "imageproc",
  "ort",
+ "sha2",
  "storylight-ingest",
+ "ureq",
 ]
 
 [[package]]

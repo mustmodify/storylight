@@ -31,6 +31,13 @@ LICENSE file or model card on 2026-08-29. Downloaded by `fetch-models.ps1`:
 | `efficientvit_seg_b1_ade20k.pt` | EfficientViT-Seg B1, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_b1_ade20k.pt | 19,339,726 | `59cca6a7ff4d1a6494b7f12072c6a68fee40ef401e971f26af01a2e0f3c8f5e7` | Apache-2.0 (the author's model repo card; code github.com/mit-han-lab/efficientvit `LICENSE`, Apache-2.0) |
 | `efficientvit_seg_l2_ade20k.pt` | EfficientViT-Seg L2, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_l2_ade20k.pt | 206,163,333 | `4f1e3606ae3b461de582a7183275854f1d839027e386046e9187d086ddc389b9` | Apache-2.0 (as above) |
 
+**The EfficientViT-Seg B1 pair (`efficientvit_seg_b1_ade20k_512x768.onnx` and `_768x512.onnx`) is bundled with the
+app** (Tech Lead's ruling on E1, 2026-09-26): `app/src-tauri/build.rs` checks each against the sha256 below and puts it in a
+`models` folder next to the exe, with the Apache-2.0 text and attribution in `crates/vision/licenses/`, and fails the
+build on a mismatch. Nothing is fetched at build or run time. Reproduce them with `export-seg-models.py` from the pinned
+`.pt` (the re-export caveat below stands); `STORYLIGHT_BUNDLE_MODELS=1` makes a missing file a build error. The other
+models are the opt-in download (`storylight_vision::models`).
+
 Made locally by `export-seg-models.py` (next to this file), which converts
 the PyTorch weights to ONNX and checks each file against PyTorch with ONNX
 Runtime (max difference 1e-4 to 3e-4 for EfficientViT, 5e-6 for

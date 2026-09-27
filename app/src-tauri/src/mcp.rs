@@ -2295,6 +2295,22 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "models.list" => {
+            let reply = bus_request(crate::mutations::models::LIST, json!({}))?;
+            serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())
+        }
+        "models.download.run" => {
+            let id = text("id").ok_or("id is required: the model to download (see models_list).")?;
+            let reply = bus_request(crate::mutations::models::DOWNLOAD, json!({ "id": id }))?;
+            if reply.get("already").and_then(Value::as_bool).unwrap_or(false) {
+                return Ok(text_reply(format!("The {id} model is already installed. Nothing to download.")));
+            }
+            Ok(text_reply(format!(
+                "Started downloading the {id} model ({:.0} MB; task {}, shown in the Tasks panel, cancellable). It is checked against its sha256 before it is kept. models_list says when it is installed.",
+                reply.get("bytes").and_then(Value::as_u64).unwrap_or(0) as f64 / 1e6,
+                reply.get("task").and_then(Value::as_u64).unwrap_or(0)
+            )))
+        }
         "develop.hue.get" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let filename = text("filename").ok_or("filename is required.")?;

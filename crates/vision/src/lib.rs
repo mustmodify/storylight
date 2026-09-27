@@ -30,6 +30,7 @@
 pub mod ade20k;
 pub mod facemesh;
 pub mod geom;
+pub mod models;
 pub mod provider;
 pub mod refine;
 pub mod rtdetr;

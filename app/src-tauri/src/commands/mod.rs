@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, mask, name, order, preset, stack};
+use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, mask, models, name, order, preset, stack};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -198,6 +198,16 @@ const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"
 const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
+
+const MODELS_LIST_AGENT: Agent = Agent {
+    about: "The models Storylight uses for its AI features (the AI masks, face and people detection): for each its id, what it is for, its size in bytes, whether it is installed, and whether it ships with the app (`bundled`: nothing to download), plus the free space on the drive a download would use. Read this before offering a download: the sizes are real (the subject model is 224 MB).",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+const MODELS_DOWNLOAD_AGENT: Agent = Agent {
+    about: "Download one AI model that is not installed (see models_list for the ids, sizes and what is missing). It runs as a task (progress in the Tasks panel, cancellable) and each file is kept only if its size and sha256 are exactly the expected ones. Refused when it would leave the drive under 20 GB free, for an unknown id, and for a model that ships with the app. A download is a large network transfer on the user's connection: do it only when the user asked for it, and tell them the size first.",
+    params: r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"],"additionalProperties":false}"#,
+};
+const MODELS_DOWNLOAD_PARAMS: &str = r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"]}"#;
 
 const HUE_GET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."}},"required":["path","x","y"]}"#;
 
@@ -384,6 +394,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::wb_eyedropper_run,
         mcp: Some(WB_EYEDROPPER_AGENT),
+    },
+    CommandSpec {
+        id: "models.list",
+        label: "List models",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: models::list,
+        mcp: Some(MODELS_LIST_AGENT),
+    },
+    CommandSpec {
+        id: "models.download.run",
+        label: "Download model",
+        menu: &[],
+        bindings: &[],
+        params: MODELS_DOWNLOAD_PARAMS,
+        enabled: always,
+        run: models::download,
+        mcp: Some(MODELS_DOWNLOAD_AGENT),
     },
     CommandSpec {
         id: "develop.hue.get",

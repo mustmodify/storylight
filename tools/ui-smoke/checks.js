@@ -561,6 +561,34 @@
     }
   });
 
+  section("AI models in the Select with AI list", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    const wasPath = currentDevelopPath;
+    const wasModels = maskModels;
+    try {
+      currentDevelopPath = "E:/x/a.cr3";
+      developState.masks = [];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const opt = (v) => [...host.querySelector("#mask-ai").options].find((o) => o.value === v);
+      // a build with no region model and no subject model
+      maskModels = { regions: { id: "regions", installed: false, bytes: 38625002 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
+      paintAiList(host);
+      ok("the region choices say this build cannot make them, and are off", opt("sky").disabled && /not in this build/.test(opt("sky").textContent) && opt("ground").disabled);
+      ok("the subject says what its download costs", /download 224 MB/.test(opt("subject").textContent) && !opt("subject").disabled, opt("subject").textContent);
+        } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      maskModels = wasModels;
+      developState.masks = savedMasks;
+      currentDevelopPath = wasPath;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("an AI selection in a mask", () => {
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
@@ -6933,6 +6961,50 @@
       }
     } catch (e) {
       results.push({ name: "white balance eyedropper (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Select with AI: the subject model's download is asked for with its size (#151 E1) ----------
+    try {
+      const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+      const savedMasks = developState.masks, savedPath = currentDevelopPath, savedTab = developTab, savedModels = maskModels;
+      try {
+        currentDevelopPath = "E:/x/a.cr3";
+        developState.masks = [];
+        setDevelopTab("masks");
+        const host = document.getElementById("develop-controls");
+        const choose = (v) => {
+          const sel = host.querySelector("#mask-ai");
+          sel.value = v;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
+        const n0 = sentTo("models.download.run").length, a0 = sentTo("develop.mask.add").length, q0 = (window.__SL_CONFIRMS || []).length;
+        window.__SL_CONFIRM_ANSWER = false;
+        choose("subject");
+        await wait(40);
+        const asked = (window.__SL_CONFIRMS || []).slice(q0);
+        ok("choosing the subject without its model asks first, with the size", asked.length === 1 && /224 MB/.test(asked[0].message), JSON.stringify(asked));
+        ok("...and declining sends nothing", sentTo("models.download.run").length === n0 && sentTo("develop.mask.add").length === a0);
+        window.__SL_CONFIRM_ANSWER = true;
+        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
+        choose("subject");
+        await wait(40);
+        const dl = sentTo("models.download.run").slice(n0);
+        ok("accepting asks for that one model and makes no mask yet", dl.length === 1 && dl[0].args.payload.id === "subject" && sentTo("develop.mask.add").length === a0, JSON.stringify(dl));
+        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: true, bytes: 224005088 } };
+        const q1 = (window.__SL_CONFIRMS || []).length, m0 = sentTo("develop.mask.add").length;
+        choose("subject");
+        await wait(40);
+        ok("an installed subject model makes the mask at once, asking nothing", sentTo("develop.mask.add").length === m0 + 1 && (window.__SL_CONFIRMS || []).length === q1);
+      } finally {
+        window.__SL_CONFIRM_ANSWER = undefined;
+        maskModels = savedModels;
+        developState.masks = savedMasks;
+        currentDevelopPath = savedPath;
+        setDevelopTab(savedTab);
+      }
+    } catch (e) {
+      results.push({ name: "Select with AI downloads (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------

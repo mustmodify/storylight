@@ -32,6 +32,34 @@ const LANDSCAPE_MODEL: &str = "efficientvit_seg_b1_ade20k_512x768.onnx";
 const PORTRAIT_MODEL: &str = "efficientvit_seg_b1_ade20k_768x512.onnx";
 // (The files are named for height x width of the export: the 512x768 one takes a 768-wide, 512-high picture.)
 
+/// Is the model a mask of `group` needs there? `Ok` or the reason, in the words the screen shows. The region model
+/// (Sky, plants, water, ground, building, person) ships with the app; a build without it says so here instead of
+/// making an empty mask.
+pub fn availability(group: &str) -> Result<(), String> {
+    availability_in(group, &crate::subjects::model_dirs())
+}
+
+/// [`availability`] over the folders `dirs`.
+pub fn availability_in(group: &str, dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    let has = |file: &str| dirs.iter().any(|d| d.join(file).is_file());
+    match target(group)? {
+        Target::Group(_) => {
+            if has(LANDSCAPE_MODEL) && has(PORTRAIT_MODEL) {
+                Ok(())
+            } else {
+                Err("Sky masks need the bundled region model, which this build doesn't have. (Plants, water, ground, building and person masks need it too.)".to_string())
+            }
+        }
+        Target::Subject => {
+            if has(SUBJECT_MODEL) {
+                Ok(())
+            } else {
+                Err("The subject mask needs the subject model, which is not installed. It is a download (models_download_run with id subject, or Select with AI > Subject in the Masks tab).".to_string())
+            }
+        }
+    }
+}
+
 /// What the model labelled, ready to be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiRaster {
@@ -75,17 +103,20 @@ fn group_index(name: &str) -> Result<usize, String> {
 /// The raster of `group` for the picture at `path`: decoded, oriented, labelled, refined.
 pub fn make(path: &str, group: &str) -> Result<AiRaster, String> {
     let target = target(group)?;
-    let dir = crate::subjects::models_dir()?;
+    availability(group)?;
     let picture = picture(path)?;
     let gd = Guided::default();
     let (w, h, alpha, source) = match target {
         Target::Group(g) => {
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model)?;
             let map = label(&dir, &picture, g)?;
             let (w, h, alpha) = refine_to_raster(&picture, &map);
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
             (w, h, alpha, format!("model={model} group={} guided radius={} eps={} work={} raster={RASTER_LONG} v1", GROUPS[g].name, gd.radius, gd.eps, gd.work_long))
         }
         Target::Subject => {
+            let dir = crate::subjects::models_dir_for(SUBJECT_MODEL)?;
             let map = subject(&dir, &picture)?;
             let (w, h, alpha) = refine_full_to_raster(&picture, &map);
             (w, h, alpha, format!("model={SUBJECT_MODEL} group=subject guided radius={} eps={} work={} raster={RASTER_LONG} v1", gd.radius, gd.eps, gd.work_long))
@@ -252,6 +283,28 @@ mod tests {
         assert!(at(100, 100) > 230, "inside: {}", at(100, 100));
         assert!(at(20, 20) < 15, "outside: {}", at(20, 20));
         assert!(at(100, 66) > at(100, 54), "the object's edge side is more selected than the background beside it");
+    }
+
+    /// A build without the region model says so, in words, instead of making an empty mask; with the
+    /// files it is available; the subject model is its own.
+    #[test]
+    fn a_missing_model_is_reported_in_plain_words() {
+        let empty = std::env::temp_dir().join(format!("sl-aimask-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        let why = availability_in("sky", &[empty.clone()]).unwrap_err();
+        assert!(why.contains("Sky masks need the bundled region model, which this build doesn't have"), "{why}");
+        assert!(availability_in("plants", &[empty.clone()]).is_err() && availability_in("person", &[empty.clone()]).is_err());
+        assert!(availability_in("subject", &[empty.clone()]).unwrap_err().contains("subject model"));
+        assert!(availability_in("cat", &[empty.clone()]).unwrap_err().contains("no group"));
+        let full = std::env::temp_dir().join(format!("sl-aimask-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&full);
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join(LANDSCAPE_MODEL), b"x").unwrap();
+        assert!(availability_in("sky", &[empty.clone(), full.clone()]).is_err(), "both orientations are needed");
+        std::fs::write(full.join(PORTRAIT_MODEL), b"x").unwrap();
+        assert!(availability_in("sky", &[empty.clone(), full.clone()]).is_ok(), "found in any folder searched");
+        assert!(availability_in("subject", &[full]).is_err(), "the subject model is separate");
     }
 
     #[test]
