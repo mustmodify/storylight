@@ -6370,6 +6370,69 @@
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ev = (key, mods = {}) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods });
+      const saved = { crop: KEYMAP.crop, eye: KEYMAP.eyedropper, next: KEYMAP.next, prev: KEYMAP.prev, was: views.develop.classList.contains("active"), cropOn: cropToolOn, eyeOn: wbEyedropperOn };
+      try {
+        ok("the defaults are R and I", JSON.stringify(KEYMAP.crop) === '["r"]' && JSON.stringify(KEYMAP.eyedropper) === '["i"]');
+        ok("they are named in the keymap editor and the palette", KEYMAP_LABELS.crop === "Crop tool" && KEYMAP_LABELS.eyedropper === "White balance eyedropper" && PALETTE_WORDS.some((w) => w.command === "develop.crop.toggle") && PALETTE_WORDS.some((w) => w.command === "develop.eyedropper.toggle"));
+        views.develop.classList.add("active");
+        const eyeBefore = wbEyedropperOn;
+        window.dispatchEvent(ev("i"));
+        ok("I arms the eyedropper, as before", wbEyedropperOn === !eyeBefore);
+        window.dispatchEvent(ev("Escape"));
+        ok("Esc disarms it (back closes the innermost tool)", wbEyedropperOn === false);
+        // Rebound: the new key works, the old one does not.
+        setKeyBinding("eyedropper", ["q"]);
+        window.dispatchEvent(ev("q"));
+        ok("rebound to Q, Q arms the eyedropper", wbEyedropperOn === true);
+        window.dispatchEvent(ev("i"));
+        ok("...and I no longer does", wbEyedropperOn === true);
+        setWbEyedropper(false);
+        // The commands' facts reach the same code (the palette runs them).
+        window.__SL_EMIT("bus://message", { topic: "develop.eyedropper.requested", payload: {}, origin: "backend" });
+        await wait(20);
+        ok("the palette's command arms it too", wbEyedropperOn === true);
+        setWbEyedropper(false);
+        // Next and prev in Develop follow the keymap.
+        const steps = [];
+        const realStep = window.stepDevelop;
+        ok("Next and Prev read as the keymap's actions in Develop", keyAction(ev("ArrowRight")) === "next" && keyAction(ev("ArrowLeft")) === "prev");
+        setKeyBinding("next", ["j"]);
+        ok("rebinding Next to J makes J the action", keyAction(ev("j")) === "next");
+        // Left and Right step; Up and Down never did in Develop and still do not.
+        const savedCtx = developContext;
+        developContext = { frames: [{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }], index: 0 };
+        const calls = [];
+        const savedStep = window.stepDevelop;
+        window.stepDevelop = (d) => calls.push(d);
+        setKeyBinding("next", ["ArrowRight", "ArrowDown"]); // the default list, Down included
+        document.body.dispatchEvent(ev("ArrowDown"));
+        document.body.dispatchEvent(ev("ArrowUp"));
+        ok("Down and Up do not step the photo in Develop", calls.length === 0, JSON.stringify(calls));
+        document.body.dispatchEvent(ev("ArrowRight"));
+        document.body.dispatchEvent(ev("ArrowLeft"));
+        ok("Right and Left step it, as before", JSON.stringify(calls) === "[1,-1]", JSON.stringify(calls));
+        setKeyBinding("next", ["j"]);
+        document.body.dispatchEvent(ev("j"));
+        ok("a Next rebound to J steps it", JSON.stringify(calls) === "[1,-1,1]", JSON.stringify(calls));
+        window.stepDevelop = savedStep;
+        developContext = savedCtx;
+        void steps; void realStep;
+      } finally {
+        views.develop.classList.toggle("active", saved.was);
+        setWbEyedropper(saved.eyeOn);
+        setKeyBinding("crop", saved.crop);
+        setKeyBinding("eyedropper", saved.eye);
+        setKeyBinding("next", saved.next);
+        setKeyBinding("prev", saved.prev);
+      }
+    } catch (e) {
+      results.push({ name: "develop keys in the keymap (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Info card's caption field (#529) ---------------------------------------
     try {
       window.__SL_CAPTION = "misty morning";
