@@ -2391,10 +2391,15 @@ impl Catalog {
     }
 
     /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
-    /// scan's, so a reopened collection can version its thumbnails by them.
+    /// scan's, so a reopened collection can version its thumbnails by them. A file whose mtime
+    /// changed loses its recorded decode failure: it is a different file now (replaced, re-copied,
+    /// repaired), so it is tried again (#261).
     pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
         self.in_chunks(rows, MTIME_CHUNK, |tx, (path, mtime)| {
-            tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
+            tx.tx.execute(
+                "UPDATE photos SET decode_error = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE decode_error END, mtime = ?2 WHERE path = ?1",
+                params![pathkey::canon(path), mtime],
+            )?;
             Ok(())
         })
     }

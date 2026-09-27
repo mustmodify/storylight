@@ -67,3 +67,19 @@ fn the_files_mtime_is_kept_beside_its_capture_time() {
     cat.set_mtimes(&[("e:/photography/shoot/a.cr3".into(), 888)]).unwrap();
     assert_eq!(mtime_of("a.cr3"), Some(888), "an edited file's new mtime replaces the old");
 }
+
+/// #261: a recorded decode failure belongs to the file as it was. When the scan finds a new mtime the
+/// failure is dropped (the file was replaced or repaired, so it is tried again); the same mtime keeps it.
+#[test]
+fn a_decode_failure_is_forgotten_when_the_files_mtime_changes() {
+    let (cat, _) = Catalog::open_at(&tmp("decodeerr"), None, None).unwrap();
+    cat.collection_add("e:/photography/shoot", "Shoot", "registered").unwrap();
+    load(&cat, &["e:/photography/shoot/a.cr3"]);
+    let path = "e:/photography/shoot/a.cr3";
+    cat.set_mtimes(&[(path.into(), 100)]).unwrap();
+    cat.set_decode_error(path, "corrupt raw header").unwrap();
+    cat.set_mtimes(&[(path.into(), 100)]).unwrap();
+    assert_eq!(cat.decode_error(path).unwrap().as_deref(), Some("corrupt raw header"), "the same file keeps its mark");
+    cat.set_mtimes(&[(path.into(), 200)]).unwrap();
+    assert_eq!(cat.decode_error(path).unwrap(), None, "a changed file is tried again");
+}
