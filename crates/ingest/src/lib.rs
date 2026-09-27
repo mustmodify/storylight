@@ -420,11 +420,42 @@ pub fn install_panic_filter() {
 /// zeroed-header .CR2 on M:\ made rawler attempt a 48 GiB allocation and hang a
 /// RAM-tight machine; #127 poison-file follow-up.)
 pub fn looks_like_raw(p: &Path) -> bool {
+    raw_header_check(p).unwrap_or(false)
+}
+
+/// [`looks_like_raw`], but a file that cannot be opened or read is an `Err`, not "not a raw": a lock,
+/// an offline placeholder or a flaky card read says nothing about the file's header (#261).
+pub fn raw_header_check(p: &Path) -> std::io::Result<bool> {
     let mut hdr = [0u8; 16];
-    match std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
-        Ok(n) if n >= 12 => &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp",
-        _ => false,
+    let n = std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))?;
+    Ok(n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
+}
+
+/// A decode that failed because the file could not be read (open or read error), not because of what
+/// is in it: the same file may decode a moment later. A caller that records "undecodable" must not
+/// record this (#261); [`is_read_failure`] tells it from the rest.
+#[derive(Debug)]
+pub struct ReadFailed(pub String);
+
+impl std::fmt::Display for ReadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
+}
+
+impl std::error::Error for ReadFailed {}
+
+/// Is this decode error a [`ReadFailed`]?
+pub fn is_read_failure(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ReadFailed>().is_some()
+}
+
+/// `image::open`, with a file that could not be read as a [`ReadFailed`].
+fn open_image(p: &Path) -> Result<image::DynamicImage> {
+    image::open(p).map_err(|e| match e {
+        image::ImageError::IoError(io) => anyhow::Error::new(ReadFailed(format!("could not read {}: {io}", p.display()))),
+        other => other.into(),
+    })
 }
 
 fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
@@ -432,8 +463,10 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     let ext = ext_of(p).unwrap_or_default();
 
     let rgb = if RAW_EXTS.contains(&ext.as_str()) {
-        if !looks_like_raw(p) {
-            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        match raw_header_check(p) {
+            Ok(true) => {}
+            Ok(false) => anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})"),
+            Err(e) => return Err(anyhow::Error::new(ReadFailed(format!("could not read {path}: {e}")))),
         }
         let prvw = if ext == "cr3" && max_px <= CR3_PRVW_PX { cr3_prvw_rgb(p, max_px) } else { None };
         match prvw {
@@ -443,7 +476,7 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
                 .into_rgb8(),
         }
     } else if IMG_EXTS.contains(&ext.as_str()) {
-        image::open(p)?.to_rgb8()
+        open_image(p)?.to_rgb8()
     } else {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
@@ -3598,5 +3631,25 @@ mod crop_tests {
             assert!((centre[0] as f32 - want_r).abs() <= 255.0 * 1.5 / w as f32 + 1.0, "{w}x{h}: red {} at {left},{top}", centre[0]);
             assert!((centre[1] as f32 - want_g).abs() <= 255.0 * 1.5 / h as f32 + 1.0, "{w}x{h}: green {}", centre[1]);
         }
+    }
+
+    /// #261: a file that cannot be read is a read failure (a caller must not record it as undecodable);
+    /// a file that reads but is not a raw is a decode failure (recorded, as before).
+    #[test]
+    fn an_unreadable_file_is_a_read_failure_and_a_bad_header_is_not() {
+        let d = std::env::temp_dir().join(format!("sl-readfail-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let missing = d.join("gone.cr3");
+        let e = thumbnail_jpeg(&missing.to_string_lossy(), 320).unwrap_err();
+        assert!(is_read_failure(&e), "a missing raw: {e}");
+        let missing_jpg = d.join("gone.jpg");
+        let e = thumbnail_jpeg(&missing_jpg.to_string_lossy(), 320).unwrap_err();
+        assert!(is_read_failure(&e), "a missing jpeg: {e}");
+        let zeroed = d.join("zeroed.cr3");
+        std::fs::write(&zeroed, [0u8; 64]).unwrap();
+        let e = thumbnail_jpeg(&zeroed.to_string_lossy(), 320).unwrap_err();
+        assert!(!is_read_failure(&e), "a zeroed header is a decode failure: {e}");
+        assert!(raw_header_check(&zeroed).is_ok() && raw_header_check(&missing).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

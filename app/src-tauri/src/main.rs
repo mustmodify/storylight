@@ -1943,19 +1943,26 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // collapse to one decode.
     let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
     let record = path.clone();
-    let made = tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await;
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let before = file_stamp(&path);
+        (storylight_ingest::thumbnail_cached(&path, px), before)
+    })
+    .await;
     // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
     drop(permit);
     match made {
-        Ok(Ok(bytes)) => thumb_ok(bytes),
-        Ok(Err(e)) => {
-            // A decode failure is deterministic: the same file will fail the
-            // same way forever. Record it so the UI can explain itself and so we
-            // stop paying for the decode on every re-render. A *missing* file
-            // is not recorded — an unplugged card must recover on its own.
+        Ok((Ok(bytes), _)) => thumb_ok(bytes),
+        Ok((Err(e), before)) => {
+            // A failure that comes from what is in the file is deterministic: the same file will
+            // fail the same way. Record it so the UI can explain itself and so we stop paying for
+            // the decode on every re-render. A failure to read the file at all (a lock, an offline
+            // placeholder, an unplugged card, a flaky read), or of a file that changed while it was
+            // being decoded, says nothing about the file: it is not recorded, and the next request
+            // tries again (#261).
             let why = e.to_string();
+            let read_failure = storylight_ingest::is_read_failure(&e);
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                if std::path::Path::new(&record).is_file() {
+                if should_record_decode_error(read_failure, before, file_stamp(&record), file_reads(&record)) {
                     if let Some(cat) = CATALOG.get() {
                         let _ = cat.set_decode_error(&record, &why);
                     }
@@ -1966,6 +1973,30 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         }
         Err(_) => thumb_not_found(),
     }
+}
+
+/// A file's size and modified time, as the decode saw it; `None` when it cannot be statted.
+fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Does the file open and give up its first bytes right now?
+fn file_reads(path: &str) -> bool {
+    use std::io::Read;
+    std::fs::File::open(path).and_then(|mut f| f.read(&mut [0u8; 16])).is_ok()
+}
+
+/// Whether a failed thumbnail decode is recorded as "undecodable" (#261): only when the failure was
+/// not a read failure, the file's size and time are the same after the decode as before it, and the
+/// file opens and reads now (analysis::measure's rule).
+fn should_record_decode_error(
+    read_failure: bool, before: Option<(u64, std::time::SystemTime)>, after: Option<(u64, std::time::SystemTime)>, reads: bool,
+) -> bool {
+    !read_failure && reads && before.is_some() && before == after
 }
 
 fn main() {
@@ -2598,6 +2629,19 @@ mod nit_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
+    #[test]
+    fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let stamp = Some((10u64, t));
+        assert!(super::should_record_decode_error(false, stamp, stamp, true), "a bad file that stayed put");
+        assert!(!super::should_record_decode_error(true, stamp, stamp, true), "a read failure (a lock, a flaky card)");
+        assert!(!super::should_record_decode_error(false, stamp, Some((10, t + std::time::Duration::from_secs(5))), true), "it changed while decoding");
+        assert!(!super::should_record_decode_error(false, stamp, None, true), "it is gone now");
+        assert!(!super::should_record_decode_error(false, None, None, true), "it could not be statted before");
+        assert!(!super::should_record_decode_error(false, stamp, stamp, false), "it does not open now");
+    }
+
     /// #401: the build stamp (System Health, and the title bar in developer mode) names the
     /// commit the exe was built from. It used to go stale between dependency changes:
     /// build.rs reran only when cargo rescanned the package, so a commit or checkout
