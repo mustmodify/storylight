@@ -14,6 +14,7 @@ mod health;
 mod mcp;
 mod mutations;
 mod previews;
+mod process_lock;
 mod rendered;
 mod fill;
 mod ingest_cmds;
@@ -1840,6 +1841,40 @@ fn startup_error() -> Option<String> {
 const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 /// When the window's close was last held for unfinished moves.
 static LAST_CLOSE_HELD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The page has flushed its pending writes (`close_ready`), or the wait for it ran out: the next close request goes
+/// through (#411).
+static CLOSE_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long the page gets to flush before the shell closes the window anyway. The page's own wait is shorter
+/// (`EXIT_FLUSH_WAIT_MS`), so this only matters for a page that is hung or gone.
+const CLOSE_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// What a request to close the window does.
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Photos are being moved: hold it and let the page ask whether to quit anyway.
+    Hold,
+    /// Hold it and ask the page to flush what it has not saved (`app://closing`); it answers `close_ready`.
+    Flush,
+    /// Let it go.
+    Allow,
+}
+
+fn close_action(moves: usize, last_held: Option<std::time::Instant>, flushed: bool, now: std::time::Instant) -> CloseAction {
+    if should_hold_close(moves, last_held, now) {
+        CloseAction::Hold
+    } else if !flushed {
+        CloseAction::Flush
+    } else {
+        CloseAction::Allow
+    }
+}
+
+/// The page's answer to `app://closing`: what it had not saved is saved. The window's close goes through.
+#[tauri::command]
+fn close_ready(window: tauri::WebviewWindow) {
+    CLOSE_FLUSHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = window.close();
+}
 
 /// How long the exit waits for the bus lanes to finish the edits still queued (#378). The
 /// lanes drain 500 edits in well under a second when the writer is free, so this only
@@ -2124,8 +2159,24 @@ fn should_record_decode_error(
     !read_failure && reads && before.is_some() && before == after
 }
 
+/// How long a launch waits for a Storylight that is still exiting (its flush and catalog backup run to the end of the
+/// process) before it gives up and does not start (#412).
+const PROCESS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn main() {
     configure_allocator();
+    // One Storylight owns the catalog from its start to the end of its exit flush and backup: the single-instance
+    // plugin's own mutex is let go as the exit begins, so a quick relaunch used to start a second copy on the same
+    // catalog (#412). Held until the process ends, which is after the flush and the backup.
+    let _process_lock = match process_lock::acquire("Local\\Storylight.process", PROCESS_LOCK_WAIT) {
+        Ok(lock) => lock,
+        Err(process_lock::Held) => {
+            eprintln!("Another Storylight is still running or still closing (saving and backing up the catalog); not starting a second one.");
+            // Not silent: a double-click that starts nothing looks like a broken app.
+            process_lock::tell_still_closing();
+            std::process::exit(0);
+        }
+    };
     // `--mcp` used to turn this exe into a second MCP process (its own catalog,
     // its own copy of the app). That is retired: the MCP server now lives in the
     // running app and is reached by the tiny `storylight-mcp` relay. An old
@@ -2420,6 +2471,7 @@ fn main() {
             histogram,
             startup_error,
             quit_app,
+            close_ready,
             build_info,
             lightroom_running,
             ui_screen_report,
@@ -2492,14 +2544,39 @@ fn main() {
                 let moves = library_cmds::moves_in_progress();
                 let now = std::time::Instant::now();
                 let mut last = LAST_CLOSE_HELD.lock().unwrap_or_else(|e| e.into_inner());
-                if should_hold_close(moves, *last, now) {
-                    *last = Some(now);
-                    api.prevent_close();
-                    use tauri::Emitter;
-                    let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
-                    applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
-                } else if moves > 0 {
-                    applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
+                match close_action(moves, *last, CLOSE_FLUSHED.load(std::sync::atomic::Ordering::SeqCst), now) {
+                    CloseAction::Hold => {
+                        *last = Some(now);
+                        api.prevent_close();
+                        use tauri::Emitter;
+                        let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
+                        applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
+                    }
+                    CloseAction::Flush => {
+                        // The page sends its pending Develop save and waits for the writes in flight (#411); the
+                        // window closes when it answers `close_ready`, or after CLOSE_FLUSH_WAIT if it never does.
+                        api.prevent_close();
+                        use tauri::{Emitter, Manager};
+                        let _ = app.emit_to(label.as_str(), "app://closing", serde_json::json!({}));
+                        let (app, label) = (app.clone(), label.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(CLOSE_FLUSH_WAIT);
+                            if !CLOSE_FLUSHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                applog::warn("sys", "the page did not answer the close in time; closing the window anyway");
+                                if let Some(w) = app.get_webview_window(&label) {
+                                    let _ = w.close();
+                                }
+                            }
+                        });
+                        if moves > 0 {
+                            applog::warn("sys", &format!("window closing on a second request with {moves} move(s) unfinished"));
+                        }
+                    }
+                    CloseAction::Allow => {
+                        if moves > 0 {
+                            applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
+                        }
+                    }
                 }
             }
             // Stop the render thread: sent, not waited on, so a busy GPU never
@@ -2619,6 +2696,35 @@ mod decode_guard_tests {
         let e = decode_guarded(&jpg.to_string_lossy(), None, &flag, false).err().expect("a cancelled decode makes nothing");
         assert!(e.downcast_ref::<Cancelled>().is_some(), "cancelled, not failed: {e:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// #411: a close request is let through only after the page has flushed; a first request with nothing flushed
+    /// asks the page to, whatever else; photos being moved are held first, as before.
+    #[test]
+    fn a_close_asks_the_page_to_flush_before_it_goes_through() {
+        let now = Instant::now();
+        assert_eq!(close_action(0, None, false, now), CloseAction::Flush, "nothing flushed yet: ask");
+        assert_eq!(close_action(0, None, true, now), CloseAction::Allow, "flushed: go");
+        assert_eq!(close_action(2, None, false, now), CloseAction::Hold, "photos being moved: hold (the page asks to quit)");
+        // a second request within the hold window is not held again (it is how a hung page cannot keep the window
+        // open); it still has to flush, and goes through once it has
+        let soon = now + Duration::from_secs(1);
+        assert_eq!(close_action(2, Some(now), false, soon), CloseAction::Flush);
+        assert_eq!(close_action(2, Some(now), true, soon), CloseAction::Allow);
+        // a request long after the hold is a new one: held again
+        assert_eq!(close_action(2, Some(now), false, now + CLOSE_HOLD_WINDOW + Duration::from_secs(1)), CloseAction::Hold);
+    }
+
+    /// The shell's wait is longer than the page's own, so the page's answer is what usually closes the window.
+    #[test]
+    fn the_shells_wait_outlasts_the_pages() {
+        assert!(CLOSE_FLUSH_WAIT > Duration::from_millis(2500) && CLOSE_FLUSH_WAIT <= Duration::from_secs(10));
     }
 }
 

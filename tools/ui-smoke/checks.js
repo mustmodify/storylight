@@ -7215,6 +7215,38 @@
       results.push({ name: "Select with AI downloads (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- closing the window flushes the Develop edit first (#411) -----------------------------------------
+    // The shell holds the close and emits app://closing; the page sends the pending save, waits for the writes in
+    // flight (a timeout of its own) and answers with close_ready, which lets the close go.
+    try {
+      const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+      const saved = { path: currentDevelopPath, loaded: developEditLoaded, exposure: developState.exposure };
+      try {
+        currentDevelopPath = "E:/x/closing.cr3";
+        developEditLoaded = true;
+        developState.exposure = 0.7;
+        const n0 = sentTo("develop.edit.set").length;
+        const c0 = window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length;
+        saveDevelop(); // a slider released: the save waits out its 400 ms
+        ok("the edit is waiting out its debounce", sentTo("develop.edit.set").length === n0);
+        window.__SL_EMIT("app://closing", {});
+        ok("the shell asking to close sends the pending save at once", sentTo("develop.edit.set").length === n0 + 1 && sentTo("develop.edit.set").slice(-1)[0].args.payload.edit.exposure === 0.7);
+        await wait(60);
+        ok("...and then says it is ready for the close", window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length === c0 + 1);
+        // with nothing pending it answers just the same, at once
+        const c1 = window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length;
+        window.__SL_EMIT("app://closing", {});
+        await wait(60);
+        ok("with nothing pending the close is let through too", window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length === c1 + 1);
+      } finally {
+        currentDevelopPath = saved.path;
+        developEditLoaded = saved.loaded;
+        developState.exposure = saved.exposure;
+      }
+    } catch (e) {
+      results.push({ name: "closing flushes the edit (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the drawer's focused frame is decoded ahead (#355) -----------------------
     // Culling in a stack drawer and pressing Edit on the keeper was always a cold open.
     // After a pause on a frame the library says where the user is resting, as the
