@@ -906,7 +906,7 @@
       expandStack(g, null);
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const loupe = () => document.querySelector(".stack-loupe");
-      ok("a drawer alone has no preview-view", !previewViewIsOpen() && loupe() && !loupe().classList.contains("pv-side"));
+      ok("a drawer alone has no preview-view, and is docked where the stack's layout says (#656)", !previewViewIsOpen() && loupe() && loupe().classList.contains("pv-side") === (previewViewChooseLayout(g).layout === "side"));
 
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
@@ -5170,6 +5170,7 @@
         flagMap = {};
         qualityScores = {};
         groupings = [mk("g0", 6), mk("g1", 6), mk("g2", 6)];
+        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} }); // the bar is the bottom drawer's
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
         selectedGroupings.clear();
@@ -5227,6 +5228,7 @@
         // 5. a drag in the drawer's empty space still draws the frames' rectangle (the bar's fix must not break it)
         watch.disconnect();
       } finally {
+        ["g0", "g1", "g2"].forEach((k) => { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-${k}`); } catch {} });
         closeLoupe();
         document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
         selectedGroupings.clear();
@@ -5259,6 +5261,7 @@
         flagMap = {};
         qualityScores = {};
         groupings = Array.from({ length: 12 }, (_, i) => mk(`s${i}`, 3));
+        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} }); // these tests are of the bottom drawer
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
         groupings.forEach((g) => wireGrouping(g)); // as the app does after drawing the grid
@@ -5367,6 +5370,7 @@
         closeLoupe();
         document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
         lsKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        for (let i = 0; i < 12; i++) { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-s${i}`); } catch {} }
         selectedGroupings.clear();
         saved.sel.forEach((k) => selectedGroupings.add(k));
         body.innerHTML = saved.html;
@@ -5378,6 +5382,120 @@
       }
     } catch (e) {
       results.push({ name: "stack switching (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the drawer opens docked where preview-view will be (#656) -------------------------------------
+    // Opening a stack chooses its layout (the remembered flip, else the rule) and docks the drawer there at once;
+    // preview-view does NOT open until a frame is clicked, and then it never moves the drawer. With the side layout the
+    // rest of the screen shows the collection (the other stacks dimmed, still drop targets for dragged frames).
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap } };
+      const layoutKeys = [];
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 6 }, (_, i) => mk(`d${i}`, 4));
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g));
+        selectedGroupings.clear();
+        const noMotion = document.createElement("style");
+        noMotion.id = "dock-test-style";
+        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
+        document.head.appendChild(noMotion);
+        const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
+        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); };
+        const pre = document.getElementById("sl-smoke-out") || document.querySelector("pre");
+        const preWas = pre ? pre.style.display : "";
+        if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
+
+        // 1. a side stack opens docked at the side, with no preview-view
+        force(groupings[0], "side");
+        force(groupings[1], "bottom");
+        await open(groupings[0]);
+        ok("a stack whose layout is the side opens docked there at once", !!drawer() && drawer().classList.contains("pv-side"), drawer() && drawer().className);
+        ok("...with no preview-view opened (it waits for a click)", !previewViewIsOpen() && !document.body.classList.contains("preview-view-open") && !(document.getElementById("preview-view") && !document.getElementById("preview-view").hidden));
+        const rectBefore = drawer().getBoundingClientRect();
+        const classLog = [];
+        const mo = new MutationObserver(() => classLog.push(drawer() ? drawer().className : "(none)"));
+        mo.observe(drawer(), { attributes: true, attributeFilter: ["class"] });
+        // 2. the first click on a frame opens preview-view and moves nothing
+        const fig = drawer().querySelector("figure");
+        fig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        await wait(PV_DOUBLE_CLICK_MS + 200);
+        mo.disconnect();
+        const rectAfter = drawer().getBoundingClientRect();
+        ok("the first click on a frame opens preview-view", previewViewIsOpen());
+        ok("...and the drawer does not move (no change of its side class, the same box)", classLog.every((c) => c.includes("pv-side")) && Math.abs(rectAfter.left - rectBefore.left) <= 1 && Math.abs(rectAfter.width - rectBefore.width) <= 1 && Math.abs(rectAfter.top - rectBefore.top) <= 1, `${classLog.join(" | ")} ${JSON.stringify([rectBefore.left, rectBefore.width, rectBefore.top])} -> ${JSON.stringify([rectAfter.left, rectAfter.width, rectAfter.top])}`);
+        // Esc out of preview-view leaves the drawer where it is
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await wait(100);
+        ok("Esc out of preview-view leaves the drawer docked at the side", !previewViewIsOpen() && !!drawer() && drawer().classList.contains("pv-side"));
+        closeLoupe();
+        await wait(450);
+        ok("closing the drawer gives the collection its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "", `${body.style.paddingLeft} ${body.style.paddingBottom}`);
+
+        // 3. a bottom stack opens at the bottom
+        await open(groupings[1]);
+        ok("a stack whose layout is the bottom opens at the bottom", !!drawer() && !drawer().classList.contains("pv-side"), drawer() && drawer().className);
+        closeLoupe();
+        await wait(450);
+
+        // 4. with nothing remembered the rule decides, and the drawer opens where preview-view will be
+        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        groupings[2].frames.forEach((f, i) => { dimsMap[f.path.toLowerCase()] = [2000, 3000]; });
+        const rule = previewViewChooseLayout(groupings[2]).layout;
+        await open(groupings[2]);
+        ok("with no flip remembered the rule's layout is the one it opens in", !!drawer() && drawer().classList.contains("pv-side") === (rule === "side"), `${rule} ${drawer() && drawer().className}`);
+        closeLoupe();
+        await wait(450);
+
+        // 5. a side drawer leaves the collection visible and its stacks are drop targets for a dragged frame
+        force(groupings[3], "side");
+        await open(groupings[3]);
+        const other = card("d4").querySelector(".stack");
+        const r = other.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        ok("beside a side drawer the other stacks are not covered by it", !!hit && hit.closest(".stack") === other, `${hit && hit.tagName}.${hit && hit.className}; drawer right ${Math.round(drawer().getBoundingClientRect().right)}, card left ${Math.round(r.left)}`);
+        const dfig = drawer().querySelector("figure");
+        dfig.setPointerCapture = () => {}; // a made-up pointer has nothing to capture
+        const fr = dfig.getBoundingClientRect();
+        const ptr = (type, el, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 41 }));
+        ptr("pointerdown", dfig, fr.left + 5, fr.top + 5);
+        ptr("pointermove", dfig, fr.left + 40, fr.top + 40);
+        ptr("pointermove", dfig, r.left + r.width / 2, r.top + r.height / 2);
+        ok("dragging a frame over a stack beside the side drawer marks it as the drop target", other.classList.contains("drop-target"), other.className);
+        // the drag is not finished (a release would make the drop, and ask the backend and the user): its ghost and its marks go
+        document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+        other.classList.remove("drop-target");
+        frameDragLive = null;
+        if (pre) pre.style.display = preWas;
+        closeLoupe();
+        await wait(450);
+      } finally {
+        document.getElementById("dock-test-style")?.remove();
+        closeLoupe();
+        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        Object.keys(dimsMap).forEach((k) => delete dimsMap[k]);
+        Object.assign(dimsMap, saved.dims);
+        const pre2 = document.getElementById("sl-smoke-out") || document.querySelector("pre");
+        if (pre2) pre2.style.display = "";
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "drawer docking (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
@@ -6469,11 +6587,12 @@
         ok("once open, clicking another frame shows it at once", previewView.path === frames[2].path);
         previewViewClose();
 
+        const dockedBefore = document.querySelector(".stack-loupe").classList.contains("pv-side"); // docked at open (#656), kept
         mouse(fig("a"), "click");
         mouse(fig("a"), "click");
         mouse(fig("a"), "dblclick");
         await wait(PV_DOUBLE_CLICK_MS + 80);
-        ok("a double click opens full-view, not preview-view, and does not move the drawer", fullViewIsOpen() && !previewViewIsOpen() && activeViewName() === "library" && !document.querySelector(".stack-loupe").classList.contains("pv-side"));
+        ok("a double click opens full-view, not preview-view, and does not move the drawer", fullViewIsOpen() && !previewViewIsOpen() && activeViewName() === "library" && document.querySelector(".stack-loupe").classList.contains("pv-side") === dockedBefore);
         fullViewClose();
 
         previewViewOpen(frames[1].path, g);

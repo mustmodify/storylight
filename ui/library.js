@@ -2726,7 +2726,17 @@ function padForDrawer() {
   const body = document.getElementById("library-body");
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   if (!body) return;
-  body.style.paddingBottom = loupe ? `${Math.round(loupe.getBoundingClientRect().height) + 24}px` : "";
+  if (!loupe) {
+    body.style.paddingBottom = "";
+    body.style.paddingLeft = "";
+  } else if (loupe.classList.contains("pv-side")) {
+    // docked at the side: the collection keeps the rest of the width
+    body.style.paddingBottom = "";
+    body.style.paddingLeft = `${Math.round(loupe.getBoundingClientRect().width) + 16}px`;
+  } else {
+    body.style.paddingLeft = "";
+    body.style.paddingBottom = `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
+  }
 }
 
 /// Scroll the collection so the open stack's card sits above the drawer (the drawer covers the bottom of the grid).
@@ -3180,6 +3190,7 @@ function expandStack(g0, stackEl, keep) {
     </header>
     <div class="loupe-scroll">${framePanel(gd)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
+  previewViewDock(loupe, g); // where preview-view will be, from the start (#656)
   wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
   winnowMount(loupe, g);
   if (keep) {
