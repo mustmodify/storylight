@@ -51,6 +51,11 @@
 //! Usage:
 //! `cargo run -p storylight-pipeline --example decode_stages -- [--label NAME]
 //! [--unbuffered] [--runs 5] [--warmup CR3] [--warmup-jpeg JPG] CR3... [--jpeg JPG...]`
+//!
+//! The cancel-latency column of the plan's section 4 is a mode of its own:
+//! `cargo run -p storylight-pipeline --example decode_stages --release -- --cancel-latency CR3 [--runs 5]`
+//! decodes the one file (read only, warm) with `Viewport::decode_raw`, sets the `CancelFlag` from another thread at
+//! 10, 25, 50, 75 and 90 % of the whole decode, and prints how long the decode takes to come back with `Cancelled`.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -63,7 +68,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use rawler::decoders::RawDecodeParams;
 use rawler::rawsource::RawSource;
 use storylight_pipeline::rawread::{metadata_differences, read_needed, CHUNK};
-use storylight_pipeline::{color, dcp, CancelFlag, Viewport};
+use storylight_pipeline::{color, dcp, CancelFlag, Cancelled, Viewport};
 
 /// What an unbuffered read's size, offset and address must be a multiple of
 /// (the largest sector size in use).
@@ -494,7 +499,74 @@ fn summarize(title: &str, runs: &[Times]) {
     println!("{:<54} {:>3} {:>9}", "total of stages 2 to 7 (sum of the medians)", "", num(total));
 }
 
+/// Milliseconds as the other stages print them.
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// The cancel-latency column: how long a decode takes to stop after its flag is set, at several points of the decode.
+fn cancel_latency(path: &Path, runs: usize) -> Result<()> {
+    let never = CancelFlag::default();
+    // Warm: the first read brings the file into the OS cache; the stop is looked at on a decode that is not waiting for the disk.
+    Viewport::decode_raw(path, None, &never, true)?;
+    let full = (0..3)
+        .map(|_| {
+            let t = Instant::now();
+            Viewport::decode_raw(path, None, &never, true).map(|_| t.elapsed())
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .min()
+        .unwrap();
+    println!("cancel latency of {}: the whole decode (warm, mapped) takes {:.0} ms; {} flags set per point", path.display(), ms(full), runs);
+    println!("{:>6} {:>9} {:>9} {:>9} {:>9}   outcomes", "at", "set at ms", "median ms", "min ms", "max ms");
+    for frac in [0.10, 0.25, 0.50, 0.75, 0.90] {
+        let (mut lat, mut cancelled, mut finished) = (Vec::new(), 0, 0);
+        let delay = full.mul_f64(frac);
+        for _ in 0..runs {
+            let flag = CancelFlag::default();
+            let (result, latency) = std::thread::scope(|s| {
+                let decode = s.spawn(|| Viewport::decode_raw(path, None, &flag, true));
+                std::thread::sleep(delay);
+                let set_at = Instant::now();
+                flag.set();
+                let r = decode.join().expect("the decode thread does not panic");
+                (r, set_at.elapsed())
+            });
+            match result {
+                Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
+                    cancelled += 1;
+                    lat.push(ms(latency));
+                }
+                Err(e) => return Err(e),
+                // the decode had finished before the flag came: nothing to stop
+                Ok(_) => finished += 1,
+            }
+        }
+        lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let med = lat.get(lat.len() / 2).copied();
+        let f = |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.1}"));
+        println!(
+            "{:>5.0}% {:>9.0} {:>9} {:>9} {:>9}   {} cancelled, {} finished first",
+            frac * 100.0,
+            ms(delay),
+            f(med),
+            f(lat.first().copied()),
+            f(lat.last().copied()),
+            cancelled,
+            finished
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--cancel-latency") {
+        let path = PathBuf::from(args.get(i + 1).context("--cancel-latency needs a CR3")?);
+        let runs = args.iter().position(|a| a == "--runs").and_then(|j| args.get(j + 1)).and_then(|v| v.parse().ok()).unwrap_or(5);
+        return cancel_latency(&path, runs);
+    }
     let o = parse_args()?;
     println!(
         "decode_stages [{}]: {} runs, {} cold reads, {} logical processors",

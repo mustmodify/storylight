@@ -447,6 +447,27 @@ have. A band check there could only abandon an open overtaken mid-load (the
 `OPEN_GEN` mechanism), not cancel a wanted-list entry, so Phase 1 ships the
 chunked read and the stage checks (free), and no band checks.
 
+
+### Cancel latency (Phase 2's column, measured 2026-09-26)
+
+`decode_stages --cancel-latency <CR3>` (same example, a mode of its own): one real R5 CR3 on the SATA library drive
+(`_T1A1070.CR3`, read only, warm), `Viewport::decode_raw` mapped, the `CancelFlag` set from another thread at a fraction
+of the whole decode (673 ms here, the quickest of three), five times per point; the time from the flag to the return
+with `Cancelled`. Dev profile, other sessions' builds possibly running.
+
+| flag set at | 10% (67 ms) | 25% (168 ms) | 50% (336 ms) | 75% (505 ms) | 90% (605 ms) |
+|---|---|---|---|---|---|
+| stop latency, ms: median (min-max) | 6.1 (5.2-10.1) | 16.8 (14.0-23.2) | **232 (214-326)** | **124 (75-183)** | 25 (4-40) |
+| cancelled / finished first | 5 / 0 | 5 / 0 | 5 / 0 | 5 / 0 | 5 / 0 |
+
+Reading it. The per-line check works where a line is being produced (10%, 25%: 6 and 17 ms, in line with test 10's
+7-9 ms at 60 ms in). It does not hold across the whole decompress: set around the middle, the decode ran 120-330 ms
+more before it saw the flag, and the decode ended at about 570-630 ms in every case, so there is a stretch of the
+decompress (stage 4 is about 80% of the decode) with no check inside it: something between the per-line output of one
+plane and the next (the wavelet or the entropy decode of a plane, in rawler's `crx`) runs for 100-300 ms unchecked. So
+the stop point "a line" is true early in a decode and false in the middle. A check inside that stretch (per band or per
+tile row, in the fork) is the next stop point worth shipping; it is a change in the rawler fork, not a push.
+
 ## 5. Files
 
 | File | Change |
