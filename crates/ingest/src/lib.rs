@@ -476,7 +476,8 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
                 .into_rgb8(),
         }
     } else if IMG_EXTS.contains(&ext.as_str()) {
-        open_image(p)?.to_rgb8()
+        // `into_rgb8`, not `to_rgb8`: a decoded 45 MP JPEG already is an RGB8 image, and `to_rgb8` would copy it (#296).
+        open_image(p)?.into_rgb8()
     } else {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
@@ -754,7 +755,7 @@ fn unoriented_preview_rgb(path: &str) -> Result<(image::RgbImage, u32)> {
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
-        image::open(p)?.to_rgb8()
+        image::open(p)?.into_rgb8() // not `to_rgb8`: that copies the decoded image (#296)
     } else {
         anyhow::bail!("no preview available for .{ext}");
     };
