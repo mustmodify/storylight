@@ -16,6 +16,33 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 57 exports are needed, 87 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
+## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
+
+Only **four files must be the exact ones** named below, because they match
+earlier exports or Storylight's own work:
+
+- `_T1A3847` (PRHS Prom) and `_T1A4849-2` (the bird): batch A compares with
+  your earlier exports of these two.
+- `_T1A8902` (Witchy Vibe Test Shoot 1): the first sharpening calibration was
+  done on it (batch D).
+- `_T1A5939-HDR.dng` (batch F): Storylight merged the same bracket.
+
+**Everything else is "any photo of this kind"**; the names below are only
+suggestions. Pick whatever is easy to find, and keep each raw's own file name
+in the export:
+
+- B, lenses: any photo per lens at its widest focal length, with a straight
+  line near the edge.
+- C, Auto: any 20 to 30 varied R5 raws (sunrise, night, indoor, portraits,
+  snow, birds, ...). Your own picks beat the suggested list.
+- D: the high-ISO ones can be any high-ISO shot (the bird covers it); the
+  night shot can be any night shot.
+- E, demosaic: reuse `_T1A8902` and the bird, plus any branches-against-sky
+  photo.
+
+To find a file by name in Lightroom: the Library filter bar, Text, Filename,
+contains (for example `T1A3847`), with All Photographs selected.
+
 ## Before you start
 
 - **Use virtual copies** (Ctrl+' in Lightroom) for every variant, so your own
