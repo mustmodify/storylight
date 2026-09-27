@@ -636,6 +636,15 @@ pub struct DecodedRaw {
     pattern: Option<[[usize; 2]; 2]>,
 }
 
+/// What a decode's `profile` argument asks for: whether the camera's own matrix was asked for by name, and the DCP asked
+/// for by name, if any. The default profile, Adobe Standard, asked for by name is not "a named DCP": it is what no name
+/// gets, so it is `None` here and goes the way of the default, which never waits for the profile index (#346).
+pub(crate) fn profile_request(profile: Option<&str>) -> (bool, Option<&str>) {
+    let camera_by_name = profile == Some(color::CAMERA_NEUTRAL);
+    let wanted = profile.filter(|n| *n != color::CAMERA_NEUTRAL && *n != color::DEFAULT_PROFILE);
+    (camera_by_name, wanted)
+}
+
 /// Whether a raw developed through prof gets the default look: only when the
 /// profile has no tone curve of its own (that one is applied in the demosaic).
 fn gets_base_look(prof: &color::ColorProfile) -> bool {
@@ -2742,13 +2751,14 @@ impl Viewport {
         // own measured matrix.
         let t_profile = Instant::now();
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
-        let camera_by_name = profile == Some(color::CAMERA_NEUTRAL);
-        let wanted = profile.filter(|n| *n != color::CAMERA_NEUTRAL);
+        let (camera_by_name, wanted) = profile_request(profile);
         // Only a named DCP waits for the index. The default takes whatever the
         // index has *now*, and before the startup scan finishes it reads the
         // camera's Adobe Standard directly (one file), so no open waits for the
         // scan (see `dcp::for_camera_if_ready`). The picker learns the rest
-        // later via `profiles_pending`.
+        // later via `profiles_pending`. Adobe Standard asked for by name is the
+        // default (`profile_request`), so a photo whose stored edit says so does
+        // not wait either (#346).
         let (available, profiles_pending) = if wanted.is_some() {
             (dcp::for_camera(&model), false)
         } else {
@@ -7859,5 +7869,20 @@ mod float_raw_tests {
         // White balance (2.0, 1.0, 1.5) on a flat 3.0: green stays 3.0.
         assert!((out[1] - 3.0).abs() < 1e-5, "green {out:?}");
         assert!((out[0] - 6.0).abs() < 1e-5, "red {out:?}");
+    }
+}
+
+#[cfg(test)]
+mod profile_request_tests {
+    use super::*;
+
+    /// #346: no name, and Adobe Standard by name, ask for the same decode (the default); the camera's matrix by name
+    /// and any other DCP by name are their own.
+    #[test]
+    fn adobe_standard_by_name_is_the_default_request() {
+        assert_eq!(profile_request(None), (false, None));
+        assert_eq!(profile_request(Some(color::DEFAULT_PROFILE)), (false, None), "by name or not, the default");
+        assert_eq!(profile_request(Some(color::CAMERA_NEUTRAL)), (true, None));
+        assert_eq!(profile_request(Some("Camera Standard")), (false, Some("Camera Standard")), "another DCP waits for the index");
     }
 }
