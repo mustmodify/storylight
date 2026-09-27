@@ -368,6 +368,16 @@ fn prepare_import(
     Ok(())
 }
 
+/// Tell the Tasks panel how many of the import's files are done (#293): the import task used to be
+/// started without ever hearing about its files, so the panel sat at 0 / N until it ended. Only the
+/// copy's own count is the task's: the compare of a file already at the destination reports 0, and a
+/// verify pass counts its own files.
+fn note_import_progress(task: u64, p: &ing::ImportProgress) {
+    if matches!(p.phase.as_str(), "copy" | "done") {
+        crate::tasks::progress(task, p.done);
+    }
+}
+
 /// What `ingest_import` answers. A primary import answers at once with where it
 /// is going and nothing else: the copy goes on as the job it is, and its outcome
 /// arrives as the `ingest://done` event. An extra copy keeps the awaited answer
@@ -403,7 +413,7 @@ async fn run_import(
     } else {
         format!("Import {}", name.trim())
     };
-    let outcome = crate::tasks::run_job(
+    let outcome = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "import",
             label: import_label,
@@ -413,7 +423,7 @@ async fn run_import(
             class: crate::tasks::Class::Action,
             total: total_shots,
         },
-        move || {
+        move |task| {
             // The job ends once the files are copied and checked; the verify of
             // the copies is a job of its own, after the record is written (below).
             // Landed files go to the catalog and the bus in batches; an extra copy
@@ -431,6 +441,7 @@ async fn run_import(
                 &shots,
                 &dest2,
                 |p| {
+                    note_import_progress(task, &p);
                     let _ = app2.emit("ingest://progress", p);
                     // A file that landed a moment ago goes out as the next starts.
                     if let Some(b) = &batcher {
@@ -1243,6 +1254,41 @@ mod prepare_tests {
 
     fn collection_names(cat: &Catalog) -> Vec<String> {
         cat.collections().unwrap().into_iter().map(|(_, name, ..)| name).collect()
+    }
+
+    /// #293: the import's files are the task's progress in the Tasks panel.
+    #[test]
+    fn the_tasks_panel_counts_the_files_an_import_has_copied() {
+        let spec = crate::tasks::Spec {
+            kind: "import",
+            label: "Import Zoo".into(),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total: 3,
+        };
+        let active = crate::tasks::Active::start(&spec);
+        let id = active.id();
+        let done = || crate::tasks::list().into_iter().find(|t| t.id == id).map(|t| t.done).unwrap();
+        let progress = |phase: &str, done: usize, total: usize| ing::ImportProgress {
+            key: "k".into(),
+            phase: phase.into(),
+            done,
+            total,
+            current: String::new(),
+            bytes_done: 0,
+            bytes_verified: 0,
+            bytes_total: 0,
+        };
+        assert_eq!(done(), 0);
+        note_import_progress(id, &progress("copy", 1, 3));
+        assert_eq!(done(), 1, "one file copied");
+        note_import_progress(id, &progress("verify", 0, 3));
+        assert_eq!(done(), 1, "comparing a file already there does not move it back");
+        note_import_progress(id, &progress("copy", 2, 3));
+        assert_eq!(done(), 2);
+        note_import_progress(id, &progress("done", 3, 3));
+        assert_eq!(done(), 3);
+        active.finish("done");
     }
 
     /// #289: renaming an event while it imports. The collection (and the record) exist from the first byte
