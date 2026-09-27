@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+sha2 = "0.10"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -23,6 +24,7 @@ storylight-ingest = { path = "../../crates/ingest" }
 # ingest crates already use.
 rawler = "0.8"
 storylight-library = { path = "../../crates/library" }
+storylight-vision = { path = "../../crates/vision" }
 storylight-catalog = { path = "../../crates/catalog" }
 storylight-bus = { path = "../../crates/bus" }
 storylight-metrics = { path = "../../crates/metrics" }

@@ -1391,8 +1391,7 @@ fn crop_one(
             Err(f) => why = Some(f.message()),
         }
     }
-    let rgb = storylight_ingest::preview_rgb_full(src).map_err(|e| e.to_string())?;
-    let (crop, dims, corner) = storylight_ingest::crop_rgb(&rgb, x, y, size);
+    let (crop, dims, corner) = storylight_ingest::preview_crop_rgb(src, x, y, size).map_err(|e| e.to_string())?;
     Ok((crop, dims, corner, ThumbKind::Embedded, why))
 }
 
@@ -2295,10 +2294,41 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "models.list" => {
+            let reply = bus_request(crate::mutations::models::LIST, json!({}))?;
+            serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())
+        }
+        "models.download.run" => {
+            let id = text("id").ok_or("id is required: the model to download (see models_list).")?;
+            let reply = bus_request(crate::mutations::models::DOWNLOAD, json!({ "id": id }))?;
+            if reply.get("already").and_then(Value::as_bool).unwrap_or(false) {
+                return Ok(text_reply(format!("The {id} model is already installed. Nothing to download.")));
+            }
+            Ok(text_reply(format!(
+                "Started downloading the {id} model ({:.0} MB; task {}, shown in the Tasks panel, cancellable). It is checked against its sha256 before it is kept. models_list says when it is installed.",
+                reply.get("bytes").and_then(Value::as_u64).unwrap_or(0) as f64 / 1e6,
+                reply.get("task").and_then(Value::as_u64).unwrap_or(0)
+            )))
+        }
+        "develop.hue.get" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let filename = text("filename").ok_or("filename is required.")?;
+            let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a fraction of the frame, 0 to 1."));
+            let (x, y) = (coord("x")?, coord("y")?);
+            let reply = bus_request("develop.hue.get", json!({ "path": file.to_string_lossy(), "x": x, "y": y }))?;
+            let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            Ok(text_reply(format!(
+                "At ({x:.2}, {y:.2}) of {filename} the hue is {:.1} degrees, saturation {:.0}%. A hue range centred on {:.1} (kind hue in develop_set `masks`, with a width of 20 to 40) selects that colour. Nothing was changed.",
+                num("hue"),
+                num("saturation"),
+                num("hue")
+            )))
+        }
         "develop.mask.add" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = text("filename").ok_or("filename is required: the photo to make the mask of (see frame_list).")?;
-            let group = text("group").ok_or("group is required: sky, plants, person, water, building or ground.")?;
+            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
                 crate::mutations::mask::ADD,
@@ -2566,7 +2596,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _heavy = matches!(
                 name,
-                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run")
+                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get")
             )
             .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
 

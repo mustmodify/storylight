@@ -176,7 +176,12 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   `current`: the file it is about to hash, counted from 0) is emitted ahead of
   every file, and `ingest://verified` (`key`, `destination`, `ok`, `checked`,
   `bad`, `moved`) says how it went. A bad copy (there, and not what came off
-  the card) is logged and named in the event; it is not moved or deleted. A
+  the card) is logged and named in the event; it is not moved or deleted, and
+  its photo is marked (`photos.verify_failed`, schema v20, #565): a bottom-left
+  amber `≠` badge on its tile with *Copy again…* (the Import screen, where the
+  card is) and *Dismiss*, and a *Copy check* line in the Info card. Nothing is
+  blocked: a bad copy is still the best file there is. A new mtime or a Dismiss
+  clears the mark. A
   copy that is no longer there (moved to a new collection, or recycled, since
   the import) is not bad: it is logged and listed in `moved`, not checked, and
   does not keep the record from being marked as long as at least one copy was
@@ -199,6 +204,12 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   `ui/main.js` goes to the Library on the early reply and builds the done card
   from `ingest://done` (`importFinished`, also used by an extra copy, which keeps
   the awaited answer, makes no collection and announces no file).
+- **What an import takes from a card (#295).** Raws and pictures are imported and catalogued; video and
+  the camera's own other kinds (`ALONG_EXTS`: HIF/HEIF/HEIC, CRM, WAV) are copied along with their event,
+  size- and hash-checked, and not catalogued (only `is_media_path` kinds get a catalog row). Any other file
+  under `DCIM` that is not camera housekeeping (`.THM`, `.CTG`...) is *skipped*: `ingest_skipped` names
+  them, the Import screen says so above the events ("N files on this card are not imported"), and Delete
+  from card adds that formatting the card would lose them. Nothing is copied or deleted for them.
 - **The Import screen follows the verify** (`ui/main.js`). The import's reply
   comes before the verify, so a fresh copy is never verified in it. The **done
   card** says what was copied and, in its headline, where things stand:

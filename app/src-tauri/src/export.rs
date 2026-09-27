@@ -415,9 +415,24 @@ pub struct Patch {
     /// Pixels in the mean, and in the patch.
     pub used: usize,
     pub of: usize,
+    /// The mean of the screen's encoded (sRGB) colour, 0..1, of the pixels that are neither blown nor black,
+    /// and how many those are ([`develop_patch_shown`] reads a hue from it).
+    pub encoded: [f32; 3],
+    pub encoded_used: usize,
 }
 
 pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
+    develop_patch_as(cat, src, x, y, cancel, false)
+}
+
+/// The patch as a range mask reads it (#151): the photo's own global White Balance and Exposure on, as the
+/// screen's encoded colour (`Patch::encoded`), so a hue picked from it is the hue the mask will see. Nothing
+/// else of the edit (tone, contrast, the other masks) is in it, which is what a range mask ignores too.
+pub fn develop_patch_shown(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
+    develop_patch_as(cat, src, x, y, cancel, true)
+}
+
+fn develop_patch_as(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag, global_colour: bool) -> Result<Patch, Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     // Not the edit's tone or colour: only what places the pixels (and the profile that reads them).
     let flat = crate::DevelopEdit {
@@ -434,6 +449,7 @@ pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFl
         noise_color: Some(0.0),
         ..Default::default()
     };
+    let flat = if global_colour { crate::DevelopEdit { exposure: stored.exposure, temp: stored.temp, tint: stored.tint, ..flat } } else { flat };
     let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| {
         let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
         let side = (fw.min(fh) / 200).clamp(5, 41);
@@ -449,9 +465,17 @@ pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFl
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
     let (mut sum, mut used) = ([0.0f32; 3], 0usize);
+    let (mut enc, mut enc_used) = ([0.0f32; 3], 0usize);
     let of = (img.w * img.h) as usize;
     for px in img.rgb.chunks_exact(3) {
         let (hi, lo) = (px[0].max(px[1]).max(px[2]), px[0].min(px[1]).min(px[2]));
+        // A hue is fine with a channel at zero (a saturated colour has one); a blown or black pixel has none.
+        if hi < 250 && hi >= 4 {
+            for c in 0..3 {
+                enc[c] += px[c] as f32 / 255.0;
+            }
+            enc_used += 1;
+        }
         if hi >= 250 || hi < 4 || lo == 0 {
             continue;
         }
@@ -461,7 +485,8 @@ pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFl
         used += 1;
     }
     let mean = if used == 0 { [0.0; 3] } else { [sum[0] / used as f32, sum[1] / used as f32, sum[2] / used as f32] };
-    Ok(Patch { mean, used, of })
+    let encoded = if enc_used == 0 { [0.0; 3] } else { [enc[0] / enc_used as f32, enc[1] / enc_used as f32, enc[2] / enc_used as f32] };
+    Ok(Patch { mean, used, of, encoded, encoded_used: enc_used })
 }
 
 /// The decode, the engine and the stored edit (or none, when `with_edit` is false), then `draw`

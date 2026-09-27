@@ -154,41 +154,70 @@ fn is_media(p: &Path) -> bool {
     is_media_path(p)
 }
 
+/// One media file of a folder, as one directory enumeration gives it (#299).
+#[derive(Clone, Debug)]
+pub struct MediaEntry {
+    pub path: PathBuf,
+    /// Modification time, unix seconds; `None` when the file system gave none.
+    pub mtime: Option<i64>,
+    pub size: u64,
+}
+
+/// A folder's own media files (not its subfolders'), from ONE enumeration: the entry's own file type and
+/// metadata, which the directory read already carries on Windows, so there is no stat per file. Home used to
+/// read each recent folder three times, with a stat or two per file each time (`is_file`, `metadata`), and
+/// every collection's folder again for its count. A symlink is not followed (it is not a file here).
+pub fn media_listing(dir: &str) -> Vec<MediaEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.filter_map(|e| e.ok())
+        .filter_map(|e| {
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let path = e.path();
+            if !is_media(&path) {
+                return None;
+            }
+            let md = e.metadata().ok();
+            let mtime = md.as_ref().and_then(|m| m.modified().ok()).map(|t| DateTime::<Local>::from(t).timestamp());
+            Some(MediaEntry { path, mtime, size: md.map_or(0, |m| m.len()) })
+        })
+        .collect()
+}
+
+/// How many media files a folder holds directly: the entry's file type only, nothing statted.
+pub fn count_media(dir: &str) -> usize {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && is_media(&e.path())).count())
+        .unwrap_or(0)
+}
+
 /// Summarise a folder as a collection without hashing anything. `cover_override`
 /// wins over the auto-picked (earliest-modified) frame when set.
 pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) -> Collection {
+    describe_collection_from(dir, name, cover_override, &media_listing(dir))
+}
+
+/// [`describe_collection`] over a listing the caller already has (Home shares one between the description
+/// and the samples).
+pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&str>, files: &[MediaEntry]) -> Collection {
     let p = PathBuf::from(dir);
-    let mut count = 0usize;
     let mut bytes = 0u64;
     let mut first: Option<i64> = None;
     let mut last: Option<i64> = None;
     let mut cover: Option<(i64, String)> = None;
-    if p.is_dir() {
-        for e in walkdir::WalkDir::new(&p)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !e.file_type().is_file() || !is_media(e.path()) {
-                continue;
-            }
-            count += 1;
-            if let Ok(md) = e.metadata() {
-                bytes += md.len();
-                if let Ok(m) = md.modified() {
-                    let t: DateTime<Local> = m.into();
-                    let s = t.timestamp();
-                    first = Some(first.map_or(s, |f: i64| f.min(s)));
-                    last = Some(last.map_or(s, |l: i64| l.max(s)));
-                    // Cover = the frame a third of the way in: past the throwaway
-                    // first shots, before the shoot winds down.
-                    if cover.as_ref().map_or(true, |(t, _)| s < *t) {
-                        cover = Some((s, storylight_ingest::pathkey::from_path(e.path())));
-                    }
-                }
+    for f in files {
+        bytes += f.size;
+        if let Some(s) = f.mtime {
+            first = Some(first.map_or(s, |a: i64| a.min(s)));
+            last = Some(last.map_or(s, |b: i64| b.max(s)));
+            // Cover = the earliest frame (the one before the shoot got going).
+            if cover.as_ref().map_or(true, |(t, _)| s < *t) {
+                cover = Some((s, storylight_ingest::pathkey::from_path(&f.path)));
             }
         }
     }
+    let count = files.len();
     let fmt = |e: Option<i64>| {
         e.and_then(|s| DateTime::from_timestamp(s, 0))
             .map(|t| {
@@ -208,6 +237,41 @@ pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) 
         start: fmt(first),
         end: fmt(last),
         cover: cover_override.map(String::from).or(cover.map(|(_, p)| p)),
+    }
+}
+
+#[cfg(test)]
+mod media_listing_tests {
+    use super::*;
+
+    /// #299: one listing says what the three old reads said: the folder's own media files (not its subfolders'
+    /// or other kinds), counted, sized and dated, and the count alone agrees.
+    #[test]
+    fn a_listing_is_the_folders_own_media_files_and_describes_the_collection() {
+        let d = std::env::temp_dir().join(format!("sl-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        for (name, bytes) in [("a.cr3", 10usize), ("b.JPG", 20), ("notes.txt", 5), ("c.mp4", 7)] {
+            std::fs::write(d.join(name), vec![0u8; bytes]).unwrap();
+        }
+        std::fs::write(d.join("sub").join("deep.cr3"), b"x").unwrap();
+        let dir = d.to_string_lossy().into_owned();
+
+        let files = media_listing(&dir);
+        let mut names: Vec<String> = files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["a.cr3", "b.JPG"], "raws and pictures of the folder itself, nothing deeper, no text or video");
+        assert_eq!(count_media(&dir), 2);
+        assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), 30);
+        assert!(files.iter().all(|f| f.mtime.is_some()));
+
+        let c = describe_collection_from(&dir, "Shoot", None, &files);
+        let again = describe_collection(&dir, "Shoot", None);
+        assert_eq!((c.count, c.total_bytes), (2, 30));
+        assert_eq!((c.count, c.total_bytes, c.start.clone(), c.end.clone(), c.cover.clone()), (again.count, again.total_bytes, again.start, again.end, again.cover));
+        assert!(c.present && c.cover.is_some());
+        assert!(media_listing(&format!("{dir}/nowhere")).is_empty() && count_media(&format!("{dir}/nowhere")) == 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
@@ -1386,7 +1450,8 @@ pub struct Sharpness {
 }
 
 pub fn assess_sharpness(path: &str) -> Option<Sharpness> {
-    sharpness_of(&preview_luma(path)?)
+    let rgb = guarded_decode(path, preview_full_rgb_inner)?;
+    sharpness_shrunk(&luma_for_sharpness(&small_luma(path, &analysis_small(&rgb))))
 }
 
 /// [`Sharpness`] of a preview already shrunk to the 1000 x 1000 luma the
@@ -1448,26 +1513,6 @@ fn guarded_decode<T>(path: &str, decode: impl FnOnce(&Path) -> Option<T>) -> Opt
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(p))).ok().flatten()
 }
 
-fn preview_luma(path: &str) -> Option<image::GrayImage> {
-    guarded_decode(path, preview_luma_inner)
-}
-
-fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        // (The header check lives in `guarded_decode`.)
-        let rgb = rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8();
-        image::imageops::grayscale(&rgb)
-    } else {
-        image::open(p).ok()?.to_luma8()
-    };
-    Some(luma_for_sharpness(&gray))
-}
-
 /// The full-size luma squeezed to the fixed 1000 x 1000 grid that
 /// [`sharpness_score`]'s thresholds were fitted on. Changing this changes every
 /// score.
@@ -1475,19 +1520,86 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
     image::imageops::resize(gray, 1000, 1000, image::imageops::FilterType::Triangle)
 }
 
-/// The full-size luma of a decoded preview, made exactly as
-/// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
-/// to its numbers. A raw's preview is made luma with plain Rec. 709 weights
-/// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
-/// 0.25's `to_luma8` converts through the colour space and comes out slightly
-/// different, so only a non-raw goes through it.
-fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
+/// The long side the shared downscale of a measure aims at: a whole-number box average (`subjects::box_down`) of the
+/// decoded preview to between this and twice this, once, from which sharpness (to its 1000 x 1000 grid), blown area (to
+/// its 512 x 512 grid) and the thumbnail's neighbours are made (#369). The two Triangle resizes from the full 45 MP
+/// frame cost ~680 and ~780 ms of a frame's ~2.1 s measure (dev profile, a portrait R5); from this they cost ~100 and
+/// ~50, with the box average ~160. The values move a little (the filters are not the same), so this came with a
+/// `ANALYSIS_VERSION` bump and a before/after on real shoots (docs/design/analysis-shrink.md).
+const ANALYSIS_LONG: u32 = 2048;
+
+/// What the shared downscale costs the sharpness reading, put back: read from the box-averaged picture the variance
+/// of the Laplacian comes out about 10% lower than from the full-size picture (a median ratio of 0.88 on Witchy
+/// and 0.91 on Pisgah, 0.92 at the soft end and 0.87 at the sharp end; 588 frames, docs/design/analysis-shrink.md),
+/// because the average takes a little more of the fine detail out before the 1000 px grid. The thresholds were
+/// fitted on the old numbers, so the reading is multiplied by this gain: with it 7 of 349 Pisgah frames and 1 of 239
+/// Witchy frames change grade (65 and 4 without it), and the order of frames, which a gain cannot change, stays.
+const SHRINK_GAIN: f64 = 1.11;
+
+/// [`sharpness_of`] of the 1000 x 1000 luma made from the shared downscale, in the units the thresholds were fitted in.
+fn sharpness_shrunk(grid: &image::GrayImage) -> Option<Sharpness> {
+    sharpness_of(grid).map(|s| Sharpness { overall: s.overall * SHRINK_GAIN, best_region: s.best_region * SHRINK_GAIN })
+}
+
+/// `rgb` as the measures read it: the picture itself when it is under twice [`ANALYSIS_LONG`] on its long side, else
+/// its whole-number box average down to about [`ANALYSIS_LONG`].
+fn analysis_small(rgb: &image::RgbImage) -> std::borrow::Cow<'_, image::RgbImage> {
+    let k = (rgb.width().max(rgb.height()) / ANALYSIS_LONG).max(1);
+    if k > 1 {
+        std::borrow::Cow::Owned(subjects::box_down(rgb, k))
+    } else {
+        std::borrow::Cow::Borrowed(rgb)
+    }
+}
+
+/// The luma of a (shrunk) decoded preview as the sharpness thresholds read it. A raw's preview is made luma with plain
+/// Rec. 709 weights (`imageops::grayscale`); `image` 0.25's `to_luma8` converts through the colour space and comes out
+/// slightly different, so only a non-raw goes through it, as it always has.
+fn small_luma(path: &str, small: &image::RgbImage) -> image::GrayImage {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        image::imageops::grayscale(small)
+    } else {
+        image::DynamicImage::ImageRgb8(small.clone()).to_luma8()
+    }
+}
+
+/// Sharpness and blown area of `rgb` the way the measure made them before the shared downscale (#369): each from the
+/// full-size picture with its own Triangle resize. Kept for the before/after comparison only.
+#[doc(hidden)]
+pub fn measure_full_size(path: &str, rgb: &image::RgbImage) -> (Option<Sharpness>, Option<blown::BlownArea>) {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let luma = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         image::imageops::grayscale(rgb)
     } else {
         image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8()
-    }
+    };
+    (sharpness_of(&luma_for_sharpness(&luma)), blown::blown_of(&rgb_for_blown(rgb)))
+}
+
+/// The same two measures as the analysis makes them now: from the shared downscale.
+#[doc(hidden)]
+pub fn measure_shrunk(path: &str, rgb: &image::RgbImage) -> (Option<Sharpness>, Option<blown::BlownArea>) {
+    let small = analysis_small(rgb);
+    (sharpness_shrunk(&luma_for_sharpness(&small_luma(path, &small))), blown::blown_of(&rgb_for_blown(&small)))
+}
+
+/// The decoded preview a measure reads, for the comparison probe.
+#[doc(hidden)]
+pub fn measure_decode(path: &str) -> Option<image::RgbImage> {
+    guarded_decode(path, preview_full_rgb_inner)
+}
+
+/// The sharpness score's bucket of a `best_region` (0..4), for the probe's counts.
+#[doc(hidden)]
+pub fn sharpness_bucket(best_region: f64) -> u8 {
+    sharpness_score(best_region) as u8
+}
+
+/// Whether a blown area is penalised (an issue below a clean 4.0), for the probe's counts.
+#[doc(hidden)]
+pub fn blown_is_issue(a: &blown::BlownArea) -> bool {
+    rubric::blown::score_area(a).get() < 4.0
 }
 
 /// Convenience for the eval harness / callers that just want one number.
@@ -3046,3 +3158,48 @@ mod background_mode_tests {
         .unwrap();
     }
 }
+
+#[cfg(test)]
+mod shared_downscale_tests {
+    use super::*;
+
+    fn pic(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x * y) % 256) as u8]))
+    }
+
+    /// The luma of the (shrunk) preview is a raw's Rec. 709 luma and a non-raw's `to_luma8`, as it always was.
+    #[test]
+    fn the_luma_is_a_raws_rec709_and_a_non_raws_to_luma8() {
+        let rgb = pic(64, 48);
+        assert_eq!(small_luma("a.jpg", &rgb), image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8());
+        assert_eq!(small_luma("a.cr3", &rgb), image::imageops::grayscale(&rgb));
+    }
+
+    /// #369: a picture under twice the aim is left as it is; a bigger one is box-averaged by a whole number to about
+    /// the aim, so it reaches the two resizes at 2048 px or a little under 4096, never full size.
+    #[test]
+    fn a_big_preview_is_averaged_down_once_and_a_small_one_is_left() {
+        let small = pic(3000, 2000);
+        assert!(matches!(analysis_small(&small), std::borrow::Cow::Borrowed(_)), "under 4096 long: untouched");
+        let big = pic(8192, 5464);
+        let s = analysis_small(&big);
+        assert_eq!(s.dimensions(), (2048, 1366), "8192 wide is averaged by 4");
+        let portrait = pic(5464, 8192);
+        assert_eq!(analysis_small(&portrait).dimensions(), (1366, 2048));
+    }
+
+    /// Sharpness read through the shared downscale is the sharpness of the same picture read from full size, to
+    /// within a few percent, on a picture with detail at several scales (the thresholds step by about 1.7x).
+    #[test]
+    fn the_shared_downscale_keeps_sharpness_close_to_the_full_size_reading() {
+        let big = image::RgbImage::from_fn(4200, 2800, |x, y| {
+            let v = 128.0 + 60.0 * ((x as f32 * 0.013).sin() * (y as f32 * 0.011).cos()) + 40.0 * ((x as f32 * 0.21).sin() * (y as f32 * 0.19).sin());
+            image::Rgb([v as u8, (v * 0.9) as u8, (v * 0.8) as u8])
+        });
+        let (old, _) = measure_full_size("a.jpg", &big);
+        let (new, _) = measure_shrunk("a.jpg", &big);
+        let (old, new) = (old.unwrap().best_region, new.unwrap().best_region);
+        assert!((new / old - 1.0).abs() < 0.35, "full size {old:.1}, shared downscale {new:.1}");
+    }
+}
+

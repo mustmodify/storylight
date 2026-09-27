@@ -1,0 +1,321 @@
+//! The models Storylight can run, and how a fresh install gets them (#151 E1): what each is, how big, where it
+//! comes from and the sha256 it must have, and a download that checks it.
+//!
+//! None of the files are in git or in the installer; `fetch-models.ps1` fills a development checkout, and this
+//! fills a user's own models folder. The sizes and hashes are the ones MODELS.md lists: a file is only kept
+//! when its size and its sha256 are exactly those, so a half-finished or swapped download never runs.
+//!
+//! A model whose files have no `url` is not downloaded: the segmentation model ("regions") is bundled with the app
+//! (app/src-tauri/build.rs copies it next to the exe after checking the hashes below), because it is small, its licence
+//! allows it, and the Sky and plants masks should not wait on a download. It is listed so the models list can say it is
+//! there, and so a missing one is reported.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use anyhow::{anyhow, bail, Context, Result};
+use sha2::{Digest, Sha256};
+
+/// One file of a model.
+#[derive(Debug, Clone, Copy)]
+pub struct File {
+    pub name: &'static str,
+    /// Where it is fetched from; `None` until a published copy exists.
+    pub url: Option<&'static str>,
+    pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+/// A model, as the user knows it: what it is for, and the files it takes.
+#[derive(Debug, Clone, Copy)]
+pub struct Model {
+    pub id: &'static str,
+    pub what: &'static str,
+    pub files: &'static [File],
+}
+
+impl Model {
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.bytes).sum()
+    }
+
+    /// Can every file be fetched?
+    pub fn downloadable(&self) -> bool {
+        self.files.iter().all(|f| f.url.is_some())
+    }
+
+    /// Are all the files in `dir`, each with the exact size? (The hash is checked when it is fetched; hashing
+    /// a gigabyte on every look would make the list slow.)
+    pub fn present(&self, dir: &Path) -> bool {
+        self.files.iter().all(|f| file_present(dir, f))
+    }
+}
+
+fn file_present(dir: &Path, f: &File) -> bool {
+    std::fs::metadata(dir.join(f.name)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+}
+
+/// Every model the app knows.
+pub const MODELS: &[Model] = &[
+    Model {
+        id: "face",
+        what: "Faces: finds faces in a photo (culling, the eyes-open check).",
+        files: &[File {
+            name: "face_detection_yunet_2023mar.onnx",
+            url: Some("https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"),
+            bytes: 232_589,
+            sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        }],
+    },
+    Model {
+        id: "person",
+        what: "People and objects: finds people and everyday objects in a photo (subject tags).",
+        files: &[
+            File {
+                name: "rtdetr_v2_r18vd.onnx",
+                url: Some("https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/main/onnx/model.onnx"),
+                bytes: 81_057_510,
+                sha256: "583a236ac21c95a7fd94f284fc21485e42355bfef82c27011ba78fbc09ee87e2",
+            },
+            File {
+                name: "rtdetr_v2_r18vd.preprocessor_config.json",
+                url: Some("https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/main/preprocessor_config.json"),
+                bytes: 444,
+                sha256: "cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1",
+            },
+            File {
+                name: "rtdetr_v2_r18vd.config.json",
+                url: Some("https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/main/config.json"),
+                bytes: 5_731,
+                sha256: "2146837ddc24e4ab5e7c39d96ffe986d1d9048fdd4d02b37a0af5b59b17821c1",
+            },
+        ],
+    },
+    Model {
+        id: "regions",
+        what: "Sky, plants, water, ground, buildings and people: the AI masks that select by what is in the photo.",
+        files: &[
+            File {
+                name: "efficientvit_seg_b1_ade20k_512x768.onnx",
+                url: None,
+                bytes: 19_312_501,
+                sha256: "55e80a37036985a8573e6909a6f25c04028934fba8b764134a3d8ebd7e838030",
+            },
+            File {
+                name: "efficientvit_seg_b1_ade20k_768x512.onnx",
+                url: None,
+                bytes: 19_312_501,
+                sha256: "f55ad3f8de6ab359111448fca0cb669147f60cac44c1ade28f1064003f81bb9d",
+            },
+        ],
+    },
+    Model {
+        id: "subject",
+        what: "Subject: the AI mask of the main thing in the photo (the slower, finer model).",
+        files: &[File {
+            name: "birefnet_lite.onnx",
+            url: Some("https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model.onnx"),
+            bytes: 224_005_088,
+            sha256: "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
+        }],
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static Model> {
+    MODELS.iter().find(|m| m.id == id)
+}
+
+/// A download the caller stopped (its progress callback answered `false`).
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fetch every file of `m` that `dir` does not already hold, checking each one's size and sha256 before it
+/// is put in place. `progress(done, total)` is told the bytes of the whole model so far; answering `false`
+/// stops the download ([`Cancelled`]). A file already there with the right size is left alone.
+pub fn download(m: &Model, dir: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<()> {
+    if let Some(f) = m.files.iter().find(|f| f.url.is_none()) {
+        bail!("{} is bundled with the app, not downloaded ({} comes with the program; see crates/vision/MODELS.md)", m.id, f.name);
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let total = m.total_bytes();
+    let mut before = 0u64;
+    for f in m.files {
+        if file_present(dir, f) {
+            before += f.bytes;
+            if !progress(before, total) {
+                return Err(Cancelled.into());
+            }
+            continue;
+        }
+        let url = f.url.expect("checked above");
+        fetch_to(url, &dir.join(f.name), f.bytes, f.sha256, &mut |got| progress(before + got, total))?;
+        before += f.bytes;
+    }
+    Ok(())
+}
+
+/// GET `url` into `dest`: written beside it as `<dest>.part`, hashed on the way, and renamed into place only when it
+/// is exactly `bytes` long with sha256 `sha256`. Nothing is left behind on any failure.
+pub fn fetch_to(url: &str, dest: &Path, bytes: u64, sha256: &str, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    let done = fetch_part(url, &part, bytes, sha256, progress).and_then(|()| std::fs::rename(&part, dest).with_context(|| format!("putting {} in place", dest.display())));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+fn fetch_part(url: &str, part: &Path, bytes: u64, sha256: &str, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
+    let mut resp = ureq::get(url).call().map_err(|e| anyhow!("{url}: {e}"))?;
+    let mut body = resp.body_mut().as_reader();
+    let mut out = std::fs::File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut got = 0u64;
+    loop {
+        let n = body.read(&mut buf).map_err(|e| anyhow!("{url}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        got += n as u64;
+        if got > bytes {
+            bail!("{url}: more than the {bytes} bytes expected");
+        }
+        hash.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        if !progress(got) {
+            return Err(Cancelled.into());
+        }
+    }
+    out.flush()?;
+    drop(out);
+    if got != bytes {
+        bail!("{url}: {got} bytes arrived, {bytes} expected");
+    }
+    let sum = hex(&hash.finalize());
+    if sum != sha256 {
+        bail!("{url}: sha256 {sum}, expected {sha256}; the file was not kept");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::net::TcpListener;
+
+    /// Serve `body` once on a local port, as a plain HTTP/1.1 reply; returns the URL.
+    fn serve(body: Vec<u8>) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 2048];
+                let _ = s.read(&mut req);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        format!("http://127.0.0.1:{port}/m.onnx")
+    }
+
+    fn dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-models-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sum(b: &[u8]) -> String {
+        hex(&Sha256::digest(b))
+    }
+
+    #[test]
+    fn a_file_is_kept_only_with_its_size_and_sha256() {
+        let d = dir("ok");
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let dest = d.join("m.onnx");
+        let mut seen = Vec::new();
+        fetch_to(&serve(body.clone()), &dest, body.len() as u64, &sum(&body), &mut |got| {
+            seen.push(got);
+            true
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(*seen.last().unwrap(), body.len() as u64, "progress ends at the whole file");
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "and only goes up");
+        assert!(!d.join("m.onnx.part").exists(), "no part file is left");
+
+        // the wrong hash: refused, nothing left, and an existing file is not touched
+        let other = d.join("n.onnx");
+        let e = fetch_to(&serve(body.clone()), &other, body.len() as u64, &sum(b"something else"), &mut |_| true).unwrap_err();
+        assert!(e.to_string().contains("sha256"), "{e}");
+        assert!(!other.exists() && !d.join("n.onnx.part").exists());
+
+        // the wrong size, either way
+        let e = fetch_to(&serve(body.clone()), &other, body.len() as u64 + 1, &sum(&body), &mut |_| true).unwrap_err();
+        assert!(e.to_string().contains("expected"), "{e}");
+        let e = fetch_to(&serve(body.clone()), &other, 10, &sum(&body), &mut |_| true).unwrap_err();
+        assert!(e.to_string().contains("more than"), "{e}");
+        assert!(!other.exists() && !d.join("n.onnx.part").exists());
+    }
+
+    #[test]
+    fn a_download_can_be_stopped_and_leaves_nothing() {
+        let d = dir("cancel");
+        let body = vec![7u8; 1_000_000];
+        let dest = d.join("m.onnx");
+        let e = fetch_to(&serve(body.clone()), &dest, body.len() as u64, &sum(&body), &mut |got| got < 300_000).unwrap_err();
+        assert!(e.is::<Cancelled>(), "{e}");
+        assert!(!dest.exists() && !d.join("m.onnx.part").exists());
+    }
+
+    #[test]
+    fn a_model_is_present_by_size_and_one_without_a_source_is_refused() {
+        let d = dir("present");
+        let seg = find("regions").unwrap();
+        assert!(!seg.present(&d) && !seg.downloadable());
+        let e = download(seg, &d, &mut |_, _| true).unwrap_err();
+        assert!(e.to_string().contains("bundled"), "{e}");
+        for f in seg.files {
+            std::fs::write(d.join(f.name), vec![0u8; f.bytes as usize]).unwrap();
+        }
+        assert!(seg.present(&d), "by size: the hash is checked when it is fetched");
+        std::fs::write(d.join(seg.files[0].name), b"short").unwrap();
+        assert!(!seg.present(&d), "a file of the wrong size is not there");
+        for m in MODELS {
+            assert!(m.total_bytes() > 0 && m.files.iter().all(|f| f.sha256.len() == 64), "{}", m.id);
+        }
+    }
+
+    #[test]
+    fn download_skips_files_already_there_and_counts_them() {
+        let d = dir("skip");
+        // a one-file model whose file is already in place: no network is touched (the url is dead)
+        const FILES: &[File] = &[File { name: "a.bin", url: Some("http://127.0.0.1:9/never"), bytes: 4, sha256: "x" }];
+        let m = Model { id: "t", what: "t", files: FILES };
+        std::fs::write(d.join("a.bin"), b"abcd").unwrap();
+        let mut last = (0, 0);
+        download(&m, &d, &mut |done, total| {
+            last = (done, total);
+            true
+        })
+        .unwrap();
+        assert_eq!(last, (4, 4));
+    }
+}

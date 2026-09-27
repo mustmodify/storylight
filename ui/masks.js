@@ -103,9 +103,17 @@ const MASK_DEFS = {
 
 const MASK_WORDS = {
   add: "Add a mask",
+  pick: "Pick a colour from the photo",
+  picking: "Click a colour on the photo...",
+  pickTip: "Click something in the photo to set this range's colour to it (as the mask will see it, after the white balance and Exposure)",
+  pickGrey: "That spot has no colour to select by.",
   ai: "Select with AI...",
   aiTip: "Add a mask of what a model sees in this photo: the sky, the plants, a person, the water, a building or the ground. It takes a few seconds, once; the result is kept with the edit",
   aiBusy: "Finding it (see Tasks)...",
+  aiNoRegions: "not in this build",
+  aiDownload: (mb) => `Download the subject model (${mb} MB)?\n\nThe subject mask needs a model that is not installed. It is checked after it downloads, and its progress shows in the Tasks panel.`,
+  aiDownloading: "Downloading the subject model (see Tasks); choose Subject again when it is done",
+  aiSubjectDownload: (mb) => `Subject (download ${mb} MB)`,
   aiDone: "Making the mask: it appears here when it is done",
   addTip: "A mask that picks part of the picture by brightness, colour or place, with its own sliders",
   none: "No masks. Add one to change part of the picture by how bright or what colour it is, or where.",
@@ -191,8 +199,13 @@ function maskSliderHtml(attrs, out, label, tip, value, min, max, step, text, def
     `<input type="range" ${attrs} min="${min}" max="${max}" step="${step}" value="${value}" data-def="${def}"></div>`;
 }
 
-function componentHtml(c, ci, count) {
+/// The hue range being set from the photo (the Pick button), or null: { mi, ci }. View state.
+let huePick = null;
+
+function componentHtml(c, ci, count, mi) {
   const kind = maskKind(c.kind);
+  const picking = !!huePick && huePick.mi === mi && huePick.ci === ci;
+  const pick = c.kind === "hue" ? `<div class="mask-line"><button type="button" class="link${picking ? " on" : ""}" data-hue-pick="${ci}" title="${esc(MASK_WORDS.pickTip)}">${picking ? MASK_WORDS.picking : MASK_WORDS.pick}</button></div>` : "";
   const sliders = kind.sliders
     .map((r) => maskSliderHtml(`data-ck="${r.k}" data-ci="${ci}"`, `ck:${ci}:${r.k}`, r.label, r.tip, c[r.k], r.min, r.max, 1, `${Math.round(c[r.k])}`, MASK_DEFS[r.k] != null ? MASK_DEFS[r.k] : 0))
     .join("");
@@ -203,7 +216,7 @@ function componentHtml(c, ci, count) {
       <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-ck="invert" data-ci="${ci}"${c.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       ${count > 1 ? `<button type="button" class="link" data-comp-del="${ci}" title="${esc(MASK_WORDS.delRange)}">✕</button>` : ""}
     </div>
-    ${sliders}
+    ${pick}${sliders}
   </div>`;
 }
 
@@ -224,7 +237,7 @@ function maskHtml(m, i) {
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>
       ${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}
-      ${comps.map((c, ci) => componentHtml(c, ci, comps.length)).join("")}
+      ${comps.map((c, ci) => componentHtml(c, ci, comps.length, i)).join("")}
       <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
       <div class="dev-note">${MASK_WORDS.adjust}</div>
       ${locals}
@@ -250,7 +263,57 @@ const MASK_AI_GROUPS = [
   { id: "water", label: "Water" },
   { id: "building", label: "Building" },
   { id: "ground", label: "Ground" },
+  { id: "subject", label: "Subject" },
 ];
+
+/// Which AI models are installed, from `models.list` (null until it has been read). A region group
+/// (sky...) needs the model that ships with the app; the subject needs the download.
+let maskModels = null;
+const MASK_REGION_GROUPS = ["sky", "plants", "person", "water", "building", "ground"];
+
+async function loadMaskModels() {
+  try {
+    const r = await Bus.request("models.list", {});
+    if (r && Array.isArray(r.models)) maskModels = Object.fromEntries(r.models.map((m) => [m.id, m]));
+  } catch (err) {
+    // keep what was known: the list is a hint, the command says it in words when it refuses
+  }
+  return maskModels;
+}
+
+/// Say in the list which choices this build cannot make: the region groups when the bundled model is missing,
+/// the subject with the size of its download when it is not installed.
+function paintAiList(host) {
+  const sel = host.querySelector("#mask-ai");
+  if (!sel || !maskModels) return;
+  const regions = maskModels.regions, subject = maskModels.subject;
+  for (const o of sel.options) {
+    const g = MASK_AI_GROUPS.find((x) => x.id === o.value);
+    if (!g) continue;
+    if (MASK_REGION_GROUPS.includes(g.id) && regions && !regions.installed) {
+      o.disabled = true;
+      o.textContent = `${g.label} (${MASK_WORDS.aiNoRegions})`;
+      o.title = "Sky masks need the bundled region model, which this build doesn't have";
+    } else if (g.id === "subject" && subject && !subject.installed) {
+      o.textContent = MASK_WORDS.aiSubjectDownload(Math.round(subject.bytes / 1e6));
+    }
+  }
+}
+
+/// A press on Subject when its model is not installed: say how big it is and ask, then start the download.
+async function offerSubjectDownload() {
+  const m = maskModels && maskModels.subject;
+  if (!m) return false;
+  if (!(await askUser(MASK_WORDS.aiDownload(Math.round(m.bytes / 1e6)), { title: "Download the subject model", kind: "info", okLabel: "Download", cancelLabel: "Not now" }))) return false;
+  try {
+    await Bus.request("models.download.run", { id: "subject" });
+    showKeyHint(MASK_WORDS.aiDownloading);
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
 
 /// Ask for an AI mask of the photo open in Develop: the model runs once, on the Rust side, and the mask is
 /// added to the stored edit as one step; the panel then shows what the edit holds now.
@@ -267,14 +330,65 @@ async function addAiMask(group) {
   }
 }
 
+/// Start or stop picking the colour of hue range `ci` of mask `mi` off the photo.
+function setHuePick(target) {
+  huePick = target;
+  setViewportCursor(target ? "cross" : "default");
+  if (target) showKeyHint(MASK_WORDS.picking);
+}
+
+/// A press on the photo while picking: ask for the hue there and put it on the range.
+async function onHuePointer(e) {
+  if (e.kind !== "down" || !views.develop.classList.contains("active") || !huePick) return;
+  const hit = zoomHit(e);
+  if (!hit || !currentDevelopPath) return;
+  const { mi, ci } = huePick;
+  const path = currentDevelopPath;
+  let r;
+  try {
+    r = await Bus.request("develop.hue.get", { path, x: hit.fx, y: hit.fy });
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err)); // the reason the spot has no hue, in words
+    return;
+  }
+  if (path !== currentDevelopPath) return;
+  applyPickedHue(mi, ci, r);
+}
+
+/// Set the hue of range `ci` of mask `mi` to the hue `r.hue` (degrees), as one undo step, and stop picking.
+function applyPickedHue(mi, ci, r) {
+  const before = { ...developState };
+  editComponent(mi, ci, (c) => ({ ...c, hue: r.hue }));
+  pushDevelop();
+  commitUndoSnapshot(before);
+  saveDevelop();
+  setHuePick(null);
+  const host = document.getElementById("develop-controls");
+  if (host && developTab === "masks") renderMasksPanel(host);
+}
+
 function wireMasksPanel(host) {
+  host.querySelectorAll("[data-hue-pick]").forEach((b) => {
+    b.onclick = () => {
+      const mi = +b.closest("[data-mask]").dataset.mask, ci = +b.dataset.huePick;
+      setHuePick(huePick && huePick.mi === mi && huePick.ci === ci ? null : { mi, ci });
+      renderMasksPanel(host);
+    };
+  });
   const ai = host.querySelector("#mask-ai");
   if (ai) {
     ai.onchange = () => {
       const group = ai.value;
       ai.value = "";
-      if (group) addAiMask(group);
+      if (!group) return;
+      if (group === "subject" && maskModels && maskModels.subject && !maskModels.subject.installed) {
+        offerSubjectDownload().then(() => loadMaskModels());
+      } else {
+        addAiMask(group);
+      }
     };
+    paintAiList(host);
+    loadMaskModels().then(() => paintAiList(host));
   }
   const add = host.querySelector("#mask-add");
   if (add) {

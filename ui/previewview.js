@@ -56,10 +56,21 @@ function previewViewChooseLayout(g) {
   const stored = previewLayoutStored(previewViewStackId(g));
   if (stored) return { layout: stored, manual: true };
   const ars = g.frames.map((f) => {
-    const d = dimsMap[(f.path || "").toLowerCase()];
+    const d = dimsMap[pathKey((f.path || ""))];
     return d && d[0] > 0 && d[1] > 0 ? d[0] / d[1] : 1.5;
   });
   return { layout: previewLayoutFor(ars, window.innerWidth, window.innerHeight), manual: false };
+}
+
+/// A freshly opened drawer goes where preview-view will put it (#656): the stack's layout, the remembered flip or the
+/// rule, at once, so the first click on a photo shows preview-view without moving the drawer. Opening a stack does not
+/// open preview-view: the first job in a stack is usually fixing its membership, which wants the whole drawer.
+function previewViewDock(loupe, g) {
+  const { layout } = previewViewChooseLayout(g);
+  loupe.classList.toggle("pv-side", layout === "side");
+  const top = Math.max(0, Math.round(views.library.getBoundingClientRect().top));
+  loupe.style.setProperty("--pv-top", `${top}px`);
+  return layout;
 }
 
 function previewViewEl() {
@@ -104,6 +115,7 @@ function placePreviewView() {
   } else {
     el.style.cssText = `left:0;right:0;top:${top}px;bottom:${Math.round(window.innerHeight - r.top)}px`;
   }
+  if (typeof padForDrawer === "function") padForDrawer();
 }
 
 /// Open preview-view on `path`, a frame of `g` (the open drawer's stack).
@@ -111,7 +123,11 @@ function previewViewOpen(path, g) {
   if (!g || !document.querySelector(".stack-loupe")) return false;
   if (!g.frames.some((f) => f.path === path)) return false;
   if (!previewView) {
-    const { layout, manual } = previewViewChooseLayout(g);
+    // the drawer is docked where the stack's layout says (previewViewDock): preview-view takes that, whatever the rule
+    // would say now (the photos' sizes may have arrived since), so nothing moves
+    const { layout: ruled, manual } = previewViewChooseLayout(g);
+    const loupe = document.querySelector(".stack-loupe");
+    const layout = loupe ? (loupe.classList.contains("pv-side") ? "side" : "bottom") : ruled;
     previewView = { g, path, layout, manual };
     previewViewEl();
     document.body.classList.add("preview-view-open");
@@ -203,8 +219,7 @@ function previewViewClose() {
     pic.classList.remove("shown");
   }
   document.body.classList.remove("preview-view-open");
-  const loupe = document.querySelector(".stack-loupe");
-  if (loupe) loupe.classList.remove("pv-side");
+  // the drawer stays where it is docked (#656): leaving preview-view with Esc does not move it
   if (document.querySelector(".stack-loupe")) layoutDrawer();
 }
 

@@ -1,0 +1,13 @@
+EfficientViT-Seg B1 (ADE20K), as used by Storylight's AI masks (sky, plants, water, ground, buildings, people)
+
+The two files efficientvit_seg_b1_ade20k_512x768.onnx and efficientvit_seg_b1_ade20k_768x512.onnx are ONNX
+conversions, made for Storylight by crates/vision/export-seg-models.py, of the pretrained weights
+efficientvit_seg_b1_ade20k.pt published by the authors of EfficientViT (Han Cai, Junyan Li, Muyan Hu,
+Chuang Gan, Song Han):
+
+  code:    https://github.com/mit-han-lab/efficientvit   (Apache License 2.0)
+  weights: https://huggingface.co/han-cai/efficientvit-seg (Apache License 2.0)
+
+Licensed under the Apache License, Version 2.0 (the full text is in efficientvit-seg-APACHE-2.0.txt, beside
+this file). The conversion changes the file format, not the model. These files are provided "AS IS", without
+warranties or conditions of any kind, as the licence says.

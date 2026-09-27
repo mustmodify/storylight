@@ -398,6 +398,43 @@ pub fn wb_eyedropper(cat: &Catalog, path: &str, x: f32, y: f32) -> Result<(f32, 
     Ok((round(t), round(n)))
 }
 
+/// The hue (degrees) and saturation (percent) of the spot at (`x`, `y`) of `path`, fractions of the developed
+/// frame, as a hue range mask would read it there: after the photo's own global White Balance and Exposure,
+/// as the screen encodes it (#151). A spot with no hue to speak of (blown, black, or grey) is refused with
+/// the reason, so a range is never set from a colour it cannot select by.
+pub fn hue_at(cat: &Catalog, path: &str, x: f32, y: f32) -> Result<(f32, f32), String> {
+    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("x and y are fractions of the frame, 0 to 1 (0,0 is the top left).".into());
+    }
+    let patch = crate::export::develop_patch_shown(cat, path, x, y, &storylight_pipeline::CancelFlag::default()).map_err(|f| f.message())?;
+    if patch.encoded_used * 2 < patch.of {
+        return Err(format!(
+            "Not a usable spot: {} of the {} pixels there are blown out or black, so its colour cannot be judged. Pick a spot with a colour that is not clipped.",
+            patch.of - patch.encoded_used,
+            patch.of
+        ));
+    }
+    hue_of_encoded(patch.encoded)
+}
+
+/// The hue and saturation of an encoded colour, or why it has none worth selecting by (a grey).
+pub fn hue_of_encoded(c: [f32; 3]) -> Result<(f32, f32), String> {
+    let (h, s) = storylight_pipeline::masks::hue_sat(c);
+    if s < 0.08 {
+        return Err("That spot is grey, so it has no hue to select by. Pick something with a colour.".into());
+    }
+    Ok(((h * 10.0).round() / 10.0, (s * 1000.0).round() / 10.0))
+}
+
+/// `develop.hue.get` (#151): the hue and saturation at a spot, to set a hue range from. Reads only.
+/// Payload: `path`, `x`, `y`.
+pub fn hue_get_run(c: &Ctx) -> Result<Run, String> {
+    let path = c.msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
+    let coord = |k: &str| c.msg.payload.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or(format!("{k} is required (0 to 1, a fraction of the frame)"));
+    let (hue, sat) = hue_at(c.cat, path, coord("x")?, coord("y")?)?;
+    Ok(Run::Done(json!({ "path": path, "hue": hue, "saturation": sat })))
+}
+
 /// `develop.wb.eyedropper.run`: set the photo's Temp and Tint from a spot that should be neutral, as one undo
 /// step in that photo's own Develop history (what moving the two sliders is). Payload: `path`, `x`, `y`.
 pub fn wb_eyedropper_run(c: &Ctx) -> Result<Run, String> {
@@ -469,7 +506,56 @@ fn label(keys: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// #151: a hue picked off the photo is the hue a range mask reads: pure red is 0, a sky blue is near 210,
+    /// and a grey (or nothing) has none to select by.
+    #[test]
+    fn a_hue_is_read_from_the_encoded_colour_and_a_grey_has_none() {
+        assert_eq!(hue_of_encoded([0.9, 0.1, 0.1]).unwrap().0, 0.0);
+        let (h, s) = hue_of_encoded([0.35, 0.55, 0.9]).unwrap();
+        assert!((h - 218.2).abs() < 0.1 && (s - 61.1).abs() < 0.1, "{h} {s}");
+        assert!(hue_of_encoded([0.5, 0.5, 0.5]).unwrap_err().contains("grey"));
+        assert!(hue_of_encoded([0.50, 0.52, 0.5]).is_err(), "a nearly grey spot has no hue worth selecting by");
+        assert!(hue_of_encoded([0.0, 0.0, 0.0]).is_err());
+    }
+
     use super::*;
+
+    /// The number after `label` in `line` (`min: -100`), if there is one.
+    fn number_after(line: &str, label: &str) -> Option<f64> {
+        let rest = &line[line.find(label)? + label.len()..];
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.')).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    }
+
+    /// #637: `range_of` is a Rust copy of the slider ranges in ui/develop.js's table, so `develop_set`'s add mode
+    /// clamps where the slider stops. A change to one without the other fails here, both ways round.
+    #[test]
+    fn range_of_matches_the_slider_ranges_in_develop_js() {
+        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/develop.js")).unwrap();
+        let mut js: Vec<(String, f64, f64)> = Vec::new();
+        for line in ui.lines() {
+            let Some(at) = line.find("{ k: \"") else { continue };
+            let key: String = line[at + 6..].chars().take_while(|c| *c != '"').collect();
+            if let (Some(lo), Some(hi)) = (number_after(line, "min: "), number_after(line, "max: ")) {
+                js.push((key, lo, hi));
+            }
+        }
+        assert!(js.len() >= 25, "found only {} sliders in ui/develop.js: did its table's shape change?", js.len());
+        let mut wrong = Vec::new();
+        for (key, lo, hi) in &js {
+            match range_of(key) {
+                None => wrong.push(format!("{key}: a slider in develop.js ({lo}..{hi}) with no range_of")),
+                Some(r) if r != (*lo, *hi) => wrong.push(format!("{key}: develop.js {lo}..{hi}, range_of {}..{}", r.0, r.1)),
+                Some(_) => {}
+            }
+        }
+        for key in normalize(&Value::Null).keys() {
+            if range_of(key).is_some() && !js.iter().any(|(k, _, _)| k == key) {
+                wrong.push(format!("{key}: in range_of but no slider of that name in develop.js"));
+            }
+        }
+        assert!(wrong.is_empty(), "range_of and develop.js's sliders disagree:\n{}", wrong.join("\n"));
+    }
 
     /// A stored edit counts as an edit only when it changes the picture from
     /// what Develop shows for an untouched photo of that kind. Develop saves

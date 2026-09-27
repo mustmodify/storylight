@@ -12,9 +12,40 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | D | #78 sharpening and noise reduction | 11 | yes |
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
+| G | #544 baseline exposure at four ISOs | 4 | yes |
 
-57 exports are needed, 87 with A+. Nothing here is urgent: the builds that use
+61 exports are needed, 91 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
+
+## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
+
+Only **four files must be the exact ones** named below, because they match
+earlier exports or Storylight's own work:
+
+- `_T1A3847` (PRHS Prom) and `_T1A4849-2` (the bird): batch A compares with
+  your earlier exports of these two.
+- `_T1A8902` (Witchy Vibe Test Shoot 1): the first sharpening calibration was
+  done on it (batch D).
+- `_T1A5939-HDR.dng` (batch F): Storylight merged the same bracket.
+
+**Everything else is "any photo of this kind"**; the names below are only
+suggestions. Pick whatever is easy to find, and keep each raw's own file name
+in the export:
+
+- B, lenses: any photo per lens at its widest focal length, with a straight
+  line near the edge.
+- C, Auto: any 20 to 30 varied R5 raws (sunrise, night, indoor, portraits,
+  snow, birds, ...). Your own picks beat the suggested list.
+- D: the high-ISO ones can be any high-ISO shot (the bird covers it); the
+  night shot can be any night shot.
+- E, demosaic: reuse `_T1A8902` and the bird, plus any branches-against-sky
+  photo.
+- G, baseline exposure: **any R5 raw at about ISO 400, 1600, 6400 and 12800**,
+  one each. You do not need to find them by name: use whichever raw at that
+  ISO is easiest (Lightroom's Metadata filter, ISO, will list them).
+
+To find a file by name in Lightroom: the Library filter bar, Text, Filename,
+contains (for example `T1A3847`), with All Photographs selected.
 
 ## Before you start
 
@@ -202,6 +233,32 @@ slider 0, no crop. Export with the same preset, to folder `F-hdr`, as
 `_T1A5939-HDR zeroed.jpg`.
 
 One file.
+
+## G. Baseline exposure by ISO (#544)
+
+Lightroom brightens a "zeroed" raw by a little that depends on the ISO, and
+Storylight's all-zero is not the same: it matched at ISO 100 and 10000 but was
+about a quarter of a stop dark at ISO 160 (three photos, which cannot separate
+the ISO from the scene). This asks for one more photo at each of **four ISOs**,
+so the difference can be measured against the ISO and not against a scene.
+
+Four raws, **any Canon R5 raw at about ISO 400, ISO 1600, ISO 6400 and ISO
+12800** (the nearest ISO you can find is fine; one third of a stop off does not
+matter). Different scenes are better than four of one thing: a warm sunrise, a
+green forest, a concert or studio, a high-contrast or low-key frame, skin
+tones, a sky. The raw must still be on the drive as a `.CR3`. Do **not** use the
+three already measured (`_T1A3847` ISO 100, `_T1A4849-2` ISO 160, `_T1A7296` ISO
+10000).
+
+Zeroed (as above, virtual copy, lens corrections off), exported with the same
+preset to the one folder, file `<raw> zeroed.jpg`. **Keep the raw's own file
+name and do not put the ISO in it**: the export carries the ISO in its metadata
+(the preset exports All Metadata), and the builder reads it there and finds the
+raw by its folder and capture time, since camera frame numbers repeat across
+your folders. Before you export, glance at the virtual copy's Basic panel: every
+slider at 0 (an earlier "zeroed" turned out not to be).
+
+Four files.
 
 ## When you're done
 

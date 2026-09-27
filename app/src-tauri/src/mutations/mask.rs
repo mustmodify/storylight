@@ -56,6 +56,11 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         format!("group is required: what to select ({}).", storylight_library::ai_mask::GROUP_NAMES.join(", "))
     })?.to_string();
     storylight_library::ai_mask::check_group(&group)?;
+    if let Err(why) = storylight_library::ai_mask::availability(&group) {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| crate::applog::warn("models", &why));
+        return Err(why);
+    }
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| default_name(&group));
     if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
         return Err(format!("Not made: {path} is not in the catalog."));

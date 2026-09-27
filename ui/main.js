@@ -109,8 +109,17 @@ const thumbSrc = (path, px = tileDefaultPx()) => {
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
 /// a new render is a new address and the webview's per-address image cache cannot hold the old one.
 const renderTicks = new Map();
-/// A photo's path as the render bookkeeping keys it: either slash, any case.
-const renderTickKey = (path) => String(path).replace(/\\/g, "/").toLowerCase();
+/// The key a path has everywhere in the app: the backend's `pathkey::canon` (slashes forward, no trailing slash,
+/// ASCII capitals lowercased and nothing else). JavaScript's toLowerCase also lowercases É, Ö, Å, so a key made
+/// with it never matches the catalog's for a folder like "Évora" (#266). Every map keyed by a path and every
+/// comparison of two paths goes through this.
+function pathKey(path) {
+  const trimmed = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  // A bare drive root keeps its separator ("e:/"), as pathkey::canon does: "e:" is not a path.
+  const key = /^[A-Za-z]:$/.test(trimmed) ? trimmed + "/" : trimmed;
+  return key.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+const renderTickKey = (path) => pathKey(path);
 
 // A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
 // drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
@@ -291,6 +300,28 @@ $("red-notice-close")?.addEventListener("click", () => {
   const t = $("red-notice-text")?.textContent;
   redNoticeDismissed = t === RED_NOTICE_TEXT.disk ? "disk" : "busy";
   $("red-notice").hidden = true;
+});
+
+// Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
+// and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
+// folders; 0 clears it. Dismissable until more fail.
+let sidecarNoticeDismissed = 0; // the count the user dismissed
+function updateSidecarNotice(p) {
+  const el = $("sidecar-notice");
+  if (!el) return;
+  const count = (p && p.count) || 0;
+  if (count === 0) sidecarNoticeDismissed = 0;
+  const folders = ((p && p.folders) || []).join(", ");
+  const text = $("sidecar-notice-text");
+  if (text && count) {
+    text.textContent = `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`;
+  }
+  el.hidden = count === 0 || count <= sidecarNoticeDismissed;
+}
+Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+$("sidecar-notice-close")?.addEventListener("click", () => {
+  sidecarNoticeDismissed = Number(($("sidecar-notice-text")?.textContent || "").match(/Couldn't write (\d+)/)?.[1]) || 0;
+  $("sidecar-notice").hidden = true;
 });
 
 // The component-score dropdown: click the pill to open a small panel listing
@@ -644,11 +675,33 @@ async function loadDevices() {
   await scan();
 }
 
+/// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
+/// (HIF, CRM, WAV), which are copied along (#295).
+let cardSkipped = [];
+
+/// The notice above the events for those files: how many, and which, so a card is never formatted with
+/// something on it that nothing imported.
+function skippedNoticeHtml(list) {
+  if (!list || !list.length) return "";
+  const names = list.slice(0, 6).map((f) => esc(f.name)).join(", ");
+  return `<div class="card-skipped"><b>${list.length} file${list.length === 1 ? "" : "s"} on this card ${list.length === 1 ? "is" : "are"} not imported</b>
+    (a kind Storylight does not read or copy): ${names}${list.length > 6 ? `, and ${list.length - 6} more` : ""}.
+    They stay on the card, and no import backs them up.</div>`;
+}
+
+/// The sentence Delete from card adds when such files are on the card.
+function skippedDeleteWarning(list) {
+  if (!list || !list.length) return "";
+  return `\n\n${list.length} file${list.length === 1 ? "" : "s"} on this card (${list.slice(0, 3).map((f) => f.name).join(", ")}${list.length > 3 ? ", …" : ""}) ` +
+    `${list.length === 1 ? "is" : "are"} not imported and not touched here. If you format the card afterwards, ${list.length === 1 ? "it is" : "they are"} lost.`;
+}
+
 async function scan() {
   if (!device) return;
   $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`;
   try {
     groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
     render();
   } catch (e) {
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
@@ -659,11 +712,16 @@ async function scan() {
 
 function render() {
   doneCards.clear(); // every done card is wiped with the rest of the screen
+  // A card's files have no version until told: without one a thumbnail's address is only its path, the
+  // webview keeps the first picture it fetched for it for the life of the page, and a second card with the
+  // same file names (the counter restarted, another body) showed the first card's pictures (#292). The
+  // shot's `epoch` is its file's time. Every path that reloads the groups ends here.
+  noteThumbVersions(groups.flatMap((g) => g.shots || []));
   if (!groups.length) {
-    $("groups").innerHTML = `<div class="empty">No photos on this card.</div>`;
+    $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + `<div class="empty">No photos on this card.</div>`;
     return;
   }
-  $("groups").innerHTML = groups.map(groupHtml).join("");
+  $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + groups.map(groupHtml).join("");
   groups.forEach(wireGroup);
 }
 
@@ -677,12 +735,18 @@ function importUnfinished(g) {
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 
+/// The kinds the Library lists as photos: the camera's other kinds an import copies along (HIF, CRM, WAV,
+/// video) are files, not photos (#295).
+const PHOTO_EXT = /\.(cr2|cr3|nef|nrw|arw|srf|sr2|raf|orf|rw2|dng|pef|srw|3fr|iiq|jpe?g|png|tiff?)$/i;
+
 function groupHtml(g) {
   const title = g.name || prettyDate(g.start);
   const imported = g.imported;
   const isOpen = expanded.has(g.key);
   const shown = isOpen ? g.shots : sampleAcross(g.shots, 6);
   const raws = g.shots.filter((s) => s.is_raw).length;
+  const others = g.shots.filter((s) => !PHOTO_EXT.test(s.filename || "")).length;
+  const photos = g.count - others;
 
   let badges = "";
   if (imported) {
@@ -702,9 +766,9 @@ function groupHtml(g) {
   const meta = `
     <div class="event-meta">
       <span>${esc(dateAndRange(g.start, g.end))}</span>
-      <span>${g.count} photo${g.count === 1 ? "" : "s"}${
-    raws && raws !== g.count ? ` (${raws} raw)` : ""
-  }</span>
+      <span>${photos} photo${photos === 1 ? "" : "s"}${
+    raws && raws !== photos ? ` (${raws} raw)` : ""
+  }${others ? `, ${others} other file${others === 1 ? "" : "s"}` : ""}</span>
       <span>${fmtBytes(g.total_bytes)}</span>
       ${badges}
     </div>`;
@@ -751,7 +815,16 @@ function groupHtml(g) {
     // ran (the setting was off, the app closed), ended without marking it, or
     // found a bad copy. Verifying again compares every file with the card's.
     const verifiable = !imported.verified && !verifyRunning(g.key, imported.destination);
+    // Frames shot into the event since the import (the card has more than the record counted): import them
+    // into the same folder. The copy skips what is already there and the record is written again (#291).
+    const added = g.count - imported.file_count;
+    const importMore = g.changed_since_import
+      ? `<button class="btn primary" data-act="more" title="Copies the new files into ${esc(imported.destination)}; the ones already there are skipped">${
+          added > 0 ? `Import ${added} new ${others ? "file" : "photo"}${added === 1 ? "" : "s"}` : "Import again"
+        }</button>`
+      : "";
     actions = `
+      ${importMore}
       <button class="btn" data-act="open">Open collection</button>
       ${
         verifiable
@@ -764,7 +837,7 @@ function groupHtml(g) {
       <span class="dest">${esc(imported.destination)}</span>`;
   } else {
     actions = `
-      <button class="btn primary" data-act="import">Import ${plural(g.count, "photo")}</button>
+      <button class="btn primary" data-act="import">Import ${others ? plural(g.count, "file") : plural(g.count, "photo")}</button>
       ${more} ${mergeBox}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
@@ -821,6 +894,8 @@ function wireGroup(g) {
   if (imp) imp.onclick = () => runImport(g, root, false);
   const fin = act("finish");
   if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
+  const more = act("more");
+  if (more) more.onclick = () => runImport(g, root, false, g.imported.destination);
   const ver = act("verify");
   if (ver) ver.onclick = () => runImport(g, root, false, g.imported.destination);
 
@@ -1287,8 +1362,9 @@ async function confirmDelete(g) {
   const ok = await askUser(
     `Delete from the card the photos that have an identical copy at:\n${g.imported.destination}\n\n` +
       `Each is compared with its copy first, which can take a few minutes for a full card. ` +
-      `Any photo without a copy stays on the card.\n\n` +
-      `Cards have no Recycle Bin — this cannot be undone.`,
+      `Any photo without a copy stays on the card.` +
+      skippedDeleteWarning(cardSkipped) +
+      `\n\nCards have no Recycle Bin — this cannot be undone.`,
     { title: "Delete from card", okLabel: "Delete from card", cancelLabel: "Keep them" }
   );
   if (!ok) return;
@@ -1358,7 +1434,21 @@ let titleBeforeSettings = [];
 $("settings").addEventListener("close", () => {
   suspendViewportForOverlay(false, "settings");
   setWindowTitle(...titleBeforeSettings);
+  // A key capture armed in Keyboard dies with the dialog (#408): Cancel, Save, Esc alike.
+  if (typeof keymapCapture !== "undefined") keymapCapture = null;
 });
+
+// Keys pressed inside a modal dialog stay in it (#410). The shortcuts (flags, arrows, Enter, Escape, the crop tool) are
+// listeners on the window and the document; without this, a key on a Settings control also drove the screen behind
+// it (P flagged a photo, Enter on Save opened Develop). A listener on the dialog itself stops the event bubbling
+// out of it; the controls' own handling and the dialog's own Escape are untouched. The message panel's
+// Ctrl+Shift+M works everywhere, so it passes.
+for (const dlg of document.querySelectorAll("dialog")) {
+  dlg.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && e.code === "KeyM") return;
+    e.stopPropagation();
+  });
+}
 
 // ------------------------------------------------- Advanced: Claude Code
 

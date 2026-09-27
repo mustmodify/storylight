@@ -121,14 +121,15 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
                 return None;
             }
-            let mut c = lib::describe_collection(&p, &name, cover.as_deref());
+            let files = lib::media_listing(&p); // one read of the folder for all three (#299)
+            let mut c = lib::describe_collection_from(&p, &name, cover.as_deref(), &files);
             apply_exif_dates(cat, &mut c); // #307: the shoot's dates, as on Welcome
             Some(CollCard {
                 count: c.count,
                 start: c.start,
                 end: c.end,
-                sample: sample_frames(&p, 6),
-                stacks: scene_samples(&p, 4, 120),
+                sample: sample_frames(&files, 6),
+                stacks: scene_samples(&files, 4, 120),
                 portrait: portrait_of(cat, &p),
                 path: c.path,
                 name: c.name,
@@ -1143,20 +1144,9 @@ fn is_media_file(p: &Path) -> bool {
 /// Stacks are found by capture-time gaps only — cheap, no image decoding — and
 /// each nominee is the scene's middle frame. Lightweight stand-in until the real
 /// visual grouping + "best frame" (sharpness) picks it.
-fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
-    let mut files: Vec<(i64, PathBuf)> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| is_media_file(p))
-            .filter_map(|p| {
-                let m = std::fs::metadata(&p).ok()?;
-                let epoch = chrono::DateTime::<chrono::Local>::from(m.modified().ok()?).timestamp();
-                Some((epoch, p))
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+fn scene_samples(listing: &[lib::MediaEntry], k: usize, gap_secs: i64) -> Vec<String> {
+    // From the folder's one listing (#299): a file with no modification time is left out, as before.
+    let mut files: Vec<(i64, PathBuf)> = listing.iter().filter_map(|f| Some((f.mtime?, f.path.clone()))).collect();
     files.sort_by_key(|(e, _)| *e);
     if files.is_empty() {
         return Vec::new();
@@ -1220,15 +1210,8 @@ pub struct HomeData {
 }
 
 /// Up to `k` media paths spread evenly across a folder, by sorted filename.
-fn sample_frames(dir: &str, k: usize) -> Vec<String> {
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| is_media_file(p))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
+    let mut files: Vec<PathBuf> = listing.iter().map(|f| f.path.clone()).collect();
     files.sort();
     if files.is_empty() {
         return Vec::new();
@@ -1272,7 +1255,10 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
         .map(|p| {
-            let mut c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            // The folder is read ONCE for the description and both samples (#299): it was three reads,
+            // each with a stat or two per file.
+            let files = lib::media_listing(p);
+            let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), &files);
             apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
             CollCard {
                 path: c.path,
@@ -1283,10 +1269,10 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 // The slideshow uses the first six; the rest feed the Welcome
                 // screen's 1x1 filler pool (so a fresh catalog with no develop
                 // history still fills the grid). Same directory read either way.
-                sample: sample_frames(p, 20),
+                sample: sample_frames(&files, 20),
                 // Up to six per-scene nominees for the tile's strip; smaller
                 // tiles show fewer.
-                stacks: scene_samples(p, 6, 120),
+                stacks: scene_samples(&files, 6, 120),
                 // One aggregate over the stored dimensions replaces six off-DOM
                 // thumbnail loads per tile (#141); None until the EXIF pass runs.
                 portrait: portrait_of(&cat.0, p),
@@ -1379,10 +1365,9 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
         .unwrap_or_default()
         .into_iter()
         .map(|(path, ..)| {
-            let n = std::fs::read_dir(&path)
-                .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| is_media_file(&e.path())).count() as u32)
-                .unwrap_or(0);
-            (ing::pathkey::canon(&path), n)
+            // The entry's own file type, nothing statted: the old read statted every file of every
+            // collection on each Home visit (#299).
+            (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
         })
         .collect())
 }
@@ -2060,6 +2045,25 @@ pub fn library_undecodable(
     }
 }
 
+/// Photos whose copy failed the background verify after an import (#565), as lowercased absolute
+/// paths -> reason; `path` scopes it to one collection, `None` is the whole catalog (Home).
+#[tauri::command(async)]
+pub fn library_verify_failures(
+    cat: tauri::State<'_, CatalogState>,
+    path: Option<String>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    match path {
+        Some(p) => cat.0.verify_failed_under(&p).map_err(err),
+        None => cat.0.verify_failed_all().map_err(err),
+    }
+}
+
+/// Dismiss a photo's failed-copy badge. The file is as it was; only the note goes.
+#[tauri::command(async)]
+pub fn library_verify_dismiss(cat: tauri::State<'_, CatalogState>, path: String) -> Result<(), String> {
+    cat.0.clear_verify_failed(&path).map_err(err)
+}
+
 /// Send one undecodable file to the Recycle Bin.
 ///
 /// Deliberately NOT a hard delete: this app's whole posture is that it never
@@ -2075,7 +2079,7 @@ pub fn library_recycle_file(
     if !p.is_file() {
         return Err(format!("Not a file: {path}"));
     }
-    recycle(p).map_err(|e| format!("Could not recycle {path}: {e}"))?;
+    recycle_with_sidecar(p, recycle).map_err(|e| format!("Could not recycle {path}: {e}"))?;
     // The file is gone: out of its stack and its collection, with its decode note
     // (if it ever comes back it is re-probed). The recycle is done, so a catalog
     // error here is logged, not returned (#314).
@@ -2087,24 +2091,55 @@ pub fn library_recycle_file(
     Ok(())
 }
 
+/// `recycler` applied to `path` (the shell's, in the app; a stand-in in the test), and to the sidecar
+/// `path` owns when it has one (#330). The raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`; left
+/// behind, it makes the JPEG its owner and the next seed gives the JPEG the raw's flag and edits. Whether
+/// `path` owns the sidecar is decided before it goes (a JPEG's answer changes once its raw is gone). The
+/// file is already in the bin when the sidecar's turn comes, so a sidecar that cannot be recycled is
+/// logged, not an error.
+fn recycle_with_sidecar(path: &std::path::Path, recycler: impl Fn(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
+    let sidecar = storylight_catalog::xmp::sidecar_path(path);
+    let owned = sidecar.is_file() && storylight_catalog::xmp::owns_sidecar(path);
+    recycler(path)?;
+    if owned {
+        if let Err(e) = recycler(&sidecar) {
+            applog::warn("proc", &format!("recycled {} but not its sidecar {}: {e}", path.display(), sidecar.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
 /// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
 /// rather than a delete.
+///
+/// It never deletes for good (SPEC N-4): a card, a USB stick or a network share has no
+/// Recycle Bin, so those are refused up front ([`recycle_refusal`]); `FOF_WANTNUKEWARNING`
+/// partly overrides `FOF_NOCONFIRMATION`, so the shell asks nothing on a normal recycle (our
+/// own dialog already did) but warns before it destroys a file it could not recycle on a
+/// drive where the bin is off or full (#253). The catalog's path has forward slashes and the
+/// shell wants native ones (#254).
+fn recycle_flags() -> u16 {
+    use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING};
+    (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16
+}
+
 fn recycle(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
-    };
+    use windows::Win32::UI::Shell::{SHFileOperationW, FO_DELETE, SHFILEOPSTRUCTW};
 
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let native = native_path(path);
+    if let Some(why) = recycle_refusal(&native, drive_type_of(&native)) {
+        return Err(why);
+    }
+    let mut from: Vec<u16> = std::ffi::OsStr::new(&native).encode_wide().collect();
     from.push(0);
     from.push(0); // the list terminator, on top of the string's own NUL
 
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE as u32,
         pFrom: windows::core::PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        fFlags: recycle_flags(),
         ..Default::default()
     };
     let rc = unsafe { SHFileOperationW(&mut op) };
@@ -2115,6 +2150,97 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
         return Err("aborted".into());
     }
     Ok(())
+}
+
+/// The path with native separators: the catalog keeps forward slashes, which the shell's
+/// file-operation API may not take.
+fn native_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('/', "\\")
+}
+
+/// `GetDriveTypeW` for the drive a native path is on: 3 (fixed), 2 (removable), 4 (network),
+/// 0 or 1 (unknown). A `\\server\share` path is a network share without asking.
+fn drive_type_of(native: &str) -> u32 {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    if native.starts_with("\\\\") {
+        return 4;
+    }
+    let root: String = native.chars().take(2).chain("\\".chars()).collect();
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) }
+}
+
+/// Why this file must not go to the shell's recycle call, if it must not: only a fixed drive
+/// has a Recycle Bin to hold it, and the shell takes at most 259 characters.
+fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
+    const DRIVE_FIXED: u32 = 3;
+    if drive_type != DRIVE_FIXED {
+        return Some("this drive (a card, a USB stick or a network share) has no Recycle Bin, and Storylight never deletes a file for good; delete it in File Explorer if you want it gone".into());
+    }
+    if native.chars().count() >= 260 {
+        return Some("the path is too long for the Recycle Bin (260 characters or more)".into());
+    }
+    None
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::*;
+
+    /// #330: the raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`. Recycling it must take the sidecar
+    /// along: left behind, the JPEG becomes its owner and the next seed gives it the raw's flag and edits.
+    /// The recycler here is `remove_file`, the shell's stand-in.
+    #[test]
+    fn recycling_a_file_takes_the_sidecar_it_owns_and_only_that() {
+        let d = std::env::temp_dir().join(format!("sl-recycle-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let touch = |n: &str| {
+            let p = d.join(n);
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        let gone = |p: &std::path::Path| std::fs::remove_file(p).map_err(|e| e.to_string());
+
+        // The raw of a pair: the raw and its sidecar go, the JPEG stays.
+        let (raw, jpg, xmp) = (touch("IMG_0001.CR3"), touch("IMG_0001.JPG"), touch("IMG_0001.xmp"));
+        recycle_with_sidecar(&raw, gone).unwrap();
+        assert!(!raw.exists() && !xmp.exists() && jpg.exists(), "raw gone {}, sidecar gone {}, jpeg kept {}", !raw.exists(), !xmp.exists(), jpg.exists());
+
+        // A JPEG with no raw owns its sidecar: it goes too.
+        let (lone, lone_xmp) = (touch("IMG_0002.JPG"), touch("IMG_0002.xmp"));
+        recycle_with_sidecar(&lone, gone).unwrap();
+        assert!(!lone.exists() && !lone_xmp.exists());
+
+        // A JPEG beside a raw does not own it: the sidecar stays with the raw.
+        let (raw3, jpg3, xmp3) = (touch("IMG_0003.CR3"), touch("IMG_0003.JPG"), touch("IMG_0003.xmp"));
+        recycle_with_sidecar(&jpg3, gone).unwrap();
+        assert!(!jpg3.exists() && raw3.exists() && xmp3.exists());
+
+        // A file with no sidecar, and a recycler that fails (nothing else is touched).
+        let bare = touch("IMG_0004.CR3");
+        recycle_with_sidecar(&bare, gone).unwrap();
+        let (kept, kept_xmp) = (touch("IMG_0005.CR3"), touch("IMG_0005.xmp"));
+        assert!(recycle_with_sidecar(&kept, |_| Err("no bin".into())).is_err());
+        assert!(kept.exists() && kept_xmp.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #253, #254: a bin-less drive and an over-long path are refused, never deleted; the catalog's
+    /// slashes become the shell's backslashes.
+    #[test]
+    fn recycle_refuses_a_drive_without_a_bin_and_a_long_path_and_uses_native_slashes() {
+        // Undo (the bin), no prompt on a normal recycle, a warning before any permanent destroy, no progress box.
+        assert_eq!(recycle_flags(), 0x0040 | 0x0010 | 0x4000 | 0x0004, "FOF_ALLOWUNDO | NOCONFIRMATION | WANTNUKEWARNING | SILENT");
+        assert_eq!(native_path(std::path::Path::new("E:/Photos/a.cr3")), "E:\\Photos\\a.cr3");
+        assert!(recycle_refusal("E:\\Photos\\a.cr3", 3).is_none());
+        for kind in [0, 1, 2, 4, 5] {
+            assert!(recycle_refusal("E:\\Photos\\a.cr3", kind).is_some(), "drive type {kind} must be refused");
+        }
+        assert_eq!(drive_type_of("\\\\nas\\photos\\a.cr3"), 4, "a share is a network drive");
+        let long = format!("C:\\{}", "a".repeat(260));
+        assert!(recycle_refusal(&long, 3).unwrap().contains("too long"));
+    }
 }
 
 #[cfg(test)]

@@ -160,16 +160,16 @@ pub fn ingest_relink(
             return Err(format!("{new_path} is on the card this event came from; choose a folder on your library drive."));
         }
     }
-    let mut rec = cat
-        .0
-        .import_get(&key)
-        .map_err(err)?
-        .ok_or("No import record for this event.")?;
-    let old = rec.destination.clone();
-    rec.destination = new_path.clone();
-    cat.0.import_put(&key, &rec).map_err(err)?;
-    cat.0.collection_relink(&old, &new_path).map_err(err)?;
+    // The import record, the collection and every row keyed by its paths move together or not at all (#276).
+    cat.0.relink_import(&key, &new_path).map_err(err)?;
     Ok(())
+}
+
+/// The files on the card at `root` that an import leaves behind (#295): shown above the events and in the
+/// Delete from card question.
+#[tauri::command(async)]
+pub fn ingest_skipped(root: String) -> Vec<ing::SkippedFile> {
+    ing::scan_skipped(&root)
 }
 
 /// Where a group would land, given its name and the folder template.
@@ -274,7 +274,15 @@ fn finish_import(
         let mut rec = cat.import_get(key).map_err(err)?.ok_or_else(|| {
             "Cannot make another copy before the first import succeeds.".to_string()
         })?;
-        rec.copies.push(outcome.destination.clone());
+        // Only a copy that worked is a copy, and once per folder, however its path is spelled (#290): a
+        // backup that failed after 300 of 1,800 files must not read "1 extra copy" from then on. When a
+        // verify will run on the fresh files, the copy is noted when that verify passes ([`finish_verify`]),
+        // not before: a copy that fails its check is no backup either.
+        let spelled = |p: &str| ing::pathkey::canon(p);
+        let verify_pending = verify_after_copy && !outcome.copied_files.is_empty();
+        if outcome.failures.is_empty() && !verify_pending && !rec.copies.iter().any(|c| spelled(c) == spelled(&outcome.destination)) {
+            rec.copies.push(outcome.destination.clone());
+        }
         rec
     } else {
         let copies = cat.import_get(key).map_err(err)?.map(|r| r.copies).unwrap_or_default();
@@ -375,6 +383,16 @@ fn prepare_import(
     Ok(())
 }
 
+/// Tell the Tasks panel how many of the import's files are done (#293): the import task used to be
+/// started without ever hearing about its files, so the panel sat at 0 / N until it ended. Only the
+/// copy's own count is the task's: the compare of a file already at the destination reports 0, and a
+/// verify pass counts its own files.
+fn note_import_progress(task: u64, p: &ing::ImportProgress) {
+    if matches!(p.phase.as_str(), "copy" | "done") {
+        crate::tasks::progress(task, p.done);
+    }
+}
+
 /// What `ingest_import` answers. A primary import answers at once with where it
 /// is going and nothing else: the copy goes on as the job it is, and its outcome
 /// arrives as the `ingest://done` event. An extra copy keeps the awaited answer
@@ -410,7 +428,7 @@ async fn run_import(
     } else {
         format!("Import {}", name.trim())
     };
-    let outcome = crate::tasks::run_job(
+    let outcome = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "import",
             label: import_label,
@@ -420,7 +438,7 @@ async fn run_import(
             class: crate::tasks::Class::Action,
             total: total_shots,
         },
-        move || {
+        move |task| {
             // The job ends once the files are copied and checked; the verify of
             // the copies is a job of its own, after the record is written (below).
             // Landed files go to the catalog and the bus in batches; an extra copy
@@ -438,6 +456,7 @@ async fn run_import(
                 &shots,
                 &dest2,
                 |p| {
+                    note_import_progress(task, &p);
                     let _ = app2.emit("ingest://progress", p);
                     // A file that landed a moment ago goes out as the next starts.
                     if let Some(b) = &batcher {
@@ -446,6 +465,11 @@ async fn run_import(
                 },
                 crate::tasks::pace,
                 |landed| {
+                    // Only what the Library reads gets a catalog row: a video, an HIF or a voice memo
+                    // is copied along with the event and is not a photo to list (and to badge as undecodable).
+                    if !ing::is_media_path(std::path::Path::new(&landed.path)) {
+                        return;
+                    }
                     if let Some(b) = &batcher {
                         b.borrow_mut().landed(landed, std::time::Instant::now());
                     }
@@ -673,12 +697,23 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
             "proc",
             &format!("verify: {} of {} copies failed the check against what came off the card: {}", report.bad.len(), report.checked, listed(bad)),
         );
+        // Each bad copy is badged in the Library until the user dismisses it (#565).
+        let marks: Vec<(String, String)> = report.bad.iter().map(|b| (b.dest.clone(), b.reason.clone())).collect();
+        if let Err(e) = cat.set_verify_failed(&marks) {
+            crate::applog::warn("proc", &format!("verify: could not mark the bad copies on their photos: {e}"));
+        }
     }
     if !report.moved.is_empty() {
         crate::applog::warn(
             "proc",
             &format!("verify: {} copies moved or removed since the copy, not checked: {}", report.moved.len(), listed(report.moved.clone())),
         );
+    }
+    // An extra copy counts once its verify passed: every file hashed clean, and none failed to copy (#290).
+    if job.extra_copy && !job.had_failures && report.checked > 0 && report.bad.is_empty() {
+        if let Err(e) = cat.import_add_copy(&job.key, &job.destination) {
+            crate::applog::warn("proc", &format!("verify: could not note the extra copy {} on {}: {e}", job.destination, job.key));
+        }
     }
     if may_mark_verified(job, report) {
         // One conditional UPDATE, not a read and a rewrite of the whole row:
@@ -1009,6 +1044,32 @@ mod verify_tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// #290: "Make another copy" is recorded only when it worked, and once per folder. A backup that failed
+    /// after 300 of 1,800 files used to read "1 extra copy" from then on, a false record of a backup.
+    #[test]
+    fn an_extra_copy_is_recorded_only_when_it_worked_and_once_per_folder() {
+        let (cat, dir) = catalog("extra-copies");
+        finish_import(&cat, KEY, "hash".into(), &outcome(&["IMG_0001.CR3"], 0, &[], false), false, false, WHEN.into()).unwrap();
+        let to = |dest: &str, failures: &[&str]| {
+            let mut o = outcome(&["IMG_0001.CR3"], 0, failures, false);
+            o.destination = dest.into();
+            o
+        };
+        // A copy that failed part-way is not a copy.
+        finish_import(&cat, KEY, "hash".into(), &to("F:/Backup/Shoot", &["IMG_0002.CR3: disk full"]), true, false, WHEN.into()).unwrap();
+        assert!(stored(&cat).copies.is_empty(), "a failed backup is not recorded: {:?}", stored(&cat).copies);
+        // One that worked is.
+        finish_import(&cat, KEY, "hash".into(), &to("F:/Backup/Shoot", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies, vec!["F:/Backup/Shoot".to_string()]);
+        // The same folder again, spelled another way, is the same copy.
+        finish_import(&cat, KEY, "hash".into(), &to(r"f:\backup\shoot\", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies.len(), 1, "{:?}", stored(&cat).copies);
+        // A second folder is a second copy.
+        finish_import(&cat, KEY, "hash".into(), &to("G:/Other/Shoot", &[]), true, false, WHEN.into()).unwrap();
+        assert_eq!(stored(&cat).copies.len(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// One file failing does not leave the event's other copies unchecked: the
     /// job still runs and still names a bad copy, but the import is not verified.
     #[test]
@@ -1024,6 +1085,22 @@ mod verify_tests {
         let event = finish_verify(&cat, &job, &report(1, &["IMG_0001.CR3"], &[]));
         assert_eq!(event["ok"].as_bool(), Some(false));
         assert_eq!(event["bad"], serde_json::json!([format!("{DEST}/IMG_0001.CR3")]));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #565: a copy that failed the verify is marked on its photo, for the Library's badge; the others are not.
+    #[test]
+    fn a_bad_copy_is_marked_on_its_photo() {
+        let (cat, dir) = catalog("mark-bad");
+        for name in ["IMG_0001.CR3", "IMG_0002.CR3"] {
+            cat.set_flag(&format!("{DEST}/{name}"), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        }
+        let out = outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false);
+        let (_, job) = finish_import(&cat, KEY, "hash".into(), &out, false, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(2, &["IMG_0001.CR3"], &[]));
+        let marked = cat.verify_failed_all().unwrap();
+        assert_eq!(marked.keys().cloned().collect::<Vec<_>>(), vec!["e:/photography/2026/shoot/img_0001.cr3".to_string()]);
+        assert!(marked.values().all(|why| why.contains("differs")), "{marked:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1205,6 +1282,36 @@ mod verify_tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// #290: with a verify to run, an extra copy is noted only when the verify passes: one that fails its check,
+    /// or had a file fail to copy, is no backup, and a clean one is noted once.
+    #[test]
+    fn an_extra_copy_counts_only_when_its_verify_passes() {
+        let (cat, dir) = catalog("extra-verify");
+        finish_import(&cat, KEY, "hash".into(), &outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false), false, false, WHEN.into()).unwrap();
+        let backup = |dest: &str| {
+            let mut o = outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false);
+            o.destination = dest.into();
+            o
+        };
+        // A copy whose verify found a bad file.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("F:/Backup/Shoot"), true, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(2, &["IMG_0001.CR3"], &[]));
+        assert!(stored(&cat).copies.is_empty(), "a backup that fails its check is not one: {:?}", stored(&cat).copies);
+        // The same folder, copied again and clean.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("F:/Backup/Shoot"), true, true, WHEN.into()).unwrap();
+        let job = job.unwrap();
+        finish_verify(&cat, &job, &report(2, &[], &[]));
+        assert_eq!(stored(&cat).copies, vec!["F:/Backup/Shoot".to_string()]);
+        // Verified twice is still one copy.
+        finish_verify(&cat, &job, &report(2, &[], &[]));
+        assert_eq!(stored(&cat).copies.len(), 1);
+        // One whose verify reached nothing (every file moved away) is not noted either.
+        let (_, job) = finish_import(&cat, KEY, "x".into(), &backup("G:/Other/Shoot"), true, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(0, &[], &["IMG_0001.CR3", "IMG_0002.CR3"]));
+        assert_eq!(stored(&cat).copies.len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn an_extra_copy_never_changes_the_primary_record() {
         let (cat, dir) = catalog("extra");
@@ -1216,13 +1323,13 @@ mod verify_tests {
         let (record, job) = finish_import(&cat, KEY, "ignored".into(), &extra, true, true, "2026-10-24 13:00:00".into()).unwrap();
         let job = job.expect("an extra copy is verified too");
         assert!(job.extra_copy);
-        assert_eq!((record.destination.as_str(), record.imported_at.as_str(), record.copies.clone()), (DEST, WHEN, vec!["F:/Backup/Shoot".to_string()]));
+        assert_eq!((record.destination.as_str(), record.imported_at.as_str(), record.copies.clone()), (DEST, WHEN, Vec::<String>::new()), "not counted until its verify passes");
 
         let event = finish_verify(&cat, &job, &report(1, &[], &[]));
         assert_eq!(event["ok"].as_bool(), Some(true), "the event still says how the extra copy went");
         assert_eq!(event["destination"].as_str(), Some("F:/Backup/Shoot"));
         let s = stored(&cat);
-        assert!(!s.verified, "a clean extra copy does not verify the primary import");
+        assert!(!s.verified, "a clean extra copy does not verify the primary import (and it is counted now that it passed)");
         assert_eq!((s.destination.as_str(), s.imported_at.as_str(), s.copies), (DEST, WHEN, vec!["F:/Backup/Shoot".to_string()]));
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1250,6 +1357,100 @@ mod prepare_tests {
 
     fn collection_names(cat: &Catalog) -> Vec<String> {
         cat.collections().unwrap().into_iter().map(|(_, name, ..)| name).collect()
+    }
+
+    /// #297: an import whose folder cannot be made (the drive is unplugged, the root is unwritable, the path
+    /// has a typo) leaves nothing behind: no "started" record pointing at the dead path with only Finish
+    /// import to offer, no collection. The record is written after the folder exists (#559), and a record
+    /// from an earlier import of the event is left as it was.
+    #[test]
+    fn an_import_that_cannot_make_its_folder_leaves_no_record_and_keeps_the_old_one() {
+        let root = scratch("deadfolder");
+        let cat = catalog(&root);
+        // A folder cannot be made under a file: the same failure as an unplugged drive or a bad path.
+        let blocker = root.join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let dead = blocker.join("Zoo");
+
+        let err = prepare_import(&cat, "k1", "Zoo", "hash", &dead, false).unwrap_err();
+        assert!(err.contains("cannot create"), "{err}");
+        assert!(cat.import_get("k1").unwrap().is_none(), "no record for an import that never began");
+        assert!(collection_names(&cat).is_empty(), "and no empty collection");
+
+        // An event imported before keeps its record when a later try fails the same way.
+        let good = root.join("library").join("Zoo");
+        prepare_import(&cat, "k2", "Zoo", "hash", &good, false).unwrap();
+        let before = cat.import_get("k2").unwrap().unwrap().destination;
+        assert!(prepare_import(&cat, "k2", "Zoo", "hash", &dead, false).is_err());
+        assert_eq!(cat.import_get("k2").unwrap().unwrap().destination, before, "the earlier record is as it was");
+        assert_eq!(collection_names(&cat), vec!["Zoo"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #293: the import's files are the task's progress in the Tasks panel.
+    #[test]
+    fn the_tasks_panel_counts_the_files_an_import_has_copied() {
+        let spec = crate::tasks::Spec {
+            kind: "import",
+            label: "Import Zoo".into(),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total: 3,
+        };
+        let active = crate::tasks::Active::start(&spec);
+        let id = active.id();
+        let done = || crate::tasks::list().into_iter().find(|t| t.id == id).map(|t| t.done).unwrap();
+        let progress = |phase: &str, done: usize, total: usize| ing::ImportProgress {
+            key: "k".into(),
+            phase: phase.into(),
+            done,
+            total,
+            current: String::new(),
+            bytes_done: 0,
+            bytes_verified: 0,
+            bytes_total: 0,
+        };
+        assert_eq!(done(), 0);
+        note_import_progress(id, &progress("copy", 1, 3));
+        assert_eq!(done(), 1, "one file copied");
+        note_import_progress(id, &progress("verify", 0, 3));
+        assert_eq!(done(), 1, "comparing a file already there does not move it back");
+        note_import_progress(id, &progress("copy", 2, 3));
+        assert_eq!(done(), 2);
+        note_import_progress(id, &progress("done", 3, 3));
+        assert_eq!(done(), 3);
+        active.finish("done");
+    }
+
+    /// #289: renaming an event while it imports. The collection (and the record) exist from the first byte
+    /// (#559), so `ingest.name.set` reaches the collection row; it used to find none until the copy ended, and
+    /// `collection_add` then wrote the name the import had started with.
+    #[test]
+    fn an_event_renamed_during_the_import_renames_its_collection() {
+        let root = scratch("rename");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("2026-10-29 beach");
+        prepare_import(&cat, "k1", "Sunst", "hash", &dest, false).unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunst"]);
+        // The user fixes the name while the copy runs.
+        set_event_name(&cat, "k1", "Sunset").unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunset"], "the Library shows the new name");
+        // The copy ends: the record is written, and the name stays.
+        let outcome = ing::ImportOutcome {
+            destination: dest.to_string_lossy().into_owned(),
+            copied: 0,
+            skipped: 0,
+            verified: false,
+            failures: Vec::new(),
+            warnings: Vec::new(),
+            copied_files: Vec::new(),
+        };
+        finish_import(&cat, "k1", "hash".into(), &outcome, false, false, "2026-10-29T10:00:00Z".into()).unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunset"], "finishing does not bring the old name back");
+        // Unnaming goes back to the folder's name.
+        set_event_name(&cat, "k1", "").unwrap();
+        assert_eq!(collection_names(&cat), vec!["2026-10-29 beach"]);
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

@@ -70,7 +70,7 @@ pub fn blown_probe(path: &str) -> Option<(BlownArea, f64, f64, f64)> {
     let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner)?;
     let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let t1 = std::time::Instant::now();
-    let small = crate::rgb_for_blown(&rgb);
+    let small = crate::rgb_for_blown(&crate::analysis_small(&rgb));
     let resize_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let t2 = std::time::Instant::now();
     let area = blown_of(&small)?;

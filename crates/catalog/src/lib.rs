@@ -1839,6 +1839,89 @@ impl Catalog {
         Ok(())
     }
 
+    /// Point an import at the folder its photos were moved to, and move the collection and everything
+    /// keyed by its paths with it, in ONE transaction (#276): the import record, the collection, its
+    /// photos, edits and recents, the cover, and the last-change marks. Refused, with nothing changed, when
+    /// the new folder is already a collection or already has photo rows or edits (a row there used to be
+    /// skipped by `UPDATE OR IGNORE`, stranding the old row with its flag under a folder that is gone).
+    /// The edit stamps do not move with the path: a relink is not an edit, so a sidecar written before it
+    /// still looks current to the seed.
+    pub fn relink_import(&self, key: &str, new_path: &str) -> Result<()> {
+        let rec = self.import_get(key)?.ok_or_else(|| anyhow::anyhow!("No import record for this event."))?;
+        let old_path = pathkey::canon_keep_case(&rec.destination);
+        let new_path_kept = pathkey::canon_keep_case(new_path);
+        let old_prefix = pathkey::dir_prefix(&old_path);
+        let new_prefix = pathkey::dir_prefix(&new_path_kept);
+
+        let mut conn = self.writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
+        if old_prefix.as_str() != new_prefix.as_str() {
+            let taken: bool = tx
+                .query_row("SELECT 1 FROM collections WHERE path=?1 COLLATE NOCASE", [&new_path_kept], |_| Ok(true))
+                .optional()?
+                .unwrap_or(false);
+            anyhow::ensure!(!taken, "{new_path} is already a collection in Storylight; remove it there first, or choose another folder.");
+            let mut rows = 0i64;
+            for table in ["photos", "develop_edits"] {
+                rows += tx.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE substr(path, 1, length(?1)) = ?1"),
+                    [new_prefix.as_str()],
+                    |r| r.get::<_, i64>(0),
+                )?;
+            }
+            anyhow::ensure!(rows == 0, "{new_path} already has {rows} photo or edit rows in Storylight; relinking would strand the old ones. Remove them first, or choose another folder.");
+        }
+        let n = tx.execute("UPDATE imports SET destination=?2 WHERE key=?1", params![key, new_path])?;
+        anyhow::ensure!(n == 1, "No import record for this event.");
+        tx.execute("UPDATE collections SET path=?2 WHERE path=?1", params![old_path, new_path_kept])?;
+        // The collection's own recents row is its folder, not a file under it: the prefix below misses it.
+        tx.execute(
+            "UPDATE OR IGNORE recents SET path=?2 WHERE kind='collection' AND path=?1 COLLATE NOCASE",
+            params![old_path, new_path_kept],
+        )?;
+        // Re-root every path-keyed row. `substr` past the old prefix keeps the rest of the path
+        // (subfolders and filename). The edit stamps are put back after: the path column is content, so
+        // moving it would bump them.
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS relink_stamps(tbl TEXT NOT NULL, path TEXT NOT NULL, edited_at REAL, PRIMARY KEY(tbl, path)); DELETE FROM relink_stamps;")?;
+        for table in ["photos", "develop_edits"] {
+            tx.execute(
+                &format!(
+                    "INSERT INTO relink_stamps SELECT '{table}', ?2 || substr(path, length(?1) + 1), edited_at FROM {table}
+                     WHERE substr(path, 1, length(?1)) = ?1"
+                ),
+                params![old_prefix.as_str(), new_prefix.as_str()],
+            )?;
+        }
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path")] {
+            tx.execute(
+                &format!(
+                    "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
+                     WHERE substr({column}, 1, length(?1)) = ?1"
+                ),
+                // NOT canon()'d again: `dir_prefix` already carries the trailing separator that stops this
+                // from also re-rooting a sibling collection whose name starts the same way (finding #8).
+                params![old_prefix.as_str(), new_prefix.as_str()],
+            )?;
+        }
+        for table in ["photos", "develop_edits"] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET edited_at = (SELECT s.edited_at FROM relink_stamps s WHERE s.tbl='{table}' AND s.path={table}.path)
+                     WHERE path IN (SELECT path FROM relink_stamps WHERE tbl='{table}')"
+                ),
+                [],
+            )?;
+        }
+        tx.execute_batch("DROP TABLE relink_stamps;")?;
+        tx.execute(
+            "UPDATE collections SET cover_path = ?2 || substr(cover_path, length(?1) + 1)
+             WHERE lower(replace(substr(cover_path, 1, length(?1)), char(92), '/')) = ?1",
+            params![old_prefix.as_str(), new_prefix.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The collection that is `photo_path`'s own folder (case-insensitive; a
     /// drive-root collection is stored with its trailing '/').
     fn collection_for_photo(conn: &Connection, photo_path: &str) -> Option<i64> {
@@ -1914,6 +1997,48 @@ impl Catalog {
         )?;
         let rows = st
             .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// Remember that these copies failed the background verify (#565): `(path, reason)` for each. Only a
+    /// photo the catalog already has is marked (the landed files have rows); no row is made for a path it has
+    /// never seen. Returns how many were marked. Not an edit: `edited_at` and the sidecar are left alone.
+    pub fn set_verify_failed(&self, rows: &[(String, String)]) -> Result<usize> {
+        let conn = self.writer();
+        let mut marked = 0;
+        for (path, reason) in rows {
+            marked += conn.execute("UPDATE photos SET verify_failed=?2 WHERE path=?1", params![pathkey::canon(path), reason])?;
+        }
+        Ok(marked)
+    }
+
+    /// Dismiss a photo's failed-copy mark.
+    pub fn clear_verify_failed(&self, path: &str) -> Result<()> {
+        self.writer().execute("UPDATE photos SET verify_failed=NULL WHERE path=?1", [pathkey::canon(path)])?;
+        Ok(())
+    }
+
+    /// The photos under `dir` whose copy failed the verify, by canonical path, with the reason.
+    pub fn verify_failed_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, verify_failed FROM photos
+             WHERE verify_failed IS NOT NULL AND substr(lower(path), 1, length(?1)) = ?1",
+        )?;
+        let rows = st
+            .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// Every photo in the catalog whose copy failed the verify (Home shows tiles from many collections).
+    pub fn verify_failed_all(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, verify_failed FROM photos WHERE verify_failed IS NOT NULL")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
     }
@@ -2391,10 +2516,15 @@ impl Catalog {
     }
 
     /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
-    /// scan's, so a reopened collection can version its thumbnails by them.
+    /// scan's, so a reopened collection can version its thumbnails by them. A file whose mtime
+    /// changed loses its recorded decode failure: it is a different file now (replaced, re-copied,
+    /// repaired), so it is tried again (#261); the same goes for a failed-copy mark (#565).
     pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
         self.in_chunks(rows, MTIME_CHUNK, |tx, (path, mtime)| {
-            tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
+            tx.tx.execute(
+                "UPDATE photos SET decode_error = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE decode_error END, verify_failed = CASE WHEN mtime IS NOT ?2 THEN NULL ELSE verify_failed END, mtime = ?2 WHERE path = ?1",
+                params![pathkey::canon(path), mtime],
+            )?;
             Ok(())
         })
     }
@@ -2668,6 +2798,25 @@ impl Catalog {
             params![key, destination, imported_at],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Note an extra copy of an import's event (#290), once per folder however its path is spelled. A
+    /// read and a write in one transaction, so a copy another import added meanwhile is kept. False when
+    /// there is no record for `key` or the folder is already listed.
+    pub fn import_add_copy(&self, key: &str, folder: &str) -> Result<bool> {
+        let mut conn = self.writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
+        let Some(json) = tx.query_row("SELECT copies FROM imports WHERE key=?1", [key], |r| r.get::<_, String>(0)).optional()? else {
+            return Ok(false);
+        };
+        let mut copies: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+        if copies.iter().any(|c| pathkey::canon(c) == pathkey::canon(folder)) {
+            return Ok(false);
+        }
+        copies.push(folder.to_string());
+        tx.execute("UPDATE imports SET copies=?2 WHERE key=?1", params![key, serde_json::to_string(&copies)?])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     // ------------------------------------------------------------------ names
@@ -3391,34 +3540,52 @@ impl Catalog {
     }
 
     /// Everything the sidecar of one photo should carry right now, plus the
-    /// `edited_at` stamps the state was read at — pass these back to
+    /// `edited_at` stamps read just before the state — pass these back to
     /// `sidecar_mark_clean` so a change landing mid-write isn't marked clean
     /// out from under it.
     pub fn sidecar_state(&self, path: &str) -> Result<(xmp::SidecarState, SidecarStamps)> {
+        self.sidecar_state_hooked(path, || {})
+    }
+
+    /// [`Self::sidecar_state`] with `between` run once between its two reads (the stamps and the state),
+    /// so a test can make a change land exactly there (#265). Not for the app.
+    ///
+    /// The stamps are read FIRST. The reads are separate snapshots, so a change can land between them:
+    /// read in this order it leaves a state newer than its stamps, and `sidecar_mark_clean` (which wants the
+    /// stamp to still match) leaves the row dirty for one more write. Read the other way round, the old
+    /// state came with the new stamp: the old flag went to the sidecar and the newer one was marked clean
+    /// and never written.
+    #[doc(hidden)]
+    pub fn sidecar_state_hooked(&self, path: &str, between: impl FnOnce()) -> Result<(xmp::SidecarState, SidecarStamps)> {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
+        let (photo_edited_at, develop_edited_at) = {
+            let conn = self.reader();
+            let photo_edited_at: Option<f64> = conn
+                .query_row(
+                    "SELECT edited_at FROM photos WHERE path=?1",
+                    [pathkey::canon(path)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let develop_edited_at: Option<f64> = conn
+                .query_row(
+                    "SELECT edited_at FROM develop_edits WHERE path=?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            (photo_edited_at, develop_edited_at)
+        };
+        between();
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
-        let conn = self.reader();
-        let caption: Option<String> = conn
+        let caption: Option<String> = self
+            .reader()
             .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
-        let photo_edited_at: Option<f64> = conn
-            .query_row(
-                "SELECT edited_at FROM photos WHERE path=?1",
-                [pathkey::canon(path)],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let develop_edited_at: Option<f64> = conn
-            .query_row(
-                "SELECT edited_at FROM develop_edits WHERE path=?1",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()?;
         Ok((
             xmp::SidecarState {
                 flag,

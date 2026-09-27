@@ -321,10 +321,56 @@ pub fn models_dir() -> Result<PathBuf, String> {
         }
         looked.push(d.display().to_string());
     }
+    // Last, the folder the app's own model download fills ([`user_models_dir`]).
+    let own = user_models_dir();
+    if has_face(&own) {
+        return Ok(own);
+    }
     Err(format!(
         "the face model ({YUNET_FILE}) was not found in a models folder next to the program or above it (looked in {}); crates/vision/fetch-models.ps1 downloads it",
         looked.first().cloned().unwrap_or_default()
     ))
+}
+
+/// The folder the app downloads models into: next to the catalog, where the user's own data lives and the
+/// program's install folder (which may not be writable) does not matter (`%APPDATA%\Storylight\models`).
+pub fn user_models_dir() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Storylight").join("models")
+}
+
+/// Every folder the model lookups search, in order: `STORYLIGHT_MODELS` alone if it is set, else a `models`
+/// folder next to the program or above it, then [`user_models_dir`]. Folders that do not exist are included
+/// (the caller asks what each holds).
+pub fn model_dirs() -> Vec<PathBuf> {
+    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
+        return vec![PathBuf::from(v)];
+    }
+    let mut dirs: Vec<PathBuf> = std::env::current_exe().map(|exe| exe.ancestors().skip(1).map(|d| d.join("models")).collect()).unwrap_or_default();
+    dirs.push(user_models_dir());
+    dirs
+}
+
+/// The folder that holds model file `file`, for a feature that needs only that one model (the AI masks do
+/// not need the face model): `STORYLIGHT_MODELS` if set (and nothing else), else a `models` folder next to the
+/// program or above it, else the app's own download folder.
+pub fn models_dir_for(file: &str) -> Result<PathBuf, String> {
+    let has = |d: &Path| d.join(file).is_file();
+    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
+        let d = PathBuf::from(v);
+        return if has(&d) { Ok(d) } else { Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {file}", d.display())) };
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("can't find the program's own folder: {e}"))?;
+    for dir in exe.ancestors().skip(1) {
+        let d = dir.join("models");
+        if has(&d) {
+            return Ok(d);
+        }
+    }
+    let own = user_models_dir();
+    if has(&own) {
+        return Ok(own);
+    }
+    Err(format!("the model {file} is not installed (models_list says which are; models_download_run fetches one that can be; or put the file in {})", own.display()))
 }
 
 /// The models one folder holds, and so what a detection run does. The face
@@ -619,7 +665,7 @@ pub(crate) fn upright(img: RgbImage, o: u32) -> RgbImage {
 /// `img` shrunk by the whole factor `k`: each output pixel the mean of a k x k
 /// block (a ragged right or bottom edge is dropped, under k px). One pass over
 /// the source, summing rows into a buffer.
-fn box_down(img: &RgbImage, k: u32) -> RgbImage {
+pub(crate) fn box_down(img: &RgbImage, k: u32) -> RgbImage {
     let (w, h) = (img.width() / k, img.height() / k);
     let mut out = RgbImage::new(w.max(1), h.max(1));
     if w == 0 || h == 0 {

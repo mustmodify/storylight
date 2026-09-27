@@ -19,6 +19,11 @@ image = "0.25"
 # device-discovery calls), plus the DirectML provider.
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-22", "directml"] }
 
+# The model download (models.rs). The lockfile already has this ureq (ONNX Runtime's own download uses it) with the
+# platform TLS (SChannel on Windows), so nothing new is fetched to build.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
+
 [dev-dependencies]
 storylight-ingest = { path = "../ingest" }
 imageproc = "0.25"

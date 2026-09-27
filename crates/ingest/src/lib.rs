@@ -88,9 +88,58 @@ pub fn is_raw_path(p: &std::path::Path) -> bool {
     ext_of(p).is_some_and(|e| RAW_EXTS.contains(&e.as_str()))
 }
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi"];
+/// What else a camera writes that is the photographer's: copied with their event, like video, and not
+/// catalogued (the Library does not read them): a Canon R5's HDR PQ stills (`hif`, and the standard `heif`
+/// and `heic`), its raw video (`crm`) and voice memos (`wav`). Before, they were dropped from the scan with
+/// no trace, and the event still showed verified, so Delete from card lost them (#295).
+pub const ALONG_EXTS: &[&str] = &["hif", "heif", "heic", "crm", "wav"];
 
 fn is_media(ext: &str) -> bool {
-    RAW_EXTS.contains(&ext) || IMG_EXTS.contains(&ext) || VIDEO_EXTS.contains(&ext)
+    RAW_EXTS.contains(&ext) || IMG_EXTS.contains(&ext) || VIDEO_EXTS.contains(&ext) || ALONG_EXTS.contains(&ext)
+}
+
+/// Files a camera or card keeps for itself (video thumbnails, clip catalogues, system litter): not the
+/// photographer's, so not reported as left behind.
+const HOUSEKEEPING_EXTS: &[&str] = &["thm", "ctg", "bim", "db", "ini", "tmp"];
+
+/// A file on the card that is not imported and not copied along (#295): named so it can be shown.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SkippedFile {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+}
+
+/// Every file under the card's `DCIM` (the root when there is none) that is neither media nor
+/// housekeeping: the ones an import leaves on the card without a word. Sorted by path.
+pub fn scan_skipped(root: &str) -> Vec<SkippedFile> {
+    let start_dir = {
+        let d = PathBuf::from(root).join("DCIM");
+        if d.is_dir() {
+            d
+        } else {
+            PathBuf::from(root)
+        }
+    };
+    let mut out: Vec<SkippedFile> = walkdir::WalkDir::new(&start_dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // A dotfile is the operating system's litter, not the camera's.
+            if name.starts_with('.') {
+                return None;
+            }
+            let ext = ext_of(e.path()).unwrap_or_default();
+            if is_media(&ext) || HOUSEKEEPING_EXTS.contains(&ext.as_str()) {
+                return None;
+            }
+            Some(SkippedFile { name, path: e.path().to_string_lossy().into_owned(), size: e.metadata().map(|m| m.len()).unwrap_or(0) })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 /// A removable/source device that looks like it holds photos.
@@ -203,33 +252,48 @@ fn ext_of(p: &Path) -> Option<String> {
     p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
 }
 
-fn vol_output(root: &str) -> Option<String> {
-    let out = std::process::Command::new("cmd")
-        .args(["/C", "vol", root.trim_end_matches('\\')])
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+/// A volume's label and serial number as the app has always spelled them (the label as typed, the serial
+/// as `vol` prints it: `1234-ABCD`), read with one call to Windows (#294). It used to run `cmd /C vol`
+/// twice per card: two console windows flashed per card in the release build, and the English-only text
+/// was parsed (a localized Windows gave a sentence for the label and no serial, so the volume id fell back
+/// to the drive letter and the same card under another letter looked never imported). Event keys hold the
+/// serial, so its spelling must not change.
+#[derive(Debug, PartialEq, Eq)]
+struct VolumeInfo {
+    label: Option<String>,
+    serial: String,
+}
+
+/// `vol`'s spelling of a serial number: the high and low words in hex, upper case.
+fn serial_text(serial: u32) -> String {
+    format!("{:04X}-{:04X}", serial >> 16, serial & 0xFFFF)
+}
+
+#[cfg(windows)]
+fn volume_info(root: &str) -> Option<VolumeInfo> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut label = [0u16; 261];
+    let mut serial = 0u32;
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the buffers are the sizes the call is told.
+    unsafe { GetVolumeInformationW(PCWSTR(wide.as_ptr()), Some(&mut label), Some(&mut serial as *mut u32), None, None, None) }.ok()?;
+    let end = label.iter().position(|&c| c == 0).unwrap_or(label.len());
+    let label = String::from_utf16_lossy(&label[..end]).trim().to_string();
+    Some(VolumeInfo { label: (!label.is_empty()).then_some(label), serial: serial_text(serial) })
+}
+
+#[cfg(not(windows))]
+fn volume_info(_root: &str) -> Option<VolumeInfo> {
+    None
 }
 
 fn volume_label(root: &str) -> Option<String> {
-    // `vol` prints: "Volume in drive D is CANON_DC"
-    let text = vol_output(root)?;
-    let line = text.lines().next()?;
-    if line.contains("has no label") {
-        return None;
-    }
-    let label = line.rsplit(" is ").next()?.trim().to_string();
-    if label.is_empty() {
-        None
-    } else {
-        Some(label)
-    }
+    volume_info(root)?.label
 }
 
 fn volume_serial(root: &str) -> Option<String> {
-    let text = vol_output(root)?;
-    let line = text.lines().find(|l| l.contains("Serial Number"))?;
-    Some(line.rsplit(' ').next()?.trim().to_string())
+    volume_info(root).map(|v| v.serial)
 }
 
 // ---------------------------------------------------------------- group scan
@@ -420,11 +484,42 @@ pub fn install_panic_filter() {
 /// zeroed-header .CR2 on M:\ made rawler attempt a 48 GiB allocation and hang a
 /// RAM-tight machine; #127 poison-file follow-up.)
 pub fn looks_like_raw(p: &Path) -> bool {
+    raw_header_check(p).unwrap_or(false)
+}
+
+/// [`looks_like_raw`], but a file that cannot be opened or read is an `Err`, not "not a raw": a lock,
+/// an offline placeholder or a flaky card read says nothing about the file's header (#261).
+pub fn raw_header_check(p: &Path) -> std::io::Result<bool> {
     let mut hdr = [0u8; 16];
-    match std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
-        Ok(n) if n >= 12 => &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp",
-        _ => false,
+    let n = std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))?;
+    Ok(n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
+}
+
+/// A decode that failed because the file could not be read (open or read error), not because of what
+/// is in it: the same file may decode a moment later. A caller that records "undecodable" must not
+/// record this (#261); [`is_read_failure`] tells it from the rest.
+#[derive(Debug)]
+pub struct ReadFailed(pub String);
+
+impl std::fmt::Display for ReadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
+}
+
+impl std::error::Error for ReadFailed {}
+
+/// Is this decode error a [`ReadFailed`]?
+pub fn is_read_failure(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ReadFailed>().is_some()
+}
+
+/// `image::open`, with a file that could not be read as a [`ReadFailed`].
+fn open_image(p: &Path) -> Result<image::DynamicImage> {
+    image::open(p).map_err(|e| match e {
+        image::ImageError::IoError(io) => anyhow::Error::new(ReadFailed(format!("could not read {}: {io}", p.display()))),
+        other => other.into(),
+    })
 }
 
 fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
@@ -432,8 +527,10 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     let ext = ext_of(p).unwrap_or_default();
 
     let rgb = if RAW_EXTS.contains(&ext.as_str()) {
-        if !looks_like_raw(p) {
-            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        match raw_header_check(p) {
+            Ok(true) => {}
+            Ok(false) => anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})"),
+            Err(e) => return Err(anyhow::Error::new(ReadFailed(format!("could not read {path}: {e}")))),
         }
         let prvw = if ext == "cr3" && max_px <= CR3_PRVW_PX { cr3_prvw_rgb(p, max_px) } else { None };
         match prvw {
@@ -443,7 +540,8 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
                 .into_rgb8(),
         }
     } else if IMG_EXTS.contains(&ext.as_str()) {
-        image::open(p)?.to_rgb8()
+        // `into_rgb8`, not `to_rgb8`: a decoded 45 MP JPEG already is an RGB8 image, and `to_rgb8` would copy it (#296).
+        open_image(p)?.into_rgb8()
     } else {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
@@ -573,21 +671,41 @@ pub fn preview_rgba8(path: &str) -> Result<(Vec<u8>, u32, u32)> {
 }
 
 fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
-    let rgb = oriented_preview_rgb(path)?;
-    // Cap the preview to a screen-sensible size. The embedded JPEG is full-res
-    // (a CR3 is ~45 MP = a 179 MB RGBA texture); uploading that per open thrashed
-    // a RAM-limited machine into a lockup. ~2048 px is sharper than any viewport
-    // and ~11 MB — the full render (still sharper) swaps in a moment later.
-    const MAX_PREVIEW_PX: u32 = 2048;
-    let dyn_rgb = image::DynamicImage::ImageRgb8(rgb);
-    let dyn_rgb = if dyn_rgb.width().max(dyn_rgb.height()) > MAX_PREVIEW_PX {
-        dyn_rgb.thumbnail(MAX_PREVIEW_PX, MAX_PREVIEW_PX)
-    } else {
-        dyn_rgb
-    };
-    let rgba = dyn_rgb.into_rgba8();
+    let (rgb, orientation) = unoriented_preview_rgb(path)?;
+    let rgb = shrink_then_orient(rgb, orientation, MAX_PREVIEW_PX);
+    let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
     Ok((rgba.into_raw(), w, h))
+}
+
+/// Cap the preview to a screen-sensible size. The embedded JPEG is full-res
+/// (a CR3 is ~45 MP = a 179 MB RGBA texture); uploading that per open thrashed
+/// a RAM-limited machine into a lockup. ~2048 px is sharper than any viewport
+/// and ~11 MB — the full render (still sharper) swaps in a moment later.
+const MAX_PREVIEW_PX: u32 = 2048;
+
+/// `rgb` (as the camera stored it) shrunk to at most `max` px on its long side, then turned upright for EXIF
+/// `orientation` (3, 6 or 8; the rare transposes are left as stored). Shrinking first turns the 45 MP image's
+/// second ~134 MB buffer and its 100-250 ms into a 2048 px one's few milliseconds (#345); the result is the picture
+/// the other order gives, to resampling rounding.
+fn shrink_then_orient(rgb: image::RgbImage, orientation: u32, max: u32) -> image::RgbImage {
+    let small = if rgb.width().max(rgb.height()) > max {
+        image::DynamicImage::ImageRgb8(rgb).thumbnail(max, max).into_rgb8()
+    } else {
+        rgb
+    };
+    orient(small, orientation)
+}
+
+/// `rgb` turned upright for EXIF `orientation` (the 5/7 transposes are rare and left as stored, matching the
+/// thumbnail path).
+fn orient(rgb: image::RgbImage, orientation: u32) -> image::RgbImage {
+    match orientation {
+        3 => image::imageops::rotate180(&rgb),
+        6 => image::imageops::rotate90(&rgb),
+        8 => image::imageops::rotate270(&rgb),
+        _ => rgb,
+    }
 }
 
 /// A 100% crop of a frame's full-resolution embedded preview, as JPEG bytes —
@@ -600,8 +718,10 @@ pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec
     let path = path.to_string();
     let _quiet = PanicQuiet::new();
     let run = || -> Result<_> {
-        let rgb = oriented_preview_rgb(&path)?;
-        crop_jpeg(&rgb, cx, cy, size)
+        let (crop, dims, corner) = preview_crop_rgb(&path, cx, cy, size)?;
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+        Ok((out, dims, corner))
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(result) => result,
@@ -633,6 +753,35 @@ pub fn crop_rgb(rgb: &image::RgbImage, cx: f32, cy: f32, size: u32) -> (image::R
     (crop, (w, h), (left, top))
 }
 
+/// [`crop_rgb`] of a frame's full-size embedded preview, with the square cut out of the picture as the camera stored it
+/// and only the crop turned upright, not the whole 45 MP frame first (#345): the same pixels, the same frame size and
+/// corner (both in the upright frame), and a ~134 MB buffer and 100-250 ms less on a portrait frame.
+pub fn preview_crop_rgb(path: &str, cx: f32, cy: f32, size: u32) -> Result<(image::RgbImage, (u32, u32), (u32, u32))> {
+    let (rgb, orientation) = unoriented_preview_rgb(path)?;
+    Ok(crop_oriented(&rgb, orientation, cx, cy, size))
+}
+
+/// [`crop_rgb`] of `rgb` after it is turned upright for EXIF `orientation`, but cutting before turning: the square's
+/// place in the upright frame is worked out as `crop_rgb` does, mapped back into `rgb`, cut there, and the small
+/// crop is turned.
+pub fn crop_oriented(rgb: &image::RgbImage, orientation: u32, cx: f32, cy: f32, size: u32) -> (image::RgbImage, (u32, u32), (u32, u32)) {
+    let (wu, hu) = (rgb.width(), rgb.height());
+    let (w, h) = if matches!(orientation, 6 | 8) { (hu, wu) } else { (wu, hu) };
+    let side = size.max(64).min(w.min(h));
+    let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
+    let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
+    // The same square, where the camera stored it. Turning clockwise (6) takes stored (x, y) to upright (hu-1-y, x),
+    // anticlockwise (8) to (y, wu-1-x), a half turn (3) to (wu-1-x, hu-1-y).
+    let (sx, sy) = match orientation {
+        3 => (wu - left - side, hu - top - side),
+        6 => (top, hu - left - side),
+        8 => (wu - top - side, left),
+        _ => (left, top),
+    };
+    let crop = image::imageops::crop_imm(rgb, sx, sy, side, side).to_image();
+    (orient(crop, orientation), (w, h), (left, top))
+}
+
 /// The frame's embedded preview at full size (a CR3's is ~45 MP), upright, as
 /// RGB8, with the same guards as `preview_rgba8`. For offline tools that need
 /// every pixel (the masking trial's 100% crops); the app's viewport uses
@@ -649,6 +798,14 @@ pub fn preview_rgb_full(path: &str) -> Result<image::RgbImage> {
 /// The frame's embedded preview (or the image itself) at full size, rotated
 /// upright by its EXIF orientation.
 fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
+    let (rgb, orientation) = unoriented_preview_rgb(path)?;
+    Ok(orient(rgb, orientation))
+}
+
+/// The frame's embedded preview (or the image itself) at full size as the camera stored it, and its EXIF orientation.
+/// Embedded previews are stored unrotated; [`orient`] bakes the orientation in, so callers that can do the rotation
+/// after shrinking or cropping do not turn the whole frame (#345).
+fn unoriented_preview_rgb(path: &str) -> Result<(image::RgbImage, u32)> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
     let rgb: image::RgbImage = if RAW_EXTS.contains(&ext.as_str()) {
@@ -662,19 +819,11 @@ fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
-        image::open(p)?.to_rgb8()
+        image::open(p)?.into_rgb8() // not `to_rgb8`: that copies the decoded image (#296)
     } else {
         anyhow::bail!("no preview available for .{ext}");
     };
-    // Embedded previews are stored unrotated; bake in EXIF orientation so the
-    // viewport shows it with no transform (the 5/7 transposes are rare and left
-    // upright, matching the thumbnail path).
-    Ok(match orientation_of(p) {
-        3 => image::imageops::rotate180(&rgb),
-        6 => image::imageops::rotate90(&rgb),
-        8 => image::imageops::rotate270(&rgb),
-        _ => rgb,
-    })
+    Ok((rgb, orientation_of(p)))
 }
 
 /// EXIF orientation, read from headers only. Embedded thumbnails are stored
@@ -3598,5 +3747,132 @@ mod crop_tests {
             assert!((centre[0] as f32 - want_r).abs() <= 255.0 * 1.5 / w as f32 + 1.0, "{w}x{h}: red {} at {left},{top}", centre[0]);
             assert!((centre[1] as f32 - want_g).abs() <= 255.0 * 1.5 / h as f32 + 1.0, "{w}x{h}: green {}", centre[1]);
         }
+    }
+
+    /// `vol`'s text for a drive, parsed the old way (what the app did before #294): the compatibility check.
+    fn vol_the_old_way(root: &str) -> (Option<String>, Option<String>) {
+        let out = std::process::Command::new("cmd").args(["/C", "vol", root.trim_end_matches('\\')]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let label = text.lines().next().filter(|l| !l.contains("has no label")).and_then(|l| l.rsplit(" is ").next()).map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+        let serial = text.lines().find(|l| l.contains("Serial Number")).and_then(|l| l.rsplit(' ').next()).map(|l| l.trim().to_string());
+        (label, serial)
+    }
+
+    /// #294: a serial number is spelled the way `vol` prints it, so every event key already stored stays valid.
+    #[test]
+    fn a_serial_is_spelled_as_vol_prints_it() {
+        assert_eq!(serial_text(0x1234_ABCD), "1234-ABCD");
+        assert_eq!(serial_text(0x0000_00FF), "0000-00FF");
+        assert_eq!(serial_text(0xDEAD_0001), "DEAD-0001");
+    }
+
+    /// #294: the label and serial from one call to Windows are what `cmd /C vol` says, on every drive
+    /// this machine has (the same text, so no stored volume id changes).
+    #[cfg(windows)]
+    #[test]
+    fn the_volume_info_is_what_vol_says_for_every_drive_here() {
+        let mut checked = 0;
+        for letter in 'C'..='Z' {
+            let root = format!("{letter}:\\");
+            if !Path::new(&root).exists() {
+                continue;
+            }
+            let (label, serial) = vol_the_old_way(&root);
+            let Some(info) = volume_info(&root) else { continue };
+            assert_eq!(Some(info.serial.clone()), serial, "serial of {root}");
+            assert_eq!(info.label, label, "label of {root}");
+            checked += 1;
+        }
+        assert!(checked >= 1, "no drive to compare");
+    }
+
+    /// #295: what a card holds beyond raws and JPEGs. The R5's HDR stills (HIF), raw video (CRM) and voice
+    /// memos (WAV) are copied along with their event; a file of a kind nobody here knows is NAMED as left on
+    /// the card, not dropped without a word; camera housekeeping (.THM) is neither.
+    #[test]
+    fn a_card_is_scanned_for_what_the_camera_made_and_what_is_left_behind() {
+        let root = std::env::temp_dir().join(format!("sl-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("DCIM").join("100CANON");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["IMG_0001.CR3", "IMG_0002.HIF", "MVI_0003.CRM", "REC_0004.WAV", "NOTES.XYZ", "MVI_0003.THM", "IMG_0005.JPG"] {
+            std::fs::write(dir.join(name), b"some bytes").unwrap();
+        }
+        let groups = scan(&root.to_string_lossy(), "vol", 3600).unwrap();
+        let mut names: Vec<String> = groups.iter().flat_map(|g| g.shots.iter().map(|s| s.filename.clone())).collect();
+        names.sort();
+        assert_eq!(names, ["IMG_0001.CR3", "IMG_0002.HIF", "IMG_0005.JPG", "MVI_0003.CRM", "REC_0004.WAV"], "the camera's own kinds are copied along");
+        let skipped: Vec<String> = scan_skipped(&root.to_string_lossy()).into_iter().map(|f| f.name).collect();
+        assert_eq!(skipped, ["NOTES.XYZ"], "an unknown file is named, camera housekeeping is not");
+        // A card with nothing unknown on it has nothing to say.
+        std::fs::remove_file(dir.join("NOTES.XYZ")).unwrap();
+        assert!(scan_skipped(&root.to_string_lossy()).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #261: a file that cannot be read is a read failure (a caller must not record it as undecodable);
+    /// a file that reads but is not a raw is a decode failure (recorded, as before).
+    #[test]
+    fn an_unreadable_file_is_a_read_failure_and_a_bad_header_is_not() {
+        let d = std::env::temp_dir().join(format!("sl-readfail-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let missing = d.join("gone.cr3");
+        let e = thumbnail_jpeg(&missing.to_string_lossy(), 320).unwrap_err();
+        assert!(is_read_failure(&e), "a missing raw: {e}");
+        let missing_jpg = d.join("gone.jpg");
+        let e = thumbnail_jpeg(&missing_jpg.to_string_lossy(), 320).unwrap_err();
+        assert!(is_read_failure(&e), "a missing jpeg: {e}");
+        let zeroed = d.join("zeroed.cr3");
+        std::fs::write(&zeroed, [0u8; 64]).unwrap();
+        let e = thumbnail_jpeg(&zeroed.to_string_lossy(), 320).unwrap_err();
+        assert!(!is_read_failure(&e), "a zeroed header is a decode failure: {e}");
+        assert!(raw_header_check(&zeroed).is_ok() && raw_header_check(&missing).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod orient_tests {
+    use super::*;
+
+    /// An asymmetric picture, each pixel its own colour, as a camera would store it for an upright frame turned by `o`.
+    fn pic(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7 % 256) as u8, (y * 11 % 256) as u8, ((x + 2 * y) % 256) as u8]))
+    }
+
+    /// #345: cutting the square before turning is cutting it after, for every orientation, at the corners and the
+    /// middle, with the frame size and corner in the upright frame as before.
+    #[test]
+    fn a_crop_cut_before_turning_is_the_crop_of_the_turned_frame() {
+        for o in [1u32, 3, 6, 8] {
+            for (w, h) in [(300u32, 200u32), (200, 300), (120, 120)] {
+                let stored = pic(w, h);
+                let upright = orient(stored.clone(), o);
+                for (cx, cy) in [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (0.1, 0.9), (0.9, 0.2), (0.33, 0.66)] {
+                    let want = crop_rgb(&upright, cx, cy, 64);
+                    let got = crop_oriented(&stored, o, cx, cy, 64);
+                    assert_eq!(got.1, want.1, "frame size, o={o} {w}x{h}");
+                    assert_eq!(got.2, want.2, "corner, o={o} {w}x{h} at {cx},{cy}");
+                    assert_eq!(got.0, want.0, "pixels, o={o} {w}x{h} at {cx},{cy}");
+                }
+            }
+        }
+    }
+
+    /// #345: shrinking then turning gives the size and, to resampling rounding, the picture of turning then shrinking.
+    #[test]
+    fn a_preview_shrunk_before_turning_is_the_picture_of_turning_first() {
+        let stored = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x * 255 / 399) as u8, (y * 255 / 299) as u8, 128]));
+        for o in [3u32, 6, 8] {
+            let first = shrink_then_orient(stored.clone(), o, 100);
+            let turned = orient(stored.clone(), o);
+            let after = image::DynamicImage::ImageRgb8(turned).thumbnail(100, 100).into_rgb8();
+            assert_eq!(first.dimensions(), after.dimensions(), "o={o}");
+            let worst = first.pixels().zip(after.pixels()).map(|(a, b)| (0..3).map(|c| (a.0[c] as i32 - b.0[c] as i32).abs()).max().unwrap()).max().unwrap();
+            assert!(worst <= 3, "o={o}: the two orders differ by {worst} levels");
+        }
+        // a picture already under the cap is only turned
+        let small = pic(50, 30);
+        assert_eq!(shrink_then_orient(small.clone(), 6, 100), orient(small, 6));
     }
 }

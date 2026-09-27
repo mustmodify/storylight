@@ -17,10 +17,13 @@ use image::{imageops, RgbImage};
 use storylight_vision::ade20k::{group_of_class, GROUPS};
 use storylight_vision::provider::{OpenOptions, Want};
 use storylight_vision::refine::{work_size, Guide, Guided};
-use storylight_vision::segment::{group_probs, Map, Scores, Semantic};
+use storylight_vision::segment::{group_probs, Foreground, Map, Scores, Semantic};
 
 /// The groups a mask can select by, in the words the app and the Claude tool use.
-pub const GROUP_NAMES: [&str; 6] = ["sky", "plants", "person", "water", "building", "ground"];
+/// `subject` is the main thing in the picture (BiRefNet); the rest are ADE20K groups (the small model).
+pub const GROUP_NAMES: [&str; 7] = ["sky", "plants", "person", "water", "building", "ground", "subject"];
+
+const SUBJECT_MODEL: &str = "birefnet_lite.onnx";
 
 /// The raster is stored with its long side this many pixels (the pipeline resamples it to its own square).
 pub const RASTER_LONG: u32 = 1024;
@@ -28,6 +31,34 @@ pub const RASTER_LONG: u32 = 1024;
 const LANDSCAPE_MODEL: &str = "efficientvit_seg_b1_ade20k_512x768.onnx";
 const PORTRAIT_MODEL: &str = "efficientvit_seg_b1_ade20k_768x512.onnx";
 // (The files are named for height x width of the export: the 512x768 one takes a 768-wide, 512-high picture.)
+
+/// Is the model a mask of `group` needs there? `Ok` or the reason, in the words the screen shows. The region model
+/// (Sky, plants, water, ground, building, person) ships with the app; a build without it says so here instead of
+/// making an empty mask.
+pub fn availability(group: &str) -> Result<(), String> {
+    availability_in(group, &crate::subjects::model_dirs())
+}
+
+/// [`availability`] over the folders `dirs`.
+pub fn availability_in(group: &str, dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    let has = |file: &str| dirs.iter().any(|d| d.join(file).is_file());
+    match target(group)? {
+        Target::Group(_) => {
+            if has(LANDSCAPE_MODEL) && has(PORTRAIT_MODEL) {
+                Ok(())
+            } else {
+                Err("Sky masks need the bundled region model, which this build doesn't have. (Plants, water, ground, building and person masks need it too.)".to_string())
+            }
+        }
+        Target::Subject => {
+            if has(SUBJECT_MODEL) {
+                Ok(())
+            } else {
+                Err("The subject mask needs the subject model, which is not installed. It is a download (models_download_run with id subject, or Select with AI > Subject in the Masks tab).".to_string())
+            }
+        }
+    }
+}
 
 /// What the model labelled, ready to be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +75,22 @@ static SESSIONS: Mutex<Vec<(bool, Semantic)>> = Mutex::new(Vec::new());
 
 /// Is `name` a group a mask can select by? The error names the choices.
 pub fn check_group(name: &str) -> Result<(), String> {
-    group_index(name).map(|_| ())
+    target(name).map(|_| ())
+}
+
+/// What a group is made by.
+enum Target {
+    /// One of the ADE20K groups (index into `GROUPS`).
+    Group(usize),
+    /// The salient object.
+    Subject,
+}
+
+fn target(name: &str) -> Result<Target, String> {
+    if name == "subject" {
+        return Ok(Target::Subject);
+    }
+    group_index(name).map(Target::Group)
 }
 
 fn group_index(name: &str) -> Result<usize, String> {
@@ -56,22 +102,27 @@ fn group_index(name: &str) -> Result<usize, String> {
 
 /// The raster of `group` for the picture at `path`: decoded, oriented, labelled, refined.
 pub fn make(path: &str, group: &str) -> Result<AiRaster, String> {
-    let g = group_index(group)?;
-    let dir = crate::subjects::models_dir()?;
+    let target = target(group)?;
+    availability(group)?;
     let picture = picture(path)?;
-    let map = label(&dir, &picture, g)?;
-    let (w, h, alpha) = refine_to_raster(&picture, &map);
-    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
     let gd = Guided::default();
-    Ok(AiRaster {
-        w,
-        h,
-        alpha,
-        source: format!(
-            "model={model} group={} guided radius={} eps={} work={} raster={RASTER_LONG} v1",
-            GROUPS[g].name, gd.radius, gd.eps, gd.work_long
-        ),
-    })
+    let (w, h, alpha, source) = match target {
+        Target::Group(g) => {
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model)?;
+            let map = label(&dir, &picture, g)?;
+            let (w, h, alpha) = refine_to_raster(&picture, &map);
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            (w, h, alpha, format!("model={model} group={} guided radius={} eps={} work={} raster={RASTER_LONG} v1", GROUPS[g].name, gd.radius, gd.eps, gd.work_long))
+        }
+        Target::Subject => {
+            let dir = crate::subjects::models_dir_for(SUBJECT_MODEL)?;
+            let map = subject(&dir, &picture)?;
+            let (w, h, alpha) = refine_full_to_raster(&picture, &map);
+            (w, h, alpha, format!("model={SUBJECT_MODEL} group=subject guided radius={} eps={} work={} raster={RASTER_LONG} v1", gd.radius, gd.eps, gd.work_long))
+        }
+    };
+    Ok(AiRaster { w, h, alpha, source })
 }
 
 impl AiRaster {
@@ -123,14 +174,47 @@ fn label(dir: &Path, picture: &RgbImage, g: usize) -> Result<Map, String> {
     Ok(maps.swap_remove(g))
 }
 
+static FOREGROUND: Mutex<Option<Foreground>> = Mutex::new(None);
+
+/// The salient object's probability over `picture`, at the model's 1024 square.
+fn subject(dir: &Path, picture: &RgbImage) -> Result<Map, String> {
+    let mut slot = FOREGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        // CPU only: BiRefNet on DirectML failed here (887A0007, the GPU stops answering), which would also
+        // take the other model's GPU session down with it; on the CPU it takes ~5 s, as the trial measured.
+        let m = std::panic::catch_unwind(|| Foreground::open(&dir.join(SUBJECT_MODEL), Want::Cpu, OpenOptions::default(), 1024))
+            .map_err(|_| "opening the subject model panicked".to_string())?
+            .map_err(|e| format!("opening {SUBJECT_MODEL}: {e}"))?;
+        *slot = Some(m);
+    }
+    let model = slot.as_mut().expect("just opened");
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| model.run(picture)))
+        .map_err(|_| "the subject model panicked".to_string())?
+        .map(|(m, _)| m)
+        .map_err(|e| format!("running the subject model: {e}"))
+}
+
+/// A map from the model, refined at the picture's own (working) size, which is what BiRefNet's edges want
+/// (the trial: not the fast filter at a reduced size), and cut to a stored raster.
+pub fn refine_full_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
+    let g = Guided::default();
+    let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
+    let refined = storylight_vision::refine::guided_filter(picture, &p, g.radius, g.eps);
+    cut(picture, &refined)
+}
+
+fn cut(picture: &RgbImage, refined: &Map) -> (u32, u32, Vec<u8>) {
+    let (w, h) = work_size(picture.width(), picture.height(), RASTER_LONG);
+    let small = storylight_vision::refine::resize_bilinear(refined, w as usize, h as usize);
+    let alpha = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
+    (w, h, alpha)
+}
+
 /// The labelled map snapped to the picture's edges by the guided filter and cut to a stored raster.
 pub fn refine_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
     let guide = Guide::new(picture, Guided::default());
     let refined = guide.apply_work(&guide.coeffs(map));
-    let (w, h) = work_size(picture.width(), picture.height(), RASTER_LONG);
-    let small = storylight_vision::refine::resize_bilinear(&refined, w as usize, h as usize);
-    let alpha = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
-    (w, h, alpha)
+    cut(picture, &refined)
 }
 
 #[cfg(test)]
@@ -140,14 +224,15 @@ mod tests {
     #[test]
     fn group_names_are_the_trials_and_plants_is_foliage() {
         for n in GROUP_NAMES {
-            assert!(group_index(n).is_ok(), "{n}");
+            assert!(target(n).is_ok(), "{n}");
         }
         assert_eq!(group_index("plants"), group_index("foliage"));
         let a = AiRaster { w: 2, h: 1, alpha: vec![1, 2], source: String::new() };
         assert_eq!(a.id(), AiRaster { source: "other".into(), ..a.clone() }.id(), "the id is the raster's content");
         assert_ne!(a.id(), AiRaster { alpha: vec![1, 3], ..a.clone() }.id());
         assert!(group_index("cat").unwrap_err().contains("sky"), "the error names the choices");
-        assert_eq!(GROUPS.len(), GROUP_NAMES.len());
+        assert_eq!(GROUPS.len() + 1, GROUP_NAMES.len(), "the groups of the small model, and the subject");
+        assert!(matches!(target("subject"), Ok(Target::Subject)));
     }
 
     /// A blue-over-green picture whose label has its edge a few rows low (the model's map is coarse): the
@@ -177,6 +262,49 @@ mod tests {
         assert!(at(150, 101) < 200, "ground just below the edge is drawn down from the label's full sky: {}", at(150, 101));
         assert!(at(150, 101) < at(150, 96), "and the sky above stays more selected than the ground below");
         assert!(at(150, 125) < 15, "further below it (past the filter's radius) is out: {}", at(150, 125));
+    }
+
+    /// The subject's refinement: a label that is a blurry blob over a sharp object keeps the object.
+    #[test]
+    fn the_subject_raster_follows_the_objects_edge() {
+        let (w, h) = (200u32, 200u32);
+        // a red square on grey, from (60,60) to (140,140)
+        let picture = RgbImage::from_fn(w, h, |x, y| if (60..140).contains(&x) && (60..140).contains(&y) { image::Rgb([220, 30, 30]) } else { image::Rgb([120, 120, 120]) });
+        // the model's 20 x 20 map: the object's cells 1.0, its border cells half
+        let mut map = Map::new(20, 20, 0.0);
+        for y in 5..15usize {
+            for x in 5..15usize {
+                let edge = x == 5 || x == 14 || y == 5 || y == 14;
+                map.v[y * 20 + x] = if edge { 0.5 } else { 1.0 };
+            }
+        }
+        let (rw, _rh, alpha) = refine_full_to_raster(&picture, &map);
+        let at = |x: u32, y: u32| alpha[(y * rw + x) as usize];
+        assert!(at(100, 100) > 230, "inside: {}", at(100, 100));
+        assert!(at(20, 20) < 15, "outside: {}", at(20, 20));
+        assert!(at(100, 66) > at(100, 54), "the object's edge side is more selected than the background beside it");
+    }
+
+    /// A build without the region model says so, in words, instead of making an empty mask; with the
+    /// files it is available; the subject model is its own.
+    #[test]
+    fn a_missing_model_is_reported_in_plain_words() {
+        let empty = std::env::temp_dir().join(format!("sl-aimask-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        let why = availability_in("sky", &[empty.clone()]).unwrap_err();
+        assert!(why.contains("Sky masks need the bundled region model, which this build doesn't have"), "{why}");
+        assert!(availability_in("plants", &[empty.clone()]).is_err() && availability_in("person", &[empty.clone()]).is_err());
+        assert!(availability_in("subject", &[empty.clone()]).unwrap_err().contains("subject model"));
+        assert!(availability_in("cat", &[empty.clone()]).unwrap_err().contains("no group"));
+        let full = std::env::temp_dir().join(format!("sl-aimask-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&full);
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join(LANDSCAPE_MODEL), b"x").unwrap();
+        assert!(availability_in("sky", &[empty.clone(), full.clone()]).is_err(), "both orientations are needed");
+        std::fs::write(full.join(PORTRAIT_MODEL), b"x").unwrap();
+        assert!(availability_in("sky", &[empty.clone(), full.clone()]).is_ok(), "found in any folder searched");
+        assert!(availability_in("subject", &[full]).is_err(), "the subject model is separate");
     }
 
     #[test]

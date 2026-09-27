@@ -1181,6 +1181,10 @@ listen("viewport://pointer", (ev) => {
     onWbPointer(ev.payload);
     return;
   }
+  if (typeof huePick !== "undefined" && huePick) {
+    onHuePointer(ev.payload);
+    return;
+  }
   onViewportPointer(ev.payload);
   onZoomPointer(ev.payload);
 });
@@ -1287,6 +1291,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
       ${row("File", `<button class="info-link" id="info-export" title="Save this photo with its edits as a full-size JPEG">Export...</button> <button class="info-link" id="info-export-folder" title="Choose the folder exports go to, then export this photo there">Change folder...</button>`)}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
@@ -1369,7 +1374,7 @@ function wireCaption(el, path) {
 
 if (window.Bus) {
   window.Bus.on("photo.caption.changed", (p) => {
-    if (!p || !captionPath || (p.path || "").toLowerCase() !== captionPath.toLowerCase().replace(/\\/g, "/")) return;
+    if (!p || !captionPath || pathKey(p.path) !== pathKey(captionPath)) return;
     captionSaved = p.caption || "";
     const box = $("info-caption");
     if (box && document.activeElement !== box) box.value = captionSaved;
@@ -1828,7 +1833,7 @@ let touchedBeforePicture = false;
 
 const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
 const PEEK_MAX = 12; // ...and only this many are kept
-const peekKey = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+const peekKey = (p) => pathKey(p);
 const peekCache = new Map(); // key -> { edit, at }
 const peekInflight = new Map(); // key -> Promise
 let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
@@ -2023,6 +2028,28 @@ function flushDevelopSave() {
 window.addEventListener("pagehide", flushDevelopSave);
 window.addEventListener("beforeunload", flushDevelopSave);
 
+// That fire-and-forget flush is what is left when the page is already going away, and the shell (a command serviced on
+// the thread that is tearing the webview down) can lose it. So the shell holds the window's close, asks for this first
+// (`app://closing`, #411), and closes when the page answers: the pending save is sent, the writes in flight are waited
+// for (their answer comes after the catalog has committed), and a wait of its own (the shell also gives up and closes
+// after its own, so a stuck write cannot keep the window open).
+const EXIT_FLUSH_WAIT_MS = 2500;
+
+async function flushForExit() {
+  flushDevelopSave();
+  const writes = [...writePromises.values()].flatMap((set) => [...set]);
+  if (!writes.length) return;
+  await Promise.race([Promise.all(writes), new Promise((resolve) => setTimeout(resolve, EXIT_FLUSH_WAIT_MS))]);
+}
+
+listen("app://closing", async () => {
+  try {
+    await flushForExit();
+  } finally {
+    invoke("close_ready").catch(() => {});
+  }
+});
+
 /// Set sliders + readouts + state from a stored edit WITHOUT invoking
 /// set_params — the backend already rendered with it in open_image.
 function applyDevelop(edit) {
@@ -2131,7 +2158,7 @@ function redoDevelop() {
 // An undo or redo of this photo (from Ctrl+Z or from Claude) arrives as the
 // photo's whole edit: show it and render it. It is already saved.
 const sameDevPath = (a, b) =>
-  String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
+  pathKey(a) === pathKey(b);
 if (window.Bus) window.Bus.on("develop.changed", (p) => {
   if (!p || !p.edit || !sameDevPath(p.path, currentDevelopPath)) return;
   if (!developEditLoaded) {

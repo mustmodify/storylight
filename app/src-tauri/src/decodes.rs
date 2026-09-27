@@ -743,13 +743,15 @@ impl DecodePool {
         shared.wake.notify_all();
     }
 
-    /// Open `key` (with `profile`, a profile switch, or `None` for the default):
+    /// Open `key` (with `profile`, a profile switch, or `None` for the default; Adobe Standard by name is the default,
+    /// [`request_profile`]):
     /// the position becomes Develop on this photo, in the stack it already holds
     /// when that has it (an open where the user already is does not move them);
     /// the list is recomputed; and the returned receiver gets the photo's decode,
     /// at once when the store has it. An open overtaken by a newer one (`gen` is
     /// the open's generation, only ever rising) gets `SUPERSEDED` instead.
     pub fn open(&self, key: &PathKey, profile: Option<String>, gen: u64) -> oneshot::Receiver<Result<Opened, String>> {
+        let profile = request_profile(profile);
         let (reply, rx) = oneshot::channel();
         let shared = &self.0.shared;
         let available = (shared.available_memory)();
@@ -880,6 +882,27 @@ pub fn available_memory_now() -> usize {
 /// is no sample yet or the monitor could not read memory.
 fn available_from(health: Option<&Health>) -> usize {
     health.filter(|h| h.memory.score.points().is_some()).map_or(UNSAMPLED_AVAILABLE, |h| h.available_memory as usize)
+}
+
+/// The profile an open decodes with, as the store keys it: `None` for the default. The default profile asked for by name
+/// (a stored edit that says "Adobe Standard", or the picker choosing it) decodes exactly what no name does, so it is the
+/// default: it finds the photo in the decode-ahead store instead of decoding again, and does not wait for the profile
+/// index (#346). Any other profile is its own decode, which nothing keeps.
+fn request_profile(profile: Option<String>) -> Option<String> {
+    profile.filter(|p| p != storylight_pipeline::color::DEFAULT_PROFILE)
+}
+
+#[cfg(test)]
+mod request_profile_tests {
+    use super::request_profile;
+
+    #[test]
+    fn the_default_profile_by_name_is_the_default_and_the_others_stay() {
+        assert_eq!(request_profile(None), None);
+        assert_eq!(request_profile(Some("Adobe Standard".into())), None, "the store has it");
+        assert_eq!(request_profile(Some("Camera Standard".into())), Some("Camera Standard".into()));
+        assert_eq!(request_profile(Some("Camera neutral".into())), Some("Camera neutral".into()));
+    }
 }
 
 #[cfg(test)]

@@ -46,6 +46,11 @@ foreach ($p in Get-Process storylight-mcp -ErrorAction SilentlyContinue) {
 }
 Start-Sleep -Milliseconds 300  # let the file locks release before cargo touches the exe
 
+# The green worktree's build is the one that becomes JW's exe: it must carry the bundled models (the B1 region
+# model for the AI masks, app/src-tauri/build.rs), so a missing file fails this build instead of shipping an app whose
+# Sky mask says it has no model. Any other checkout only warns.
+if ((Split-Path -Leaf (Split-Path -Parent $PSScriptRoot)) -eq 'green') { $env:STORYLIGHT_BUNDLE_MODELS = '1' }
+
 # jobs = 2 comes from .cargo/config.toml (#278); hold a build lease first.
 if ($CargoArgs) { cargo build @CargoArgs } else { cargo build }
 $built = $LASTEXITCODE

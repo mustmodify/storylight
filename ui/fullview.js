@@ -134,6 +134,7 @@ function fullViewEl() {
   el.id = "fullview";
   el.className = "fullview";
   el.innerHTML =
+    `<div class="fv-glow"></div>` +
     `<div class="fv-stage">` +
     `<img class="fv-thumb" alt="" draggable="false">` +
     `<img class="fv-pic" alt="" draggable="false">` +
@@ -218,7 +219,7 @@ function fullViewShow() {
 /// The photo's full-resolution size, for the percentage and for knowing when the raw is worth
 /// asking for; read from the catalog's dimensions and the stored edit.
 function fullViewLoadSize(path) {
-  const dims = dimsMap[path.toLowerCase()];
+  const dims = dimsMap[pathKey(path)];
   peekEdit(path)
     .catch(() => null)
     .then((edit) => {
@@ -242,6 +243,14 @@ function fullViewApply(showPct) {
   fullView.t = t;
   el.querySelector(".fv-stage").style.transform = `translate(${t.tx}px, ${t.ty}px) scale(${t.s})`;
   el.classList.toggle("fv-zoomed", fullView.level > 0);
+  // The flag glow while zoomed (#636): the picture's rectangle where the zoom has put it, in window pixels, behind the
+  // stage, so the glow keeps its size (a drop-shadow on the scaled picture would grow with the zoom). Past the window's
+  // edge there is nothing to glow around, so it is only seen while the picture's edge is.
+  const glow = el.querySelector(".fv-glow");
+  glow.style.left = `${t.tx + t.s * t.left}px`;
+  glow.style.top = `${t.ty + t.s * t.top}px`;
+  glow.style.width = `${t.s * t.fw}px`;
+  glow.style.height = `${t.s * t.fh}px`;
   const dpr = window.devicePixelRatio || 1;
   const widthDevice = t.s * t.fw * dpr;
   const label = fullView.full ? fullViewPercent(widthDevice, fullView.full.w) : "";
@@ -439,8 +448,8 @@ function fullViewFlag(flag) {
   if (!fullView) return;
   const path = fullView.frames[fullView.index].path;
   const was = flagSnapshot([path]);
-  if (flag === 0) delete flagMap[path.toLowerCase()];
-  else flagMap[path.toLowerCase()] = flag;
+  if (flag === 0) delete flagMap[pathKey(path)];
+  else flagMap[pathKey(path)] = flag;
   fullViewPaintFlag();
   slog(`flag ${flagForRequest(flag) || "clear"} in full-view: ${path.split(/[\\/]/).pop()}`);
   sendFlag([path], flag, was, fullViewPaintFlag, "flag set in full-view");

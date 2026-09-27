@@ -93,7 +93,10 @@
     /* A quiet bordered chip: the colour rides a small dot, not the whole fill,
        so it reads at a glance without shouting. The dot and border colour are
        set from the score by SLScore (ui/score.js); the number stays plain text. */
+    /* Its own font size (#409): the narrow-window rule above hides the words by giving #health-label a font size of 0,
+       which the pill and its number would inherit, and the score would go with the words. */
     #health-pill {
+      font-size: 13px;
       display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
       padding: 2px 9px 2px 8px; border-radius: 999px;
       border: 1px solid var(--line); color: var(--text);
@@ -881,9 +884,14 @@
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
     .flag-glow[data-flag="pick"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--good) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--good) 50%, transparent)); }
     .flag-glow[data-flag="reject"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--bad) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--bad) 50%, transparent)); }
-    /* Zoom (#605): the stage holds the pictures and is scaled and moved as a whole. The glow is
-       off while zoomed: a drop-shadow of a scaled stage would be as large as the zoom. */
+    /* Zoom (#605): the stage holds the pictures and is scaled and moved as a whole. A drop-shadow of
+       the scaled stage would be as large as the zoom, so while zoomed the glow is a box the size of
+       the picture as the zoom has placed it (fullViewApply), behind the stage: the same glow, the
+       same size, around the picture's edge wherever it is on screen (#636). */
     .fullview { touch-action: none; }
+    .fullview .fv-glow { position: absolute; pointer-events: none; display: none; }
+    .fullview.fv-zoomed.flag-glow[data-flag="pick"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--good) 50%, transparent), 0 0 22px color-mix(in srgb, var(--good) 50%, transparent); }
+    .fullview.fv-zoomed.flag-glow[data-flag="reject"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--bad) 50%, transparent), 0 0 22px color-mix(in srgb, var(--bad) 50%, transparent); }
     .fullview .fv-stage { position: absolute; inset: 0; transform-origin: 0 0; }
     .fullview.fv-zoomed[data-flag] img { filter: none; }
     .fullview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
@@ -1138,7 +1146,11 @@
        pulling something up, not changing screens or losing access to the rest
        of the collection. */
     .groupings { transition: opacity .22s ease; }
-    .groupings.receding { opacity: .55; }
+    /* With a stack open the others are dimmed, not the whole grid, and the open one is outlined (#655); the rule
+       naming the open stack is written by markOpenStack (library.js) so it survives the grid being drawn again. */
+    body.loupe-open .grouping { opacity: .45; }
+    body.loupe-open .grouping.open-stack { opacity: 1; }
+    .grouping.open-stack .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
 
     /* Live streaming feel (see applyPartialLive in library.js). A stack updates
        in place; new stacks arrive at the edge; a stack being stacked glows, then
@@ -1489,6 +1501,19 @@
       border-radius: 4px; border: 1px solid #7a5c00; background: #3a2d00; color: #ffc83d;
       font-size: 13px; cursor: pointer; }
     .decode-warn:hover { background: #574200; }
+    /* A photo whose copy did not match the card (#565): the same amber, bottom left, so the two never overlap. */
+    .verify-warn { position: absolute; left: 4px; bottom: 4px; z-index: 30;
+      width: 20px; height: 20px; padding: 0; line-height: 18px; text-align: center;
+      border-radius: 4px; border: 1px solid #7a5c00; background: #3a2d00; color: #ffc83d;
+      font-size: 14px; font-weight: 700; cursor: pointer; }
+    .verify-warn:hover { background: #574200; }
+    /* Files on the card that nothing imports (#295): said above the events, not left to be discovered. */
+    .card-skipped { padding: 8px 12px; margin: 0 0 10px; border: 1px solid #5c4a28; background: #3a2f1c;
+      color: #e8d9b8; border-radius: 6px; line-height: 1.45; }
+    .card-skipped b { color: #f2e2bd; }
+    .snip .verify-warn { left: 1px; bottom: 1px; width: 15px; height: 15px;
+      line-height: 13px; font-size: 11px; border-radius: 3px; }
+    .info-warn { color: #ffc83d; }
     /* The nominee snips are only 58x44 — a full-size badge would swamp them. */
     .snip .decode-warn { right: 1px; bottom: 1px; width: 15px; height: 15px;
       line-height: 13px; font-size: 10px; border-radius: 3px; }
@@ -1613,6 +1638,10 @@
   <div id="red-notice" class="red-notice" role="status" hidden>
     <span id="red-notice-text">FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.</span>
     <button class="icon-btn" id="red-notice-close" title="Dismiss (it comes back if the problem returns after clearing for 10 minutes)">&times;</button>
+  </div>
+  <div id="sidecar-notice" class="red-notice" role="status" hidden>
+    <span id="sidecar-notice-text"></span>
+    <button class="icon-btn" id="sidecar-notice-close" title="Dismiss (it comes back if more sidecars fail)">&times;</button>
   </div>
   </div>
 

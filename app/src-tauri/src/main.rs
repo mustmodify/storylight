@@ -14,6 +14,7 @@ mod health;
 mod mcp;
 mod mutations;
 mod previews;
+mod process_lock;
 mod rendered;
 mod fill;
 mod ingest_cmds;
@@ -219,12 +220,85 @@ struct DrainLock(std::sync::Arc<Mutex<()>>);
 
 // ------------------------------------------------------------- xmp sidecars
 
-/// Write every stale sidecar (dirty flag or develop edit). Returns how many
-/// were written. Missing media files (unplugged drive) stay dirty and retry
-/// on a later drain; write failures are logged once per path.
+/// The sidecars that could not be written, and when each may be tried again (#331). A failed write used
+/// to be retried by every pass (about every 30 s, and once more at exit) for as long as the session ran,
+/// on a locked card or a read-only share, with nobody told. Now each path waits 1 minute after its first
+/// failure, then twice as long after each next one, up to 30 minutes; a write that works forgets it.
+#[derive(Default)]
+struct SidecarFailures {
+    by_path: std::collections::HashMap<String, (u32, std::time::Instant)>,
+    /// The count last announced on the bus, so only a change is announced.
+    announced: usize,
+}
+
+impl SidecarFailures {
+    const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+    /// May `path` be tried at `now`?
+    fn due(&self, path: &str, now: std::time::Instant) -> bool {
+        self.by_path.get(path).map_or(true, |(_, next)| now >= *next)
+    }
+
+    /// `path`'s write failed at `now`. True the first time (that is when it is logged).
+    fn failed(&mut self, path: &str, now: std::time::Instant) -> bool {
+        let n = self.by_path.get(path).map_or(0, |f| f.0) + 1;
+        let wait = Self::FIRST_WAIT.saturating_mul(1u32 << (n - 1).min(16)).min(Self::MAX_WAIT);
+        self.by_path.insert(path.to_string(), (n, now + wait));
+        n == 1
+    }
+
+    fn written(&mut self, path: &str) {
+        self.by_path.remove(path);
+    }
+
+    /// Up to three folders holding unwritable sidecars, for the notice.
+    fn folders(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = self
+            .by_path
+            .keys()
+            .map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs.truncate(3);
+        dirs
+    }
+
+    /// Tell the UI when the number of unwritable sidecars changed (0 clears its notice).
+    fn announce(&mut self) {
+        let count = self.by_path.len();
+        if count != self.announced {
+            self.announced = count;
+            crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": self.folders() }));
+        }
+    }
+}
+
+/// The failures of this session's drains, shared by the writer thread and the exit drain (which hold the
+/// drain lock, so the two never use it at once).
+static SIDECAR_FAILURES: Mutex<Option<SidecarFailures>> = Mutex::new(None);
+
+/// The longest the drain at exit may take: it runs on the event loop's thread, and an offline share can
+/// make each file wait for the network's timeout.
+const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The shared drain: this session's failures table, and the exit's time budget if `budget` is given.
+fn drain_sidecars_shared(cat: &storylight_catalog::Catalog, budget: Option<std::time::Duration>) -> usize {
+    let mut guard = SIDECAR_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    drain_sidecars(cat, guard.get_or_insert_with(SidecarFailures::default), now, budget.map(|b| now + b))
+}
+
+/// Write every stale sidecar (dirty flag or develop edit). Returns how many were written. Missing
+/// media files (unplugged drive) stay dirty and retry on a later drain; a write that fails is logged
+/// once, announced to the UI, and retried only when its backoff is over ([`SidecarFailures`]). Past
+/// `deadline` the rest wait for the next drain.
 fn drain_sidecars(
     cat: &storylight_catalog::Catalog,
-    warned: &mut std::collections::HashSet<String>,
+    failures: &mut SidecarFailures,
+    now: std::time::Instant,
+    deadline: Option<std::time::Instant>,
 ) -> usize {
     // Settings live in the catalog, so this is re-read each drain rather than
     // captured once — toggling it in Settings takes effect on the next pass,
@@ -233,8 +307,17 @@ fn drain_sidecars(
         return 0; // rows stay dirty, and are written if it is switched back on
     }
     let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
+    // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
+    let still: std::collections::HashSet<&String> = dirty.iter().collect();
+    failures.by_path.retain(|p, _| still.contains(p));
     let mut written = 0usize;
-    for path in dirty {
+    for path in dirty.iter().cloned() {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break;
+        }
+        if !failures.due(&path, now) {
+            continue; // it failed lately: not again yet
+        }
         let media = PathBuf::from(&path);
         if !media.is_file() {
             continue; // removable-media path — recover when it comes back
@@ -253,15 +336,17 @@ fn drain_sidecars(
         match storylight_catalog::xmp::write_sidecar(&media, &state) {
             Ok(()) => {
                 let _ = cat.sidecar_mark_clean(&path, &stamps);
+                failures.written(&path);
                 written += 1;
             }
             Err(e) => {
-                if warned.insert(path.clone()) {
+                if failures.failed(&path, now) {
                     applog::warn("xmp", &format!("sidecar write failed for {path}: {e}"));
                 }
             }
         }
     }
+    failures.announce();
     written
 }
 
@@ -750,6 +835,29 @@ async fn open_decode(
     Ok((edit, opened.decoded, opened.hit))
 }
 
+/// How long an open waits before it clears the viewport for the photo it is loading (#338). A photo the wanted
+/// list already has decoded (the store hit of stepping with the arrows) answers within a few milliseconds and is
+/// uploaded at once, so clearing first only put a blank frame on screen for the upload and demosaic that follow: 1893
+/// such steps in JW's own log had it up a median 92 ms (p25 64, p75 154), 4 to 9 frames at every step. A cold open
+/// takes half a second or more and keeps its blank (the previous photo must not sit there while the new one
+/// decodes), just this much later.
+const BLANK_AFTER_MS: u64 = 40;
+
+/// Send the blank frame after `delay`, unless the open's decode has come back by then (`decoded`) or a newer open has
+/// replaced it (`current_gen() != my_gen`).
+async fn blank_unless_decoded(
+    delay: std::time::Duration,
+    my_gen: u64,
+    current_gen: impl Fn() -> u64,
+    decoded: &std::sync::atomic::AtomicBool,
+    blank: impl FnOnce(),
+) {
+    tokio::time::sleep(delay).await;
+    if current_gen() == my_gen && !decoded.load(std::sync::atomic::Ordering::SeqCst) {
+        blank();
+    }
+}
+
 /// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the wanted
 /// list's worker threads (decodes.rs), not the main thread: a plain sync command
 /// runs on the main thread in Tauri v2, which froze the window and every other
@@ -766,12 +874,28 @@ async fn open_image(
     let my_gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
     let start = std::time::Instant::now();
 
-    // Clear to background and present *before* the decode, so the previous
+    // Clear to background and present while the decode runs, so the previous
     // photo does not sit on screen while the new one loads — UNLESS the embedded
     // preview is already showing this photo (open_preview ran first), in which
     // case keep it up as the "loading" visual until the full render is ready.
-    // Sent and forgotten: the decode needn't wait for the blank frame.
-    app.state::<AppState>().render.send(render::Msg::Blank);
+    // Sent and forgotten: the decode needn't wait for the blank frame. And not at all
+    // for a photo the decode comes back for within BLANK_AFTER_MS (a store hit): its load
+    // follows at once, and the previous photo stays up until it paints (#338).
+    let decode_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let app = app.clone();
+        let decode_back = decode_back.clone();
+        tauri::async_runtime::spawn(async move {
+            blank_unless_decoded(
+                std::time::Duration::from_millis(BLANK_AFTER_MS),
+                my_gen,
+                || OPEN_GEN.load(SeqCst),
+                &decode_back,
+                || app.state::<AppState>().render.send(render::Msg::Blank),
+            )
+            .await;
+        });
+    }
 
     // Off the main thread: the stored edit, then the decode.
     //
@@ -787,7 +911,9 @@ async fn open_image(
     let t = std::time::Instant::now();
     let cat = app.state::<CatalogState>().0.clone();
     let pool = app.state::<decodes::DecodePool>().inner().clone();
-    let (edit, decoded, from_store) = open_decode(cat.clone(), pool, path.clone(), profile, my_gen).await?;
+    let opened = open_decode(cat.clone(), pool, path.clone(), profile, my_gen).await;
+    decode_back.store(true, SeqCst);
+    let (edit, decoded, from_store) = opened?;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
         return Err(SUPERSEDED.into());
@@ -1715,6 +1841,40 @@ fn startup_error() -> Option<String> {
 const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 /// When the window's close was last held for unfinished moves.
 static LAST_CLOSE_HELD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The page has flushed its pending writes (`close_ready`), or the wait for it ran out: the next close request goes
+/// through (#411).
+static CLOSE_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long the page gets to flush before the shell closes the window anyway. The page's own wait is shorter
+/// (`EXIT_FLUSH_WAIT_MS`), so this only matters for a page that is hung or gone.
+const CLOSE_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// What a request to close the window does.
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Photos are being moved: hold it and let the page ask whether to quit anyway.
+    Hold,
+    /// Hold it and ask the page to flush what it has not saved (`app://closing`); it answers `close_ready`.
+    Flush,
+    /// Let it go.
+    Allow,
+}
+
+fn close_action(moves: usize, last_held: Option<std::time::Instant>, flushed: bool, now: std::time::Instant) -> CloseAction {
+    if should_hold_close(moves, last_held, now) {
+        CloseAction::Hold
+    } else if !flushed {
+        CloseAction::Flush
+    } else {
+        CloseAction::Allow
+    }
+}
+
+/// The page's answer to `app://closing`: what it had not saved is saved. The window's close goes through.
+#[tauri::command]
+fn close_ready(window: tauri::WebviewWindow) {
+    CLOSE_FLUSHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = window.close();
+}
 
 /// How long the exit waits for the bus lanes to finish the edits still queued (#378). The
 /// lanes drain 500 edits in well under a second when the writer is free, so this only
@@ -1943,19 +2103,26 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // collapse to one decode.
     let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
     let record = path.clone();
-    let made = tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await;
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let before = file_stamp(&path);
+        (storylight_ingest::thumbnail_cached(&path, px), before)
+    })
+    .await;
     // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
     drop(permit);
     match made {
-        Ok(Ok(bytes)) => thumb_ok(bytes),
-        Ok(Err(e)) => {
-            // A decode failure is deterministic: the same file will fail the
-            // same way forever. Record it so the UI can explain itself and so we
-            // stop paying for the decode on every re-render. A *missing* file
-            // is not recorded — an unplugged card must recover on its own.
+        Ok((Ok(bytes), _)) => thumb_ok(bytes),
+        Ok((Err(e), before)) => {
+            // A failure that comes from what is in the file is deterministic: the same file will
+            // fail the same way. Record it so the UI can explain itself and so we stop paying for
+            // the decode on every re-render. A failure to read the file at all (a lock, an offline
+            // placeholder, an unplugged card, a flaky read), or of a file that changed while it was
+            // being decoded, says nothing about the file: it is not recorded, and the next request
+            // tries again (#261).
             let why = e.to_string();
+            let read_failure = storylight_ingest::is_read_failure(&e);
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                if std::path::Path::new(&record).is_file() {
+                if should_record_decode_error(read_failure, before, file_stamp(&record), file_reads(&record)) {
                     if let Some(cat) = CATALOG.get() {
                         let _ = cat.set_decode_error(&record, &why);
                     }
@@ -1968,8 +2135,48 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     }
 }
 
+/// A file's size and modified time, as the decode saw it; `None` when it cannot be statted.
+fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Does the file open and give up its first bytes right now?
+fn file_reads(path: &str) -> bool {
+    use std::io::Read;
+    std::fs::File::open(path).and_then(|mut f| f.read(&mut [0u8; 16])).is_ok()
+}
+
+/// Whether a failed thumbnail decode is recorded as "undecodable" (#261): only when the failure was
+/// not a read failure, the file's size and time are the same after the decode as before it, and the
+/// file opens and reads now (analysis::measure's rule).
+fn should_record_decode_error(
+    read_failure: bool, before: Option<(u64, std::time::SystemTime)>, after: Option<(u64, std::time::SystemTime)>, reads: bool,
+) -> bool {
+    !read_failure && reads && before.is_some() && before == after
+}
+
+/// How long a launch waits for a Storylight that is still exiting (its flush and catalog backup run to the end of the
+/// process) before it gives up and does not start (#412).
+const PROCESS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn main() {
     configure_allocator();
+    // One Storylight owns the catalog from its start to the end of its exit flush and backup: the single-instance
+    // plugin's own mutex is let go as the exit begins, so a quick relaunch used to start a second copy on the same
+    // catalog (#412). Held until the process ends, which is after the flush and the backup.
+    let _process_lock = match process_lock::acquire("Local\\Storylight.process", PROCESS_LOCK_WAIT) {
+        Ok(lock) => lock,
+        Err(process_lock::Held) => {
+            eprintln!("Another Storylight is still running or still closing (saving and backing up the catalog); not starting a second one.");
+            // Not silent: a double-click that starts nothing looks like a broken app.
+            process_lock::tell_still_closing();
+            std::process::exit(0);
+        }
+    };
     // `--mcp` used to turn this exe into a second MCP process (its own catalog,
     // its own copy of the app). That is retired: the MCP server now lives in the
     // running app and is reached by the tiny `storylight-mcp` relay. An old
@@ -2167,7 +2374,6 @@ fn main() {
                     std::thread::spawn(move || {
                         const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
                         const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
-                        let mut warned = std::collections::HashSet::new();
                         let (lock, cv) = &*wake;
                         loop {
                             {
@@ -2191,7 +2397,7 @@ fn main() {
                                 *fired = false; // anything during the debounce is covered by this drain
                             }
                             let _guard = drain_lock.lock().expect("drain lock poisoned");
-                            let n = drain_sidecars(&cat, &mut warned);
+                            let n = drain_sidecars_shared(&cat, None);
                             if n > 0 {
                                 applog::proc(&format!("xmp sidecars written: {n}"));
                             }
@@ -2265,6 +2471,7 @@ fn main() {
             histogram,
             startup_error,
             quit_app,
+            close_ready,
             build_info,
             lightroom_running,
             ui_screen_report,
@@ -2286,6 +2493,7 @@ fn main() {
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_scan,
+            ingest_cmds::ingest_skipped,
             ingest_cmds::ingest_merge,
             ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
@@ -2316,6 +2524,8 @@ fn main() {
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
+            library_cmds::library_verify_failures,
+            library_cmds::library_verify_dismiss,
             library_cmds::library_recycle_file,
             library_cmds::library_new_stack,
             library_cmds::library_dissolve_stack,
@@ -2334,14 +2544,39 @@ fn main() {
                 let moves = library_cmds::moves_in_progress();
                 let now = std::time::Instant::now();
                 let mut last = LAST_CLOSE_HELD.lock().unwrap_or_else(|e| e.into_inner());
-                if should_hold_close(moves, *last, now) {
-                    *last = Some(now);
-                    api.prevent_close();
-                    use tauri::Emitter;
-                    let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
-                    applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
-                } else if moves > 0 {
-                    applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
+                match close_action(moves, *last, CLOSE_FLUSHED.load(std::sync::atomic::Ordering::SeqCst), now) {
+                    CloseAction::Hold => {
+                        *last = Some(now);
+                        api.prevent_close();
+                        use tauri::Emitter;
+                        let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
+                        applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
+                    }
+                    CloseAction::Flush => {
+                        // The page sends its pending Develop save and waits for the writes in flight (#411); the
+                        // window closes when it answers `close_ready`, or after CLOSE_FLUSH_WAIT if it never does.
+                        api.prevent_close();
+                        use tauri::{Emitter, Manager};
+                        let _ = app.emit_to(label.as_str(), "app://closing", serde_json::json!({}));
+                        let (app, label) = (app.clone(), label.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(CLOSE_FLUSH_WAIT);
+                            if !CLOSE_FLUSHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                applog::warn("sys", "the page did not answer the close in time; closing the window anyway");
+                                if let Some(w) = app.get_webview_window(&label) {
+                                    let _ = w.close();
+                                }
+                            }
+                        });
+                        if moves > 0 {
+                            applog::warn("sys", &format!("window closing on a second request with {moves} move(s) unfinished"));
+                        }
+                    }
+                    CloseAction::Allow => {
+                        if moves > 0 {
+                            applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
+                        }
+                    }
                 }
             }
             // Stop the render thread: sent, not waited on, so a busy GPU never
@@ -2369,9 +2604,9 @@ fn main() {
                 if let Some(cat) = app.try_state::<CatalogState>() {
                     if let Some(lock) = app.try_state::<DrainLock>() {
                         let _guard = lock.0.lock().expect("drain lock poisoned");
-                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
                     } else {
-                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
                     }
                     match cat.0.backup_rotate() {
                         Ok(()) => applog::sys("catalog backup rotated on exit"),
@@ -2461,6 +2696,66 @@ mod decode_guard_tests {
         let e = decode_guarded(&jpg.to_string_lossy(), None, &flag, false).err().expect("a cancelled decode makes nothing");
         assert!(e.downcast_ref::<Cancelled>().is_some(), "cancelled, not failed: {e:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// #411: a close request is let through only after the page has flushed; a first request with nothing flushed
+    /// asks the page to, whatever else; photos being moved are held first, as before.
+    #[test]
+    fn a_close_asks_the_page_to_flush_before_it_goes_through() {
+        let now = Instant::now();
+        assert_eq!(close_action(0, None, false, now), CloseAction::Flush, "nothing flushed yet: ask");
+        assert_eq!(close_action(0, None, true, now), CloseAction::Allow, "flushed: go");
+        assert_eq!(close_action(2, None, false, now), CloseAction::Hold, "photos being moved: hold (the page asks to quit)");
+        // a second request within the hold window is not held again (it is how a hung page cannot keep the window
+        // open); it still has to flush, and goes through once it has
+        let soon = now + Duration::from_secs(1);
+        assert_eq!(close_action(2, Some(now), false, soon), CloseAction::Flush);
+        assert_eq!(close_action(2, Some(now), true, soon), CloseAction::Allow);
+        // a request long after the hold is a new one: held again
+        assert_eq!(close_action(2, Some(now), false, now + CLOSE_HOLD_WINDOW + Duration::from_secs(1)), CloseAction::Hold);
+    }
+
+    /// The shell's wait is longer than the page's own, so the page's answer is what usually closes the window.
+    #[test]
+    fn the_shells_wait_outlasts_the_pages() {
+        assert!(CLOSE_FLUSH_WAIT > Duration::from_millis(2500) && CLOSE_FLUSH_WAIT <= Duration::from_secs(10));
+    }
+}
+
+#[cfg(test)]
+mod blank_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    use std::time::Duration;
+
+    fn run(decoded_by_then: bool, newer_open: bool) -> bool {
+        let decoded = AtomicBool::new(decoded_by_then);
+        let gen = AtomicU64::new(if newer_open { 8 } else { 7 });
+        let sent = AtomicBool::new(false);
+        tauri::async_runtime::block_on(blank_unless_decoded(Duration::from_millis(5), 7, || gen.load(SeqCst), &decoded, || sent.store(true, SeqCst)));
+        sent.load(SeqCst)
+    }
+
+    /// #338: an open whose decode is not back after the delay blanks the screen (a cold open); one whose decode is
+    /// back (a store hit) does not, so the previous photo stays up until the new one paints; and an open a newer
+    /// one has replaced does not blank over the newer one.
+    #[test]
+    fn a_blank_is_sent_for_a_slow_open_and_not_for_a_store_hit_or_a_replaced_open() {
+        assert!(run(false, false), "the decode is not back: blank");
+        assert!(!run(true, false), "the decode is back: no blank");
+        assert!(!run(false, true), "a newer open owns the screen: no blank");
+    }
+
+    /// The delay is under one frame of the flash it removes (a median 92 ms) and not so long a cold open waits.
+    #[test]
+    fn the_blank_delay_is_short() {
+        assert!((20..=100).contains(&BLANK_AFTER_MS));
     }
 }
 
@@ -2598,6 +2893,72 @@ mod nit_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #331: a sidecar that cannot be written is tried again when its backoff is over, not on every pass.
+    /// The write fails here because a folder stands where the sidecar goes.
+    #[test]
+    fn an_unwritable_sidecar_waits_out_its_backoff_and_is_written_when_it_can_be() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("sl-sidecar-backoff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+        let media = dir.join("IMG_0001.CR3");
+        std::fs::write(&media, b"raw").unwrap();
+        let key = media.to_string_lossy().into_owned();
+        cat.set_flag(&key, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        let blocker = storylight_catalog::xmp::sidecar_path(&media);
+        std::fs::create_dir_all(&blocker).unwrap();
+
+        let (t0, mut failures) = (Instant::now(), super::SidecarFailures::default());
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0, None), 0, "the write fails");
+        assert_eq!(failures.by_path.len(), 1);
+        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1, "it stays dirty");
+
+        // The problem goes away, but the path is still inside its minute: not tried.
+        std::fs::remove_dir_all(&blocker).unwrap();
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(10), None), 0, "not retried inside its backoff");
+        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1);
+        assert!(!blocker.exists());
+
+        // Its time comes: written, and forgotten.
+        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(61), None), 1);
+        assert!(cat.sidecar_dirty().unwrap().is_empty() && blocker.is_file());
+        assert!(failures.by_path.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #331: the wait doubles with each failure, to a cap, and a photo that is no longer dirty is dropped.
+    #[test]
+    fn the_backoff_doubles_to_a_cap() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut f = super::SidecarFailures::default();
+        assert!(f.failed("a", t), "the first failure is the one that is logged");
+        assert!(!f.due("a", t + Duration::from_secs(59)) && f.due("a", t + Duration::from_secs(60)));
+        assert!(!f.failed("a", t), "the second is not logged again");
+        assert!(!f.due("a", t + Duration::from_secs(119)) && f.due("a", t + Duration::from_secs(120)));
+        for _ in 0..20 {
+            f.failed("a", t);
+        }
+        assert!(!f.due("a", t + Duration::from_secs(30 * 60 - 1)) && f.due("a", t + Duration::from_secs(30 * 60)), "capped at 30 minutes");
+        assert!(f.due("other", t), "a path that never failed is always due");
+        f.written("a");
+        assert!(f.due("a", t));
+    }
+
+    /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
+    #[test]
+    fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let stamp = Some((10u64, t));
+        assert!(super::should_record_decode_error(false, stamp, stamp, true), "a bad file that stayed put");
+        assert!(!super::should_record_decode_error(true, stamp, stamp, true), "a read failure (a lock, a flaky card)");
+        assert!(!super::should_record_decode_error(false, stamp, Some((10, t + std::time::Duration::from_secs(5))), true), "it changed while decoding");
+        assert!(!super::should_record_decode_error(false, stamp, None, true), "it is gone now");
+        assert!(!super::should_record_decode_error(false, None, None, true), "it could not be statted before");
+        assert!(!super::should_record_decode_error(false, stamp, stamp, false), "it does not open now");
+    }
+
     /// #401: the build stamp (System Health, and the title bar in developer mode) names the
     /// commit the exe was built from. It used to go stale between dependency changes:
     /// build.rs reran only when cargo rescanned the package, so a commit or checkout
