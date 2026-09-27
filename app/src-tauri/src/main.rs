@@ -2709,10 +2709,13 @@ mod close_tests {
         assert_eq!(close_action(0, None, false, now), CloseAction::Flush, "nothing flushed yet: ask");
         assert_eq!(close_action(0, None, true, now), CloseAction::Allow, "flushed: go");
         assert_eq!(close_action(2, None, false, now), CloseAction::Hold, "photos being moved: hold (the page asks to quit)");
-        // a second request within the hold window is no longer held; it still has to flush
-        assert_eq!(close_action(2, Some(now), false, now + Duration::from_secs(1)), CloseAction::Hold);
-        assert_eq!(close_action(2, Some(now), false, now + CLOSE_HOLD_WINDOW + Duration::from_secs(1)), CloseAction::Flush);
-        assert_eq!(close_action(2, Some(now), true, now + CLOSE_HOLD_WINDOW + Duration::from_secs(1)), CloseAction::Allow);
+        // a second request within the hold window is not held again (it is how a hung page cannot keep the window
+        // open); it still has to flush, and goes through once it has
+        let soon = now + Duration::from_secs(1);
+        assert_eq!(close_action(2, Some(now), false, soon), CloseAction::Flush);
+        assert_eq!(close_action(2, Some(now), true, soon), CloseAction::Allow);
+        // a request long after the hold is a new one: held again
+        assert_eq!(close_action(2, Some(now), false, now + CLOSE_HOLD_WINDOW + Duration::from_secs(1)), CloseAction::Hold);
     }
 
     /// The shell's wait is longer than the page's own, so the page's answer is what usually closes the window.
