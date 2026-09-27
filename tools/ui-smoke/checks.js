@@ -6366,6 +6366,24 @@
         ok("Next and Prev read as the keymap's actions in Develop", keyAction(ev("ArrowRight")) === "next" && keyAction(ev("ArrowLeft")) === "prev");
         setKeyBinding("next", ["j"]);
         ok("rebinding Next to J makes J the action", keyAction(ev("j")) === "next");
+        // Left and Right step; Up and Down never did in Develop and still do not.
+        const savedCtx = developContext;
+        developContext = { frames: [{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }], index: 0 };
+        const calls = [];
+        const savedStep = window.stepDevelop;
+        window.stepDevelop = (d) => calls.push(d);
+        setKeyBinding("next", ["ArrowRight", "ArrowDown"]); // the default list, Down included
+        document.body.dispatchEvent(ev("ArrowDown"));
+        document.body.dispatchEvent(ev("ArrowUp"));
+        ok("Down and Up do not step the photo in Develop", calls.length === 0, JSON.stringify(calls));
+        document.body.dispatchEvent(ev("ArrowRight"));
+        document.body.dispatchEvent(ev("ArrowLeft"));
+        ok("Right and Left step it, as before", JSON.stringify(calls) === "[1,-1]", JSON.stringify(calls));
+        setKeyBinding("next", ["j"]);
+        document.body.dispatchEvent(ev("j"));
+        ok("a Next rebound to J steps it", JSON.stringify(calls) === "[1,-1,1]", JSON.stringify(calls));
+        window.stepDevelop = savedStep;
+        developContext = savedCtx;
         void steps; void realStep;
       } finally {
         views.develop.classList.toggle("active", saved.was);

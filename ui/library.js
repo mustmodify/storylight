@@ -4765,11 +4765,13 @@ window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active") || !developContext) return;
   if (e.target.matches("input, textarea")) return;
   const step = e.repeat ? stepDevelopHeld : stepDevelop;
-  // The keymap's next, prev and back (Settings > Keyboard rebinds them; #258), not fixed keys.
-  const act = keyAction(e);
+  // The keymap's next, prev and back (Settings > Keyboard rebinds them; #258), not fixed keys. Up and Down are
+  // the Library's (next's default list has ArrowDown for the grid): in Develop they never step a photo, as they
+  // never did (a surprise mid-edit, and not Lightroom's way).
+  const act = e.key === "ArrowUp" || e.key === "ArrowDown" ? null : keyAction(e);
   if (act === "prev") { e.preventDefault(); step(-1); }
   else if (act === "next") { e.preventDefault(); step(1); }
-  else if (act === "back") {
+  else if (keyAction(e) === "back") {
     // The crop tool and the eyedropper are the innermost things open: develop.js closes them (its handler runs first).
     if (cropToolOn || wbEyedropperOn) return;
     e.preventDefault();
