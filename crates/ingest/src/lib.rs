@@ -88,9 +88,58 @@ pub fn is_raw_path(p: &std::path::Path) -> bool {
     ext_of(p).is_some_and(|e| RAW_EXTS.contains(&e.as_str()))
 }
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi"];
+/// What else a camera writes that is the photographer's: copied with their event, like video, and not
+/// catalogued (the Library does not read them): a Canon R5's HDR PQ stills (`hif`, and the standard `heif`
+/// and `heic`), its raw video (`crm`) and voice memos (`wav`). Before, they were dropped from the scan with
+/// no trace, and the event still showed verified, so Delete from card lost them (#295).
+pub const ALONG_EXTS: &[&str] = &["hif", "heif", "heic", "crm", "wav"];
 
 fn is_media(ext: &str) -> bool {
-    RAW_EXTS.contains(&ext) || IMG_EXTS.contains(&ext) || VIDEO_EXTS.contains(&ext)
+    RAW_EXTS.contains(&ext) || IMG_EXTS.contains(&ext) || VIDEO_EXTS.contains(&ext) || ALONG_EXTS.contains(&ext)
+}
+
+/// Files a camera or card keeps for itself (video thumbnails, clip catalogues, system litter): not the
+/// photographer's, so not reported as left behind.
+const HOUSEKEEPING_EXTS: &[&str] = &["thm", "ctg", "bim", "db", "ini", "tmp"];
+
+/// A file on the card that is not imported and not copied along (#295): named so it can be shown.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SkippedFile {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+}
+
+/// Every file under the card's `DCIM` (the root when there is none) that is neither media nor
+/// housekeeping: the ones an import leaves on the card without a word. Sorted by path.
+pub fn scan_skipped(root: &str) -> Vec<SkippedFile> {
+    let start_dir = {
+        let d = PathBuf::from(root).join("DCIM");
+        if d.is_dir() {
+            d
+        } else {
+            PathBuf::from(root)
+        }
+    };
+    let mut out: Vec<SkippedFile> = walkdir::WalkDir::new(&start_dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // A dotfile is the operating system's litter, not the camera's.
+            if name.starts_with('.') {
+                return None;
+            }
+            let ext = ext_of(e.path()).unwrap_or_default();
+            if is_media(&ext) || HOUSEKEEPING_EXTS.contains(&ext.as_str()) {
+                return None;
+            }
+            Some(SkippedFile { name, path: e.path().to_string_lossy().into_owned(), size: e.metadata().map(|m| m.len()).unwrap_or(0) })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 /// A removable/source device that looks like it holds photos.
@@ -3683,6 +3732,30 @@ mod crop_tests {
             assert!((centre[0] as f32 - want_r).abs() <= 255.0 * 1.5 / w as f32 + 1.0, "{w}x{h}: red {} at {left},{top}", centre[0]);
             assert!((centre[1] as f32 - want_g).abs() <= 255.0 * 1.5 / h as f32 + 1.0, "{w}x{h}: green {}", centre[1]);
         }
+    }
+
+    /// #295: what a card holds beyond raws and JPEGs. The R5's HDR stills (HIF), raw video (CRM) and voice
+    /// memos (WAV) are copied along with their event; a file of a kind nobody here knows is NAMED as left on
+    /// the card, not dropped without a word; camera housekeeping (.THM) is neither.
+    #[test]
+    fn a_card_is_scanned_for_what_the_camera_made_and_what_is_left_behind() {
+        let root = std::env::temp_dir().join(format!("sl-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("DCIM").join("100CANON");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["IMG_0001.CR3", "IMG_0002.HIF", "MVI_0003.CRM", "REC_0004.WAV", "NOTES.XYZ", "MVI_0003.THM", "IMG_0005.JPG"] {
+            std::fs::write(dir.join(name), b"some bytes").unwrap();
+        }
+        let groups = scan(&root.to_string_lossy(), "vol", 3600).unwrap();
+        let mut names: Vec<String> = groups.iter().flat_map(|g| g.shots.iter().map(|s| s.filename.clone())).collect();
+        names.sort();
+        assert_eq!(names, ["IMG_0001.CR3", "IMG_0002.HIF", "IMG_0005.JPG", "MVI_0003.CRM", "REC_0004.WAV"], "the camera's own kinds are copied along");
+        let skipped: Vec<String> = scan_skipped(&root.to_string_lossy()).into_iter().map(|f| f.name).collect();
+        assert_eq!(skipped, ["NOTES.XYZ"], "an unknown file is named, camera housekeeping is not");
+        // A card with nothing unknown on it has nothing to say.
+        std::fs::remove_file(dir.join("NOTES.XYZ")).unwrap();
+        assert!(scan_skipped(&root.to_string_lossy()).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #261: a file that cannot be read is a read failure (a caller must not record it as undecodable);

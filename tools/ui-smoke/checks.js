@@ -7000,6 +7000,20 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- files on the card that nothing imports are named, above the events and in Delete from card (#295) ---
+    try {
+      ok("no unknown files, no notice", skippedNoticeHtml([]) === "" && skippedDeleteWarning([]) === "");
+      const one = skippedNoticeHtml([{ name: "NOTES.XYZ" }]);
+      ok("one file is named and said to stay on the card", /1 file on this card is not imported/.test(one) && /NOTES\.XYZ/.test(one) && /stay on the card/.test(one), one);
+      const many = skippedNoticeHtml(Array.from({ length: 9 }, (_, i) => ({ name: `F${i}.XYZ` })));
+      ok("many are counted and the first few named", /9 files on this card are not imported/.test(many) && /F0\.XYZ/.test(many) && /and 3 more/.test(many), many);
+      ok("a name with markup is escaped", !/<img/.test(skippedNoticeHtml([{ name: "<img src=x>" }])));
+      const warn = skippedDeleteWarning([{ name: "A.XYZ" }, { name: "B.XYZ" }]);
+      ok("Delete from card warns that formatting loses them", /2 files on this card/.test(warn) && /format the card/.test(warn) && /lost/.test(warn), warn);
+    } catch (e) {
+      results.push({ name: "skipped files notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a photo whose copy failed the verify is badged, with Copy again and Dismiss (#565) ----------
     try {
       const path = "E:/Photos/Shoot/IMG_0001.CR3";
