@@ -1245,6 +1245,37 @@ mod prepare_tests {
         cat.collections().unwrap().into_iter().map(|(_, name, ..)| name).collect()
     }
 
+    /// #289: renaming an event while it imports. The collection (and the record) exist from the first byte
+    /// (#559), so `ingest.name.set` reaches the collection row; it used to find none until the copy ended, and
+    /// `collection_add` then wrote the name the import had started with.
+    #[test]
+    fn an_event_renamed_during_the_import_renames_its_collection() {
+        let root = scratch("rename");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("2026-10-29 beach");
+        prepare_import(&cat, "k1", "Sunst", "hash", &dest, false).unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunst"]);
+        // The user fixes the name while the copy runs.
+        set_event_name(&cat, "k1", "Sunset").unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunset"], "the Library shows the new name");
+        // The copy ends: the record is written, and the name stays.
+        let outcome = ing::ImportOutcome {
+            destination: dest.to_string_lossy().into_owned(),
+            copied: 0,
+            skipped: 0,
+            verified: false,
+            failures: Vec::new(),
+            warnings: Vec::new(),
+            copied_files: Vec::new(),
+        };
+        finish_import(&cat, "k1", "hash".into(), &outcome, false, false, "2026-10-29T10:00:00Z".into()).unwrap();
+        assert_eq!(collection_names(&cat), vec!["Sunset"], "finishing does not bring the old name back");
+        // Unnaming goes back to the folder's name.
+        set_event_name(&cat, "k1", "").unwrap();
+        assert_eq!(collection_names(&cat), vec!["2026-10-29 beach"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn the_collection_row_exists_before_the_first_file_is_copied() {
         let root = scratch("before");
