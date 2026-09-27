@@ -677,6 +677,11 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
             "proc",
             &format!("verify: {} of {} copies failed the check against what came off the card: {}", report.bad.len(), report.checked, listed(bad)),
         );
+        // Each bad copy is badged in the Library until the user dismisses it (#565).
+        let marks: Vec<(String, String)> = report.bad.iter().map(|b| (b.dest.clone(), b.reason.clone())).collect();
+        if let Err(e) = cat.set_verify_failed(&marks) {
+            crate::applog::warn("proc", &format!("verify: could not mark the bad copies on their photos: {e}"));
+        }
     }
     if !report.moved.is_empty() {
         crate::applog::warn(
@@ -1028,6 +1033,22 @@ mod verify_tests {
         let event = finish_verify(&cat, &job, &report(1, &["IMG_0001.CR3"], &[]));
         assert_eq!(event["ok"].as_bool(), Some(false));
         assert_eq!(event["bad"], serde_json::json!([format!("{DEST}/IMG_0001.CR3")]));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #565: a copy that failed the verify is marked on its photo, for the Library's badge; the others are not.
+    #[test]
+    fn a_bad_copy_is_marked_on_its_photo() {
+        let (cat, dir) = catalog("mark-bad");
+        for name in ["IMG_0001.CR3", "IMG_0002.CR3"] {
+            cat.set_flag(&format!("{DEST}/{name}"), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        }
+        let out = outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false);
+        let (_, job) = finish_import(&cat, KEY, "hash".into(), &out, false, true, WHEN.into()).unwrap();
+        finish_verify(&cat, &job.unwrap(), &report(2, &["IMG_0001.CR3"], &[]));
+        let marked = cat.verify_failed_all().unwrap();
+        assert_eq!(marked.keys().cloned().collect::<Vec<_>>(), vec!["e:/photography/2026/shoot/img_0001.cr3".to_string()]);
+        assert!(marked.values().all(|why| why.contains("differs")), "{marked:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 

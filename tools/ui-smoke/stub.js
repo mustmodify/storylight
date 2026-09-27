@@ -101,6 +101,8 @@ const CANNED = {
   home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false },
   collection_image_counts: [],
   library_undecodable: {},
+  library_verify_failures: {},
+  library_verify_dismiss: null,
   tasks_list: [],
   keymap_get: null,
   // The command registry's reply (commands::list): bindings only, same keys as

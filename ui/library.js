@@ -18,6 +18,9 @@ let groupingParams = { gap_secs: 120, max_distance: 12 };
 // PATH -> reason. Populated per collection; empty for everything else. No thumbnail
 // will ever appear for these, and a bare placeholder just looks broken.
 let undecodable = {};
+/// Photos whose copy failed the background verify after an import (#565): canonical path -> reason. A bad
+/// copy is still the best file there is, so nothing is blocked; the badge says so and offers to copy again.
+let verifyFailed = {};
 
 /// Plain-language explanation for a file we can't open, and an honest guess at
 /// whose fault it is. The stored reason is a decoder message ("thumbnail decode
@@ -68,6 +71,20 @@ function homeShowable(path) {
   return String(path).split(".").pop().toLowerCase() !== "dng";
 }
 
+/// Why this photo's copy failed the verify, or "" when it did not.
+function verifyFailedOf(path) {
+  return path ? verifyFailed[pathKey(String(path))] || "" : "";
+}
+
+/// The corner badge of a photo whose copy did not match what came off the card (#565), bottom left, so it
+/// never sits on the undecodable badge. Click: copy again, or dismiss.
+function verifyBadge(path) {
+  const why = verifyFailedOf(path);
+  if (!why) return "";
+  return `<button class="verify-warn" data-path="${esc(path)}" tabindex="-1"
+            title="${esc(`This copy did not match what came off the card (${why}). Click for options.`)}">&ne;</button>`;
+}
+
 /// Marker overlaid on a tile whose file cannot be decoded. Rendered next to
 /// the img so it survives the innerHTML rebuilds the grids do. Keyed by full
 /// path: the same filename recurs across shoots.
@@ -83,17 +100,54 @@ function decodeBadge(path) {
 document.addEventListener(
   "click",
   (e) => {
-    const badge = e.target.closest?.(".decode-warn");
+    const badge = e.target.closest?.(".decode-warn, .verify-warn");
     if (!badge) {
       document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
       return;
     }
     e.preventDefault();
     e.stopPropagation();
-    openDecodeMenu(badge);
+    if (badge.classList.contains("verify-warn")) openVerifyMenu(badge);
+    else openDecodeMenu(badge);
   },
   true
 );
+
+/// Options for a copy that failed the verify: copy again (the Import screen, where the card is) or dismiss.
+function openVerifyMenu(badge) {
+  document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
+  const full = badge.dataset.path;
+  const file = String(full || "").split(/[\\/]/).pop();
+  const menu = document.createElement("div");
+  menu.className = "decode-menu";
+  menu.innerHTML = `
+    <div class="decode-why"><b>This copy did not match the card.</b><br>${esc(verifyFailedOf(full))}<br>
+      It is still the file you have, so nothing is blocked.</div>
+    <button data-act="again" title="Opens the Import screen: with the card in, its event has a Copy again button that compares every file with its copy and copies a differing one again under a numbered name">Copy again&hellip;</button>
+    <button data-act="dismiss">Dismiss</button>`;
+  const r = badge.getBoundingClientRect();
+  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  document.body.appendChild(menu);
+  menu.querySelector('[data-act="again"]')?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    menu.remove();
+    showView("import");
+  });
+  menu.querySelector('[data-act="dismiss"]')?.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    menu.remove();
+    try {
+      await invoke("library_verify_dismiss", { path: full });
+      delete verifyFailed[pathKey(String(full))];
+      slog(`dismissed the failed-copy badge: ${file}`);
+      if (openCollection) renderCollectionLive(true);
+      else if (views.home.classList.contains("active")) renderHome();
+    } catch (err) {
+      alert(`Could not dismiss it: ${err}`);
+    }
+  });
+}
 
 function openDecodeMenu(badge) {
   document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
@@ -163,6 +217,20 @@ async function afterRecycle(full) {
     slog(`reload after recycling failed: ${e}`, "error");
   }
   renderCollectionLive(true);
+}
+
+/// Load the failed-copy list for a collection (#565), and redraw when it changed.
+async function refreshVerifyFailed(path, gen) {
+  let m;
+  try {
+    m = await invoke("library_verify_failures", { path: path || null });
+  } catch {
+    return;
+  }
+  if (gen !== undefined && gen !== scanGen) return; // user moved on
+  const changed = JSON.stringify(m || {}) !== JSON.stringify(verifyFailed);
+  verifyFailed = m || {};
+  if (changed && openCollection) renderCollectionLive(true);
 }
 
 /// Load the undecodable-file list for a collection. `rerender` redraws the
@@ -514,7 +582,7 @@ function stackSheets(paths, seed) {
     .map(
       (path, i) =>
         `<div class="sheet" data-a="${angles[i]}" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
-           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt="">${decodeBadge(path)}</div>`
+           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt="">${decodeBadge(path)}${verifyBadge(path)}</div>`
     )
     .join("");
 }
@@ -585,6 +653,7 @@ async function renderLibraryRoot() {
   // explicit choice that should survive a restart like any other.
   rememberLocation();
   undecodable = {};
+  verifyFailed = {};
   $("library-crumbs").innerHTML =
     `<span>Library</span><span style="flex:1"></span>` +
     `<button class="btn" id="add-collection">+ Add collection</button>`;
@@ -853,6 +922,13 @@ function paintImportStatus() {
   const el = document.getElementById("import-status");
   if (st && el) el.textContent = importStatusText(st);
 }
+
+// A verify that found bad copies has marked their photos: read the marks again (#565).
+listen("ingest://verified", (e) => {
+  if (e.payload && Array.isArray(e.payload.bad) && e.payload.bad.length) {
+    refreshVerifyFailed(openCollection ? openCollection.path : null);
+  }
+});
 
 listen("ingest://progress", (e) => {
   const p = e.payload;
@@ -1316,6 +1392,7 @@ async function enterCollection(c, focusFrame) {
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
     loadBrackets(c.path, here);
     refreshUndecodable(c.path, gen);
+    refreshVerifyFailed(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
       path: c.path,
@@ -2464,7 +2541,7 @@ function framePanel(g) {
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
                  <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
-                 ${decodeBadge(f.path)}
+                 ${decodeBadge(f.path)}${verifyBadge(f.path)}
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )

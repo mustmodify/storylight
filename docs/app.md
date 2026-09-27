@@ -176,7 +176,12 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   `current`: the file it is about to hash, counted from 0) is emitted ahead of
   every file, and `ingest://verified` (`key`, `destination`, `ok`, `checked`,
   `bad`, `moved`) says how it went. A bad copy (there, and not what came off
-  the card) is logged and named in the event; it is not moved or deleted. A
+  the card) is logged and named in the event; it is not moved or deleted, and
+  its photo is marked (`photos.verify_failed`, schema v20, #565): a bottom-left
+  amber `≠` badge on its tile with *Copy again…* (the Import screen, where the
+  card is) and *Dismiss*, and a *Copy check* line in the Info card. Nothing is
+  blocked: a bad copy is still the best file there is. A new mtime or a Dismiss
+  clears the mark. A
   copy that is no longer there (moved to a new collection, or recycled, since
   the import) is not bad: it is logged and listed in `moved`, not checked, and
   does not keep the record from being marked as long as at least one copy was
