@@ -2028,6 +2028,28 @@ function flushDevelopSave() {
 window.addEventListener("pagehide", flushDevelopSave);
 window.addEventListener("beforeunload", flushDevelopSave);
 
+// That fire-and-forget flush is what is left when the page is already going away, and the shell (a command serviced on
+// the thread that is tearing the webview down) can lose it. So the shell holds the window's close, asks for this first
+// (`app://closing`, #411), and closes when the page answers: the pending save is sent, the writes in flight are waited
+// for (their answer comes after the catalog has committed), and a wait of its own (the shell also gives up and closes
+// after its own, so a stuck write cannot keep the window open).
+const EXIT_FLUSH_WAIT_MS = 2500;
+
+async function flushForExit() {
+  flushDevelopSave();
+  const writes = [...writePromises.values()].flatMap((set) => [...set]);
+  if (!writes.length) return;
+  await Promise.race([Promise.all(writes), new Promise((resolve) => setTimeout(resolve, EXIT_FLUSH_WAIT_MS))]);
+}
+
+listen("app://closing", async () => {
+  try {
+    await flushForExit();
+  } finally {
+    invoke("close_ready").catch(() => {});
+  }
+});
+
 /// Set sliders + readouts + state from a stored edit WITHOUT invoking
 /// set_params — the backend already rendered with it in open_image.
 function applyDevelop(edit) {

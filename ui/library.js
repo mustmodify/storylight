@@ -3936,7 +3936,11 @@ listen("app://close-blocked", async () => {
   closePromptOpen = true;
   try {
     const quit = await askUser("Haven't finished moving photos. Quit anyway?", { okLabel: "Quit", cancelLabel: "Keep moving" });
-    if (quit) invoke("quit_app").catch(() => {});
+    if (quit) {
+      // quit_app exits without a close request, so the Develop edit is saved here first (#411).
+      await flushForExit().catch(() => {});
+      invoke("quit_app").catch(() => {});
+    }
   } finally {
     closePromptOpen = false;
   }
