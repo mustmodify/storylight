@@ -21,6 +21,7 @@ pub mod hdr;
 pub mod hdr_mosaic;
 pub mod hdr_region;
 pub mod history;
+pub mod mask;
 pub mod name;
 pub mod order;
 pub mod preset;

@@ -103,6 +103,10 @@ const MASK_DEFS = {
 
 const MASK_WORDS = {
   add: "Add a mask",
+  ai: "Select with AI...",
+  aiTip: "Add a mask of what a model sees in this photo: the sky, the plants, a person, the water, a building or the ground. It takes a few seconds, once; the result is kept with the edit",
+  aiBusy: "Finding it...",
+  aiDone: "Added an AI mask",
   addTip: "A mask that picks part of the picture by brightness, colour or place, with its own sliders",
   none: "No masks. Add one to change part of the picture by how bright or what colour it is, or where.",
   show: "Show",
@@ -232,12 +236,46 @@ function maskHtml(m, i) {
 function renderMasksPanel(host) {
   const masks = developState.masks || [];
   host.innerHTML =
-    `<div class="mask-bar"><button type="button" class="btn" id="mask-add" title="${esc(MASK_WORDS.addTip)}"${masks.length >= MASK_MAX ? " disabled" : ""}>${MASK_WORDS.add}</button></div>` +
+    `<div class="mask-bar"><button type="button" class="btn" id="mask-add" title="${esc(MASK_WORDS.addTip)}"${masks.length >= MASK_MAX ? " disabled" : ""}>${MASK_WORDS.add}</button>` +
+    `<select id="mask-ai" aria-label="${esc(MASK_WORDS.ai)}" title="${esc(MASK_WORDS.aiTip)}"${masks.length >= MASK_MAX ? " disabled" : ""}><option value="">${MASK_WORDS.ai}</option>${MASK_AI_GROUPS.map((g) => `<option value="${g.id}">${g.label}</option>`).join("")}</select></div>` +
     (masks.length ? masks.map(maskHtml).join("") : `<div class="dev-note">${MASK_WORDS.none}</div>`);
   wireMasksPanel(host);
 }
 
+/// What a model can select (develop.mask.add `group`).
+const MASK_AI_GROUPS = [
+  { id: "sky", label: "Sky" },
+  { id: "plants", label: "Plants" },
+  { id: "person", label: "Person" },
+  { id: "water", label: "Water" },
+  { id: "building", label: "Building" },
+  { id: "ground", label: "Ground" },
+];
+
+/// Ask for an AI mask of the photo open in Develop: the model runs once, on the Rust side, and the mask is
+/// added to the stored edit as one step; the panel then shows what the edit holds now.
+async function addAiMask(group) {
+  if (!currentDevelopPath) return false;
+  showKeyHint(MASK_WORDS.aiBusy);
+  try {
+    await Bus.request("develop.mask.add", { path: currentDevelopPath, group });
+    showKeyHint(MASK_WORDS.aiDone);
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
 function wireMasksPanel(host) {
+  const ai = host.querySelector("#mask-ai");
+  if (ai) {
+    ai.onchange = () => {
+      const group = ai.value;
+      ai.value = "";
+      if (group) addAiMask(group);
+    };
+  }
   const add = host.querySelector("#mask-add");
   if (add) {
     add.onclick = () => {

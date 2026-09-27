@@ -2295,6 +2295,20 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "develop.mask.add" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let file = text("filename").ok_or("filename is required: the photo to make the mask of (see frame_list).")?;
+            let group = text("group").ok_or("group is required: sky, plants, person, water, building or ground.")?;
+            let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+            let reply = bus_request(
+                crate::mutations::mask::ADD,
+                json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "actor": Actor::Assistant }),
+            )?;
+            let name = reply.pointer("/mask/name").and_then(Value::as_str).unwrap_or(group);
+            Ok(text_reply(format!(
+                "Added the mask \"{name}\" ({group}) to {file}: the model's selection is stored with the edit. It adjusts nothing yet: set its local sliders with develop_set `masks` (develop_get shows the list). ONE undoable step in the library history (history_undo, no scope). If the photo is open in Develop, reopen it to see the mask."
+            )))
+        }
         "develop.preset.remove" => {
             let name = text("name").ok_or("name is required: the preset to delete (see develop_preset_list).")?;
             let reply = bus_request(crate::mutations::preset::REMOVE, json!({ "name": name }))?;

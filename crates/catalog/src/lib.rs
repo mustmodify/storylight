@@ -2083,6 +2083,14 @@ impl Catalog {
         })
     }
 
+    /// The photo row's id at `path` (what rows that belong to a photo, like its mask rasters, point at).
+    pub fn photo_id_of(&self, path: &str) -> Result<Option<i64>> {
+        Ok(self
+            .reader()
+            .query_row("SELECT id FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?)
+    }
+
     /// An AI mask's raster (#151) by the id its edit holds.
     pub fn mask_raster_get(&self, id: &str) -> Result<Option<MaskRasterRow>> {
         Ok(self

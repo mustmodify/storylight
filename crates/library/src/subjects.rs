@@ -607,7 +607,7 @@ fn ms(t: Instant) -> f64 {
 
 /// Rotate `img` upright for EXIF orientation `o` (1, 3, 6, 8; the rare 5/7
 /// transposes are left as stored, matching the thumbnail path).
-fn upright(img: RgbImage, o: u32) -> RgbImage {
+pub(crate) fn upright(img: RgbImage, o: u32) -> RgbImage {
     match o {
         3 => imageops::rotate180(&img),
         6 => imageops::rotate90(&img),

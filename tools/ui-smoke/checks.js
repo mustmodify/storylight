@@ -484,6 +484,42 @@
     }
   });
 
+  section("Select with AI", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    const wasPath = currentDevelopPath;
+    try {
+      developState.masks = [];
+      currentDevelopPath = "E:/x/a.cr3";
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const sel = host.querySelector("#mask-ai");
+      ok("the Masks tab offers to select with AI, the six groups", !!sel && [...sel.options].map((o) => o.value).join() === ",sky,plants,person,water,building,ground");
+      const n0 = sentTo("develop.mask.add").length;
+      sel.value = "plants";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      const sent = sentTo("develop.mask.add").slice(n0);
+      ok("choosing one asks for that group of the open photo, once", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.group === "plants", JSON.stringify(sent));
+      ok("...and the list goes back to its prompt", sel.value === "");
+      currentDevelopPath = null;
+      const n1 = sentTo("develop.mask.add").length;
+      sel.value = "sky";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("with no photo open it asks for nothing", sentTo("develop.mask.add").length === n1);
+      developState.masks = Array.from({ length: MASK_MAX }, (_, i) => newLuminanceMask(i + 1));
+      setDevelopTab("masks");
+      ok("at the limit it is off, like Add a mask", host.querySelector("#mask-ai").disabled);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      currentDevelopPath = wasPath;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("an AI selection in a mask", () => {
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
