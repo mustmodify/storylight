@@ -288,6 +288,7 @@ function applyKeymap() {
   }
   Object.assign(KEYMAP, keymapOverrides);
   if (typeof renderKeymapEditor === "function") renderKeymapEditor();
+  paintFlagLegends();
 }
 invoke("keymap_get")
   .then((json) => {
@@ -304,9 +305,15 @@ invoke("command_list")
   })
   .catch((e) => slog(`command_list failed: ${e}`, "warn"));
 
+/// Redraw every open drawer's flag legend from the keymap (a rebind or the registry's defaults arriving).
+function paintFlagLegends() {
+  document.querySelectorAll(".flag-legend").forEach((el) => (el.innerHTML = flagLegendHtml()));
+}
+
 async function setKeyBinding(action, keys) {
   KEYMAP[action] = keys;
   keymapOverrides[action] = keys; // survives the registry's defaults arriving later
+  paintFlagLegends();
   // Persist only what has been rebound (keymapOverrides: what was stored at startup, plus this
   // session's rebinds), so a future change of a default is not shadowed for ever by a snapshot.
   // Written from memory, with no read first: reading the stored map and merging into it let two quick
@@ -345,6 +352,12 @@ const KEYMAP_LABELS = {
   crop: "Crop tool",
   eyedropper: "White balance eyedropper",
 };
+
+/// The drawer's flag legend, "P pick  X reject  U clear", from the keymap so it says what the keys really are.
+function flagLegendHtml() {
+  const k = (act) => esc(keyLabel((KEYMAP[act] || [""])[0])).replace(/ /g, "&nbsp;");
+  return `<b class="pick">⚑</b>&nbsp;${k("pick")}&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;${k("reject")}&nbsp;reject&nbsp;&nbsp;${k("unflag")}&nbsp;clear`;
+}
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
 /// values, which are not all typeable words.
@@ -3047,7 +3060,7 @@ function expandStack(g0, stackEl) {
               title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
-      <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
+      <span class="flag-legend">${flagLegendHtml()}</span>
       <button class="sort-btn winnow-btn" data-act="winnow"></button>
       <span class="winnow-nav" hidden></span>
       ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
@@ -3656,11 +3669,15 @@ window.addEventListener("keydown", (e) => {
   const panel = loupe.querySelector(".frame-panel");
   const menuOpen = !!document.getElementById("frame-menu");
 
+  // Next and prev are the keymap's (Settings > Keyboard rebinds them; #258). ArrowDown and ArrowUp are in their
+  // default lists but keep their own job here, a step by a whole row; any other key of the two moves one frame.
+  const move = keyAction(e);
+  if (move === "next" || move === "prev") {
+    const dir = move === "next" ? 1 : -1;
+    e.preventDefault();
+    return moveFocus(e.key === "ArrowDown" || e.key === "ArrowUp" ? rowStep(panel, dir) : dir);
+  }
   switch (e.key) {
-    case "ArrowRight": e.preventDefault(); return moveFocus(1);
-    case "ArrowLeft":  e.preventDefault(); return moveFocus(-1);
-    case "ArrowDown":  e.preventDefault(); return moveFocus(rowStep(panel, 1));
-    case "ArrowUp":    e.preventDefault(); return moveFocus(rowStep(panel, -1));
     case "PageDown":   if (winnowOn()) { e.preventDefault(); return winnowMovePage(1); } break;
     case "PageUp":     if (winnowOn()) { e.preventDefault(); return winnowMovePage(-1); } break;
   }

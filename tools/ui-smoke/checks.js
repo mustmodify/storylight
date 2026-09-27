@@ -3484,6 +3484,23 @@
       ok("Down in the last row stays where it is", press("ArrowDown", "f.cr3") === "f.cr3");
       ok("Up in the first row stays where it is", press("ArrowUp", "b.cr3") === "b.cr3");
       ok("Left and Right still move one frame", press("ArrowRight", "c.cr3") === "d.cr3" && press("ArrowLeft", "d.cr3") === "c.cr3");
+      // The keymap's Next and Prev drive the drawer too: rebound to J and H, they move one frame; Down and Up keep their row step.
+      setKeyBinding("next", ["j", "ArrowDown"]);
+      setKeyBinding("prev", ["h", "ArrowUp"]);
+      ok("a Next rebound to J (and Prev to H) moves one frame in the drawer", press("j", "c.cr3") === "d.cr3" && press("h", "d.cr3") === "c.cr3");
+      ok("...while Down and Up still step a whole row", press("ArrowDown", "b.cr3") === "f.cr3" && press("ArrowUp", "f.cr3") === "b.cr3");
+      setKeyBinding("next", ["ArrowRight", "ArrowDown"]);
+      setKeyBinding("prev", ["ArrowLeft", "ArrowUp"]);
+      // The legend says what the keys really are.
+      const legend = document.createElement("span");
+      legend.className = "flag-legend";
+      host.appendChild(legend);
+      paintFlagLegends();
+      ok("the drawer legend shows the default keys", /P\W+pick/.test(legend.textContent) && /X\W+reject/.test(legend.textContent) && /U\W+clear/.test(legend.textContent), legend.textContent);
+      setKeyBinding("pick", ["q"]);
+      ok("rebinding Pick to Q changes the legend", /Q\W+pick/.test(legend.textContent), legend.textContent);
+      setKeyBinding("pick", ["p"]);
+      legend.remove();
     } finally {
       host.remove();
       loupeFrames = saved.frames;

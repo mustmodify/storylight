@@ -328,8 +328,10 @@ works here (individual frames) and on the collection grid (whole stacks, the
 same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
 render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
-catalog (`keymap_get` and the `keymap.set` request) though there's no settings UI to drive it
-yet — see @TODO.md. Esc / Back / the crumb / the mouse's side button return to
+catalog (`keymap_get` and the `keymap.set` request) and rebound in Settings > Keyboard
+(#110). Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
+next/prev/back keys in the drawer, Develop and Analysis, copy and paste settings, the crop
+tool and the eyedropper (#258); the drawer's legend is built from the table. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from
 Develop's viewport — see `viewport_wndproc` — since that view's photo area
 isn't part of the DOM at all); double-click or Enter opens Develop. Frames
