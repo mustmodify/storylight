@@ -834,6 +834,29 @@ async fn open_decode(
     Ok((edit, opened.decoded, opened.hit))
 }
 
+/// How long an open waits before it clears the viewport for the photo it is loading (#338). A photo the wanted
+/// list already has decoded (the store hit of stepping with the arrows) answers within a few milliseconds and is
+/// uploaded at once, so clearing first only put a blank frame on screen for the upload and demosaic that follow: 1893
+/// such steps in JW's own log had it up a median 92 ms (p25 64, p75 154), 4 to 9 frames at every step. A cold open
+/// takes half a second or more and keeps its blank (the previous photo must not sit there while the new one
+/// decodes), just this much later.
+const BLANK_AFTER_MS: u64 = 40;
+
+/// Send the blank frame after `delay`, unless the open's decode has come back by then (`decoded`) or a newer open has
+/// replaced it (`current_gen() != my_gen`).
+async fn blank_unless_decoded(
+    delay: std::time::Duration,
+    my_gen: u64,
+    current_gen: impl Fn() -> u64,
+    decoded: &std::sync::atomic::AtomicBool,
+    blank: impl FnOnce(),
+) {
+    tokio::time::sleep(delay).await;
+    if current_gen() == my_gen && !decoded.load(std::sync::atomic::Ordering::SeqCst) {
+        blank();
+    }
+}
+
 /// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the wanted
 /// list's worker threads (decodes.rs), not the main thread: a plain sync command
 /// runs on the main thread in Tauri v2, which froze the window and every other
@@ -850,12 +873,28 @@ async fn open_image(
     let my_gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
     let start = std::time::Instant::now();
 
-    // Clear to background and present *before* the decode, so the previous
+    // Clear to background and present while the decode runs, so the previous
     // photo does not sit on screen while the new one loads — UNLESS the embedded
     // preview is already showing this photo (open_preview ran first), in which
     // case keep it up as the "loading" visual until the full render is ready.
-    // Sent and forgotten: the decode needn't wait for the blank frame.
-    app.state::<AppState>().render.send(render::Msg::Blank);
+    // Sent and forgotten: the decode needn't wait for the blank frame. And not at all
+    // for a photo the decode comes back for within BLANK_AFTER_MS (a store hit): its load
+    // follows at once, and the previous photo stays up until it paints (#338).
+    let decode_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let app = app.clone();
+        let decode_back = decode_back.clone();
+        tauri::async_runtime::spawn(async move {
+            blank_unless_decoded(
+                std::time::Duration::from_millis(BLANK_AFTER_MS),
+                my_gen,
+                || OPEN_GEN.load(SeqCst),
+                &decode_back,
+                || app.state::<AppState>().render.send(render::Msg::Blank),
+            )
+            .await;
+        });
+    }
 
     // Off the main thread: the stored edit, then the decode.
     //
@@ -871,7 +910,9 @@ async fn open_image(
     let t = std::time::Instant::now();
     let cat = app.state::<CatalogState>().0.clone();
     let pool = app.state::<decodes::DecodePool>().inner().clone();
-    let (edit, decoded, from_store) = open_decode(cat.clone(), pool, path.clone(), profile, my_gen).await?;
+    let opened = open_decode(cat.clone(), pool, path.clone(), profile, my_gen).await;
+    decode_back.store(true, SeqCst);
+    let (edit, decoded, from_store) = opened?;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
         return Err(SUPERSEDED.into());
@@ -2575,6 +2616,37 @@ mod decode_guard_tests {
         let e = decode_guarded(&jpg.to_string_lossy(), None, &flag, false).err().expect("a cancelled decode makes nothing");
         assert!(e.downcast_ref::<Cancelled>().is_some(), "cancelled, not failed: {e:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod blank_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    use std::time::Duration;
+
+    fn run(decoded_by_then: bool, newer_open: bool) -> bool {
+        let decoded = AtomicBool::new(decoded_by_then);
+        let gen = AtomicU64::new(if newer_open { 8 } else { 7 });
+        let sent = AtomicBool::new(false);
+        tauri::async_runtime::block_on(blank_unless_decoded(Duration::from_millis(5), 7, || gen.load(SeqCst), &decoded, || sent.store(true, SeqCst)));
+        sent.load(SeqCst)
+    }
+
+    /// #338: an open whose decode is not back after the delay blanks the screen (a cold open); one whose decode is
+    /// back (a store hit) does not, so the previous photo stays up until the new one paints; and an open a newer
+    /// one has replaced does not blank over the newer one.
+    #[test]
+    fn a_blank_is_sent_for_a_slow_open_and_not_for_a_store_hit_or_a_replaced_open() {
+        assert!(run(false, false), "the decode is not back: blank");
+        assert!(!run(true, false), "the decode is back: no blank");
+        assert!(!run(false, true), "a newer open owns the screen: no blank");
+    }
+
+    /// The delay is under one frame of the flash it removes (a median 92 ms) and not so long a cold open waits.
+    #[test]
+    fn the_blank_delay_is_short() {
+        assert!((20..=100).contains(&BLANK_AFTER_MS));
     }
 }
 
