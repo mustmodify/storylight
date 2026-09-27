@@ -38,3 +38,7 @@ features = ["Win32_Foundation", "Win32_System_Threading"]
 [target.'cfg(windows)'.dev-dependencies.windows]
 version = "0.61"
 features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"]
+
+# examples/detector_trial.rs runs the CLIP models directly, with the same ONNX Runtime the vision crate pins.
+[dev-dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std"] }

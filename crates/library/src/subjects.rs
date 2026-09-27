@@ -993,6 +993,21 @@ pub fn subjects_probe(path: &str) -> Option<(Option<Subjects>, f64, StageMs)> {
     Some((s, decode_ms, st))
 }
 
+/// For the `detector_trial` example: `path`'s preview as the detectors see it (the shared downscale,
+/// upright), so other models can be tried on the same pixels. Not used by the app.
+#[doc(hidden)]
+pub fn probe_small(path: &str) -> Option<RgbImage> {
+    let canon = storylight_ingest::pathkey::from_path(Path::new(path));
+    let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner)?;
+    let o = storylight_ingest::orientation_of(Path::new(&canon));
+    let long = rgb.width().max(rgb.height()).max(1);
+    let s = (DETECT_LONG_SIDE as f32 / long as f32).min(1.0);
+    let (sw, sh) = (((rgb.width() as f32 * s).round() as u32).max(1), ((rgb.height() as f32 * s).round() as u32).max(1));
+    let k = (long / DETECT_LONG_SIDE).max(1);
+    let small = if k > 1 { imageops::resize(&box_down(&rgb, k), sw, sh, imageops::FilterType::Triangle) } else { imageops::resize(&rgb, sw, sh, imageops::FilterType::Triangle) };
+    Some(upright(small, o))
+}
+
 /// For the probe: how many session pairs the detectors have open.
 #[doc(hidden)]
 pub fn sessions_open() -> usize {
