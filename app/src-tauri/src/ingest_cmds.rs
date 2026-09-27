@@ -1277,6 +1277,34 @@ mod prepare_tests {
         cat.collections().unwrap().into_iter().map(|(_, name, ..)| name).collect()
     }
 
+    /// #297: an import whose folder cannot be made (the drive is unplugged, the root is unwritable, the path
+    /// has a typo) leaves nothing behind: no "started" record pointing at the dead path with only Finish
+    /// import to offer, no collection. The record is written after the folder exists (#559), and a record
+    /// from an earlier import of the event is left as it was.
+    #[test]
+    fn an_import_that_cannot_make_its_folder_leaves_no_record_and_keeps_the_old_one() {
+        let root = scratch("deadfolder");
+        let cat = catalog(&root);
+        // A folder cannot be made under a file: the same failure as an unplugged drive or a bad path.
+        let blocker = root.join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let dead = blocker.join("Zoo");
+
+        let err = prepare_import(&cat, "k1", "Zoo", "hash", &dead, false).unwrap_err();
+        assert!(err.contains("cannot create"), "{err}");
+        assert!(cat.import_get("k1").unwrap().is_none(), "no record for an import that never began");
+        assert!(collection_names(&cat).is_empty(), "and no empty collection");
+
+        // An event imported before keeps its record when a later try fails the same way.
+        let good = root.join("library").join("Zoo");
+        prepare_import(&cat, "k2", "Zoo", "hash", &good, false).unwrap();
+        let before = cat.import_get("k2").unwrap().unwrap().destination;
+        assert!(prepare_import(&cat, "k2", "Zoo", "hash", &dead, false).is_err());
+        assert_eq!(cat.import_get("k2").unwrap().unwrap().destination, before, "the earlier record is as it was");
+        assert_eq!(collection_names(&cat), vec!["Zoo"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// #293: the import's files are the task's progress in the Tasks panel.
     #[test]
     fn the_tasks_panel_counts_the_files_an_import_has_copied() {
