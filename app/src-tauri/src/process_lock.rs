@@ -80,7 +80,7 @@ mod tests {
     /// held), and once the holder lets go the next one gets it.
     #[test]
     fn a_second_holder_waits_for_the_first_and_gets_it_when_it_lets_go() {
-        let name = format!("Local\storylight-lock-test-{}", std::process::id());
+        let name = format!("Local\\storylight-lock-test-{}", std::process::id());
         let (held_tx, held_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let n = name.clone();
