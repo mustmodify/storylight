@@ -1694,7 +1694,7 @@ impl Catalog {
 
     /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
     /// over catalog columns only — collection names, stack names, photo filenames
-    /// — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
+    /// and captions (#529) — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
     /// and `\` in `text` are literal. Never reads an analysis record (the
     /// auto-tags are not in the catalog). Blank text matches nothing.
     pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -1743,7 +1743,7 @@ impl Catalog {
         )?;
         run(
             "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
-             WHERE ph.filename LIKE ?1 ESCAPE '\\' ORDER BY ph.id LIMIT ?2",
+             WHERE (ph.filename LIKE ?1 ESCAPE '\\' OR ph.caption LIKE ?1 ESCAPE '\\') ORDER BY ph.id LIMIT ?2",
             SearchKind::Photo,
             &mut out,
         )?;
@@ -1913,6 +1913,24 @@ impl Catalog {
             .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// The captions of the photos under `dir` (the whole catalog when `dir` is empty), by canonical
+    /// path; only photos that have one (#529).
+    pub fn captions_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut out = BTreeMap::new();
+        let mut st = conn.prepare("SELECT path, caption FROM photos WHERE caption IS NOT NULL AND path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) => (prefix.as_str().to_string(), upper),
+            None => (String::new(), String::from("\u{10ffff}")),
+        };
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (p, c) = row?;
+            out.insert(p, c);
+        }
+        Ok(out)
     }
 
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {

@@ -101,3 +101,20 @@ fn it_answers_in_under_50_ms_on_ten_thousand_photos() {
     let median = times[times.len() / 2];
     assert!(median < std::time::Duration::from_millis(50), "median {median:?} of {times:?}");
 }
+
+/// #529: the palette's search finds a photo by its caption, as it finds one by filename; a caption's
+/// `%` and `_` are literal like any search text.
+#[test]
+fn it_matches_a_photos_caption() {
+    let cat = open("caption");
+    cat.collection_add("e:/photography/2026/witchy", "Witchy", "import").unwrap();
+    cat.photo_add(&[photo("e:/photography/2026/witchy", "_T1A0001.CR3"), photo("e:/photography/2026/witchy", "_T1A0002.CR3")]).unwrap();
+    cat.transaction(|tx| tx.set_caption("e:/photography/2026/witchy/_t1a0001.cr3", Some("Em at the cauldron, misty morning"))).unwrap();
+    let hits = cat.search("misty", 20).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!((hits[0].kind, hits[0].name.as_str()), (SearchKind::Photo, "_T1A0001.CR3"), "the hit is the photo, named by its file");
+    assert!(cat.search("CAULDRON", 20).unwrap().iter().any(|h| h.path.ends_with("_t1a0001.cr3")), "case-insensitive");
+    assert!(cat.search("100%", 20).unwrap().is_empty(), "a percent sign is not a wildcard");
+    assert_eq!(cat.captions_under("e:/photography/2026/witchy").unwrap().len(), 1);
+    assert_eq!(cat.captions_under("e:/photography/2026/other").unwrap().len(), 0);
+}
