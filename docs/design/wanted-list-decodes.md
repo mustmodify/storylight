@@ -519,8 +519,12 @@ tile row, in the fork) is the next stop point worth shipping; it is a change in 
      flag set is cancelled once the decompress is over, a chunked one reads
      nothing, and on bytes already read the decode stops before the
      decompress; SKIP without a CR3 in the corpus).
-10. Phase 2: `a_crx_decode_cancelled_mid_way_returns_within_one_line` (was `…_one_plane`: the landed check is per decoded line, 811dc23; renamed 2026-09-12 at the Code Reviewer's nit)
-    (timed against the five-run baseline; SKIP without a CR3 in the corpus).
+10. Phase 2: `a_crx_decode_cancelled_early_returns_within_a_line`: a flag set early in the decompress
+    (60 ms in, or a third of the way in) stops it within a decoded line (timed against the five-run baseline;
+    SKIP without a CR3 in the corpus). Renamed 2026-09-26 at the Code Reviewer's request (was
+    `…_mid_way_returns_within_one_plane`): Phase 0 measured an unchecked 100-300 ms stretch in the middle of
+    the crx decompress, so only an early flag returns within a line. A check inside that stretch is the fork
+    fix parked with #545.
 11. `a_moved_photo_leaves_the_list_and_its_decode_is_cancelled`.
 12. ui-smoke: `the UI sends attention/set with the Develop position and never
     calls prefetch_decode`.
