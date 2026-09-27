@@ -1389,7 +1389,21 @@ let titleBeforeSettings = [];
 $("settings").addEventListener("close", () => {
   suspendViewportForOverlay(false, "settings");
   setWindowTitle(...titleBeforeSettings);
+  // A key capture armed in Keyboard dies with the dialog (#408): Cancel, Save, Esc alike.
+  if (typeof keymapCapture !== "undefined") keymapCapture = null;
 });
+
+// Keys pressed inside a modal dialog stay in it (#410). The shortcuts (flags, arrows, Enter, Escape, the crop tool) are
+// listeners on the window and the document; without this, a key on a Settings control also drove the screen behind
+// it (P flagged a photo, Enter on Save opened Develop). A listener on the dialog itself stops the event bubbling
+// out of it; the controls' own handling and the dialog's own Escape are untouched. The message panel's
+// Ctrl+Shift+M works everywhere, so it passes.
+for (const dlg of document.querySelectorAll("dialog")) {
+  dlg.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && e.code === "KeyM") return;
+    e.stopPropagation();
+  });
+}
 
 // ------------------------------------------------- Advanced: Claude Code
 

@@ -3839,6 +3839,56 @@
     lastOpenStack = "";
   });
 
+  section("keys with Settings open (#408, #410)", () => {
+    const dlg = $("settings");
+    const savedKeys = JSON.stringify(KEYMAP);
+    const savedOverrides = JSON.stringify(keymapOverrides);
+    const calls = window.__SL_CALLS.length;
+    const spy = [];
+    const onKey = (e) => spy.push(e.key);
+    try {
+      // #410: a global shortcut handler sits on the window; a key pressed on a Settings control must not reach it
+      window.addEventListener("keydown", onKey);
+      dlg.showModal();
+      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true }));
+      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ok("a key pressed on a Settings control does not reach the shortcuts behind the dialog", spy.length === 0, JSON.stringify(spy));
+      dlg.close();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }));
+      ok("...and with the dialog shut, keys reach them again", spy.join() === "q", JSON.stringify(spy));
+      window.removeEventListener("keydown", onKey);
+
+      // #408: a capture armed in Settings dies with the dialog
+      dlg.showModal();
+      renderKeymapEditor();
+      const btn = document.querySelector('#keymap-editor [data-bind="pick"]');
+      btn.click();
+      ok("clicking a binding arms the capture", keymapCapture === "pick");
+      dlg.close();
+      dlg.dispatchEvent(new Event("close")); // the browser queues its own close event; deliver it now
+      ok("closing Settings disarms it", keymapCapture === null, String(keymapCapture));
+      const stray = new KeyboardEvent("keydown", { key: "d", bubbles: true, cancelable: true });
+      document.body.dispatchEvent(stray);
+      ok("...so the next key is the app's, not swallowed or bound", !stray.defaultPrevented && JSON.stringify(KEYMAP) === savedKeys);
+      // armed and the dialog open: Tab is for moving between controls, not a binding
+      dlg.showModal();
+      renderKeymapEditor();
+      document.querySelector('#keymap-editor [data-bind="pick"]').click();
+      const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+      document.querySelector('#keymap-editor [data-bind="pick"]').dispatchEvent(tab);
+      ok("Tab is not taken as a binding", JSON.stringify(KEYMAP) === savedKeys && keymapCapture === null, JSON.stringify(KEYMAP.pick));
+    } finally {
+      window.removeEventListener("keydown", onKey);
+      if (dlg.open) dlg.close();
+      keymapCapture = null;
+      for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+      Object.assign(KEYMAP, JSON.parse(savedKeys));
+      for (const k of Object.keys(keymapOverrides)) delete keymapOverrides[k];
+      Object.assign(keymapOverrides, JSON.parse(savedOverrides));
+      window.__SL_CALLS.splice(calls).filter((c) => c.cmd === "set_params").forEach((c) => window.__SL_CALLS.push(c));
+    }
+  });
+
   section("library undo", () => {
     const before = sent("history.undo").length;
     stepLibraryHistory(false);

@@ -413,6 +413,18 @@ document.addEventListener(
   "keydown",
   (e) => {
     if (!keymapCapture) return;
+    // A capture belongs to the open Settings dialog (#408): with it shut, nothing is being rebound, and a capture
+    // left armed must not swallow keys or bind the first free one.
+    if (!$("settings").open) {
+      keymapCapture = null;
+      return;
+    }
+    // Tab moves between the controls of the dialog; it is not a binding. It ends the capture and goes on.
+    if (e.key === "Tab") {
+      keymapCapture = null;
+      renderKeymapEditor();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const act = keymapCapture;
