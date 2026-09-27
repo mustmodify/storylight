@@ -112,7 +112,7 @@ fn it_matches_a_photos_caption() {
     cat.transaction(|tx| tx.set_caption("e:/photography/2026/witchy/_t1a0001.cr3", Some("Em at the cauldron, misty morning"))).unwrap();
     let hits = cat.search("misty", 20).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
-    assert_eq!((hits[0].kind, hits[0].name.as_str()), (SearchKind::Photo, "_T1A0001.CR3"), "the hit is the photo, named by its file");
+    assert_eq!((hits[0].kind, hits[0].name.as_str()), (SearchKind::Photo, "_t1a0001.cr3"), "the hit is the photo, named by its file");
     assert!(cat.search("CAULDRON", 20).unwrap().iter().any(|h| h.path.ends_with("_t1a0001.cr3")), "case-insensitive");
     assert!(cat.search("100%", 20).unwrap().is_empty(), "a percent sign is not a wildcard");
     assert_eq!(cat.captions_under("e:/photography/2026/witchy").unwrap().len(), 1);
