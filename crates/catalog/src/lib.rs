@@ -1923,8 +1923,8 @@ impl Catalog {
         let mut out = BTreeMap::new();
         let mut st = conn.prepare("SELECT path, caption FROM photos WHERE caption IS NOT NULL AND path >= ?1 AND path < ?2")?;
         let (lo, hi) = match prefix_upper(&prefix) {
-            Some(upper) => (prefix.as_str().to_string(), upper),
-            None => (String::new(), String::from("\u{10ffff}")),
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
         };
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
