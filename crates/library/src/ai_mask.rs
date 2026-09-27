@@ -42,6 +42,11 @@ pub struct AiRaster {
 
 static SESSIONS: Mutex<Vec<(bool, Semantic)>> = Mutex::new(Vec::new());
 
+/// Is `name` a group a mask can select by? The error names the choices.
+pub fn check_group(name: &str) -> Result<(), String> {
+    group_index(name).map(|_| ())
+}
+
 fn group_index(name: &str) -> Result<usize, String> {
     GROUPS
         .iter()

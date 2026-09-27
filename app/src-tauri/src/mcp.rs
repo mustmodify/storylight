@@ -2304,9 +2304,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 crate::mutations::mask::ADD,
                 json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "actor": Actor::Assistant }),
             )?;
-            let name = reply.pointer("/mask/name").and_then(Value::as_str).unwrap_or(group);
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
-                "Added the mask \"{name}\" ({group}) to {file}: the model's selection is stored with the edit. It adjusts nothing yet: set its local sliders with develop_set `masks` (develop_get shows the list). ONE undoable step in the library history (history_undo, no scope). If the photo is open in Develop, reopen it to see the mask."
+                "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
         "develop.preset.remove" => {

@@ -1,6 +1,6 @@
 //! AI masks (#151): `develop.mask.add` makes a mask of what a model sees in a photo (its sky, plants, water,
 //! ground, a building or a person), stores the raster the model made with the catalog, and adds the mask to the
-//! photo's edit as ONE change in the library history.
+//! photo's edit as ONE change in the library history. The command answers at once with a task; the model runs in it.
 //!
 //! The raster is made once, here, and kept (the catalog's `mask_rasters`, schema v18): re-rendering reads it and
 //! never runs the model again, so a photo's masks do not change with a model, a driver or a GPU (the trial's
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::develop;
 use crate::commands::{Ctx, Run};
+use crate::tasks;
 
 pub const ADD: &str = "develop.mask.add";
 
@@ -37,45 +38,67 @@ fn default_name(group: &str) -> String {
     cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
 }
 
+/// The photo's masks as its stored edit has them now.
+fn masks_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Value>, String> {
+    let params = cat.transaction(|tx| Ok(tx.develop_params(path)?.unwrap_or_default())).map_err(|e| e.to_string())?;
+    let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
+    Ok(shown.get("masks").and_then(Value::as_array).cloned().unwrap_or_default())
+}
+
+/// The command: checks the request and starts the job, answering at once with its task. The model takes
+/// seconds (the decode of a 45 MP raw's preview, the labelling, the refinement; 3 to 5 s measured), and a
+/// command holds every other command behind it, so the work is a task (Tasks panel) that adds the mask when
+/// it is done and publishes `develop.changed` like any edit.
 pub fn add(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
-    let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo to make the mask of.")?;
+    let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo to make the mask of.")?.to_string();
     let group = p.get("group").and_then(Value::as_str).ok_or_else(|| {
         format!("group is required: what to select ({}).", storylight_library::ai_mask::GROUP_NAMES.join(", "))
-    })?;
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| default_name(group));
-
-    let (params, photo_id) = c
-        .cat
-        .transaction(|tx| Ok((tx.develop_params(path)?.unwrap_or_default(), tx.photo_exists(path)?)))
-        .map_err(|e| e.to_string())?;
-    if !photo_id {
+    })?.to_string();
+    storylight_library::ai_mask::check_group(&group)?;
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| default_name(&group));
+    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
         return Err(format!("Not made: {path} is not in the catalog."));
     }
-    let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
-    let mut masks: Vec<Value> = shown.get("masks").and_then(Value::as_array).cloned().unwrap_or_default();
-    if masks.len() >= MAX_MASKS {
+    if masks_of(c.cat, &path)?.len() >= MAX_MASKS {
         return Err(format!("Not made: a photo has at most {MAX_MASKS} masks; delete one first."));
     }
-
-    let made = storylight_library::ai_mask::make(path, group)?;
-    let id = made.id();
-    let row = c.cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("Not made: {path} is not in the catalog."))?;
-    c.cat.mask_raster_put(&id, row, made.w, made.h, &made.alpha, &made.source).map_err(|e| e.to_string())?;
-
-    masks.push(mask_json(&id, &name));
-    let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
-    for k in ["actor", "seq"] {
-        if let Some(v) = p.get(k) {
-            payload[k] = v.clone();
+    let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
+    let file = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let spec = tasks::Spec {
+        kind: "ai-mask",
+        label: format!("{name} mask of {file}"),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: 3,
+    };
+    let job_group = group.clone();
+    let task = tasks::spawn_job_task(spec, move |task| {
+        let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+        tasks::progress(task, 0);
+        let made = storylight_library::ai_mask::make(&path, &job_group).map_err(anyhow::Error::msg)?;
+        tasks::progress(task, 2);
+        let id = made.id();
+        let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+        cat.mask_raster_put(&id, row, made.w, made.h, &made.alpha, &made.source)?;
+        // The masks as they are NOW: the user may have changed them while the model ran.
+        let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
+        if masks.len() >= MAX_MASKS {
+            anyhow::bail!("a photo has at most {MAX_MASKS} masks; delete one first");
         }
-    }
-    let run = develop::many(&payload)?;
-    let Run::Done(mut reply) = run else { return Ok(run) };
-    if let Some(o) = reply.as_object_mut() {
-        o.insert("mask".into(), json!({ "id": format!("ai-{id}"), "name": name, "group": group, "raster": id, "source": made.source }));
-    }
-    Ok(Run::Done(reply))
+        masks.push(mask_json(&id, &name));
+        let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
+        for (k, v) in [("actor", actor), ("seq", seq)] {
+            if let Some(v) = v {
+                payload[k] = v;
+            }
+        }
+        storylight_bus::bus()
+            .call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(30))
+            .map_err(anyhow::Error::msg)?;
+        Ok(name.clone())
+    });
+    Ok(Run::Done(json!({ "task": task, "group": group })))
 }
 
 #[cfg(test)]
