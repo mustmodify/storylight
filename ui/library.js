@@ -241,6 +241,8 @@ const KEYMAP = {
   winnow: ["w"],
   copySettings: ["ctrl+shift+c"],
   pasteSettings: ["ctrl+shift+v"],
+  crop: ["r"],
+  eyedropper: ["i"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -340,6 +342,8 @@ const KEYMAP_LABELS = {
   winnow: "Winnow the stack",
   copySettings: "Copy settings",
   pasteSettings: "Paste settings",
+  crop: "Crop tool",
+  eyedropper: "White balance eyedropper",
 };
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
@@ -4761,11 +4765,13 @@ window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active") || !developContext) return;
   if (e.target.matches("input, textarea")) return;
   const step = e.repeat ? stepDevelopHeld : stepDevelop;
-  if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
-  else if (e.key === "Escape") {
-    // The crop tool is the innermost thing open: develop.js closes it (this handler runs first).
-    if (cropToolOn) return;
+  // The keymap's next, prev and back (Settings > Keyboard rebinds them; #258), not fixed keys.
+  const act = keyAction(e);
+  if (act === "prev") { e.preventDefault(); step(-1); }
+  else if (act === "next") { e.preventDefault(); step(1); }
+  else if (act === "back") {
+    // The crop tool and the eyedropper are the innermost things open: develop.js closes them (its handler runs first).
+    if (cropToolOn || wbEyedropperOn) return;
     e.preventDefault();
     goBack(); // the same order as the side button: one zoom level out first (#613)
   }

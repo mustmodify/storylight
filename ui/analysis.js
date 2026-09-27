@@ -212,6 +212,8 @@ function syncDevelopToContext() {
 window.addEventListener("keydown", (e) => {
   if (!views.analysis.classList.contains("active")) return;
   if (e.target.matches("input, textarea")) return;
-  if (e.key === "ArrowLeft") { e.preventDefault(); stepAnalysis(-1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); stepAnalysis(1); }
+  // The keymap's prev and next (#258), not fixed keys.
+  const act = keyAction(e);
+  if (act === "prev") { e.preventDefault(); stepAnalysis(-1); }
+  else if (act === "next") { e.preventDefault(); stepAnalysis(1); }
 });

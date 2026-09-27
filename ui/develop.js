@@ -1200,27 +1200,40 @@ listen("viewport://pointer", (ev) => {
   }
 }
 
-// R toggles the crop tool — Lightroom's binding (SPEC C-9.1 keeps LR muscle
-// memory as the default profile).
+// The crop tool (R by default: Lightroom's binding, SPEC C-9.1) and the white balance eyedropper (I) are
+// commands with keys from the keymap (Settings > Keyboard rebinds them); the palette reaches the same code
+// through the facts the commands publish (develop.crop.toggle, develop.eyedropper.toggle). Escape closes the
+// innermost tool first.
+function developCropToggle() {
+  if (views.develop.classList.contains("active")) setCropTool(!cropToolOn);
+}
+function developEyedropperToggle() {
+  if (views.develop.classList.contains("active")) setWbEyedropper(!wbEyedropperOn);
+}
 window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active")) return;
-  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.altKey || e.metaKey) return;
   const isTextEntry = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range");
   if (isTextEntry) return;
-  if (e.key === "r" || e.key === "R") {
+  const act = keyAction(e);
+  if (act === "crop") {
     e.preventDefault();
-    setCropTool(!cropToolOn);
-  } else if (e.key === "i" || e.key === "I") {
+    developCropToggle();
+  } else if (act === "eyedropper") {
     e.preventDefault();
-    setWbEyedropper(!wbEyedropperOn);
-  } else if (e.key === "Escape" && wbEyedropperOn) {
+    developEyedropperToggle();
+  } else if (act === "back" && wbEyedropperOn) {
     e.preventDefault();
     setWbEyedropper(false);
-  } else if (e.key === "Escape" && cropToolOn) {
+  } else if (act === "back" && cropToolOn) {
     e.preventDefault();
     setCropTool(false);
   }
 });
+if (window.Bus) {
+  window.Bus.on("develop.crop.requested", () => developCropToggle());
+  window.Bus.on("develop.eyedropper.requested", () => developEyedropperToggle());
+}
 
 // ---- info card ----------------------------------------------------------
 // Which photo this is, and the way back to it. It used to be a breadcrumb in

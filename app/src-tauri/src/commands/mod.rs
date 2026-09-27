@@ -426,6 +426,34 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
+        id: "develop.crop.toggle",
+        label: "Crop tool",
+        menu: &[],
+        bindings: &[Binding { action: "crop", label: "Crop tool", keys: &["r"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the crop tool is the screen's: the command asks the Develop screen to open or close it
+        run: |_| {
+            crate::bus_bridge::publish("develop.crop.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
+        id: "develop.eyedropper.toggle",
+        label: "White balance eyedropper",
+        menu: &[],
+        bindings: &[Binding { action: "eyedropper", label: "White balance eyedropper", keys: &["i"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the eyedropper waits for a click on the photo: the command asks the Develop screen to arm or disarm it
+        run: |_| {
+            crate::bus_bridge::publish("develop.eyedropper.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
         id: "develop.paste.run",
         label: "Paste settings",
         menu: &[],
@@ -761,6 +789,16 @@ mod tests {
         assert_eq!(copy.bindings[0].keys, ["ctrl+shift+c"]);
         assert_eq!(paste.bindings[0].keys, ["ctrl+shift+v"]);
         assert_eq!((copy.bindings[0].action, paste.bindings[0].action), ("copySettings", "pasteSettings"));
+    }
+
+    /// #258: Develop's R and I are commands with keys the keymap can rebind, reaching the palette too.
+    #[test]
+    fn the_crop_tool_and_the_eyedropper_are_commands_with_rebindable_keys() {
+        let crop = find("develop.crop.toggle").expect("the crop tool is a command");
+        let drop = find("develop.eyedropper.toggle").expect("the eyedropper is a command");
+        assert_eq!((crop.bindings[0].action, crop.bindings[0].keys), ("crop", &["r"][..]));
+        assert_eq!((drop.bindings[0].action, drop.bindings[0].keys), ("eyedropper", &["i"][..]));
+        assert!(crop.mcp.is_none() && drop.mcp.is_none(), "screen state, not something for Claude to toggle");
     }
 
     #[test]
