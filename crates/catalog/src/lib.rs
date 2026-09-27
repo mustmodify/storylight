@@ -3372,6 +3372,10 @@ impl Catalog {
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
         let conn = self.reader();
+        let caption: Option<String> = conn
+            .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten();
         let photo_edited_at: Option<f64> = conn
             .query_row(
                 "SELECT edited_at FROM photos WHERE path=?1",
@@ -3392,6 +3396,7 @@ impl Catalog {
                 label,
                 params_json: dev.as_ref().map(|(j, _)| j.clone()),
                 params_version: dev.map(|(_, v)| v).unwrap_or(1),
+                caption,
             },
             SidecarStamps { photo_edited_at, develop_edited_at },
         ))
@@ -3481,6 +3486,11 @@ impl Catalog {
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         for Found { media, key, side_ms, read } in found {
+            // When the row was last edited, before this photo's flag or label is seeded (which
+            // re-stamps it): the caption below asks the same freshness question.
+            let edited_before: Option<(f64, Option<String>)> = tx
+                .query_row("SELECT edited_at, caption FROM photos WHERE path=?1", [&key], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
@@ -3542,6 +3552,24 @@ impl Catalog {
                         }
                         flags += 1;
                     }
+                }
+            }
+            // The caption (#529): `dc:description`, where the catalog has no fresher row. A sidecar newer
+            // than the row that has none takes the caption away (it was removed in Lightroom); one
+            // that says what the row already says is not news.
+            if edited_before.as_ref().map_or(true, |(secs, _)| *secs < side_ms as f64 / 1000.0) {
+                let had = edited_before.as_ref().and_then(|(_, c)| c.clone());
+                if read.caption != had && (read.caption.is_some() || had.is_some()) {
+                    let filename = media.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let coll = Self::collection_for_photo(&tx, &key);
+                    tx.execute(
+                        "INSERT INTO photos(path, collection_id, filename, caption, edited_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 0)
+                         ON CONFLICT(path) DO UPDATE SET caption=excluded.caption,
+                           edited_at=unixepoch('subsec'), xmp_dirty=0",
+                        params![key, coll, filename, read.caption],
+                    )?;
+                    flags += 1;
                 }
             }
             if let Some(json) = read.params_json {
@@ -4026,7 +4054,7 @@ mod tests {
         for i in 1..=3 {
             let media = shoot.join(format!("IMG_000{i}.CR3"));
             std::fs::write(&media, b"raw").unwrap();
-            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1 }).unwrap();
+            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None }).unwrap();
         }
         LOCK_HELD_AT_READ.store(0, Ordering::SeqCst);
         LOCK_FREE_AT_READ.store(0, Ordering::SeqCst);

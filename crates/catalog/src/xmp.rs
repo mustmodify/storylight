@@ -34,6 +34,8 @@ const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const NS_XMPDM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
 const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const NS_STORYLIGHT: &str = "http://storylight.app/xmp/1.0/";
+/// Dublin Core: `dc:description` carries a photo's caption, as Lightroom writes and reads it.
+const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 
 /// What a sidecar carries for one photo.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -44,6 +46,9 @@ pub struct SidecarState {
     /// Full develop-edit JSON (UI units), verbatim.
     pub params_json: Option<String>,
     pub params_version: i64,
+    /// The photo's caption (#529), written as `dc:description`. None takes the sidecar's away: the
+    /// catalog is the authority for what a sidecar Storylight writes carries.
+    pub caption: Option<String>,
 }
 
 pub fn sidecar_path(media: &Path) -> PathBuf {
@@ -205,12 +210,31 @@ fn ns_uri(default_prefix: &str) -> &'static str {
     }
 }
 
+/// The caption as XMP carries it: `<dc:description><rdf:Alt><rdf:li xml:lang="x-default">text</rdf:li>
+/// </rdf:Alt></dc:description>`, with the prefixes the document uses for Dublin Core and RDF.
+fn caption_events(dc: &str, rdf: &str, text: &str) -> Vec<Event<'static>> {
+    let mut li = BytesStart::new(format!("{rdf}:li"));
+    li.push_attribute(("xml:lang", "x-default"));
+    vec![
+        Event::Start(BytesStart::new(format!("{dc}:description"))),
+        Event::Start(BytesStart::new(format!("{rdf}:Alt"))),
+        Event::Start(li),
+        Event::Text(quick_xml::events::BytesText::new(text).into_owned()),
+        Event::End(quick_xml::events::BytesEnd::new(format!("{rdf}:li"))),
+        Event::End(quick_xml::events::BytesEnd::new(format!("{rdf}:Alt"))),
+        Event::End(quick_xml::events::BytesEnd::new(format!("{dc}:description"))),
+    ]
+}
+
 /// A fresh Storylight sidecar from scratch.
 fn fresh_sidecar(s: &SidecarState) -> String {
     let mut desc = BytesStart::new("rdf:Description");
     desc.push_attribute(("rdf:about", ""));
     for p in ["xmp", "xmpDM", "crs", "storylight"] {
         desc.push_attribute((format!("xmlns:{p}").as_str(), ns_uri(p)));
+    }
+    if s.caption.is_some() {
+        desc.push_attribute(("xmlns:dc", NS_DC));
     }
     for (prefix, local, value) in our_props(s) {
         if let Some(v) = value {
@@ -226,7 +250,18 @@ fn fresh_sidecar(s: &SidecarState) -> String {
         format!(r#"rdf:RDF xmlns:rdf="{NS_RDF}""#),
         7,
     )));
-    let _ = w.write_event(Event::Empty(desc));
+    match &s.caption {
+        Some(text) => {
+            let _ = w.write_event(Event::Start(desc));
+            for e in caption_events("dc", "rdf", text) {
+                let _ = w.write_event(e);
+            }
+            let _ = w.write_event(Event::End(quick_xml::events::BytesEnd::new("rdf:Description")));
+        }
+        None => {
+            let _ = w.write_event(Event::Empty(desc));
+        }
+    }
     let _ = w.write_event(Event::End(quick_xml::events::BytesEnd::new("rdf:RDF")));
     let _ = w.write_event(Event::End(quick_xml::events::BytesEnd::new("x:xmpmeta")));
     String::from_utf8(w.into_inner()).expect("xmp is utf8")
@@ -238,8 +273,9 @@ fn fresh_sidecar(s: &SidecarState) -> String {
 fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
     let props = our_props(s);
     let is_ours = |uri: &str, local: &str| {
-        matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
-            && props.iter().any(|(p, l, _)| *l == local && ns_uri(p) == uri)
+        (uri == NS_DC && local == "description")
+            || (matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
+                && props.iter().any(|(p, l, _)| *l == local && ns_uri(p) == uri))
     };
 
     let mut reader = Reader::from_str(original);
@@ -249,6 +285,8 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
     // declare them all on a handful of elements; last-wins is fine here).
     let mut prefixes: HashMap<String, String> = HashMap::new();
     let mut merged = false;
+    // The caption's events, from the moment the first description is reached until it is written.
+    let mut caption_at: Option<Vec<Event<'static>>> = None;
     // When >0 we are inside an element-form property of ours: swallow events.
     let mut skipping = 0usize;
 
@@ -345,9 +383,36 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
                                 out.push_attribute((format!("{p}:{local}").as_str(), v.as_str()));
                             }
                         }
+                        // The caption goes in as an element inside this first description (its
+                        // prefix for Dublin Core: the one the document has, else dc).
+                        if let Some(text) = &s.caption {
+                            let dc = match declared.get(NS_DC) {
+                                Some(p) => p.clone(),
+                                None => {
+                                    let mut p = "dc".to_string();
+                                    while prefixes.contains_key(&p) {
+                                        p.push('x');
+                                    }
+                                    out.push_attribute((format!("xmlns:{p}").as_str(), NS_DC));
+                                    p
+                                }
+                            };
+                            let rdf = declared.get(NS_RDF).cloned().unwrap_or_else(|| "rdf".to_string());
+                            caption_at = Some(caption_events(&dc, &rdf, text));
+                        }
                         merged = true;
                     }
-                    if empty {
+                    let tag_name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    if let Some(events) = caption_at.take() {
+                        // An empty description becomes an open one to hold the caption.
+                        writer.write_event(Event::Start(out))?;
+                        for ev in events {
+                            writer.write_event(ev)?;
+                        }
+                        if empty {
+                            writer.write_event(Event::End(quick_xml::events::BytesEnd::new(tag_name)))?;
+                        }
+                    } else if empty {
                         writer.write_event(Event::Empty(out))?;
                     } else {
                         writer.write_event(Event::Start(out))?;
@@ -460,6 +525,8 @@ pub struct SidecarRead {
     pub label: Option<String>,
     pub params_json: Option<String>,
     pub params_version: Option<i64>,
+    /// The caption: `dc:description` (Lightroom's "Caption" field), its default-language text.
+    pub caption: Option<String>,
     /// True when the flag came from a foreign property, not storylight:Flag.
     pub foreign: bool,
     /// Develop settings recovered from Lightroom's `crs:*` properties, as our
@@ -537,6 +604,90 @@ fn parse_crs_number(raw: &str) -> Option<f64> {
     t.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// The caption of a sidecar's text: `dc:description`'s `x-default` item, else its first item, else the
+/// attribute form. None when there is none or it is blank.
+fn read_caption(text: &str) -> Option<String> {
+    let mut reader = Reader::from_str(text);
+    let mut prefixes: HashMap<String, String> = HashMap::new();
+    let mut depth = 0usize; // inside dc:description: how deep
+    let mut item: Option<bool> = None; // inside an rdf:li: is it the x-default one
+    let mut buf = String::new();
+    let (mut default, mut first): (Option<String>, Option<String>) = (None, None);
+    let mut attr_form: Option<String> = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Start(e) | Event::Empty(e) => {
+                for a in e.attributes().flatten() {
+                    let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    if let Some(p) = key.strip_prefix("xmlns:") {
+                        prefixes.insert(p.to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok()?.into_owned());
+                    }
+                }
+                let q = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let (uri, local) = match q.split_once(':') {
+                    Some((p, l)) => (prefixes.get(p).cloned().unwrap_or_default(), l.to_string()),
+                    None => (String::new(), q.clone()),
+                };
+                if depth > 0 {
+                    depth += 1;
+                    if uri == NS_RDF && local == "li" {
+                        let lang = e.attributes().flatten().find(|a| a.key.as_ref() == b"xml:lang").and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()));
+                        item = Some(lang.as_deref().map_or(true, |l| l == "x-default"));
+                        buf.clear();
+                    }
+                } else if uri == NS_DC && local == "description" {
+                    depth = 1;
+                }
+                // The attribute form: dc:description="text" on an rdf:Description.
+                for a in e.attributes().flatten() {
+                    let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    if let Some((p, l)) = key.split_once(':') {
+                        if l == "description" && prefixes.get(p).map(String::as_str) == Some(NS_DC) {
+                            attr_form = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned());
+                        }
+                    }
+                }
+            }
+            Event::Text(t) if item.is_some() => buf.push_str(&t.xml10_content().ok()?),
+            Event::GeneralRef(r) if item.is_some() => {
+                let name = r.decode().ok()?;
+                match name.as_ref() {
+                    "amp" => buf.push('&'),
+                    "lt" => buf.push('<'),
+                    "gt" => buf.push('>'),
+                    "quot" => buf.push('"'),
+                    "apos" => buf.push('\''),
+                    _ => {
+                        if let Ok(Some(c)) = r.resolve_char_ref() {
+                            buf.push(c);
+                        }
+                    }
+                }
+            }
+            Event::End(e) => {
+                if depth > 0 {
+                    let q = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    if let Some(is_default) = item {
+                        if q.ends_with(":li") || q == "li" {
+                            let t = std::mem::take(&mut buf);
+                            if is_default && default.is_none() {
+                                default = Some(t);
+                            } else if first.is_none() {
+                                first = Some(t);
+                            }
+                            item = None;
+                        }
+                    }
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    default.or(first).or(attr_form).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
 /// None also when `media` does not own its sidecar (`owns_sidecar`) — the
 /// file at that name belongs to its raw sibling.
 pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
@@ -606,6 +757,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
             out.foreign = true;
         }
     }
+    out.caption = read_caption(&text);
     convert_crs_crop(&mut crs, has_crop);
     // Lightroom's settings only matter when we have none of our own: ours are
     // authoritative and lossless, theirs are a lossy projection.
@@ -622,6 +774,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
         && out.label.is_none()
         && out.params_json.is_none()
         && out.crs_params.is_none()
+        && out.caption.is_none()
     {
         return None;
     }
@@ -638,7 +791,53 @@ mod tests {
             label: Some("Good".into()),
             params_json: Some(r#"{"exposure":0.5,"contrast":12.0,"vibrance":-3.0}"#.into()),
             params_version: 1,
+            caption: None,
         }
+    }
+
+    /// #529: the caption is `dc:description` in the language-alternative form Lightroom reads and
+    /// writes, written into a fresh sidecar and into an existing one (replacing Lightroom's own,
+    /// whatever its form), taken away again with None, and read back exactly, specials included.
+    #[test]
+    fn the_caption_is_dc_description_written_replaced_cleared_and_read_back() {
+        let tricky = "Em & the cauldron <misty> \"morning\" - caf\u{e9}\nsecond line";
+        let with = SidecarState { caption: Some(tricky.into()), ..state() };
+        let fresh = fresh_sidecar(&with);
+        assert!(fresh.contains("dc:description") && fresh.contains(r#"xml:lang="x-default""#), "{fresh}");
+        let dir = std::env::temp_dir().join(format!("sl-xmp-caption-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("IMG_1.CR3");
+        write_sidecar(&media, &with).unwrap();
+        assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some(tricky));
+
+        // Into a sidecar Lightroom made: its description (element form, two languages) is replaced,
+        // everything else of its stays, and the XML is still well formed.
+        let lr = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:City="Asheville">
+  <dc:description><rdf:Alt><rdf:li xml:lang="fr">brume</rdf:li><rdf:li xml:lang="x-default">from Lightroom</rdf:li></rdf:Alt></dc:description>
+ </rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
+        std::fs::write(sidecar_path(&media), lr).unwrap();
+        assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some("from Lightroom"), "x-default wins over the first item");
+        write_sidecar(&media, &SidecarState { caption: Some("ours".into()), ..state() }).unwrap();
+        let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(merged.contains(r#"photoshop:City="Asheville""#), "a foreign property stays: {merged}");
+        assert!(!merged.contains("from Lightroom") && !merged.contains("brume"), "its description is replaced: {merged}");
+        assert_eq!(merged.matches("dc:description>").count(), 2, "one description element, open and close: {merged}");
+        assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
+
+        // Cleared: gone from the file.
+        write_sidecar(&media, &SidecarState { caption: None, ..state() }).unwrap();
+        let cleared = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(!cleared.contains("dc:description") && cleared.contains(r#"photoshop:City="Asheville""#), "{cleared}");
+        assert_eq!(read_sidecar(&media).unwrap().caption, None);
+
+        // The attribute form is read too, and an empty description is not a caption.
+        let attr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmpDM:pick="1" dc:description="by attribute"/></rdf:RDF></x:xmpmeta>"#;
+        std::fs::write(sidecar_path(&media), attr).unwrap();
+        assert_eq!(read_sidecar(&media).unwrap().caption.as_deref(), Some("by attribute"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -795,6 +994,7 @@ mod tests {
                     .into(),
             ),
             params_version: 1,
+            caption: None,
         };
         write_sidecar(&media, &st).unwrap();
         let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
@@ -892,6 +1092,7 @@ mod tests {
             label: None,
             params_json: Some(r#"{"exposure":0.5,"grain_amount":40,"grain_size":60}"#.into()),
             params_version: 1,
+            caption: None,
         };
         let fresh = fresh_sidecar(&st);
         assert!(fresh.contains(r#"crs:Exposure2012="+0.50""#), "{fresh}");
@@ -1068,7 +1269,7 @@ mod crop_interop_tests {
     use super::*;
 
     fn cropped_state(json: &str) -> SidecarState {
-        SidecarState { flag: 0, label: None, params_json: Some(json.into()), params_version: 1 }
+        SidecarState { flag: 0, label: None, params_json: Some(json.into()), params_version: 1, caption: None }
     }
 
     /// An uncropped photo must claim no crop property at all: claiming one makes
