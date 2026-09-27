@@ -5106,8 +5106,17 @@
         const to2 = [t3b.left + t3b.width / 2, t3b.top + t3b.height / 2];
         await drag(g2, to2);
         ok("with a stack open, a drag from empty space in the grid closes it", !document.querySelector(".stack-loupe:not(.leaving)") && !document.body.classList.contains("loupe-open"));
-        ok("...and still selects what the rectangle crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2, to2)), `${keys()} against ${crossed(g2, to2)}`);
-        end(to2);
+        // The drawer's close finishes after the press (a busy machine takes longer), and the tiles move as it goes. Once
+        // the layout has settled the pointer moves again, so the selection is read from the layout the rectangle is
+        // judged against, not from one mid-close (#663's neighbour: the same check failed under load).
+        for (let i = 0; i < 100 && document.querySelector(".stack-loupe"); i++) await wait(20);
+        const t3c = tiles()[3].getBoundingClientRect();
+        const to2b = [t3c.left + t3c.width / 2, t3c.top + t3c.height / 2];
+        ptr("pointermove", document.body, to2b[0] + 1, to2b[1]);
+        ptr("pointermove", document.body, to2b[0], to2b[1]);
+        await wait(40);
+        ok("...and still selects what the rectangle crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2, to2b)), `${keys()} against ${crossed(g2, to2b)}`);
+        end(to2b);
         // a drag past the bottom edge scrolls the grid and goes on selecting what comes into view
         // (what scrolls is whichever ancestor the layout makes scroll, or the page)
         const scrollers = () => { const out = [document.scrollingElement || document.documentElement]; for (let el = body.querySelector(".groupings"); el; el = el.parentElement) out.push(el); return out; };
@@ -5462,13 +5471,17 @@
         const rememberedB = ls(`${LOUPE_H_KEY}:${idB}`);
         const lastBefore = ls(`${LOUPE_H_KEY}:last`);
         const heightBefore = drawer().getBoundingClientRect().height;
+        // Where the drawer sits is read against the grid it is in, not the window: a banner appearing or going above
+        // them (a busy machine raises one) moves both, and is not the drawer sliding (#663).
+        const gridTop = () => body.querySelector(".groupings").getBoundingClientRect().top;
+        const topBefore = drawer().getBoundingClientRect().top - gridTop();
 
         // click B: sample the drawer all the way through
         const samples = [];
         const sampler = setInterval(() => {
           const d = drawer();
           const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
-          samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
+          samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top - gridTop() : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
         }, 8);
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
@@ -5480,7 +5493,8 @@
         ok("a click on another stack switches the drawer to it", openGrouping === "s1" && titleOf() === "Stack s1", `${openGrouping} ${titleOf()}`);
         ok("...with no close in between (a drawer at every sample)", samples.length > 10 && samples.every((x) => x.open), `${samples.filter((x) => !x.open).length} of ${samples.length} samples without a drawer`);
         ok("...at the same height all the way through (the other stack's remembered 300 px is not applied)", samples.every((x) => Math.abs(x.h - heightBefore) <= 1), `before ${Math.round(heightBefore)}, samples ${[...new Set(samples.map((x) => Math.round(x.h)))]}`);
-        ok("...and the drawer does not slide (its top stays put)", samples.every((x) => Math.abs(x.top - samples[0].top) <= 2), `${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
+        const topAfter = drawer().getBoundingClientRect().top - gridTop();
+        ok("...and the drawer does not slide (its top, against the grid, stays put)", samples.every((x) => Math.abs(x.top - topBefore) <= 2) && Math.abs(topAfter - topBefore) <= 2, `before ${Math.round(topBefore)}, after ${Math.round(topAfter)}, samples ${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
         ok("...the remembered heights are untouched (B's own, and the last one)", ls(`${LOUPE_H_KEY}:${idB}`) === rememberedB && ls(`${LOUPE_H_KEY}:last`) === lastBefore, `${ls(`${LOUPE_H_KEY}:${idB}`)} ${ls(`${LOUPE_H_KEY}:last`)}`);
         const low = Math.min(...samples.map((x) => x.op));
         ok("the photos fade out (opacity goes to nothing) and come back to full", low < 0.05 && samples[samples.length - 1].op > 0.99, `lowest ${low}, last ${samples[samples.length - 1].op}`);
