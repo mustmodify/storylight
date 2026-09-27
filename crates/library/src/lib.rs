@@ -1481,12 +1481,17 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
 /// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
 /// 0.25's `to_luma8` converts through the colour space and comes out slightly
 /// different, so only a non-raw goes through it.
-fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
+///
+/// Takes the picture and gives it back with its luma, so a non-raw's 134 MB RGB is lent to `DynamicImage` for
+/// `to_luma8` and taken back, not cloned for it (#296, #369): the same luma, a full-size copy less held at the peak.
+fn full_luma(path: &str, rgb: image::RgbImage) -> (image::GrayImage, image::RgbImage) {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        image::imageops::grayscale(rgb)
+        (image::imageops::grayscale(&rgb), rgb)
     } else {
-        image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8()
+        let d = image::DynamicImage::ImageRgb8(rgb);
+        let luma = d.to_luma8();
+        (luma, d.into_rgb8())
     }
 }
 
@@ -3046,3 +3051,26 @@ mod background_mode_tests {
         .unwrap();
     }
 }
+
+#[cfg(test)]
+mod full_luma_tests {
+    use super::*;
+
+    fn pic() -> image::RgbImage {
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x * y) % 256) as u8]))
+    }
+
+    /// #296 / #369: lending the picture for its luma gives the same luma as cloning it did, and the same picture back,
+    /// for a raw (Rec. 709 weights) and for a non-raw (`to_luma8`): the sharpness thresholds are fitted to these numbers.
+    #[test]
+    fn the_luma_is_the_same_without_the_clone_and_the_picture_comes_back() {
+        let rgb = pic();
+        let (luma, back) = full_luma("a.jpg", rgb.clone());
+        assert_eq!(luma, image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8(), "a non-raw is to_luma8, as before");
+        assert_eq!(back, rgb, "and the picture is handed back untouched");
+        let (luma, back) = full_luma("a.cr3", rgb.clone());
+        assert_eq!(luma, image::imageops::grayscale(&rgb), "a raw is the plain Rec. 709 luma, as before");
+        assert_eq!(back, rgb);
+    }
+}
+

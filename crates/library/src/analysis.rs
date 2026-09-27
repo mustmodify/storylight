@@ -381,9 +381,13 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
         m.undecodable = decoded.is_none() && fs::File::open(path).is_ok() && stamp(path) == Some((mtime, len));
         if let Some(rgb) = decoded {
             // Luma and blown first: the thumbnail takes the full image by value.
-            if m.sharp.is_none() {
-                m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&crate::full_luma(&canon, &rgb)));
-            }
+            let rgb = if m.sharp.is_none() {
+                let (luma, rgb) = crate::full_luma(&canon, rgb);
+                m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&luma));
+                rgb
+            } else {
+                rgb
+            };
             if want.blown && m.blown.is_none() {
                 m.blown = crate::blown::blown_of(&crate::rgb_for_blown(&rgb));
             }
