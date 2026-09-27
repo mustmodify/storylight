@@ -1138,7 +1138,11 @@
        pulling something up, not changing screens or losing access to the rest
        of the collection. */
     .groupings { transition: opacity .22s ease; }
-    .groupings.receding { opacity: .55; }
+    /* With a stack open the others are dimmed, not the whole grid, and the open one is outlined (#655); the rule
+       naming the open stack is written by markOpenStack (library.js) so it survives the grid being drawn again. */
+    body.loupe-open .grouping { opacity: .45; }
+    body.loupe-open .grouping.open-stack { opacity: 1; }
+    .grouping.open-stack .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
 
     /* Live streaming feel (see applyPartialLive in library.js). A stack updates
        in place; new stacks arrive at the edge; a stack being stacked glows, then

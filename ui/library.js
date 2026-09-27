@@ -2687,12 +2687,13 @@ function scheduleAttention() {
   attentionTimer = setTimeout(publishLibraryAttention, ATTENTION_DEBOUNCE_MS);
 }
 
-function removeLoupe() {
+function removeLoupe(keepPad) {
   previewViewClose();
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
-  const gg = document.querySelector(".groupings");
-  if (gg) gg.classList.remove("receding");
+  markOpenStack(null);
   document.body.classList.remove("loupe-open");
+  // the room under the grid goes, unless another stack is about to be put in the drawer (a scroll would be cut short)
+  if (!keepPad) padForDrawer();
   openGrouping = null;
   openLoupeG = null;
   focusFile = null;
@@ -2700,15 +2701,64 @@ function removeLoupe() {
   publishOpenStack(null);
 }
 
+/// Mark the card of the open stack (outline and full brightness; the rest are dimmed by `body.loupe-open`), or clear
+/// the mark. A card is found by its key, so the mark holds when the grid is drawn again.
+function markOpenStack(key) {
+  document.querySelectorAll(".grouping.open-stack").forEach((el) => el.classList.remove("open-stack"));
+  let style = document.getElementById("open-stack-style");
+  if (!key) {
+    if (style) style.remove();
+    return;
+  }
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "open-stack-style";
+    document.head.appendChild(style);
+  }
+  const k = CSS.escape(key);
+  style.textContent = `body.loupe-open .grouping[data-key="${k}"] { opacity: 1; } .grouping[data-key="${k}"] .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }`;
+  const el = document.querySelector(`.grouping[data-key="${k}"]`);
+  if (el) el.classList.add("open-stack");
+}
+
+/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it.
+function padForDrawer() {
+  const body = document.getElementById("library-body");
+  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+  if (!body) return;
+  body.style.paddingBottom = loupe ? `${Math.round(loupe.getBoundingClientRect().height) + 24}px` : "";
+}
+
+/// Scroll the collection so the open stack's card sits above the drawer (the drawer covers the bottom of the grid).
+function scrollOpenStackIntoView() {
+  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+  const card = openGrouping && document.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
+  if (!loupe || !card) return;
+  const gap = 16;
+  padForDrawer();
+  const over = card.getBoundingClientRect().bottom - (loupe.getBoundingClientRect().top - gap);
+  if (over <= 0) return;
+  for (let el = card.parentElement; el; el = el.parentElement) {
+    const o = getComputedStyle(el).overflowY;
+    if ((o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight) {
+      el.scrollBy(0, over);
+      return;
+    }
+  }
+  window.scrollBy(0, over);
+}
+
 function closeLoupe() {
   previewViewClose();
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
-  const gg = document.querySelector(".groupings");
   clearFrameSelection();
-  if (gg) gg.classList.remove("receding");
+  markOpenStack(null);
+  switchSeq++; // a switch still fading out does not open anything after this
+  switchTarget = null;
   document.body.classList.remove("loupe-open");
+  setTimeout(padForDrawer, 450); // when the drawer has left (it slides out)
   openGrouping = null;
   focusFile = null;
   loupeFrames = [];
@@ -2759,11 +2809,13 @@ function clampLoupeH(h) {
 
 // Grab-bar drag on the drawer's top edge: sets an inline height (overriding the
 // CSS default), relayouts the frames live, and remembers the size on release.
-function wireLoupeResize(loupe, stackId) {
+function wireLoupeResize(loupe, stackId, keepHeight) {
   const handle = loupe.querySelector(".loupe-resize");
   if (!handle) return;
-  const stored = storedLoupeH(stackId);
-  if (stored) loupe.style.height = clampLoupeH(stored) + "px";
+  // A switch from another stack keeps the drawer's height (#655); a fresh open takes the stack's remembered one.
+  const stored = keepHeight ? null : storedLoupeH(stackId);
+  if (keepHeight) loupe.style.height = Math.round(keepHeight) + "px";
+  else if (stored) loupe.style.height = clampLoupeH(stored) + "px";
   let dragging = false;
   // Where the bar was grabbed (px below the drawer's top edge) and where the drawer's bottom is: the top edge stays
   // under the pointer by that much, so the first move does not jump by where on the bar it was grabbed (#654).
@@ -3025,15 +3077,53 @@ if (window.Bus) window.Bus.on("quality/stale", (p) => {
   if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection);
 });
 
-function expandStack(g0, stackEl) {
+/// A switch's number: a click on another stack while one is fading goes to the newest.
+let switchSeq = 0;
+/// The stack a switch in progress is going to (a second click on it does nothing).
+let switchTarget = null;
+/// When the last switch began: a double-click on a stack is a click (which switches) and then a dblclick (which opens,
+/// or closes the stack that is open); the second half must not close what the first just opened.
+let lastSwitchAt = -1e9;
+const SWITCH_OUT_MS = 150;
+const SWITCH_IN_MS = 200;
+
+/// The drawer is open on another stack: fade its photos out, then (the header changing while they are out) put the
+/// new stack in the same drawer at the same height and fade its photos in once its first tiles have loaded.
+function switchStack(g, prev) {
+  const mine = ++switchSeq;
+  switchTarget = g.key;
+  lastSwitchAt = performance.now();
+  const out = prev.querySelector(".loupe-scroll");
+  if (out) {
+    out.style.transition = `opacity ${SWITCH_OUT_MS}ms ease`;
+    out.style.opacity = "0";
+  }
+  setTimeout(() => {
+    if (mine !== switchSeq) return; // a newer click took over, or the drawer was closed
+    const now = document.querySelector(".stack-loupe:not(.leaving)");
+    if (!now) return;
+    const keep = { height: now.getBoundingClientRect().height, full: now.classList.contains("full") };
+    switchTarget = null;
+    expandStack(g, null, keep);
+  }, SWITCH_OUT_MS);
+}
+
+function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
+  const prev = document.querySelector(".stack-loupe:not(.leaving)");
   // Clicking the stack that is already open closes it.
-  if (openGrouping === g.key && document.querySelector(".stack-loupe")) {
+  if (!keep && openGrouping === g.key && prev) {
+    if (performance.now() - lastSwitchAt < 700) return; // the other half of a double-click that just switched to it
     closeLoupe();
     return;
   }
-  removeLoupe();
+  // Another stack is open: the drawer stays and changes its contents (#655).
+  if (!keep && prev && openGrouping) {
+    if (switchTarget !== g.key) switchStack(g, prev);
+    return;
+  }
+  removeLoupe(true);
   openGrouping = g.key;
   openLoupeG = g;
   sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
@@ -3048,9 +3138,8 @@ function expandStack(g0, stackEl) {
   focusFile = gd.frames[0] ? gd.frames[0].filename : null;
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
-  const rect = stackEl ? stackEl.getBoundingClientRect() : null;
-  const gg = document.querySelector(".groupings");
-  if (gg) gg.classList.add("receding");
+  const rect = stackEl && !keep ? stackEl.getBoundingClientRect() : null;
+  markOpenStack(g.key);
   document.body.classList.add("loupe-open");
 
   const title = g.name || timeRange(g.start, g.end);
@@ -3064,7 +3153,8 @@ function expandStack(g0, stackEl) {
   $("crumb-coll").onclick = () => closeLoupe();
 
   const loupe = document.createElement("div");
-  loupe.className = "stack-loupe entering";
+  // a switch puts the new stack in the drawer as it was: no slide in, the same height, the photos faded in below
+  loupe.className = keep ? `stack-loupe${keep.full ? " full" : ""}` : "stack-loupe entering";
   loupe.innerHTML = `
     <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
@@ -3090,8 +3180,23 @@ function expandStack(g0, stackEl) {
     </header>
     <div class="loupe-scroll">${framePanel(gd)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
-  wireLoupeResize(loupe, g.uuid || g.key);
+  wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
   winnowMount(loupe, g);
+  if (keep) {
+    // the new photos start faded out; they fade in once the first screenful of tiles has loaded
+    const scroll = loupe.querySelector(".loupe-scroll");
+    if (scroll) scroll.style.opacity = "0";
+    const mineIn = switchSeq;
+    const shown = [...loupe.querySelectorAll("figure img")].slice(0, 24).filter((im) => !im.complete);
+    const loaded = Promise.all(shown.map((im) => new Promise((r) => { im.addEventListener("load", r, { once: true }); im.addEventListener("error", r, { once: true }); })));
+    Promise.race([loaded, new Promise((r) => setTimeout(r, 700))]).then(() => {
+      if (mineIn !== switchSeq || !loupe.isConnected || !scroll) return;
+      scroll.style.opacity = "";
+      // an animation, not a transition: the element was inserted a moment ago, and a transition from a style that
+      // was never drawn does not always start
+      scroll.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SWITCH_IN_MS, easing: "ease" });
+    });
+  }
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
@@ -3138,6 +3243,7 @@ function expandStack(g0, stackEl) {
   // (idempotent + cached; paints when the pass finishes).
   if (!Object.keys(qualityScores).length) ensureQuality(openCollection.path);
 
+  scrollOpenStackIntoView(); // the card of the open stack above the drawer, on a fresh open and after each switch
   // Fly-out: FLIP the on-screen figures from the stack's rect into their cells.
   requestAnimationFrame(() => {
     loupe.classList.remove("entering");
@@ -4231,6 +4337,8 @@ function wireStackDrag(g0, stack) {
       } else {
         selectedGroupings.clear();
         selectedGroupings.add(g.key);
+        // with a stack open, a click on another stack switches the drawer to it (#655)
+        if (document.querySelector(".stack-loupe:not(.leaving)") && openGrouping && openGrouping !== g.key) expandStack(g, stack);
       }
       paintGroupingSelection();
       return;
@@ -4895,6 +5003,8 @@ document.addEventListener(
     const loupe = document.querySelector(".stack-loupe");
     if (!loupe || loupe.contains(e.target)) return;
     if (!e.target.closest("#library-body")) return; // only the collection area
+    // a press on another stack's picture is that stack's: its click switches the drawer to it (#655)
+    if (e.target.closest(".grouping .stack")) return;
     const onSomething = e.target.closest(".grouping, input, textarea, button, a, select");
     if (onSomething) {
       e.stopPropagation();

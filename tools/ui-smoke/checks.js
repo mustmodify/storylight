@@ -5242,6 +5242,144 @@
       results.push({ name: "the drawer's grab bar (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- stack switching in the open drawer (#655) ----------------------------------------------------
+    // With a stack open the OTHER stacks are dimmed and the open one is outlined; a click on another stack switches
+    // the drawer to it in place (no close and reopen), keeping the drawer's height and saving nothing; the old
+    // photos fade out, the header changes while they are out, the new ones fade in; the open card is scrolled
+    // above the drawer.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), sel: new Set(selectedGroupings) };
+      const lsKeys = [];
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 12 }, (_, i) => mk(`s${i}`, 3));
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g)); // as the app does after drawing the grid
+        selectedGroupings.clear();
+        // transitions off: a computed opacity is then the value, at once (the harness draws frames only now and then, so a
+        // transition would not have run by the time it is read); the fade-in is a Web Animation, read through its keyframes
+        const noMotion = document.createElement("style");
+        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
+        document.head.appendChild(noMotion);
+        const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const titleOf = () => drawer()?.querySelector(".loupe-title")?.textContent || "";
+        const click = (k) => {
+          const st = card(k).querySelector(".stack");
+          const r = st.getBoundingClientRect();
+          const at = { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10, button: 0, pointerId: 31 };
+          st.dispatchEvent(new PointerEvent("pointerdown", at));
+          st.dispatchEvent(new PointerEvent("pointerup", at));
+        };
+        const ls = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+
+        // A is open, with a height of its own
+        expandStack(groupings[0], card("s0").querySelector(".stack"));
+        await wait(800);
+        ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
+        drawer().style.height = "360px";
+        await wait(60);
+        const opacity = (k) => parseFloat(getComputedStyle(card(k)).opacity);
+        ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
+        ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
+        ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
+        ok("the other stacks have none", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle === "none");
+        ok("the whole grid is not dimmed as one", parseFloat(getComputedStyle(body.querySelector(".groupings")).opacity) > 0.95);
+
+        // a stack with a height of its own remembered
+        const idB = groupings[1].uuid || groupings[1].key;
+        saveLoupeH(idB, 300);
+        lsKeys.push(`${LOUPE_H_KEY}:${idB}`);
+        const rememberedB = ls(`${LOUPE_H_KEY}:${idB}`);
+        const lastBefore = ls(`${LOUPE_H_KEY}:last`);
+        const heightBefore = drawer().getBoundingClientRect().height;
+
+        // click B: sample the drawer all the way through
+        const samples = [];
+        const sampler = setInterval(() => {
+          const d = drawer();
+          const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
+          samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
+        }, 8);
+        click("s1");
+        // the fade-in is a running animation: wait for it, then let it finish
+        for (let i = 0; i < 150 && !(drawer() && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
+        const fadeIn = samples.find((x) => x.anim);
+        drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
+        await wait(100);
+        clearInterval(sampler);
+        ok("a click on another stack switches the drawer to it", openGrouping === "s1" && titleOf() === "Stack s1", `${openGrouping} ${titleOf()}`);
+        ok("...with no close in between (a drawer at every sample)", samples.length > 10 && samples.every((x) => x.open), `${samples.filter((x) => !x.open).length} of ${samples.length} samples without a drawer`);
+        ok("...at the same height all the way through (the other stack's remembered 300 px is not applied)", samples.every((x) => Math.abs(x.h - heightBefore) <= 1), `before ${Math.round(heightBefore)}, samples ${[...new Set(samples.map((x) => Math.round(x.h)))]}`);
+        ok("...and the drawer does not slide (its top stays put)", samples.every((x) => Math.abs(x.top - samples[0].top) <= 2), `${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
+        ok("...the remembered heights are untouched (B's own, and the last one)", ls(`${LOUPE_H_KEY}:${idB}`) === rememberedB && ls(`${LOUPE_H_KEY}:last`) === lastBefore, `${ls(`${LOUPE_H_KEY}:${idB}`)} ${ls(`${LOUPE_H_KEY}:last`)}`);
+        const low = Math.min(...samples.map((x) => x.op));
+        ok("the photos fade out (opacity goes to nothing) and come back to full", low < 0.05 && samples[samples.length - 1].op > 0.99, `lowest ${low}, last ${samples[samples.length - 1].op}`);
+        ok("the fade in is an animation from 0 to 1 of about 200 ms", !!fadeIn && Number(fadeIn.anim.from) === 0 && Number(fadeIn.anim.to) === 1 && fadeIn.anim.ms >= 150 && fadeIn.anim.ms <= 250, JSON.stringify(fadeIn && fadeIn.anim));
+        const firstNew = samples.find((x) => x.title === "Stack s1");
+        ok("the header changes while the photos are faded out", !!firstNew && firstNew.op < 0.05, firstNew && String(firstNew.op));
+        ok("the open stack is the outlined one now", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle !== "none" && getComputedStyle(card("s0").querySelector(".stack")).outlineStyle === "none");
+        const figs = [...drawer().querySelectorAll("figure")];
+        ok("the drawer shows B's photos", figs.length === 3 && figs.every((f) => (f.dataset.file || "").startsWith("s1-")), figs.map((f) => f.dataset.file).join());
+
+        // two quick clicks end on the second
+        click("s2");
+        await wait(30);
+        click("s3");
+        for (let i = 0; i < 200 && !(titleOf() === "Stack s3" && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
+        drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
+        await wait(50);
+        ok("two quick clicks end on the second stack", openGrouping === "s3" && titleOf() === "Stack s3" && drawer().querySelectorAll("figure").length === 3 && [...drawer().querySelectorAll("figure")].every((f) => f.dataset.file.startsWith("s3-")), `${openGrouping} ${titleOf()}`);
+        // a double-click on another stack is a click then a dblclick: it switches and stays open
+        click("s4");
+        card("s4").querySelector(".stack").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        for (let i = 0; i < 200 && !(titleOf() === "Stack s4" && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
+        drawer()?.querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
+        await wait(50);
+        ok("a double-click on another stack switches to it and leaves the drawer open", !!drawer() && openGrouping === "s4", `${openGrouping} ${!!drawer()}`);
+        // the card of the open stack sits above the drawer
+        click("s11");
+        for (let i = 0; i < 200 && !(titleOf() === "Stack s11" && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
+        drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
+        await wait(50);
+        const cardRect = card("s11").getBoundingClientRect();
+        const drawerTop = drawer().getBoundingClientRect().top;
+        ok("the open stack's card is scrolled to sit above the drawer", openGrouping === "s11" && cardRect.bottom <= drawerTop + 2, `card bottom ${Math.round(cardRect.bottom)}, drawer top ${Math.round(drawerTop)}`);
+        // closing is as it was
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await wait(100);
+        ok("Esc closes the drawer", !drawer() && !document.body.classList.contains("loupe-open"));
+        ok("...and the stacks are at full brightness again", opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s1")} ${opacity("s5")}`);
+        expandStack(groupings[0], card("s0").querySelector(".stack"));
+        await wait(800);
+        body.querySelector(".groupings").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 200, button: 0, pointerId: 32 }));
+        await wait(100);
+        ok("a press on the collection's empty space still closes the drawer", !drawer(), String(!!drawer()));
+      } finally {
+        document.querySelectorAll("style").forEach((st) => { if (st.textContent.startsWith("*, *::before, *::after { transition: none")) st.remove(); });
+        closeLoupe();
+        document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
+        lsKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        selectedGroupings.clear();
+        saved.sel.forEach((k) => selectedGroupings.add(k));
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "stack switching (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
