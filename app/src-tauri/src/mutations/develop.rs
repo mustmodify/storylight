@@ -557,6 +557,33 @@ mod tests {
         assert!(wrong.is_empty(), "range_of and develop.js's sliders disagree:\n{}", wrong.join("\n"));
     }
 
+    /// #102: ui/paste.js keeps its own list of the setting groups (the card Copy opens); it must say what `GROUPS` says,
+    /// and tick by default the groups `DEFAULT_GROUPS` names.
+    #[test]
+    fn paste_js_setting_groups_match_the_rust_groups() {
+        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/paste.js")).unwrap();
+        let start = ui.find("const SETTINGS_GROUPS = [").expect("paste.js declares SETTINGS_GROUPS");
+        let block = &ui[start..][..ui[start..].find("
+];").expect("the list ends")];
+        let quoted = |s: &str| -> Vec<String> { s.split('"').skip(1).step_by(2).map(str::to_string).collect() };
+        let mut js: Vec<(String, String, bool, Vec<String>)> = Vec::new();
+        for line in block.lines().filter(|l| l.trim_start().starts_with("{ id: ")) {
+            let after = |label: &str| &line[line.find(label).unwrap_or_else(|| panic!("{line}: no {label}")) + label.len()..];
+            let id = quoted(after("id: ")).remove(0);
+            let name = quoted(after("name: ")).remove(0);
+            let on = after("on: ").starts_with("true");
+            let keys = quoted(&line[line.find("keys: [").expect("keys") + 6..]);
+            js.push((id, name, on, keys));
+        }
+        assert_eq!(js.len(), GROUPS.len(), "paste.js lists {} groups, GROUPS {}", js.len(), GROUPS.len());
+        for ((id, name, on, keys), (rid, rname, rkeys)) in js.iter().zip(GROUPS) {
+            assert_eq!(id, rid, "group ids, in order");
+            assert_eq!(name, rname, "{id}: label");
+            assert_eq!(*on, DEFAULT_GROUPS.contains(&rid), "{id}: ticked by default");
+            assert_eq!(keys.iter().map(String::as_str).collect::<Vec<_>>(), rkeys.to_vec(), "{id}: settings");
+        }
+    }
+
     /// A stored edit counts as an edit only when it changes the picture from
     /// what Develop shows for an untouched photo of that kind. Develop saves
     /// the whole panel on every save (ui/develop.js), so a row can say a lot and

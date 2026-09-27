@@ -3269,6 +3269,8 @@ mod tests {
         let mut expected: Vec<&str> =
             storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         expected.push("exposure"); // written separately, same hazard
+        // the crop block is written from keys named in `our_props` itself (#102)
+        expected.extend(["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]);
 
         for key in expected {
             assert!(
