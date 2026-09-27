@@ -2090,21 +2090,31 @@ pub fn library_recycle_file(
 /// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
 /// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
 /// rather than a delete.
+///
+/// It never deletes for good (SPEC N-4): a card, a USB stick or a network share has no
+/// Recycle Bin, so those are refused up front ([`recycle_refusal`]); `FOF_WANTNUKEWARNING`
+/// makes the shell ask before it destroys a file it could not recycle on a drive where the
+/// bin is off or full (#253). The catalog's path has forward slashes and the shell wants
+/// native ones (#254).
 fn recycle(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE,
         SHFILEOPSTRUCTW,
     };
 
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let native = native_path(path);
+    if let Some(why) = recycle_refusal(&native, drive_type_of(&native)) {
+        return Err(why);
+    }
+    let mut from: Vec<u16> = std::ffi::OsStr::new(&native).encode_wide().collect();
     from.push(0);
     from.push(0); // the list terminator, on top of the string's own NUL
 
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE as u32,
         pFrom: windows::core::PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16,
         ..Default::default()
     };
     let rc = unsafe { SHFileOperationW(&mut op) };
@@ -2115,6 +2125,56 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
         return Err("aborted".into());
     }
     Ok(())
+}
+
+/// The path with native separators: the catalog keeps forward slashes, which the shell's
+/// file-operation API may not take.
+fn native_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('/', "\\")
+}
+
+/// `GetDriveTypeW` for the drive a native path is on: 3 (fixed), 2 (removable), 4 (network),
+/// 0 or 1 (unknown). A `\\server\share` path is a network share without asking.
+fn drive_type_of(native: &str) -> u32 {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    if native.starts_with("\\\\") {
+        return 4;
+    }
+    let root: String = native.chars().take(2).chain("\\".chars()).collect();
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) }
+}
+
+/// Why this file must not go to the shell's recycle call, if it must not: only a fixed drive
+/// has a Recycle Bin to hold it, and the shell takes at most 259 characters.
+fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
+    const DRIVE_FIXED: u32 = 3;
+    if drive_type != DRIVE_FIXED {
+        return Some("this drive (a card, a USB stick or a network share) has no Recycle Bin, and Storylight never deletes a file for good; delete it in File Explorer if you want it gone".into());
+    }
+    if native.chars().count() >= 260 {
+        return Some("the path is too long for the Recycle Bin (260 characters or more)".into());
+    }
+    None
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::*;
+
+    /// #253, #254: a bin-less drive and an over-long path are refused, never deleted; the catalog's
+    /// slashes become the shell's backslashes.
+    #[test]
+    fn recycle_refuses_a_drive_without_a_bin_and_a_long_path_and_uses_native_slashes() {
+        assert_eq!(native_path(std::path::Path::new("E:/Photos/a.cr3")), "E:\\Photos\\a.cr3");
+        assert!(recycle_refusal("E:\\Photos\\a.cr3", 3).is_none());
+        for kind in [0, 1, 2, 4, 5] {
+            assert!(recycle_refusal("E:\\Photos\\a.cr3", kind).is_some(), "drive type {kind} must be refused");
+        }
+        assert_eq!(drive_type_of("\\\\nas\\photos\\a.cr3"), 4, "a share is a network drive");
+        let long = format!("C:\\{}", "a".repeat(260));
+        assert!(recycle_refusal(&long, 3).unwrap().contains("too long"));
+    }
 }
 
 #[cfg(test)]
