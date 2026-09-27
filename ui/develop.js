@@ -1181,6 +1181,10 @@ listen("viewport://pointer", (ev) => {
     onWbPointer(ev.payload);
     return;
   }
+  if (typeof huePick !== "undefined" && huePick) {
+    onHuePointer(ev.payload);
+    return;
+  }
   onViewportPointer(ev.payload);
   onZoomPointer(ev.payload);
 });

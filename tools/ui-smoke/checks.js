@@ -520,6 +520,47 @@
     }
   });
 
+  section("pick a hue from the photo", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    const wasPath = currentDevelopPath;
+    const dev = views.develop, wasActive = dev.classList.contains("active"), wasAspect = baseDisplayAspect;
+    try {
+      dev.classList.add("active");
+      baseDisplayAspect = 2;
+      currentDevelopPath = "E:/x/a.cr3";
+      developState.masks = [{ ...newLuminanceMask(1), components: [newComponent("luminance"), { ...newComponent("hue"), hue: 10 }] }];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      ok("only a hue range has the pick button", !host.querySelector('[data-hue-pick="0"]') && !!host.querySelector('[data-hue-pick="1"]'));
+      host.querySelector('[data-hue-pick="1"]').click();
+      ok("clicking it starts a pick for that range", !!huePick && huePick.mi === 0 && huePick.ci === 1);
+      ok("...and the button says so", /Click a colour/.test(host.querySelector('[data-hue-pick="1"]').textContent));
+      const n0 = sentTo("develop.hue.get").length;
+      onHuePointer({ kind: "down", x: 250, y: 250, w: 1000, h: 500 });
+      const sent = sentTo("develop.hue.get").slice(n0);
+      ok("a press on the photo asks for the hue there, in fractions of the frame", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && Math.abs(sent[0].args.payload.x - 0.25) < 1e-6 && Math.abs(sent[0].args.payload.y - 0.5) < 1e-6, JSON.stringify(sent));
+      applyPickedHue(0, 1, { hue: 123.4, saturation: 50 });
+      const c = developState.masks[0].components[1];
+      ok("the answer sets that range's hue and nothing else of it", c.hue === 123.4 && c.width === 40 && c.min_sat === 20 && developState.masks[0].components[0].lo === 50, JSON.stringify(c));
+      ok("...and ends the pick", huePick === null);
+      host.querySelector('[data-hue-pick="1"]').click();
+      host.querySelector('[data-hue-pick="1"]').click();
+      ok("pressing the button again cancels it", huePick === null);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      huePick = null;
+      developState.masks = savedMasks;
+      currentDevelopPath = wasPath;
+      dev.classList.toggle("active", wasActive);
+      baseDisplayAspect = wasAspect;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("an AI selection in a mask", () => {
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
