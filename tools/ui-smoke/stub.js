@@ -93,11 +93,13 @@ const CANNED = {
         ],
       },
       {
-        id: "light", title: "Light", rows: [],
+        id: "light", title: "Light", rows: [
+          { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", graded: true, grade: 2.1, note: "on the preview" },
+          { id: "blown_share", name: "Highlights blown", value: null, unit: "% of frame", graded: true, grade: null, note: null },
+          { id: "bright_area", name: "Bright area", value: 20, unit: "% of frame", graded: false, grade: null, note: null },
+        ],
         subsections: [
-          { id: "light-blown", title: "Blown out", subsections: [], rows: [
-            { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", graded: true, grade: 2.1, note: "on the preview" },
-            { id: "blown_share", name: "Blown pixels", value: null, unit: "% of frame", graded: true, grade: null, note: null },
+          { id: "light-details", title: "Details", collapsed: true, subsections: [], rows: [
             { id: "near_white", name: "Near-white pixels", value: 6, unit: "% of frame", graded: false, grade: null, note: null },
           ] },
         ],

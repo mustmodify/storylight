@@ -33,14 +33,15 @@
 //! section that appear only when one was detected. The report also carries
 //! the boxes ([`Report::overlay`]) for the view to draw over the photo.
 //!
-//! Tone: the one brightness, contrast and colour measurement (`crate::tone`,
-//! on the 320 px thumbnail), which the rank's exposure, contrast and colour
-//! grades and the develop-state tags all read, each number beside the grade it
-//! feeds and naming the tag that reads it. Each value is shown once: the rank's
-//! contrast and colour sub-scores are those grades, so they have no rows of
-//! their own; Colour shows the rest of the same measurement (saturation,
-//! channel means, cast). Light shows the rank's exposure, which caps the tone
-//! grade by blown area and the light on the person, and the blown area.
+//! Light (#679; it was Light and Tone): the one brightness, contrast and blown measurement. Six main rows, one per
+//! idea: the rank's Exposure score, Brightness, Highlights blown (the raw's when there is one), Largest blown
+//! region, Shadows clipped and Contrast, then Bright area and Dark area (ungraded); a collapsed Details subsection
+//! holds the rest (what the blown share is judged on, the raw's per-channel counts, the preview's blown and
+//! near-white numbers, the thumbnail's clipped highlights, Brightness deviation). The thumbnail numbers
+//! (`crate::tone`, 320 px) are what the rank's exposure and contrast grades and the develop-state tags read, each
+//! beside the grade it feeds and naming the tag that reads it. Each value is shown once: the rank's contrast and
+//! colour sub-scores are those grades, so they have no rows of their own; Colour shows Colourfulness (its grade) and
+//! the rest of the same measurement (saturation, channel means, cast).
 //!
 //! Not built, so not shown: by-zone light, "percentage sharp" (waits on the
 //! focus map, TODO #164), other subjects (buildings, animals).
@@ -119,7 +120,7 @@ pub struct Section {
     pub title: String,
     /// Rows directly under the title.
     pub rows: Vec<Row>,
-    /// Groups within the section (Light has overall, blown out, crushed).
+    /// Groups within the section (Light has Details).
     pub subsections: Vec<Section>,
     /// The rows are lists of chips, drawn full width under the title with no name, value or grade columns (the Tags
     /// card, #677). The view needs to know no section by name for that.
@@ -259,7 +260,6 @@ pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
     vec![
         Box::new(Tags),
         Box::new(Light),
-        Box::new(Tone),
         Box::new(Detail),
         Box::new(Colour),
         Box::new(SubjectsSummary),
@@ -499,26 +499,86 @@ impl SectionPresenter for Light {
         let b: Option<&BlownArea> = judged.as_ref().map(|j| &j.0);
         let source = judged.as_ref().map(|j| &j.1);
         let exposure = f.sub.map(|p| p.1);
+        // The thumbnail's numbers (`crate::tone`), each with the grade it feeds and the develop-state tag that reads
+        // it. The grades are judged from the stored measurement on every read (`crate::rubric::tone`).
+        let t = f.measured.current_stats();
+        let exposure_grade = t
+            .and_then(|t| {
+                Exposure.score(
+                    Quantity::new(t.clip_high, Unit::FrameFraction),
+                    Quantity::new(t.clip_low, Unit::FrameFraction),
+                    Quantity::new(t.luma_mean, Unit::MeanBrightness),
+                )
+            })
+            .map(Score::get);
+        let share = |v: Option<f64>| v.map(|v| round(v * 100.0, 2));
 
-        let rows = vec![row(
-            "exposure_score",
-            "Exposure score (rank)",
-            exposure.map(|e| round(e as f64, 2)),
-            "0-1",
-            graded(&SubScoreRubric, exposure.map(f64::from)),
-            "The rank's exposure sub-score: the Tone section's exposure grade (over four), capped by the blown-area grade (Blown out, below: the raw's when there is one, else the preview's) and by the light on the judged person and face.",
-        )];
+        let (blown_main, mut details) = blown_rows(b, source, preview, f);
+        // the thumbnail's clipped highlights: the exposure grade's input, not the judged blown share above
+        details.push(row(
+            "hi_clip_thumb",
+            "Clipped highlights (thumbnail)",
+            share(t.map(|t| t.clip_high)),
+            "% of frame",
+            exposure_grade,
+            &format!("Pixels at brightness 251 or more. {THUMB} Feeds the exposure grade, judged with clipped shadows and mean brightness: more than 1% starts to cost. 5% or more is tagged blown-highlights. This is not the Highlights blown row above, which is the raw's when there is one; the exposure grade still reads this thumbnail number (making it read the judged share would change ranks, and is a separate decision)."),
+        ));
+        details.push(row(
+            "brightness_std",
+            "Brightness deviation",
+            t.map(|t| round(t.luma_std, 1)),
+            "of 255",
+            None,
+            &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
+        ));
 
-        let blown = section("light-blown", "Blown out", blown_rows(f, b, source, preview), vec![]);
+        let mut rows = vec![
+            row(
+                "exposure_score",
+                "Exposure score (rank)",
+                exposure.map(|e| round(e as f64, 2)),
+                "0-1",
+                graded(&SubScoreRubric, exposure.map(f64::from)),
+                "The rank's exposure sub-score: the exposure grade (Brightness, Shadows clipped and the thumbnail's clipped highlights under Details, over four), capped by the blown-area grade (Highlights blown and Largest blown region: the raw's when there is one, else the preview's) and by the light on the judged person and face.",
+            ),
+            row(
+                "brightness",
+                "Brightness",
+                t.map(|t| round(t.luma_mean, 1)),
+                "of 255",
+                exposure_grade,
+                &format!("The mean. {THUMB} Feeds the exposure grade: below 70 or above 190 starts to cost, softly, so low-key and high-key frames are not ruled out. Below 60 is tagged underexposed, above 195 overexposed."),
+            ),
+        ];
+        rows.extend(blown_main);
+        rows.push(row(
+            "shadows_clipped",
+            "Shadows clipped",
+            share(t.map(|t| t.clip_low)),
+            "% of frame",
+            exposure_grade,
+            &format!("Pixels at brightness 4 or less. {THUMB} Feeds the exposure grade: more than 2% starts to cost. 5% or more is tagged crushed-blacks."),
+        ));
+        rows.push(row(
+            "contrast",
+            "Contrast",
+            t.map(|t| round(t.luma_spread, 0)),
+            "of 255",
+            graded(&ContrastRubric, t.map(|t| t.luma_spread)),
+            &format!("The brightness spread: the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
+        ));
+        rows.push(row("bright_area", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")));
+        rows.push(row("dark_area", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")));
 
-        body(rows, vec![blown])
+        let details = Section { collapsed: true, ..section("light-details", "Details", details, vec![]) };
+        body(rows, vec![details])
     }
 }
 
-/// The Blown out rows: what the frame is judged on and where it came from,
-/// then the raw's own counts per channel when it was measured, then the
-/// preview's numbers.
-fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource>, preview: Option<&BlownArea>) -> Vec<Row> {
+/// The blown rows, as (main, details): the judged share and largest region are Light's own rows (the raw's when
+/// there is one); what the frame is judged on and where it came from, the raw's own counts per channel when it was
+/// measured, and the preview's numbers go under Details.
+fn blown_rows(b: Option<&BlownArea>, source: Option<&BlownSource>, preview: Option<&BlownArea>, f: &FrameFacts) -> (Vec<Row>, Vec<Row>) {
     let (tag, how) = match source {
         Some(BlownSource::Raw) => (
             " (raw)".to_string(),
@@ -545,15 +605,6 @@ fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource
             None,
             "Which measure the blown grades, the issue and the rank use: the raw's when there is one (measured on this frame, or inferred from a sibling and named), otherwise the camera's preview.",
         ),
-        row(
-            "blown_largest",
-            &format!("Largest blown region{tag}"),
-            pct(b.map(|b| b.largest_blown)),
-            "% of frame",
-            graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
-            &format!("The biggest connected blown patch. One large patch counts more than the same area as scattered sparkle. {how}"),
-        ),
-        row("blown", &format!("Blown pixels{tag}"), pct(b.map(|b| b.blown)), "% of frame", graded(&BlownShare, b.map(|b| b.blown as f64)), &how),
     ];
     if let Some(crate::rawcheck::RawBlown::Measured { clip: c }) = &f.measured.raw_blown {
         let raw = "Counted on this frame's raw sensor data (photosites at 99.5% of the white level or more). Not graded: only every channel clipped is graded as blown.";
@@ -577,93 +628,21 @@ fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource
         &format!("The biggest connected patch at brightness 235 or more: a looser band, so a patch just under the clip shows. {p_note}"),
     ));
     rows.push(row("near_white", "Near-white pixels (preview)", pct(preview.map(|b| b.near_white)), "% of frame", None, &format!("Pixels at brightness 235 or more. {p_note}")));
-    rows
+    let main = vec![
+        row("blown", &format!("Highlights blown{tag}"), pct(b.map(|b| b.blown)), "% of frame", graded(&BlownShare, b.map(|b| b.blown as f64)), &format!("The share of the frame that is blown, on what the frame is judged on (Details says which). {how}")),
+        row(
+            "blown_largest",
+            &format!("Largest blown region{tag}"),
+            pct(b.map(|b| b.largest_blown)),
+            "% of frame",
+            graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
+            &format!("The biggest connected blown patch. One large patch counts more than the same area as scattered sparkle. {how}"),
+        ),
+    ];
+    (main, rows)
 }
 
-/// The one tone measurement (`crate::tone`): each number with the grade it
-/// feeds and the develop-state tag that reads it. The grades are judged from
-/// the stored measurement on every read (`crate::rubric::tone`).
-struct Tone;
-
-impl SectionPresenter for Tone {
-    fn id(&self) -> &'static str {
-        "tone"
-    }
-    fn title(&self) -> &'static str {
-        "Tone"
-    }
-    fn applies(&self, _: &FrameFacts) -> bool {
-        true
-    }
-    fn present(&self, f: &FrameFacts) -> Body {
-        let t = f.measured.current_stats();
-        let exposure = t
-            .and_then(|t| {
-                Exposure.score(
-                    Quantity::new(t.clip_high, Unit::FrameFraction),
-                    Quantity::new(t.clip_low, Unit::FrameFraction),
-                    Quantity::new(t.luma_mean, Unit::MeanBrightness),
-                )
-            })
-            .map(Score::get);
-        let share = |v: Option<f64>| v.map(|v| round(v * 100.0, 2));
-        let rows = vec![
-            row(
-                "tone_hi_clip",
-                "Clipped highlights",
-                share(t.map(|t| t.clip_high)),
-                "% of frame",
-                exposure,
-                &format!("Pixels at brightness 251 or more. {THUMB} Feeds the exposure grade, judged with clipped shadows and mean brightness: more than 1% starts to cost. 5% or more is tagged blown-highlights."),
-            ),
-            row(
-                "tone_lo_clip",
-                "Clipped shadows",
-                share(t.map(|t| t.clip_low)),
-                "% of frame",
-                exposure,
-                &format!("Pixels at brightness 4 or less. {THUMB} Feeds the exposure grade: more than 2% starts to cost. 5% or more is tagged crushed-blacks."),
-            ),
-            row(
-                "tone_mean",
-                "Mean brightness",
-                t.map(|t| round(t.luma_mean, 1)),
-                "of 255",
-                exposure,
-                &format!("{THUMB} Feeds the exposure grade: below 70 or above 190 starts to cost, softly, so low-key and high-key frames are not ruled out. Below 60 is tagged underexposed, above 195 overexposed."),
-            ),
-            row(
-                "tone_spread",
-                "Brightness spread",
-                t.map(|t| round(t.luma_spread, 0)),
-                "of 255",
-                graded(&ContrastRubric, t.map(|t| t.luma_spread)),
-                &format!("Brightness at the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
-            ),
-            row(
-                "tone_std",
-                "Brightness deviation",
-                t.map(|t| round(t.luma_std, 1)),
-                "of 255",
-                None,
-                &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
-            ),
-            row("tone_bright", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")),
-            row("tone_dark", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")),
-            row(
-                "tone_colourfulness",
-                "Colourfulness",
-                t.map(|t| round(t.colourfulness, 1)),
-                "index",
-                graded(&ColourRubric, t.map(|t| t.colourfulness)),
-                &format!("Hasler-Susstrunk colourfulness: about 0 for grey, 100 or more for vivid. {THUMB} The colour grade: 4 at 80 or more; a mild reward with a low weight in the rank."),
-            ),
-        ];
-        body(rows, vec![])
-    }
-}
-
-/// Where every Tone and Colour number comes from.
+/// Where every Light and Colour thumbnail number comes from.
 const THUMB: &str = "On the 320 px thumbnail of the camera's embedded preview (the grid's), not the raw.";
 
 struct Detail;
@@ -731,8 +710,17 @@ impl SectionPresenter for Colour {
             }
             .to_string()
         });
+        let colourfulness = s.map(|s| round(s.colourfulness, 1));
         body(
             vec![
+                row(
+                    "colourfulness",
+                    "Colourfulness",
+                    colourfulness,
+                    "index",
+                    graded(&ColourRubric, s.map(|s| s.colourfulness)),
+                    &format!("Hasler-Susstrunk colourfulness: about 0 for grey, 100 or more for vivid. {THUMB} The colour grade: 4 at 80 or more; a mild reward with a low weight in the rank."),
+                ),
                 row("chroma", "Saturation", s.map(|s| round(s.chroma_mean * 100.0, 1)), "% mean", None, &format!("Mean saturation across the frame. {THUMB} Below 10% is tagged muted, above 35% vivid.")),
                 row("r_mean", "Mean red", s.map(|s| round(s.r_mean, 1)), "of 255", None, THUMB),
                 row("g_mean", "Mean green", s.map(|s| round(s.g_mean, 1)), "of 255", None, THUMB),
@@ -1393,7 +1381,7 @@ mod tests {
         assert!(sec(&r, "quality").rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
     }
 
-    /// With a raw count, the Blown out rows and the grades come from the raw,
+    /// With a raw count, the Highlights blown rows and the grades come from the raw,
     /// say so, and keep the preview's numbers ungraded beside them.
     #[test]
     fn the_raw_is_shown_and_graded_when_present_and_the_preview_is_kept_ungraded() {
@@ -1607,7 +1595,7 @@ mod tests {
         assert!(t.contains("Largest blown region (preview): 2 % of frame  (grade "), "{t}");
         assert!(t.contains("Mean brightness: 118.4 of 255  (grade "), "{t}");
         assert!(!t.contains("512 px)"), "no second brightness measurement: {t}");
-        assert!(t.contains("Light") && t.contains("Blown out") && t.contains("Quality summary"));
+        assert!(t.contains("Light") && t.contains("Details") && t.contains("Quality summary"));
     }
 
     #[test]

@@ -1117,7 +1117,7 @@ JW's rulings (2026-08-30, relayed by the coordinator), built:
 
 Decided while building it (tonestore's, reversible):
 
-- **Placement:** Tone is its own top-level section, right after Light.
+- **Placement:** Tone is its own top-level section, right after Light. (Superseded 2026-10-03, #679: JW said "yes merge"; Light and Tone are one Light section.)
   Reverse: move `Box::new(Tone)` in `presenters()` or make it a Light
   subsection.
 - **What moved, what stayed.** The "Contrast score" (Light) and "Colour score"
