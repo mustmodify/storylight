@@ -28,7 +28,15 @@ const TOPIC_PAUSE: &str = "control/pause";
 /// reaches nobody, which is the same no-op as before.
 #[tauri::command]
 pub fn library_pause_background(path: String, paused: bool) {
+    // A pause is a lease (#255): it lapses unless the screen renews it, so a screen that never says "carry on" cannot
+    // leave the scan, and every chore behind it, parked for good.
+    crate::pause::note(&path, paused);
     crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": paused }));
+}
+
+/// The resume for a pause that lapsed (the lease watchdog's).
+pub fn resume_background(path: &str) {
+    crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": false }));
 }
 
 /// The mailbox key for a collection: its canonical key, so the UI's path matches

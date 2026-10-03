@@ -5854,6 +5854,41 @@
       results.push({ name: "home unfinished imports (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a pause of the scan is held while the request is out (#255) ---------------------------------------
+    // The backend lets a pause lapse after 10 s unless it is renewed, so a screen that goes away mid-request cannot
+    // leave the scan parked. While a stack edit is in flight the screen renews; the resume stops the renewing.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const was = PAUSE_RENEW_MS;
+      try {
+        PAUSE_RENEW_MS = 40;
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "library_pause_background").map((c) => c.args);
+        const before = calls().length;
+        const release = await holdBackground("E:/x/shoot");
+        ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
+        await wait(260);
+        const during = calls().slice(before);
+        ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
+        await release();
+        const after = calls().slice(before);
+        ok("releasing sends the resume for the same collection", after[after.length - 1].paused === false && after[after.length - 1].path === "E:/x/shoot", JSON.stringify(after[after.length - 1]));
+        const n = calls().length;
+        await wait(200);
+        ok("...and the renewing stops", calls().length === n, `${calls().length - n} more`);
+        // a collection that was left (openCollection gone) is still resumed under its own path
+        const release2 = await holdBackground("E:/y/other");
+        const keep = openCollection;
+        openCollection = null;
+        await release2();
+        openCollection = keep;
+        ok("the resume goes to the collection that was paused even when none is open by then", calls().slice(-1)[0].path === "E:/y/other" && calls().slice(-1)[0].paused === false, JSON.stringify(calls().slice(-1)[0]));
+      } finally {
+        PAUSE_RENEW_MS = was;
+      }
+    } catch (e) {
+      results.push({ name: "the pause lease keepalive (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

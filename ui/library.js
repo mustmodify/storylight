@@ -799,6 +799,20 @@ function pauseBackground(paused, path = openCollection && openCollection.path) {
   return invoke("library_pause_background", { path, paused }).catch(() => {});
 }
 
+/// How often a held pause is renewed. The backend lets a pause lapse after 10 s without a renewal (#255), so a screen
+/// that goes away mid-request cannot leave the scan parked; while the request is out this keeps the pause up.
+let PAUSE_RENEW_MS = 3000;
+
+/// Pause the collection's background work and keep it paused until the returned function is called (the resume).
+async function holdBackground(path) {
+  await pauseBackground(true, path);
+  const timer = setInterval(() => pauseBackground(true, path), PAUSE_RENEW_MS);
+  return () => {
+    clearInterval(timer);
+    return pauseBackground(false, path);
+  };
+}
+
 /// Fold the backend's authoritative stacks into the on-screen ones DURING a scan.
 /// Mid-scan the backend only knows the *persisted* stacks (the streamed clusters
 /// aren't saved yet), so adopting it wholesale would wipe everything still
@@ -1135,12 +1149,12 @@ if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
 async function stackUpdate({ uuid = null, images = null }) {
   if (!openCollection) return;
   const path = openCollection.path;
-  await pauseBackground(true, path);
+  const release = await holdBackground(path);
   try {
     const persisted = await stackRequest({ path, uuid, images });
     if (adoptStacks(path, persisted)) renderCollection();
   } finally {
-    pauseBackground(false, path);
+    release();
   }
 }
 
@@ -4294,7 +4308,7 @@ function wireFrameDrag(fig, g, panel) {
         .filter(Boolean);
     }
 
-    await pauseBackground(true, path); // the user's move preempts the scan
+    const release = await holdBackground(path); // the user's move preempts the scan
     try {
       if (s.target) {
         // Dropped on a stack: add these frames to that stack. Exclusive
@@ -4324,7 +4338,7 @@ function wireFrameDrag(fig, g, panel) {
     } catch (e) {
       alert(`Could not update stacks: ${e}`);
     } finally {
-      pauseBackground(false, path);
+      release();
     }
     renderCollection();
   };
