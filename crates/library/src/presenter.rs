@@ -124,6 +124,8 @@ pub struct Section {
     /// The rows are lists of chips, drawn full width under the title with no name, value or grade columns (the Tags
     /// card, #677). The view needs to know no section by name for that.
     pub chips: bool,
+    /// Starts collapsed (a Details subsection, #679); the view lets the user open it.
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -472,7 +474,7 @@ fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Grade {
 fn section(id: &str, title: &str, mut rows: Vec<Row>, subsections: Vec<Section>) -> Section {
     let (mut first, rest): (Vec<Row>, Vec<Row>) = rows.drain(..).partition(|r| r.graded);
     first.extend(rest);
-    Section { id: id.into(), title: title.into(), rows: first, subsections, chips: false }
+    Section { id: id.into(), title: title.into(), rows: first, subsections, chips: false, collapsed: false }
 }
 
 // ------------------------------------------------------------------- sections
@@ -1279,7 +1281,7 @@ mod tests {
     fn the_report_has_every_section_and_every_row_has_a_name_and_a_unit_or_text() {
         let r = report(measured());
         let ids: Vec<_> = r.sections.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["tags", "light", "tone", "detail", "colour", "subjects", "shot", "library", "quality"]);
+        assert_eq!(ids, ["tags", "light", "detail", "colour", "subjects", "shot", "library", "quality"]);
         for s in &r.sections {
             for row in all_rows(s) {
                 assert!(!row.name.is_empty() && !row.id.is_empty());
@@ -1302,7 +1304,7 @@ mod tests {
     #[test]
     fn a_missing_measurement_is_a_dash_not_a_crash() {
         let r = report(Measured::default());
-        assert_eq!(r.sections.len(), 9);
+        assert_eq!(r.sections.len(), 8);
         for s in r.sections.iter().filter(|s| s.id != "library") {
             for row in all_rows(s).into_iter().filter(|r| r.id != "detector") {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
@@ -1645,40 +1647,71 @@ mod tests {
         }
     }
 
-    /// The Tone section lists each tone measurement with its unit and, beside
-    /// it, the grade the rubric judges from it.
+    /// #679: Light and Tone are one section. Light's main rows are one per idea, in the order the view shows them; every
+    /// measure either section had appears exactly once in the report (main, Details or Colour), and the Details
+    /// subsection starts collapsed.
     #[test]
-    fn the_tone_section_lists_each_measurement_with_its_unit_and_the_grade_it_feeds() {
+    fn light_is_one_section_with_six_main_rows_and_a_collapsed_details() {
+        let mut m = measured();
+        m.raw_blown = Some(crate::rawcheck::RawBlown::Measured { clip: crate::RawClip::default() });
+        let r = report(m);
+        assert!(r.sections.iter().all(|s| s.id != "tone"), "no Tone section any more");
+        let light = sec(&r, "light");
+        let main: Vec<_> = light.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(main, ["exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area"], "the six graded rows, then the ungraded two (#678)");
+        assert_eq!(light.subsections.len(), 1);
+        let details = &light.subsections[0];
+        assert_eq!((details.id.as_str(), details.title.as_str(), details.collapsed), ("light-details", "Details", true));
+        assert!(!light.collapsed, "only Details starts collapsed");
+        // every old measure once, wherever it went
+        let all = all_rows(light);
+        for id in [
+            "exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "blown_source", "raw_any",
+            "raw_any_largest", "raw_r", "raw_g1", "raw_g2", "raw_b", "preview_blown_largest", "preview_blown", "near_white_largest", "near_white", "hi_clip_thumb",
+            "brightness_std",
+        ] {
+            assert_eq!(all.iter().filter(|r| r.id == id).count(), 1, "{id}");
+            if !main.contains(&id) {
+                assert!(details.rows.iter().any(|r| r.id == id), "{id} belongs under Details");
+            }
+        }
+        let everywhere: Vec<_> = r.sections.iter().flat_map(|s| all_rows(s)).collect();
+        assert!(everywhere.iter().filter(|r| r.id == "colourfulness").count() == 1 && find(sec(&r, "colour"), "colourfulness").is_some(), "Colourfulness is in Colour");
+        assert!(everywhere.iter().all(|r| !r.id.starts_with("tone_")), "no row keeps a tone_ id");
+        // one "Highlights" row, not two
+        assert_eq!(everywhere.iter().filter(|r| r.name.starts_with("Highlights")).count(), 1);
+    }
+
+    /// #679: the same grades from the same measures as when they were two sections, and the rank's sub-scores are
+    /// those grades over four.
+    #[test]
+    fn the_merge_changes_no_grade() {
         let r = report(measured());
-        let order = ids(&r);
-        assert_eq!(order.iter().position(|s| *s == "tone"), Some(order.iter().position(|s| *s == "light").unwrap() + 1), "{order:?}");
-        let tone = sec(&r, "tone");
-        let ids: Vec<_> = tone.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["tone_hi_clip", "tone_lo_clip", "tone_mean", "tone_spread", "tone_colourfulness", "tone_std", "tone_bright", "tone_dark"], "graded rows first (#678), each block in the presenter's order");
-        let get = |id: &str| find(tone, id).unwrap().clone();
+        let light = sec(&r, "light");
+        let get = |id: &str| find(light, id).unwrap().clone();
         let num = |r: &Row| match &r.value {
             Some(Value::Num(n)) => *n,
             v => panic!("{v:?}"),
         };
-        assert_eq!((num(&get("tone_hi_clip")), get("tone_hi_clip").unit.as_deref()), (2.0, Some("% of frame")));
-        assert_eq!((num(&get("tone_lo_clip")), get("tone_lo_clip").unit.as_deref()), (0.5, Some("% of frame")));
-        assert_eq!((num(&get("tone_mean")), get("tone_mean").unit.as_deref()), (118.4, Some("of 255")));
-        assert_eq!((num(&get("tone_spread")), get("tone_spread").unit.as_deref()), (150.0, Some("of 255")));
-        assert_eq!((num(&get("tone_colourfulness")), get("tone_colourfulness").unit.as_deref()), (40.0, Some("index")));
-        assert_eq!((num(&get("tone_std")), num(&get("tone_bright")), num(&get("tone_dark"))), (50.0, 20.0, 0.0));
-        for id in ["tone_std", "tone_bright", "tone_dark"] {
+        assert_eq!((num(&get("hi_clip_thumb")), get("hi_clip_thumb").unit.as_deref()), (2.0, Some("% of frame")));
+        assert_eq!((num(&get("shadows_clipped")), get("shadows_clipped").unit.as_deref()), (0.5, Some("% of frame")));
+        assert_eq!((num(&get("brightness")), get("brightness").unit.as_deref()), (118.4, Some("of 255")));
+        assert_eq!((num(&get("contrast")), get("contrast").unit.as_deref()), (150.0, Some("of 255")));
+        assert_eq!((num(&get("brightness_std")), num(&get("bright_area")), num(&get("dark_area"))), (50.0, 20.0, 0.0));
+        for id in ["brightness_std", "bright_area", "dark_area"] {
             assert_eq!(get(id).grade, None, "{id} feeds a tag, not a grade");
         }
-
         let exposure = crate::rubric::tone::Exposure.judge(0.02, 0.005, 118.4).get();
-        for id in ["tone_hi_clip", "tone_lo_clip", "tone_mean"] {
+        for id in ["hi_clip_thumb", "shadows_clipped", "brightness"] {
             assert_eq!(get(id).grade, Some(exposure), "{id} feeds the exposure grade");
         }
-        assert_eq!(get("tone_spread").grade, Some(ContrastRubric.judge(150.0).get()));
-        assert_eq!(get("tone_colourfulness").grade, Some(2.0), "colourfulness 40 of the 80 that earns a 4");
-        // The rank's sub-scores are those same grades over four.
+        assert_eq!(get("contrast").grade, Some(ContrastRubric.judge(150.0).get()));
+        let colourfulness = find(sec(&r, "colour"), "colourfulness").unwrap().clone();
+        assert_eq!((num(&colourfulness), colourfulness.unit.as_deref()), (40.0, Some("index")));
+        assert_eq!(colourfulness.grade, Some(2.0), "colourfulness 40 of the 80 that earns a 4");
         let sub = FrameFacts::from_measured(measured(), Stored::default(), no_models()).sub.unwrap();
-        assert_eq!((sub.2 * 4.0, sub.3 * 4.0), (get("tone_spread").grade.unwrap(), get("tone_colourfulness").grade.unwrap()));
+        assert_eq!((sub.2 * 4.0, sub.3 * 4.0), (get("contrast").grade.unwrap(), colourfulness.grade.unwrap()));
+        assert_eq!(sec(&r, "colour").rows[0].id, "colourfulness", "its grade puts it first in Colour (#678)");
     }
 
     /// Each value is shown once: the contrast and colour sub-scores are the
@@ -1696,7 +1729,7 @@ mod tests {
             assert!(r.sections.iter().all(|s| find(s, gone).is_none()), "{gone} repeats a Tone value");
         }
         let mut names = std::collections::HashSet::new();
-        for s in r.sections.iter().filter(|s| ["light", "tone", "detail", "colour"].contains(&s.id.as_str())) {
+        for s in r.sections.iter().filter(|s| ["light", "detail", "colour"].contains(&s.id.as_str())) {
             for row in all_rows(s) {
                 assert!(names.insert(row.name.clone()), "{} appears twice", row.name);
             }
@@ -1704,17 +1737,21 @@ mod tests {
     }
 
     /// A record from before the one measurement (512 px stats, stored scores)
-    /// has no current Tone or Colour numbers to show (dashes, never the old
+    /// has no current Light or Colour thumbnail numbers to show (dashes, never the old
     /// image's), but the rank still reads its stored scores.
     #[test]
-    fn an_old_record_shows_dashes_for_tone_and_still_ranks_from_its_scores() {
+    fn an_old_record_shows_dashes_for_the_thumbnail_rows_and_still_ranks_from_its_scores() {
         let mut m = measured();
         m.stats = Some(ImageStats { v: 0, ..m.stats.unwrap() });
         m.tone = Some((0.75, 0.5, 0.25));
         // No blown area, so nothing caps the exposure sub-score.
         m.blown = None;
         let r = report(m);
-        assert!(sec(&r, "tone").rows.iter().all(|row| row.value.is_none() && row.grade.is_none()));
+        let light = sec(&r, "light");
+        for id in ["brightness", "shadows_clipped", "contrast", "bright_area", "dark_area", "hi_clip_thumb", "brightness_std"] {
+            let row = find(light, id).unwrap();
+            assert!(row.value.is_none() && row.grade.is_none(), "{id}");
+        }
         assert!(sec(&r, "colour").rows.iter().all(|row| row.value.is_none()));
         assert_eq!(find(sec(&r, "light"), "exposure_score").unwrap().value, Some(Value::Num(0.75)));
     }
