@@ -4569,7 +4569,7 @@ mod tests {
             Row { name: "Curve lights", index: P_CURVE_LIGHTS, amounts: BOTH, want: |a, c| curve(c, 1, a) },
             Row { name: "Curve darks", index: P_CURVE_DARKS, amounts: BOTH, want: |a, c| curve(c, 2, a) },
             Row { name: "Curve shadows", index: P_CURVE_SHADOWS, amounts: BOTH, want: |a, c| curve(c, 3, a) },
-            Row { name: "Dehaze", index: P_DEHAZE, amounts: &[-1.0], want: |a, c| toward(c, [0.9, 0.92, 0.97], -0.35 * a) },
+            Row { name: "Dehaze", index: P_DEHAZE, amounts: &[-1.0], want: |a, c| toward(c, [0.9, 0.92, 0.97], -0.35 * 0.22 * a) },
             Row {
                 name: "Encrisp",
                 index: P_ENCRISP,
@@ -5093,10 +5093,11 @@ mod tests {
         if let Some((c, got)) = ramp.iter().zip(&flat).find(|&(&c, &got)| (got - c).abs() > 1e-4 + 0.005 * c) {
             wrong.push(format!("dehaze 0: {c} came out {got}"));
         }
-        // Negative: mix(c, veil colour, 0.35 * -amount), G channel (0.92), as before.
+        // Negative: mix(c, veil colour, 0.35 * 0.22 * -amount), G channel (0.92): a fifth of what it was, to match
+        // Lightroom's (#543).
         for amount in [-0.5f32, -1.0] {
             let out = render(amount, 0);
-            let h = 0.35 * -amount;
+            let h = 0.35 * 0.22 * -amount;
             let bad = ramp.iter().zip(&out).find(|&(&c, &got)| {
                 let want = c * (1.0 - h) + 0.92 * h;
                 (got - want).abs() > 1e-4 + 0.005 * want

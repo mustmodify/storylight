@@ -465,7 +465,11 @@ fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
         return c;
     }
     var col = c;
-    let a = clamp(amt, -1.0, 1.0);
+    // Lightroom's negative Dehaze is about a fifth of what this was: against JW's export of -30 on a sunrise (local
+    // contrast 0.83 of the zero render, the darkest 2% lifted 30 levels) ours cut local contrast to 0.40 and lifted
+    // the darkest 2% by 102 (#543). Positive Dehaze already matched (contrast 1.12 vs 1.13).
+    let a0 = clamp(amt, -1.0, 1.0);
+    let a = select(a0, a0 * 0.22, a0 < 0.0);
     if (a > 0.0) {
         col = dehaze_relative_veil(col, a);
     } else {
