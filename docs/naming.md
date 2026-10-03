@@ -108,6 +108,7 @@ available, and rename that one, which is not always the newest.
 | `hdr_confirm_undo` | the setting that asks before undoing an HDR merge | item 156: JW's pick |
 | `task.cancel`, verb `cancel` | cancel any running task (the generic cancel, HDR merge and export use it) | item 157, 2026-09-13: "yes". `cancel` joins the verb list (commands-and-ops.md §3.3a) |
 | `hdr.merge.run`, `hdr.merge.get` | start an HDR merge; read a merge's state | item 157 |
+| `photoCopy` ("Copy photo to clipboard"), `photo_clipboard_set` | the keymap action (Ctrl+C by default, rebindable) and the Tauri command that put the photo on screen, with its edits, on the clipboard as a bitmap and a PNG (#682). Named by the Tech Lead's plan: `photo` noun first, `copy` for the action as `copySettings` does | JW 2026-09-26: "pressing ctrl+c ... should copy that image to the clipboard" |
 | `hdr.region.set` | change one region's frame choice in a merge | item 157 |
 | `hdr.mosaic.open`, `hdr.mosaic.get`, `hdr.mosaic.render` | open a merge's Draft (a task); read its regions; render the Draft picture | for review (4c-3, Dev-3): mosaic = the tiles and regions of one merge |
 | `hdr.output.render` | make a merge's saved picture again under its regions' choices (a task) | for review (Dev-3): `render` as in `hdr.mosaic.render`; the DNG follows the choices when asked |

@@ -4540,7 +4540,7 @@
     try {
       ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
       ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
-      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+      ok("...nor Ctrl+X for reject, and Ctrl+C is the photo copy (#682), not the cover key", keyAction({ key: "c", ctrlKey: true }) === "photoCopy" && keyAction({ key: "x", ctrlKey: true }) === null);
     } catch (e) {
       results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -5049,6 +5049,177 @@
     }
   } catch (e) {
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
+    try {
+      {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const body = document.getElementById("library-body");
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, focus: focusFile, sel: new Set(selectedGroupings), fsel: new Set(frameSelection), dev: currentDevelopPath, ctx: typeof developContext === "undefined" ? undefined : developContext, view: activeViewName(), lib: views.library.classList.contains("active"), dvw: views.develop.classList.contains("active"), anv: views.analysis.classList.contains("active") };
+        const mark = window.__SL_CALLS.length;
+        const copies = (n = mark) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "photo_clipboard_set").map((c) => c.args.path);
+        const press = (init = {}, target = document.body) => {
+          const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true, ...init });
+          target.dispatchEvent(ev);
+          return ev;
+        };
+        const hint = () => (document.querySelector(".key-hint") || {}).textContent || "";
+        const setViews = (name) => { for (const k of ["library", "develop", "analysis"]) views[k].classList.toggle("active", k === name); };
+        try {
+          setViews("library");
+          openCollection = openCollection || { name: "c", path: "E:/x" };
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+          const stack = { key: "cp", uuid: "u-cp", is_stack: true, count: 3, start: 0, end: 0, frames, name: "CP", seed: 3 };
+          const single = { key: "cp1", uuid: "u-cp1", is_stack: false, count: 1, start: 1, end: 1, frames: [{ filename: "z.cr3", path: "E:/x/z.cr3", captured: "11:00" }], seed: 5 };
+          const other = { key: "cp2", uuid: "u-cp2", is_stack: true, count: 2, start: 2, end: 2, frames: [{ filename: "y1.cr3", path: "E:/x/y1.cr3" }, { filename: "y2.cr3", path: "E:/x/y2.cr3" }], seed: 7 };
+          groupings = [stack, single, other];
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          selectedGroupings.clear();
+          frameSelection.clear();
+          ok("the keymap has Copy photo to clipboard on Ctrl+C, with a name", KEYMAP.photoCopy.includes("ctrl+c") && /clipboard/i.test(KEYMAP_LABELS.photoCopy));
+          ok("Ctrl+Shift+C is still Copy settings", keyAction(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true })) === "copySettings");
+
+          // the collection grid
+          press();
+          ok("with nothing selected in the collection Ctrl+C copies nothing", copies().length === 0);
+          selectedGroupings.add("cp1");
+          let n = window.__SL_CALLS.length;
+          const ev = press();
+          await wait(20);
+          ok("one selected single photo is copied", copies(n).join() === "E:/x/z.cr3" && ev.defaultPrevented, copies(n).join());
+          selectedGroupings.clear();
+          selectedGroupings.add("cp");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          const topSheet = document.querySelector('.grouping[data-key="cp"] .sheet:last-child img').dataset.path;
+          ok("one selected stack copies its cover, the picture on its tile", copies(n).length === 1 && copies(n)[0] === topSheet, `${copies(n)} vs ${topSheet}`);
+          selectedGroupings.add("cp2");
+          n = window.__SL_CALLS.length;
+          const many = press();
+          await wait(20);
+          ok("two selected: nothing is copied, and the hint says why", copies(n).length === 0 && /Select one photo/.test(hint()) && many.defaultPrevented, hint());
+          selectedGroupings.clear();
+
+          // a text field and a text selection keep the browser's copy
+          const input = document.createElement("input");
+          document.body.appendChild(input);
+          selectedGroupings.add("cp1");
+          n = window.__SL_CALLS.length;
+          const inField = press({}, input);
+          await wait(20);
+          ok("focus in a text field leaves Ctrl+C to the browser", copies(n).length === 0 && !inField.defaultPrevented);
+          input.remove();
+          const para = document.createElement("p");
+          para.id = "cp-sel";
+          para.style.userSelect = "text"; // the page itself does not let text be selected
+          para.textContent = "some words";
+          document.body.appendChild(para);
+          const range = document.createRange();
+          range.selectNodeContents(para);
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+          n = window.__SL_CALLS.length;
+          const withText = press();
+          await wait(20);
+          ok("selected text on the page keeps Ctrl+C for the text", copies(n).length === 0 && !withText.defaultPrevented);
+          window.getSelection().removeAllRanges();
+          para.remove();
+          selectedGroupings.clear();
+
+          // the drawer
+          expandStack(stack, null);
+          focusFile = "b.cr3";
+          frameSelection.clear();
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("in the drawer with nothing selected the cursor's frame is copied", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          frameSelection.add("c.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with one frame selected, that frame", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          frameSelection.add("a.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with two selected, nothing and the hint", copies(n).length === 0 && /Select one photo/.test(hint()));
+          frameSelection.clear();
+
+          // preview-view and full-view show a photo of their own
+          previewViewOpen("E:/x/a.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("preview-view copies the photo it shows", copies(n).join() === "E:/x/a.cr3", copies(n).join());
+          previewViewClose();
+          fullViewOpen("E:/x/b.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("full-view copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          fullViewClose(false);
+          removeLoupe();
+
+          // Develop and Analysis
+          setViews("develop");
+          currentDevelopPath = "E:/x/c.cr3";
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("Develop copies the open photo", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          ok("...and says it is copying, then that it copied", /Copied to the clipboard \(2560 px, with edits\)/.test(hint()), hint());
+          setViews("analysis");
+          developContext = { collection: openCollection, frames, index: 1, g: stack };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("Analysis copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+
+          // a failure says so in plain words
+          window.__SL_INVOKE_FAIL = { photo_clipboard_set: "another program is using the clipboard" };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("a failed copy says why", /Couldn't copy: another program is using the clipboard/.test(hint()), hint());
+          delete window.__SL_INVOKE_FAIL;
+
+          // other screens: the key is the page's
+          setViews("none");
+          n = window.__SL_CALLS.length;
+          const elsewhere = press();
+          await wait(20);
+          ok("on a screen with no photo Ctrl+C is left alone", copies(n).length === 0 && !elsewhere.defaultPrevented);
+        } finally {
+          delete window.__SL_INVOKE_FAIL;
+          window.getSelection().removeAllRanges();
+          removeLoupe();
+          previewViewClose();
+          document.querySelectorAll(".key-hint").forEach((x) => x.remove());
+          body.innerHTML = saved.html;
+          openCollection = saved.coll;
+          groupings = saved.groupings;
+          focusFile = saved.focus;
+          selectedGroupings.clear();
+          saved.sel.forEach((k) => selectedGroupings.add(k));
+          frameSelection.clear();
+          saved.fsel.forEach((k) => frameSelection.add(k));
+          currentDevelopPath = saved.dev;
+          if (saved.ctx !== undefined) developContext = saved.ctx;
+          views.library.classList.toggle("active", saved.lib);
+          views.develop.classList.toggle("active", saved.dvw);
+          views.analysis.classList.toggle("active", saved.anv);
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, saved.flags);
+          window.__SL_CALLS.splice(mark);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "copy the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- naming a draft is ONE held request, filed under the collection it was typed in (#321) ----
@@ -5793,7 +5964,7 @@
         ok("the palette has the words copy and paste, for the two commands", PALETTE_WORDS.some((w) => w.words.includes("copy") && w.command === "develop.copy.open") && PALETTE_WORDS.some((w) => w.words.includes("paste") && w.command === "develop.paste.run"));
         ok("they have names in the keymap editor", KEYMAP_LABELS.copySettings === "Copy settings" && KEYMAP_LABELS.pasteSettings === "Paste settings");
         ok("Ctrl+Shift+C reads as the copy action, Ctrl+Shift+V as paste", keyAction(ev("C", { ctrlKey: true, shiftKey: true })) === "copySettings" && keyAction(ev("v", { ctrlKey: true, shiftKey: true })) === "pasteSettings");
-        ok("Ctrl+C alone is nobody's, and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === null && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
+        ok("Ctrl+C alone is the photo copy (#682), and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === "photoCopy" && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
         ok("a combo reads on screen as words", keyLabel("ctrl+shift+c") === "Ctrl+Shift+C" && keyLabel("p") === "P");
         // rebinding: the old combo goes, the new one works
         setKeyBinding("copySettings", ["ctrl+alt+k"]);

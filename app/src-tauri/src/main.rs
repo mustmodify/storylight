@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod clipboard;
 mod commands;
 mod decodes;
 mod devtools;
@@ -2538,6 +2539,7 @@ fn main() {
             library_cmds::library_scan,
             library_cmds::library_scan_progress,
             library_cmds::library_open,
+            clipboard::photo_clipboard_set,
             library_cmds::library_seed_sidecars,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
