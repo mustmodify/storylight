@@ -112,19 +112,27 @@ function analysisRowHtml(r) {
     : Array.isArray(r.value) ? r.value.map((t) => `<span class="an-chip">${esc(t)}</span>`).join("")
     : esc(num ? String(r.value) : r.value);
   const unit = num && r.unit ? ` <span class="an-unit">${esc(r.unit)}</span>` : "";
+  // A row has a grade cell only if its measure is graded at all; a graded one that could not be measured shows a dash
+  // (#678). The view knows no section: it reads the row's flag.
   const grade = r.grade == null ? "&mdash;" : r.grade.toFixed(1);
   return (
-    `<div class="an-row" data-row="${esc(r.id)}"${r.note ? ` title="${esc(r.note)}"` : ""}>` +
+    `<div class="an-row${r.graded ? "" : " an-row-plain"}" data-row="${esc(r.id)}"${r.note ? ` title="${esc(r.note)}"` : ""}>` +
     `<span class="an-name">${esc(r.name)}</span>` +
     `<span class="an-val">${value}${unit}</span>` +
-    `<span class="an-grade">${grade}</span></div>`
+    (r.graded ? `<span class="an-grade">${grade}</span>` : "") +
+    `</div>`
   );
+}
+
+/// A block of rows (the report puts the graded ones first): a small "Grade" header over them when any is graded.
+function analysisRowsHtml(rows) {
+  return (rows.some((r) => r.graded) ? `<div class="an-gradehead"><span>Grade</span></div>` : "") + rows.map(analysisRowHtml).join("");
 }
 
 function analysisSubHtml(s) {
   return (
     `<div class="an-sub" data-sub="${esc(s.id)}">${esc(s.title)}</div>` +
-    s.rows.map(analysisRowHtml).join("") +
+    analysisRowsHtml(s.rows) +
     (s.subsections || []).map(analysisSubHtml).join("")
   );
 }
@@ -160,7 +168,7 @@ function analysisSectionHtml(s, collapsed) {
     `<section class="dev-section info-card${collapsed.has(s.id) ? " collapsed" : ""}" data-section="${esc(s.id)}">` +
     `<div class="dev-section-head" data-an-toggle="${esc(s.id)}"><span>${esc(s.title)}</span><span class="chev">▾</span></div>` +
     `<div class="dev-section-body">` +
-    s.rows.map(analysisRowHtml).join("") +
+    analysisRowsHtml(s.rows) +
     s.subsections.map(analysisSubHtml).join("") +
     `</div></section>`
   );
@@ -170,14 +178,9 @@ function paintAnalysis(report) {
   const panel = $("analysis-panel");
   const collapsed = analysisCollapsedSet();
   analysisOverlay = report.overlay || null;
-  // The Measure / Value / Grade header sits above the first section that has those columns; the chips-only card
-  // (Tags) has none.
-  const headAt = report.sections.findIndex((s) => !s.chips);
   panel.innerHTML =
     (report.status ? `<div class="an-status">${esc(report.status)}</div>` : "") +
-    report.sections
-      .map((s, i) => (i === headAt ? `<div class="an-head"><span>Measure</span><span>Value</span><span>Grade</span></div>` : "") + analysisSectionHtml(s, collapsed))
-      .join("");
+    report.sections.map((s) => analysisSectionHtml(s, collapsed)).join("");
   // A chip with boxes toggles them on the photo; several at once.
   panel.querySelectorAll(".an-chip-btn").forEach((chip) => {
     const toggle = () => {
