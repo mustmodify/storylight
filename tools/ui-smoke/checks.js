@@ -10030,6 +10030,52 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
+    try {
+      const r = paletteRig();
+      const list = document.getElementById("palette-list");
+      const cols = () => new Set(r.rows().map((x) => x.offsetLeft)).size;
+      try {
+        r.open("");
+        const n = r.rows().length;
+        ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
+        const perRow = cols();
+        const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
+        ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
+        r.key("ArrowRight");
+        ok("grid: Right moves one across", sel() === 1, String(sel()));
+        r.key("ArrowDown");
+        ok("grid: Down moves a whole row", sel() === 1 + perRow, `${sel()} with ${perRow} per row`);
+        r.key("ArrowLeft");
+        ok("grid: Left moves one back", sel() === perRow, String(sel()));
+        r.key("ArrowUp");
+        ok("grid: Up moves a whole row back", sel() === 0, String(sel()));
+        r.key("ArrowLeft");
+        ok("grid: Left at the first option stays put", sel() === 0);
+        const plan = paletteCompute("").plan; // what Enter acts on is the line and the highlight, not the layout
+        r.key("Enter");
+        ok("grid: Enter acts on the highlighted option as it does in the column (a refusal stays open and says why; a command runs and closes)", plan.error ? r.isOpen() && r.status() === plan.error : !r.isOpen(), `${JSON.stringify(plan.error)} open=${r.isOpen()} status=${r.status()}`);
+        if (!r.isOpen()) r.open("");
+        r.type("pi");
+        ok("grid: once a letter is typed the list is the column it was", getComputedStyle(list).display !== "grid" && cols() === 1, getComputedStyle(list).display);
+        r.type("");
+        ok("grid: clearing the line brings the grid back", getComputedStyle(list).display === "grid");
+        r.key("Escape");
+        const edgeSel = document.getElementById("palette-edge");
+        edgeSel.value = "bottom";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.open("");
+        ok("grid: at the bottom edge too", getComputedStyle(list).display === "grid" && cols() >= 2, getComputedStyle(list).display);
+        r.key("Escape");
+        edgeSel.value = "top";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette grid (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- in Develop the strip hovers over the photo through a hole in its window, and a command means the open photo (#528 B, #683) ---
     try {
       const r = paletteRig();

@@ -426,6 +426,7 @@ function paletteDraw() {
   }
   palette.view = c;
   const list = $("palette-list");
+  list.classList.toggle("grid", input.value === "");
   list.innerHTML = c.rows
     .map((r, i) => {
       const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
@@ -570,6 +571,8 @@ window.addEventListener("keydown", (e) => {
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
   const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
+  const grid = $("palette-list").classList.contains("grid");
+  const across = grid ? getComputedStyle($("palette-list")).gridTemplateColumns.split(" ").length : 1;
   const move = (d) => {
     if (!pickable.length) return;
     const at = pickable.indexOf(palette.sel);
@@ -584,11 +587,17 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "ArrowDown":
       e.preventDefault();
       e.stopPropagation();
-      return move(1);
+      return move(across);
     case "ArrowUp":
       e.preventDefault();
       e.stopPropagation();
-      return move(-1);
+      return move(-across);
+    case "ArrowRight":
+    case "ArrowLeft":
+      if (!grid) return e.stopPropagation(); // in a line of text they move the caret
+      e.preventDefault();
+      e.stopPropagation();
+      return move(e.key === "ArrowRight" ? 1 : -1);
     case "Tab":
       e.preventDefault();
       e.stopPropagation();
