@@ -744,6 +744,31 @@ mod tests {
         assert_eq!(state(&c), curated, "one undo brings the curated stacks back, same uuids");
     }
 
+    /// Naming a draft keeps it (#321): the name and the promotion are ONE history step. They used to be two requests
+    /// (`stack.name.set`, then `stack.set` with the members again), so one Ctrl+Z undid the keep and left the name.
+    #[test]
+    fn naming_a_draft_keeps_it_with_its_name_in_one_undo_step() {
+        let (c, x, _y) = two_stacks("namekeep");
+        let key = format!("{COLL}|a.cr3");
+        let members = files(&["a.cr3", "b.cr3", "c.cr3"]);
+        let named = |c: &Catalog| c.names(name::SCOPE).unwrap().get(&key).cloned();
+        let stack_x = |c: &Catalog| c.stacks_of(COLL).unwrap().into_iter().find(|s| s.uuid == x).unwrap();
+
+        stack::update_named(&c, "n1", COLL, Some(&x), Some(&members), Actor::User, Some((&key, Some("Sunset")))).unwrap();
+        assert!(!stack_x(&c).draft, "naming kept it");
+        assert_eq!(stack_x(&c).name.as_deref(), Some("Sunset"));
+        assert_eq!(named(&c).as_deref(), Some("Sunset"));
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(stack_x(&c).draft, "one undo: a draft again");
+        assert_eq!(stack_x(&c).name, None, "...and without the name");
+        assert_eq!(named(&c), None);
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing), "there is no second step");
+
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(!stack_x(&c).draft && stack_x(&c).name.as_deref() == Some("Sunset") && named(&c).as_deref() == Some("Sunset"), "redo: kept and named again");
+    }
+
     // --- Develop: one history per photo ------------------------------------
 
     const IMG: &str = "C:/shoot/a.cr3";

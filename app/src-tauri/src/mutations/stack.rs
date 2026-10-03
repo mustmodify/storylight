@@ -4,8 +4,9 @@
 //! are one call.
 //!
 //! Request payload: `{ "path": <collection>, "uuid"?: <stack>, "images"?:
-//! [filenames], "actor"?: "user" }` — `uuid` null creates a stack, `images` null
-//! deletes it. The reply carries the collection's new stack state, so the sender
+//! [filenames], "actor"?: "user", "key"?: <grouping key>, "name"?: <text> }` — `uuid` null creates a stack,
+//! `images` null deletes it. `key` and `name` together name the grouping in the same step (naming a draft keeps
+//! it: one request, one history entry, #321). The reply carries the collection's new stack state, so the sender
 //! can render it directly. Every stack edit, including an undo or redo of one,
 //! publishes [`CHANGED`] so any screen showing that collection reloads it.
 //!
@@ -44,8 +45,10 @@ pub fn handle(
     };
     let actor = super::actor_of(&msg.payload);
     storylight_bus::timing::size(images.as_ref().map_or(0, |i| i.len()) as u64);
-    let (new_uuid, kinds) =
-        update_with_kinds(cat, &msg.id, path, uuid, images.as_deref(), actor).map_err(|e| e.to_string())?;
+    let key = msg.payload.get("key").and_then(Value::as_str);
+    let name = msg.payload.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    let naming = key.zip(name).map(|(k, n)| (k, Some(n)));
+    let (new_uuid, kinds) = update_named_with_kinds(cat, &msg.id, path, uuid, images.as_deref(), actor, naming).map_err(|e| e.to_string())?;
     publish(path, &msg.id, "update", &kinds);
     Ok(json!({ "uuid": new_uuid, "groupings": read_stacks(cat, path)? }))
 }
@@ -259,6 +262,31 @@ pub fn update_with_kinds(
     images: Option<&[String]>,
     actor: Actor,
 ) -> anyhow::Result<(Option<String>, StackKinds)> {
+    update_named_with_kinds(cat, msg_id, path, uuid, images, actor, None)
+}
+
+/// [`update`] that also names the grouping `(key, name)` in the same step: one transaction, one history entry.
+pub fn update_named(
+    cat: &Catalog,
+    msg_id: &str,
+    path: &str,
+    uuid: Option<&str>,
+    images: Option<&[String]>,
+    actor: Actor,
+    naming: Option<(&str, Option<&str>)>,
+) -> anyhow::Result<Option<String>> {
+    update_named_with_kinds(cat, msg_id, path, uuid, images, actor, naming).map(|(u, _)| u)
+}
+
+fn update_named_with_kinds(
+    cat: &Catalog,
+    msg_id: &str,
+    path: &str,
+    uuid: Option<&str>,
+    images: Option<&[String]>,
+    actor: Actor,
+    naming: Option<(&str, Option<&str>)>,
+) -> anyhow::Result<(Option<String>, StackKinds)> {
     let collection = pathkey::canon_keep_case(path);
     cat.transaction(|tx| {
         let coll = tx.collection_row(&collection)?;
@@ -276,13 +304,35 @@ pub fn update_with_kinds(
                 touched.push(u.clone());
             }
         }
+        // The name, in the same transaction: the stored grouping name and the stack's own (the Op's inverse says
+        // what both were).
+        let named = match naming {
+            Some((key, name)) => {
+                let stack = result.clone().or_else(|| uuid.map(str::to_string));
+                let op = Op::SetName {
+                    scope: super::name::SCOPE.into(),
+                    key: pathkey::canon_grouping_key(key),
+                    name: name.map(str::to_string),
+                    stack: stack.map(|u| ops::StackName { uuid: u, name: name.map(str::to_string) }),
+                };
+                let inverse = op.apply(tx, &ops::By { actor, seq: storylight_catalog::SeqId::next() })?;
+                Some((op, inverse))
+            }
+            None => None,
+        };
         let after = snaps(tx, &touched)?;
         let kinds = kinds_of(&before, &after);
-        if actor == Actor::Algorithm || before == after {
+        if actor == Actor::Algorithm || (before == after && named.as_ref().map_or(true, |(_, i)| i.is_empty())) {
             return Ok((result, kinds));
         }
-        let label = label(&before, &after, uuid, images);
-        let (forward, inverse) = ops_of(&collection, &before, &after, ungrouped);
+        let mut label = label(&before, &after, uuid, images);
+        let (mut forward, mut inverse) = ops_of(&collection, &before, &after, ungrouped);
+        if let (Some((op, undo)), Some((_, Some(name)))) = (named, naming) {
+            forward = Op::Batch { ops: vec![forward, op] };
+            // the stacks first: they carry the stack's own name, which the name's undo then finds as the entry left it
+            inverse = Op::Batch { ops: vec![inverse, undo] };
+            label = format!("Name and keep \"{name}\"");
+        }
         history::record(
             tx,
             &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label },

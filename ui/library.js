@@ -870,10 +870,10 @@ function sendOwnStackRequest(topic, payload) {
   p.then(forget, forget);
   return p;
 }
-async function stackRequest({ path, uuid = null, images = null }) {
+async function stackRequest({ path, uuid = null, images = null, key = null, name = null }) {
   stackRequestsInFlight++;
   try {
-    const r = await Bus.request("stack.set", { path, actor: "user", uuid, images });
+    const r = await Bus.request("stack.set", { path, actor: "user", uuid, images, ...(key && name ? { key, name } : {}) });
     return r.groupings;
   } finally {
     stackRequestsInFlight--;
@@ -1167,6 +1167,22 @@ async function stackUpdate({ uuid = null, images = null }) {
   try {
     const persisted = await stackRequest({ path, uuid, images });
     if (adoptStacks(path, persisted)) renderCollection();
+  } finally {
+    release();
+  }
+}
+
+/// Naming a draft keeps it (#321): ONE `stack.set` carrying the name, so one Ctrl+Z undoes both, held like any stack
+/// edit (the scan stands aside and the stacks it streamed are reconciled), and filed under the collection that was
+/// open when the name was typed, not the one open when the reply came. Returns whether that collection is still the
+/// one on screen (then `groupings` is the new state and the caller paints).
+async function keepDraftNamed(g, name) {
+  if (!openCollection) return false;
+  const path = openCollection.path;
+  const release = await holdBackground(path);
+  try {
+    const persisted = await stackRequest({ path, uuid: g.uuid, images: g.frames.map((f) => f.filename), key: g.key, name });
+    return adoptStacks(path, persisted);
   } finally {
     release();
   }
@@ -4718,18 +4734,10 @@ function beginGroupingRename(g, root) {
       if (name === (g.name || "")) {
         // unchanged: nothing to send
       } else if (name && !g.is_stack && g.uuid) {
-        // Naming a draft is the act of keeping it: record the name, and mark the
-        // stack kept by re-setting its own members (an actor:user edit promotes
-        // draft -> kept, so re-clustering won't dissolve it). update_stack returns
-        // the new state with the name re-applied.
+        // Naming a draft is the act of keeping it: one request records the name and marks the stack kept (an
+        // actor:user edit promotes draft -> kept, so re-clustering won't dissolve it).
         try {
-          await Bus.request("stack.name.set", { key: g.key, name, actor: "user" });
-          groupings = await stackRequest({
-            path: openCollection.path,
-            uuid: g.uuid,
-            images: g.frames.map((f) => f.filename),
-          });
-          groupingsCache.set(openCollection.path, groupings);
+          await keepDraftNamed(g, name);
           slog(`draft promoted to stack: ${name} (${g.frames.length} frames)`);
         } catch (e) {
           slog(`promote to stack failed: ${e}`, "error");
@@ -4796,15 +4804,8 @@ function beginLoupeRename(g, loupe) {
       const name = input.value.trim();
       try {
         if (name && !g.is_stack && g.uuid) {
-          // Naming a draft keeps it: record the name and re-set its own members
-          // as a user edit (promotes draft → kept), same as beginGroupingRename.
-          await Bus.request("stack.name.set", { key: g.key, name, actor: "user" });
-          groupings = await stackRequest({
-            path: openCollection.path,
-            uuid: g.uuid,
-            images: g.frames.map((f) => f.filename),
-          });
-          groupingsCache.set(openCollection.path, groupings);
+          // Naming a draft keeps it, in one request (see keepDraftNamed).
+          await keepDraftNamed(g, name);
           g.name = name;
         } else {
           renameGrouping(g, name, repaintTitle);

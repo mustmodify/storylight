@@ -4736,6 +4736,51 @@
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- naming a draft is ONE held request, filed under the collection it was typed in (#321) ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, reply: window.__SL_BUS_REPLY };
+      const A = { path: "E:/Photography/NameKeepA", name: "A" };
+      const fr = (n) => ({ filename: `${n}.cr3`, path: `${A.path}/${n}.cr3` });
+      const draft = { key: `${A.path}|a.cr3`, uuid: "u-nk", is_stack: false, count: 2, seed: 1, frames: [fr("a"), fr("b")] };
+      const kept = { ...draft, is_stack: true, name: "Sunset" };
+      try {
+        openCollection = A;
+        scanActive = false;
+        groupings = [draft];
+        window.__SL_BUS_REPLY = { "stack.set": { uuid: "u-nk", groupings: [kept] } };
+        const sent = (topic, n) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+        const n0 = window.__SL_CALLS.length;
+        await keepDraftNamed(draft, "Sunset");
+        const sets = sent("stack.set", n0);
+        ok("naming a draft is one stack.set that carries the name", sets.length === 1 && sets[0].name === "Sunset" && sets[0].key === draft.key && sets[0].uuid === "u-nk", JSON.stringify(sets));
+        ok("...and no separate stack.name.set", sent("stack.name.set", n0).length === 0);
+        const pauses = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_pause_background").map((c) => c.args.paused);
+        ok("the scan stands aside for it and carries on after", pauses[0] === true && pauses[pauses.length - 1] === false, JSON.stringify(pauses));
+        ok("the new state is the screen's", groupings.length === 1 && groupings[0].name === "Sunset");
+
+        // The collection changes while the request is out: A's stacks are A's, not B's.
+        const B = { path: "E:/Photography/NameKeepB", name: "B" };
+        const gB = { key: `${B.path}|z.cr3`, uuid: "u-b", is_stack: true, count: 1, seed: 1, frames: [{ filename: "z.cr3", path: `${B.path}/z.cr3` }] };
+        groupings = [draft];
+        groupingsCache.delete(A.path);
+        const pending = keepDraftNamed(draft, "Sunset");
+        openCollection = B;
+        groupings = [gB];
+        await pending;
+        ok("a reply for A does not replace B's stacks", groupings.length === 1 && groupings[0].key === gB.key, JSON.stringify(groupings.map((g) => g.key)));
+        ok("...it is kept for A", groupingsCache.get(A.path)?.[0]?.name === "Sunset");
+      } finally {
+        window.__SL_BUS_REPLY === undefined || (saved.reply === undefined ? delete window.__SL_BUS_REPLY : (window.__SL_BUS_REPLY = saved.reply));
+        groupingsCache.delete("E:/Photography/NameKeepA");
+        groupingsCache.delete("E:/Photography/NameKeepB");
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "naming a draft (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- opening a collection paints its stored stacks before the sidecar seed (#256, #259) ----
     try {
       const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, html: document.getElementById("library-body").innerHTML };
