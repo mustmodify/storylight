@@ -5,8 +5,9 @@
 //   /pick 5811                   a photo by filename   /name . golden hour
 //   /show pn                     view words: /search /s, /winnow, /show, /back
 //
-// The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
-// and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
+// The strip hovers over the page (fixed, popover tier), so the page under it stays put. In Develop
+// it is still an in-flow row (class `push`) so the viewport follows by its ResizeObserver and the
+// strip never covers the photo.
 // This file is the component. The word table and the matching are in ui/palette-words.js
 // (pure, tested on their own); what is open and selected is answered by hooks in
 // ui/library.js (paletteTargets, paletteSelection, paletteStacks, markTarget, paletteGoTo).
@@ -502,6 +503,8 @@ function paletteApplyEdge() {
 function paletteOpen() {
   if (palette.open) return $("palette-input").focus();
   paletteApplyEdge();
+  // Develop's photo is a native window that paints over the page, so there the strip stays in the flow (#683).
+  $("palette").classList.toggle("push", views.develop.classList.contains("active"));
   palette.open = true;
   palette.returnTo = document.activeElement;
   palette.sel = 0;

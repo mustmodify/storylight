@@ -9989,6 +9989,47 @@
       results.push({ name: "palette edge (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the strip hovers over the page instead of pushing it down, top and bottom; Develop keeps the push (#683) ---
+    try {
+      const r = paletteRig();
+      const sel = document.getElementById("palette-edge");
+      const el = document.getElementById("palette");
+      const pageTop = () => document.getElementById("library-body").getBoundingClientRect().top;
+      try {
+        for (const edge of ["top", "bottom"]) {
+          sel.value = edge;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          const before = pageTop();
+          r.open("pick");
+          const cs = getComputedStyle(el);
+          ok(`hover (${edge}): opening the strip leaves the page where it was`, r.isOpen() && pageTop() === before, `${before} -> ${pageTop()}`);
+          ok(`hover (${edge}): the strip is fixed on the popover tier, above the stack drawer`, cs.position === "fixed" && Number(cs.zIndex) === 300, `${cs.position} ${cs.zIndex}`);
+          const box = el.getBoundingClientRect();
+          ok(`hover (${edge}): it is full width at the ${edge} edge`, box.left === 0 && Math.round(box.width) === document.documentElement.clientWidth && (edge === "top" ? box.top === 44 : Math.round(box.bottom) === window.innerHeight), JSON.stringify(box));
+          r.key("Escape");
+        }
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const before = pageTop();
+        views.library.classList.remove("active");
+        views.develop.classList.add("active");
+        r.open("pick");
+        ok("hover: in Develop the strip stays in the flow, so the photo's window follows it down", getComputedStyle(el).position !== "fixed" && el.classList.contains("push"), getComputedStyle(el).position);
+        r.key("Escape");
+        views.develop.classList.remove("active");
+        views.library.classList.add("active");
+        r.open("pick");
+        ok("hover: back in Library it hovers again", getComputedStyle(el).position === "fixed" && !el.classList.contains("push") && pageTop() === before);
+        r.key("Escape");
+      } finally {
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
     try {
       const r = paletteRig();

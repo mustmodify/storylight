@@ -855,9 +855,12 @@
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .uf { color: var(--dim); }
 
-    /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
-       down and the Develop viewport follows by its ResizeObserver. */
-    .palette { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    /* The command palette (ui/palette.js) hovers over the page (#683): fixed under the header, or at the
+       bottom edge, on the popover tier (STYLE.md), so the page under it does not move. `.push` is the
+       in-flow strip Develop still uses until the photo window is cut out under it. */
+    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: 300; box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette.bottom { top: auto; bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.4); }
+    .palette.push { position: static; box-shadow: none; }
     .palette[hidden] { display: none; }
     .palette-line { display: flex; align-items: center; gap: 6px; }
     .palette-slash { color: var(--accent); font-weight: 600; }
