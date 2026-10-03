@@ -595,8 +595,21 @@ pub fn library_open(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<Vec<lib::Grouping>, String> {
+    open_stacks(&cat.0, &path)
+}
+
+/// What `library_open` answers: the stored stacks, read as they are. It seeds nothing: a read after an undo, a
+/// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
+/// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
+pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    read_stacks(cat, path)
+}
+
+/// The first open's seed of flags, edits and captions from the folder's `.xmp` sidecars, run after the stacks
+/// are on screen. The flags it changed go out as a `photo.flag.changed` fact like any other.
+#[tauri::command(async)]
+pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) {
     seed_sidecars(&cat.0, &path);
-    read_stacks(&cat.0, &path)
 }
 
 // A stack-membership edit is a message now: the `stack.set` request, received
@@ -2862,6 +2875,64 @@ mod new_collection_tests {
 mod seed_fact_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// #256: the read behind `library_open` (the first paint, and every reload after an undo, a recycle or a stack
+    /// fact) never parses a sidecar; only the seed does.
+    #[test]
+    fn opening_the_stacks_reads_no_sidecar() {
+        let root = std::env::temp_dir().join(format!("sl-open-noseed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let media = shoot.join("IMG_000.CR3");
+        std::fs::write(&media, b"raw").unwrap();
+        storylight_catalog::xmp::write_sidecar(
+            &media,
+            &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+        )
+        .unwrap();
+        let dir = shoot.to_string_lossy().into_owned();
+        let flags = |c: &storylight_catalog::Catalog| c.flags_under(&dir).unwrap().values().copied().collect::<Vec<i8>>();
+
+        open_stacks(&cat, &dir).unwrap();
+        assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
+        seed_sidecars(&cat, &dir);
+        assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The seed now lands a moment AFTER the first paint: a flag the user presses in that moment is newer than the
+    /// sidecar on disk (it is written behind), and the seed must not take the sidecar's older word over it.
+    #[test]
+    fn a_flag_pressed_between_the_first_paint_and_the_seed_is_not_overwritten_by_it() {
+        let root = std::env::temp_dir().join(format!("sl-seed-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (a, b) = (shoot.join("IMG_000.CR3"), shoot.join("IMG_001.CR3"));
+        for m in [&a, &b] {
+            std::fs::write(m, b"raw").unwrap();
+            // Lightroom's pick, on disk before the window opened
+            storylight_catalog::xmp::write_sidecar(
+                m,
+                &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+            )
+            .unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // the sidecars are older than what follows
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap(); // the first paint
+        // the user rejects one photo before the seed has run
+        cat.set_flag(&a.to_string_lossy(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        seed_sidecars(&cat, &dir);
+        let flags = cat.flags_under(&dir).unwrap();
+        let flag_of = |p: &std::path::Path| flags.get(&storylight_catalog::canon(&p.to_string_lossy())).copied();
+        assert_eq!(flag_of(&a), Some(-1), "the reject pressed after the paint stands: {flags:?}");
+        assert_eq!(flag_of(&b), Some(1), "the photo nobody touched takes Lightroom's pick");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// XMP-22: the flags a sidecar seed changes are announced like any other flag change.
     #[test]
