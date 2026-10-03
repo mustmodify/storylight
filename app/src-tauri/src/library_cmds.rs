@@ -2902,6 +2902,38 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The seed now lands a moment AFTER the first paint: a flag the user presses in that moment is newer than the
+    /// sidecar on disk (it is written behind), and the seed must not take the sidecar's older word over it.
+    #[test]
+    fn a_flag_pressed_between_the_first_paint_and_the_seed_is_not_overwritten_by_it() {
+        let root = std::env::temp_dir().join(format!("sl-seed-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (a, b) = (shoot.join("IMG_000.CR3"), shoot.join("IMG_001.CR3"));
+        for m in [&a, &b] {
+            std::fs::write(m, b"raw").unwrap();
+            // Lightroom's pick, on disk before the window opened
+            storylight_catalog::xmp::write_sidecar(
+                m,
+                &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+            )
+            .unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // the sidecars are older than what follows
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap(); // the first paint
+        // the user rejects one photo before the seed has run
+        cat.set_flag(&a.to_string_lossy(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        seed_sidecars(&cat, &dir);
+        let flags = cat.flags_under(&dir).unwrap();
+        let flag_of = |p: &std::path::Path| flags.get(&storylight_catalog::canon(&p.to_string_lossy())).copied();
+        assert_eq!(flag_of(&a), Some(-1), "the reject pressed after the paint stands: {flags:?}");
+        assert_eq!(flag_of(&b), Some(1), "the photo nobody touched takes Lightroom's pick");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// XMP-22: the flags a sidecar seed changes are announced like any other flag change.
     #[test]
     fn seeding_sidecars_publishes_one_fact_for_the_flags_it_changed() {

@@ -4731,6 +4731,10 @@
         seeded(null);
         await visit;
         ok("...and runs after it", calls("library_scan_progress", n0) === 1);
+        // What the seed brought in (a Lightroom pick or colour label) is read after it, so the grid shows it
+        const order = (cmd) => window.__SL_CALLS.slice(n0).findIndex((c) => c.cmd === cmd);
+        ok("the flags and the colour labels are read after the seed", order("library_seed_sidecars") >= 0 && order("library_flags") > order("library_seed_sidecars") && order("library_labels") > order("library_seed_sidecars"),
+          `seed=${order("library_seed_sidecars")} flags=${order("library_flags")} labels=${order("library_labels")}`);
 
         // A read after an undo, a stack fact or a recycle never seeds: it waits for no sidecar.
         window.__SL_CANNED.library_seed_sidecars = null;
