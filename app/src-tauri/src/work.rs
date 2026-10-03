@@ -653,7 +653,6 @@ fn begin_analysis(queue: &WorkQueue, collection: &str) -> u64 {
 pub struct LandingAnalysis(Arc<Landing>);
 
 struct Landing {
-    queue: WorkQueue,
     run: Arc<AnalysisRun>,
     /// Every photo queued so far, spelled canonically: what the end-of-copy listing leaves out.
     queued: Mutex<HashSet<String>>,
@@ -673,7 +672,7 @@ fn landing_on(queue: &WorkQueue, collection: &str) -> LandingAnalysis {
     });
     registry().push(run.clone());
     crate::applog::proc(&format!("analysis pass START: {} (as its photos land)", crate::applog::base(collection)));
-    LandingAnalysis(Arc::new(Landing { queue: queue.clone(), run, queued: Mutex::new(HashSet::new()) }))
+    LandingAnalysis(Arc::new(Landing { run, queued: Mutex::new(HashSet::new()) }))
 }
 
 impl LandingAnalysis {
