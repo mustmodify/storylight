@@ -88,8 +88,8 @@ pub(crate) fn respond_cancellable(msg: &Value, ctx: &McpCtx, cancel: &storylight
     reply
 }
 
-const SCREENS: [&str; 9] =
-    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "hdr", "dev"];
+const SCREENS: [&str; 10] =
+    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "settings", "hdr", "dev"];
 
 /// The answer to `screen_get`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes

@@ -1207,12 +1207,12 @@
 
       settings = { ...settings, show_flag_in_preview: false };
       openSettings();
-      ok("the Settings dialog shows the option, and it is off when saved off", !!$("show-flag-in-preview") && $("show-flag-in-preview").checked === false);
-      $("settings").close(); suspendViewportForOverlay(false, "settings"); // its close event comes later
+      ok("the Settings tab shows the option, and it is off when saved off", !!$("show-flag-in-preview") && $("show-flag-in-preview").checked === false);
       settings = { ...settings, show_flag_in_preview: undefined };
       openSettings();
       ok("...and on when the saved settings never heard of it", $("show-flag-in-preview").checked === true);
-      $("settings").close(); suspendViewportForOverlay(false, "settings");
+      views.settings.classList.remove("active");
+      tabs.settings.classList.remove("active");
     } finally {
       window.__SL_CALLS.splice(mark);
       previewViewClose();
@@ -3607,9 +3607,8 @@
       if (!settings) settings = { library_root: "", folder_template: "", gap_secs: 60, verify_after_copy: false, store_lightroom_sidecars: true };
       openSettings();
       ok("Settings says so while it is open", last() === "Storylight \u2014 Settings", last());
-      $("settings").close();
-      $("settings").dispatchEvent(new Event("close")); // the real event is queued; the handler is what is checked
-      ok("...and the page's title comes back when it closes", last() === "Storylight", last());
+      showView("home");
+      ok("...and the page's title comes back when it is left", last() === "Storylight", last());
       settings = savedSettings;
     } finally {
       devModeOn = savedDev;
@@ -4080,52 +4079,110 @@
   });
 
   section("keys with Settings open (#408, #410)", () => {
-    const dlg = $("settings");
     const savedKeys = JSON.stringify(KEYMAP);
     const savedOverrides = JSON.stringify(keymapOverrides);
     const calls = window.__SL_CALLS.length;
-    const spy = [];
-    const onKey = (e) => spy.push(e.key);
+    const startView = activeViewName();
     try {
-      // #410: a global shortcut handler sits on the window; a key pressed on a Settings control must not reach it
-      window.addEventListener("keydown", onKey);
-      dlg.showModal();
-      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true }));
-      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      ok("a key pressed on a Settings control does not reach the shortcuts behind the dialog", spy.length === 0, JSON.stringify(spy));
-      dlg.close();
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }));
-      ok("...and with the dialog shut, keys reach them again", spy.join() === "q", JSON.stringify(spy));
-      window.removeEventListener("keydown", onKey);
+      openSettings();
+      showSettingsSection("keyboard");
+      // #410: a key pressed on a Settings control must not act on the library behind it
+      const flags = () => window.__SL_CALLS.slice(calls).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set").length;
+      for (const key of ["p", "x", "Enter"]) {
+        $("settings-nav").querySelector("button").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      }
+      ok("a key pressed on a Settings control does not reach the library's shortcuts", flags() === 0, String(flags()));
 
-      // #408: a capture armed in Settings dies with the dialog
-      dlg.showModal();
+      // #408: a capture armed in Settings dies when the tab is left
       renderKeymapEditor();
-      const btn = document.querySelector('#keymap-editor [data-bind="pick"]');
+      const btn = document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]');
       btn.click();
       ok("clicking a binding arms the capture", keymapCapture === "pick");
-      dlg.close();
-      dlg.dispatchEvent(new Event("close")); // the browser queues its own close event; deliver it now
-      ok("closing Settings disarms it", keymapCapture === null, String(keymapCapture));
+      showView("home");
+      ok("leaving Settings disarms it", keymapCapture === null, String(keymapCapture));
       const stray = new KeyboardEvent("keydown", { key: "d", bubbles: true, cancelable: true });
       document.body.dispatchEvent(stray);
       ok("...so the next key is the app's, not swallowed or bound", !stray.defaultPrevented && JSON.stringify(KEYMAP) === savedKeys);
-      // armed and the dialog open: Tab is for moving between controls, not a binding
-      dlg.showModal();
-      renderKeymapEditor();
-      document.querySelector('#keymap-editor [data-bind="pick"]').click();
+      // armed and the tab open: Tab is for moving between controls, not a binding
+      openSettings();
+      showSettingsSection("keyboard");
+      document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').click();
       const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-      document.querySelector('#keymap-editor [data-bind="pick"]').dispatchEvent(tab);
+      document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').dispatchEvent(tab);
       ok("Tab is not taken as a binding", JSON.stringify(KEYMAP) === savedKeys && keymapCapture === null, JSON.stringify(KEYMAP.pick));
     } finally {
-      window.removeEventListener("keydown", onKey);
-      if (dlg.open) dlg.close();
+      if (startView && startView !== "settings") showView(startView);
       keymapCapture = null;
       for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
       Object.assign(KEYMAP, JSON.parse(savedKeys));
       for (const k of Object.keys(keymapOverrides)) delete keymapOverrides[k];
       Object.assign(keymapOverrides, JSON.parse(savedOverrides));
       window.__SL_CALLS.splice(calls).filter((c) => c.cmd === "set_params").forEach((c) => window.__SL_CALLS.push(c));
+    }
+  });
+
+  // --- Settings is a tab (#674) -----------------------------------------------------------------
+  section("settings tab", () => {
+    const savedSettings = settings, calls0 = window.__SL_CALLS.length, savedSection = settingsSection, startView = activeViewName();
+    try {
+      if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+      const nav = [...document.querySelectorAll("header nav > button")].map((b) => b.id);
+      const at = (id) => nav.indexOf(id);
+      ok("the nav shows Settings after Analysis and before <dev>", at("tab-settings") === at("tab-analysis") + 1 && at("tab-dev") === at("tab-settings") + 1, nav.join());
+      ok("there is no cog button and no Settings dialog", !document.getElementById("open-settings") && !document.getElementById("settings"));
+      tabs.settings.click();
+      ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && views.settings.classList.contains("active"));
+      const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
+      ok("it has the eight sections, in order", order.join() === "import,organize,culling,develop,export,keyboard,integrations,advanced", order.join());
+      const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
+      try { localStorage.removeItem("settingsSection"); } catch (e) {}
+      showSettingsSection("import");
+      ok("one section is shown at a time, Import to start with", shown().join() === "import", shown().join());
+      document.querySelector('#settings-nav [data-section="export"]').click();
+      ok("a section is chosen from the list on the left", shown().join() === "export" && document.querySelector('#settings-nav [data-section="export"]').classList.contains("active"), shown().join());
+      let remembered = null;
+      try { remembered = localStorage.getItem("settingsSection"); } catch (e) {}
+      ok("...and remembered for next time", remembered === "export", String(remembered));
+
+      // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
+      const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
+      const homes = {
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "hdr-confirm-undo": "develop",
+        "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
+        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
+      };
+      const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
+      ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
+      const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
+      ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
+      ok("...with JW's line under Culling's", /These settings also available under keyboard/.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
+
+      // one keymap, two editors
+      renderKeymapEditor();
+      const cull = () => document.querySelector('[data-keymap-editor="culling"] [data-bind="pick"]');
+      const all = () => document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]');
+      const keyWas = JSON.stringify(KEYMAP.pick);
+      KEYMAP.pick = ["z"];
+      renderKeymapEditor();
+      ok("rebinding a culling key changes it in Keyboard at once", cull().textContent === all().textContent && /Z/.test(all().textContent), `${cull().textContent} / ${all().textContent}`);
+      KEYMAP.pick = JSON.parse(keyWas);
+      renderKeymapEditor();
+
+      ok("there is no Save button", !document.getElementById("settings-save") && !document.getElementById("settings-cancel"));
+      // Ctrl+, opens the tab
+      showView("home");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true, cancelable: true }));
+      ok("Ctrl+, opens the Settings tab", activeViewName() === "settings", String(activeViewName()));
+      ok("...and the command is in the keymap, rebindable", KEYMAP.openSettings && KEYMAP.openSettings[0] === "ctrl+,");
+      // the request fact opens it at the section named
+      showView("home");
+      window.__SL_EMIT("bus://message", { topic: "settings.requested", payload: { section: "keyboard" }, origin: "backend" });
+      ok("the settings.requested fact opens it at that section", activeViewName() === "settings" && shown().join() === "keyboard", `${activeViewName()} ${shown().join()}`);
+      showSettingsSection(savedSection);
+    } finally {
+      if (startView && startView !== "settings") showView(startView);
+      settings = savedSettings;
+      window.__SL_CALLS.length = calls0;
     }
   });
 
@@ -4498,7 +4555,7 @@
     }
 
     // --- Settings over Develop ----------------------------------------------
-    // A <dialog>'s top layer beats every DOM element but not the native photo.
+    // Settings is a tab now (#674): leaving Develop for it hides the native photo like any tab switch.
     try {
       const prev = activeViewName();
       showView("develop");
@@ -4507,30 +4564,8 @@
       const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
       const zero = () => { const r = rects().pop(); return !!r && r.w === 0 && r.h === 0; };
       openSettings();
-      ok("opening Settings in Develop moves the photo out of its way", zero() && viewportOverlays.has("settings"));
-      const n = rects().length;
-      const dialog = document.getElementById("settings");
-      let closeSeen = false;
-      dialog.addEventListener("close", () => { closeSeen = true; }, { once: true });
-      dialog.close();
-      // The close event is queued, not synchronous, and how long it waits varies (a fixed 30 ms
-      // was flaky). Wait for it, up to half a second.
-      for (let i = 0; i < 50 && !closeSeen; i++) await wait(10);
-      // Whether the browser delivers that event at all is not the app's doing: a page that is not in front
-      // may never get it (seen 2026-08-23, and again in headless runs, where one run in several had it and the
-      // rest did not, so the check came out PASS one time and SKIP the next and the total moved by one: #596).
-      // What the app owns is what it does WHEN the dialog closes, so if the browser has not delivered the
-      // event, deliver it: the same Event the browser would send, to the same listeners. The check then
-      // always runs, and PASSes or FAILs on the app's handler, never on the browser's scheduling.
-      const delivered = closeSeen;
-      if (!closeSeen) dialog.dispatchEvent(new Event("close"));
-      // The restored rect may itself be 0x0 here (the harness's Develop view has no laid-out size), so
-      // check the state that decides it and that a restore was actually sent.
-      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
-        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, eventFrom: delivered ? "the browser" : "the harness" }));
-      // Leave nothing behind for later checks either way.
-      suspendViewportForOverlay(false, "settings");
-      if (prev && prev !== "develop") showView(prev);
+      ok("opening Settings from Develop leaves no native photo drawn over it", zero() && activeViewName() === "settings");
+      if (prev && prev !== "settings") showView(prev);
     } catch (e) {
       results.push({ name: "Settings over Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -4540,7 +4575,8 @@
       if (settings == null) settings = { library_root: "", folder_template: "", gap_secs: 3600 };
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const asked = calls("dev_settings_get").length;
-      openSettings();
+      const viewBefore = activeViewName();
+      openSettings("advanced");
       await wait(0);
       ok("Settings reads the developer settings when it opens", calls("dev_settings_get").length === asked + 1);
       ok("developer mode shows off by default", document.getElementById("dev-mode").checked === false);
@@ -4575,14 +4611,12 @@
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
       const saved = calls("dev_settings_save").length;
-      document.getElementById("settings-save").click();
+      document.getElementById("dev-max-builds").dispatchEvent(new Event("change", { bubbles: true }));
       for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
       const sent = calls("dev_settings_save").slice(-1)[0];
-      ok("Save sends developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
-      ok("Save caps builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
-      const dialog = document.getElementById("settings");
-      if (dialog.open) dialog.close();
-      suspendViewportForOverlay(false, "settings");
+      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
+      ok("...capping builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      if (viewBefore && viewBefore !== "settings") showView(viewBefore);
     } catch (e) {
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -6256,27 +6290,48 @@
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
       const prevSettings = settings, failWas = window.__SL_BUS_FAIL;
+      let viewBefore32 = null;
       try {
         if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
         const before = settings;
+        viewBefore32 = activeViewName();
         openSettings();
         $("lib-root").value = "E:/Changed";
-        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "disk full" };
-        $("settings-save").click();
+        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "library_root: this folder does not exist" };
+        $("lib-root").dispatchEvent(new Event("change", { bubbles: true }));
         await wait(60);
-        ok("a refused save does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
-        ok("...says so in the dialog, which stays open", !$("settings-error").hidden && /not saved/i.test($("settings-error").textContent) && $("settings").open, `${$("settings-error").textContent} open=${$("settings").open}`);
+        const problem = document.querySelector('.field-error[data-error="library_root"]');
+        ok("a refused change does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
+        ok("...says so next to the field, which keeps what was typed", !problem.hidden && /does not exist/.test(problem.textContent) && $("lib-root").value === "E:/Changed", `${problem.textContent} ${$("lib-root").value}`);
         window.__SL_BUS_FAIL = failWas;
         ok("the lensfun folder starts empty, with its link to the database", $("lensfun-folder").value === "" && /github\.com\/lensfun\/lensfun/.test($("lensfun-hint").textContent));
         $("lensfun-folder").value = " E:/Lens/db ";
-        $("settings-save").click();
+        $("lensfun-folder").dispatchEvent(new Event("change", { bubbles: true }));
         await wait(60);
-        ok("a save that is accepted takes the new settings and closes the dialog", settings !== before && settings.library_root === "E:/Changed" && !$("settings").open && $("settings-error").hidden, JSON.stringify(settings));
+        ok("a change that is accepted takes the new settings and clears the message", settings !== before && settings.library_root === "E:/Changed" && problem.hidden, JSON.stringify(settings));
         ok("...including the lensfun folder, trimmed", settings.lensfun_folder === "E:/Lens/db", JSON.stringify(settings));
       } finally {
         window.__SL_BUS_FAIL = failWas;
-        if ($("settings").open) $("settings").close();
+        if (viewBefore32 && viewBefore32 !== "settings") showView(viewBefore32);
         settings = prevSettings;
+      }
+
+      // #674: a change saves at once, with no Save button.
+      const settingsWas = settings, viewWas674 = activeViewName();
+      try {
+        if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+        openSettings("integrations");
+        const before2 = window.__SL_CALLS.length;
+        $("xmp-sidecars").checked = !$("xmp-sidecars").checked;
+        const want = $("xmp-sidecars").checked;
+        $("xmp-sidecars").dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(60);
+        const sent = window.__SL_CALLS.slice(before2).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set");
+        ok("changing a checkbox saves it at once", sent.length === 1 && sent[0].args.payload.settings.store_lightroom_sidecars === want, JSON.stringify(sent.map((c) => c.args.payload)));
+        ok("...and the app is running on it", settings.store_lightroom_sidecars === want);
+      } finally {
+        if (viewWas674 && viewWas674 !== "settings") showView(viewWas674);
+        settings = settingsWas;
       }
 
       // SHL-59: two quick rebinds both persist, written from memory with no read of the stored map.

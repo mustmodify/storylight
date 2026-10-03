@@ -296,6 +296,7 @@ const KEYMAP = {
   pick: ["p"],
   reject: ["x"],
   unflag: ["u"],
+  openSettings: ["ctrl+,"],
   // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
   // N N K N instead of X > X > K > X.
   // Color labels, as Lightroom has them (#111): the same key again clears; purple and "unlabel" are in the palette.
@@ -433,6 +434,7 @@ const KEYMAP_LABELS = {
   winnow: "Winnow the stack",
   copySettings: "Copy settings",
   pasteSettings: "Paste settings",
+  openSettings: "Open Settings",
   crop: "Crop tool",
   eyedropper: "White balance eyedropper",
   nextStack: "Next stack",
@@ -469,10 +471,18 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 
 let keymapCapture = null; // the action currently listening for a keypress
 
+/// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
+const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel"];
+
+/// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {
-  const host = $("keymap-editor");
-  if (!host) return;
-  host.innerHTML = Object.keys(KEYMAP_LABELS)
+  document.querySelectorAll("[data-keymap-editor]").forEach((host) => {
+    renderKeymapEditorInto(host, host.dataset.keymapEditor === "culling" ? CULLING_ACTIONS : Object.keys(KEYMAP_LABELS));
+  });
+}
+
+function renderKeymapEditorInto(host, actions) {
+  host.innerHTML = actions
     .map((act) => {
       const keys = KEYMAP[act] || [];
       const extra = keys.slice(1).map(keyLabel).join(" ");
@@ -500,9 +510,9 @@ document.addEventListener(
   "keydown",
   (e) => {
     if (!keymapCapture) return;
-    // A capture belongs to the open Settings dialog (#408): with it shut, nothing is being rebound, and a capture
+    // A capture belongs to the open Settings tab (#408): with it away, nothing is being rebound, and a capture
     // left armed must not swallow keys or bind the first free one.
-    if (!$("settings").open) {
+    if (!views.settings.classList.contains("active")) {
       keymapCapture = null;
       return;
     }
