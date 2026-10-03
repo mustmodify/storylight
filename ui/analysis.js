@@ -16,23 +16,32 @@
 // A grade is on the 0 (worst) .. 4 (best) scale; a dash means nothing grades the
 // value (or it could not be measured).
 //
-// "Show people and faces" draws the report's `overlay` (the detected boxes and
-// face landmarks, as fractions of the upright frame) over the photo. The tick
-// box appears only when something was detected, and is remembered.
+// The Tags card (a section the report marks `chips`) is one line of coloured chips, no columns. A chip with `boxes`
+// (person, face, a class of object) toggles those boxes from the report's `overlay` (as fractions of the upright
+// frame) over the photo; the chips that are on are remembered across photos (#677).
 
 const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
 let analysisAsk = 0; // which photo a late answer belongs to
 let analysisPath = null; // the photo the view is showing
-const ANALYSIS_BOXES_KEY = "sl.analysis.boxes";
+const ANALYSIS_CHIPS_KEY = "sl.analysis.chips";
 let analysisOverlay = null; // the shown report's detected boxes, or null
 
-function analysisBoxesOn() {
-  try { return localStorage.getItem(ANALYSIS_BOXES_KEY) === "1"; } catch (_) { return false; }
+/// The box sets switched on (`person`, `face`, `animal`, an object's class), as a Set.
+function analysisChipsOn() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ANALYSIS_CHIPS_KEY) || "[]");
+    return new Set(Array.isArray(saved) ? saved : []);
+  } catch (_) {
+    return new Set();
+  }
 }
 
-function setAnalysisBoxes(on) {
-  try { localStorage.setItem(ANALYSIS_BOXES_KEY, on ? "1" : "0"); } catch (_) {}
+function setAnalysisChip(boxes, on) {
+  const set = analysisChipsOn();
+  if (on) set.add(boxes);
+  else set.delete(boxes);
+  try { localStorage.setItem(ANALYSIS_CHIPS_KEY, JSON.stringify([...set])); } catch (_) {}
   drawAnalysisBoxes();
 }
 
@@ -45,7 +54,11 @@ function drawAnalysisBoxes() {
   if (old) old.remove();
   const o = analysisOverlay;
   const img = host.querySelector("img");
-  if (!o || !img || !analysisBoxesOn() || !(o.persons.length || o.faces.length)) return;
+  const on = analysisChipsOn();
+  const objects = ((o && o.objects) || []).filter((b) => on.has(b.class) || (b.animal && on.has("animal")));
+  const persons = o && on.has("person") ? o.persons : [];
+  const faces = o && on.has("face") ? o.faces : [];
+  if (!o || !img || !(persons.length || faces.length || objects.length)) return;
   const layer = document.createElement("div");
   layer.className = "an-boxes";
   layer.style.left = `${img.offsetLeft}px`;
@@ -58,7 +71,10 @@ function drawAnalysisBoxes() {
     `style="left:${pc(b.x1)};top:${pc(b.y1)};width:${pc(b.x2 - b.x1)};height:${pc(b.y2 - b.y1)}">` +
     `<span>${esc(b.label)} ${b.score.toFixed(2)}</span></div>` +
     b.landmarks.map(([x, y]) => `<i class="an-mark" style="left:${pc(x)};top:${pc(y)}"></i>`).join("");
-  layer.innerHTML = o.persons.map((b) => box(b, "person")).join("") + o.faces.map((b) => box(b, "face")).join("");
+  layer.innerHTML =
+    persons.map((b) => box(b, "person")).join("") +
+    faces.map((b) => box(b, "face")).join("") +
+    objects.map((b) => box({ ...b, label: b.class, landmarks: [], tiled: false }, "object")).join("");
   host.appendChild(layer);
 }
 
@@ -113,7 +129,33 @@ function analysisSubHtml(s) {
   );
 }
 
+/// A chips-only section's body: the report's chips on one wrapping line, each coloured by its group, with its own
+/// tooltip. A chip that has boxes is a button and reads as on while its boxes show; the rest are plain. A dash when
+/// the frame has no tags at all.
+function analysisChipsHtml(s) {
+  const on = analysisChipsOn();
+  const chips = s.rows.flatMap((r) => (Array.isArray(r.value) ? r.value : []));
+  if (!chips.length) return `<div class="an-chips"><span class="an-dash">&mdash;</span></div>`;
+  return (
+    `<div class="an-chips">` +
+    chips
+      .map((c) => {
+        const btn = c.boxes ? ` an-chip-btn${on.has(c.boxes) ? " on" : ""}` : "";
+        return `<span class="an-chip an-chip-${esc(c.group)}${btn}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ""}>${esc(c.tag)}</span>`;
+      })
+      .join("") +
+    `</div>`
+  );
+}
+
 function analysisSectionHtml(s, collapsed) {
+  if (s.chips) {
+    return (
+      `<section class="dev-section info-card${collapsed.has(s.id) ? " collapsed" : ""}" data-section="${esc(s.id)}">` +
+      `<div class="dev-section-head" data-an-toggle="${esc(s.id)}"><span>${esc(s.title)}</span><span class="chev">▾</span></div>` +
+      `<div class="dev-section-body">${analysisChipsHtml(s)}</div></section>`
+    );
+  }
   return (
     `<section class="dev-section info-card${collapsed.has(s.id) ? " collapsed" : ""}" data-section="${esc(s.id)}">` +
     `<div class="dev-section-head" data-an-toggle="${esc(s.id)}"><span>${esc(s.title)}</span><span class="chev">▾</span></div>` +
@@ -128,16 +170,30 @@ function paintAnalysis(report) {
   const panel = $("analysis-panel");
   const collapsed = analysisCollapsedSet();
   analysisOverlay = report.overlay || null;
-  const boxes = analysisOverlay && (analysisOverlay.persons.length || analysisOverlay.faces.length);
+  // The Measure / Value / Grade header sits above the first section that has those columns; the chips-only card
+  // (Tags) has none.
+  const headAt = report.sections.findIndex((s) => !s.chips);
   panel.innerHTML =
     (report.status ? `<div class="an-status">${esc(report.status)}</div>` : "") +
-    (boxes
-      ? `<label class="an-tools"><input type="checkbox" id="analysis-boxes"${analysisBoxesOn() ? " checked" : ""}> Show people and faces</label>`
-      : "") +
-    `<div class="an-head"><span>Measure</span><span>Value</span><span>Grade</span></div>` +
-    report.sections.map((s) => analysisSectionHtml(s, collapsed)).join("");
-  const tick = $("analysis-boxes");
-  if (tick) tick.onchange = () => setAnalysisBoxes(tick.checked);
+    report.sections
+      .map((s, i) => (i === headAt ? `<div class="an-head"><span>Measure</span><span>Value</span><span>Grade</span></div>` : "") + analysisSectionHtml(s, collapsed))
+      .join("");
+  // A chip with boxes toggles them on the photo; several at once.
+  panel.querySelectorAll(".an-chip-btn").forEach((chip) => {
+    const toggle = () => {
+      const on = !chip.classList.contains("on");
+      // every chip of that box set (animal and dog share boxes only by name, so this is one chip's own set)
+      panel.querySelectorAll(`.an-chip-btn[data-boxes="${CSS.escape(chip.dataset.boxes)}"]`).forEach((c) => c.classList.toggle("on", on));
+      setAnalysisChip(chip.dataset.boxes, on);
+    };
+    chip.onclick = toggle;
+    chip.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggle();
+      }
+    };
+  });
   drawAnalysisBoxes();
   panel.querySelectorAll("[data-an-toggle]").forEach((head) => {
     head.onclick = () => {
