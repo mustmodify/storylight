@@ -1,4 +1,4 @@
-//! Lightroom's Light sliders as MEASURED, in display terms (todo #543).
+//! Lightroom's Light and colour sliders as MEASURED, in display terms (todo #543).
 //!
 //! Storylight's own tone sliders were built from first principles in scene-linear light, and they are not
 //! Lightroom's: against JW's one-slider-at-a-time Lightroom exports of three R5 raws they were 1.5 to 10 times too
@@ -104,24 +104,67 @@ pub const CONTRAST: Effect = Effect {
     ],
 };
 
+pub const VIBRANCE: Effect = Effect {
+    rows: [
+    -0.05000, -0.14900, -0.22950, -0.31100, -0.41250, -0.51700, -0.51700, -0.51700, -0.51700,
+    -0.04475, -0.12000, -0.18500, -0.25100, -0.33475, -0.41800, -0.41800, -0.41800, -0.41800,
+    -0.03950, -0.09100, -0.14050, -0.19100, -0.25700, -0.31900, -0.31900, -0.31900, -0.31900,
+    -0.02625, -0.06200, -0.09600, -0.13100, -0.17925, -0.22000, -0.22000, -0.22000, -0.22000,
+    -0.01300, -0.03300, -0.05150, -0.07100, -0.10150, -0.12100, -0.12100, -0.12100, -0.12100,
+    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
+    0.00750, 0.01375, 0.02175, 0.02925, 0.03875, 0.03900, 0.03900, 0.03900, 0.03900,
+    0.01500, 0.02750, 0.04350, 0.05850, 0.07750, 0.07800, 0.07800, 0.07800, 0.07800,
+    0.03075, 0.05675, 0.09000, 0.12325, 0.15900, 0.12825, 0.12825, 0.12825, 0.12825,
+    0.04650, 0.08600, 0.13650, 0.18800, 0.24050, 0.17850, 0.17850, 0.17850, 0.17850,
+    0.06225, 0.11525, 0.18300, 0.25275, 0.32200, 0.22875, 0.22875, 0.22875, 0.22875,
+    ],
+};
+
+pub const SATURATION: Effect = Effect {
+    rows: [
+    -0.05000, -0.15000, -0.25000, -0.37500, -0.57500, -0.85000, -0.90000, -0.95000, -1.00000,
+    -0.04250, -0.11650, -0.19550, -0.29375, -0.45425, -0.64350, -0.64350, -0.64350, -0.64350,
+    -0.03500, -0.08300, -0.14100, -0.21250, -0.33350, -0.43700, -0.43700, -0.43700, -0.43700,
+    -0.02500, -0.05700, -0.09700, -0.14900, -0.23300, -0.32600, -0.32600, -0.32600, -0.32600,
+    -0.01000, -0.02800, -0.04750, -0.07150, -0.12000, -0.15800, -0.15800, -0.15800, -0.15800,
+    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
+    0.01300, 0.02950, 0.04975, 0.08550, 0.16275, 0.09575, 0.09575, 0.09575, 0.09575,
+    0.02600, 0.05900, 0.09950, 0.17100, 0.32550, 0.19150, 0.19150, 0.19150, 0.19150,
+    0.04025, 0.09675, 0.15400, 0.25875, 0.37375, 0.19250, 0.19250, 0.19250, 0.19250,
+    0.05450, 0.13450, 0.20850, 0.34650, 0.42200, 0.19350, 0.19350, 0.19350, 0.19350,
+    0.06875, 0.17225, 0.26300, 0.43425, 0.47025, 0.19450, 0.19450, 0.19450, 0.19450,
+    ],
+};
+
 /// The texture the shaders read: [`TABLE_WIDTH`] texels wide ([`TONE_KNOTS`]), each table's [`VALUE_KNOTS`] rows
-/// stacked in the order Blacks, Shadows, Highlights, Whites, Contrast ([`TABLE_HEIGHT`] rows).
+/// stacked in the order Blacks, Shadows, Highlights, Whites, Contrast, Vibrance, Saturation ([`TABLE_HEIGHT`] rows;
+/// the last two are read on [`SAT_KNOTS`]).
 pub const TABLE_WIDTH: u32 = 9;
-pub const TABLE_HEIGHT: u32 = 55;
+pub const TABLE_HEIGHT: u32 = 77;
 
 /// The five tables as the texels of that texture, row by row.
 pub fn table_texels() -> Vec<f32> {
     let mut out = Vec::with_capacity((TABLE_WIDTH * TABLE_HEIGHT) as usize);
-    for e in [&BLACKS, &SHADOWS, &HIGHLIGHTS, &WHITES, &CONTRAST] {
+    for e in [&BLACKS, &SHADOWS, &HIGHLIGHTS, &WHITES, &CONTRAST, &VIBRANCE, &SATURATION] {
         out.extend_from_slice(&e.rows);
     }
     out
 }
 
+/// The saturation knots Vibrance and Saturation are tabulated at (HSV saturation of the pixel without the slider:
+/// the middles of the bins 0-.1, .1-.2, .2-.3, .3-.45, .45-.7, .7-1; the last three columns repeat the last bin).
+pub const SAT_KNOTS: [f32; 9] = [0.05, 0.15, 0.25, 0.375, 0.575, 0.85, 0.9, 0.95, 1.0];
+
 impl Effect {
     /// The change in display level (as a share of 255) at slider value `v` (-1..1) for a pixel whose display
     /// luma is `y` (0..1): linear between the knots in both, held at the ends.
     pub fn at(&self, v: f32, y: f32) -> f32 {
+        self.at_on(&TONE_KNOTS, v, y)
+    }
+
+    /// [`Effect::at`] over any nine increasing knots on the second axis ([`SAT_KNOTS`] for the colour sliders: then
+    /// the result is the change of HSV saturation).
+    pub fn at_on(&self, knots: &[f32; 9], v: f32, y: f32) -> f32 {
         let n = VALUE_KNOTS.len();
         let v = v.clamp(VALUE_KNOTS[0], VALUE_KNOTS[n - 1]);
         let mut i = 0;
@@ -130,12 +173,12 @@ impl Effect {
         }
         let tv = ((v - VALUE_KNOTS[i]) / (VALUE_KNOTS[i + 1] - VALUE_KNOTS[i])).clamp(0.0, 1.0);
         let row = |r: usize| -> f32 {
-            let y = y.clamp(TONE_KNOTS[0], TONE_KNOTS[8]);
+            let y = y.clamp(knots[0], knots[8]);
             let mut j = 0;
-            while j < 7 && y > TONE_KNOTS[j + 1] {
+            while j < 7 && y > knots[j + 1] {
                 j += 1;
             }
-            let ty = ((y - TONE_KNOTS[j]) / (TONE_KNOTS[j + 1] - TONE_KNOTS[j])).clamp(0.0, 1.0);
+            let ty = ((y - knots[j]) / (knots[j + 1] - knots[j])).clamp(0.0, 1.0);
             self.rows[r * 9 + j] * (1.0 - ty) + self.rows[r * 9 + j + 1] * ty
         };
         row(i) * (1.0 - tv) + row(i + 1) * tv
@@ -148,6 +191,10 @@ mod tests {
 
     fn all() -> [(&'static str, &'static Effect); 5] {
         [("blacks", &BLACKS), ("shadows", &SHADOWS), ("highlights", &HIGHLIGHTS), ("whites", &WHITES), ("contrast", &CONTRAST)]
+    }
+
+    fn colour() -> [(&'static str, &'static Effect); 2] {
+        [("vibrance", &VIBRANCE), ("saturation", &SATURATION)]
     }
 
     /// The numbers Lightroom's exports gave (mean over the photos, display levels), read back off the table.
@@ -166,6 +213,41 @@ mod tests {
         assert!(at(&CONTRAST, 0.8, 112.0) < 1.0 && at(&CONTRAST, 0.8, 144.0) > 0.0, "the pivot is near tone 130");
         // Shadows +80 lifts the shadows and low mids, peaking in the shadows, nothing at the top.
         assert!(at(&SHADOWS, 0.8, 48.0) > 8.0 && at(&SHADOWS, 0.8, 240.0).abs() < 2.0);
+    }
+
+    /// What Lightroom's Saturation and Vibrance did to HSV saturation, read back off the tables (bird + sunrise mean).
+    #[test]
+    fn the_colour_tables_read_back_what_was_measured() {
+        // Saturation +80 adds about 0.05 to a grey-ish pixel and 0.2 to 0.4 to a mid-saturated one; Vibrance +80
+        // adds less than Saturation at the higher saturations, about the same at the lowest.
+        assert!((SATURATION.at_on(&SAT_KNOTS, 0.8, 0.05) - 0.054).abs() < 0.01);
+        assert!((SATURATION.at_on(&SAT_KNOTS, 0.8, 0.375) - 0.35).abs() < 0.05);
+        assert!(VIBRANCE.at_on(&SAT_KNOTS, 0.8, 0.375) < SATURATION.at_on(&SAT_KNOTS, 0.8, 0.375) - 0.05);
+        assert!((VIBRANCE.at_on(&SAT_KNOTS, 0.8, 0.05) - SATURATION.at_on(&SAT_KNOTS, 0.8, 0.05)).abs() < 0.03);
+        // -60 takes about half of a saturated pixel's colour for Saturation, a little less for Vibrance.
+        assert!(SATURATION.at_on(&SAT_KNOTS, -0.6, 0.575) < -0.25);
+        assert!(VIBRANCE.at_on(&SAT_KNOTS, -0.6, 0.575) > SATURATION.at_on(&SAT_KNOTS, -0.6, 0.575));
+        // Saturation -100 is monochrome: every pixel loses what it has.
+        for s in SAT_KNOTS {
+            assert!((SATURATION.at_on(&SAT_KNOTS, -1.0, s) + s).abs() < 1e-4, "{s}");
+        }
+    }
+
+    /// Zero does nothing, and more of a colour slider is never less saturation, whatever the pixel.
+    #[test]
+    fn the_colour_sliders_are_nothing_at_zero_and_monotone_in_the_value() {
+        for (name, e) in colour() {
+            for k in 0..=20 {
+                let s = k as f32 / 20.0;
+                assert_eq!(e.at_on(&SAT_KNOTS, 0.0, s), 0.0, "{name}");
+                let mut last = f32::MIN;
+                for v in -100..=100 {
+                    let x = e.at_on(&SAT_KNOTS, v as f32 / 100.0, s);
+                    assert!(x >= last - 0.002, "{name} s {s} value {v}: {x} after {last}");
+                    last = x;
+                }
+            }
+        }
     }
 
     /// Zero does nothing at any tone, for every slider.
@@ -223,14 +305,16 @@ mod tests {
     fn the_shader_reads_the_tables_where_they_are() {
         let src = include_str!("shaders/pipeline_common.wgsl");
         assert_eq!(table_texels().len(), (TABLE_WIDTH * TABLE_HEIGHT) as usize);
-        for (name, e) in all() {
+        for (name, e) in all().into_iter().chain(colour()) {
             let k = VALUE_KNOTS.len();
             let at = match name {
                 "blacks" => 0,
                 "shadows" => 1,
                 "highlights" => 2,
                 "whites" => 3,
-                _ => 4,
+                "contrast" => 4,
+                "vibrance" => 5,
+                _ => 6,
             };
             assert_eq!(&table_texels()[at * k * 9..(at + 1) * k * 9], &e.rows[..], "{name}");
             let konst = format!("const LR_ROW_{} = {};", name.to_uppercase(), at * k);
@@ -240,6 +324,11 @@ mod tests {
             assert!((v - (-1.0 + 0.2 * i as f32)).abs() < 1e-6, "value knot {i} is {v}: the shader steps by 0.2");
         }
         assert!(src.contains("(clamp(v_in, -1.0, 1.0) + 1.0) * 5.0"));
+        let head = "var<private> LR_SAT_Y: array<f32, 9> = array<f32, 9>(";
+        let start = src.find(head).expect("LR_SAT_Y in the shader") + head.len();
+        let body = &src[start..start + src[start..].find(");").unwrap()];
+        let nums: Vec<f32> = body.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        assert_eq!(nums, SAT_KNOTS.to_vec());
         let head = "var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(";
         let start = src.find(head).expect("LR_TONE_Y in the shader") + head.len();
         let body = &src[start..start + src[start..].find(");").unwrap()];

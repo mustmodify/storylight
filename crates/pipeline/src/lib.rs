@@ -4948,6 +4948,49 @@ mod tests {
 "));
     }
 
+    /// A raw's Vibrance and Saturation are Lightroom's measured change of HSV saturation (`lr_tone`, #543),
+    /// applied after the default look: over coloured pixels of several saturations the shader moves the displayed
+    /// saturation by what the table says at the saturation the pixel has without the slider, within 0.03; a
+    /// pixel keeps its hue and its brightness.
+    #[test]
+    fn vibrance_and_saturation_move_a_raw_as_lightroom_does() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // Scene colours from nearly grey to strongly coloured, at a middling brightness.
+        let rgb: Vec<[f32; 3]> = vec![[0.18, 0.17, 0.16], [0.2, 0.16, 0.12], [0.22, 0.14, 0.08], [0.25, 0.12, 0.05], [0.3, 0.1, 0.03]];
+        let enc = |lin: f32| {
+            let v = lin.clamp(0.0, 1.0);
+            if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        };
+        let hsv = |p: &[f32; 3]| -> (f32, f32) {
+            let e = [enc(p[0]), enc(p[1]), enc(p[2])];
+            let (mx, mn) = (e[0].max(e[1]).max(e[2]), e[0].min(e[1]).min(e[2]));
+            ((mx - mn) / mx.max(1e-6), mx)
+        };
+        let shown = |over: &[(usize, f32)]| render_rgb_with(&device, &queue, &rgb, rgb.len() as u32, 1, [0.0; 4], 32, over);
+        let base = shown(&[]);
+        let mut wrong = Vec::new();
+        for (name, index, table) in [("Vibrance", P_VIBRANCE, &crate::lr_tone::VIBRANCE), ("Saturation", P_SATURATION, &crate::lr_tone::SATURATION)] {
+            for v in [-0.6f32, -0.2, 0.4, 0.8] {
+                let got = shown(&[(index, v)]);
+                for i in 0..rgb.len() {
+                    let (s0, m0) = hsv(&base[i]);
+                    let (s1, m1) = hsv(&got[i]);
+                    let want = table.at_on(&crate::lr_tone::SAT_KNOTS, v, s0).max(-s0).min(1.0 - s0);
+                    if ((s1 - s0) - want).abs() > 0.03 {
+                        wrong.push(format!("{name} {v:+} on pixel {i} (saturation {s0:.2}): {:+.3}, the table says {want:+.3}", s1 - s0));
+                    }
+                    if (m1 - m0).abs() > 0.01 {
+                        wrong.push(format!("{name} {v:+} on pixel {i}: brightest channel moved {m0:.3} to {m1:.3}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the colour sliders:\n{}", wrong.join("\n"));
+    }
+
     /// Contrast bends tones about middle grey (scene 0.18). Every step of the
     /// slider must leave a picture, the bottom of it included (-100 must not
     /// send every pixel to that grey), the pivot must stay put, and the

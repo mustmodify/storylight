@@ -17,10 +17,10 @@
 //! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
 //! which rubric scores which value.
 //!
-//! Tags: one section listing every search tag the frame has, a row per kind
-//! (camera facts, develop state, people and faces), from the same function and
-//! the same stored inputs as `photo_search` ([`crate::tags::FrameTags`]), so
-//! the report and search agree. A kind with no tags shows a dash.
+//! Tags: one section, marked chips-only, listing every search tag the frame has as one line of chips in the order
+//! problems, people and faces, objects, look, camera facts (#677), each with its group (its colour), its tooltip and
+//! the boxes it toggles. From the same function and the same stored inputs as `photo_search`
+//! ([`crate::tags::FrameTags`]), so the report and search agree. A frame with no tags shows a dash.
 //!
 //! People and faces: a "People and faces" section on every frame (whether the
 //! detectors are available, and what they found), plus a Person and a Face
@@ -73,6 +73,23 @@ pub struct Report {
 pub struct Overlay {
     pub persons: Vec<OverlayBox>,
     pub faces: Vec<OverlayBox>,
+    /// The detected objects and animals (#677), each with its class so a chip can show just that class's boxes.
+    pub objects: Vec<OverlayObject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OverlayObject {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub score: f32,
+    /// The class tag: `dog`, `wine-glass`.
+    pub class: String,
+    /// An animal: its chip and the `animal` chip both show it.
+    pub animal: bool,
+    /// "dog 0.87": the label drawn on the box.
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -98,6 +115,9 @@ pub struct Section {
     pub rows: Vec<Row>,
     /// Groups within the section (Light has overall, blown out, crushed).
     pub subsections: Vec<Section>,
+    /// The rows are lists of chips, drawn full width under the title with no name, value or grade columns (the Tags
+    /// card, #677). The view needs to know no section by name for that.
+    pub chips: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -117,8 +137,21 @@ pub struct Row {
 pub enum Value {
     Num(f64),
     Text(String),
-    /// A list of tags; the view draws each as a chip.
-    Tags(Vec<String>),
+    /// A list of chips (the Tags card): each a tag with its group (the colour), its tooltip, and the boxes it shows.
+    Chips(Vec<Chip>),
+}
+
+/// One tag as the Tags card draws it (#677).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Chip {
+    pub tag: String,
+    /// `problems`, `detected` (people, faces, objects), `look` or `camera`: the chip's colour.
+    pub group: String,
+    /// What it means and how it was measured.
+    pub tip: String,
+    /// The boxes it toggles on the photo: `person`, `face`, `animal` or an object's class; `None` for a chip with no
+    /// boxes (not clickable).
+    pub boxes: Option<String>,
 }
 
 /// One frame's facts, gathered once and read by every section.
@@ -191,6 +224,10 @@ pub(crate) trait SectionPresenter {
     /// Whether this frame has anything for the section (a person section
     /// applies only to a frame with a person in it).
     fn applies(&self, facts: &FrameFacts) -> bool;
+    /// Whether the section is one line of chips, drawn without the Measure / Value / Grade columns (the Tags card).
+    fn chips_only(&self) -> bool {
+        false
+    }
     /// The section's rows and subsections; [`build_report`] puts the
     /// presenter's own id and title on top.
     fn present(&self, facts: &FrameFacts) -> Body;
@@ -237,7 +274,7 @@ pub(crate) fn build_report(path: &str, facts: &FrameFacts, presenters: &[Box<dyn
             .filter(|p| p.applies(facts))
             .map(|p| {
                 let b = p.present(facts);
-                section(p.id(), p.title(), b.rows, b.subsections)
+                Section { chips: p.chips_only(), ..section(p.id(), p.title(), b.rows, b.subsections) }
             })
             .collect(),
         overlay: facts.measured.subjects.as_ref().map(overlay_of),
@@ -256,6 +293,20 @@ fn overlay_of(s: &Subjects) -> Overlay {
         tiled,
     };
     Overlay {
+        objects: s
+            .objects
+            .iter()
+            .map(|o| OverlayObject {
+                x1: o.rect.x1,
+                y1: o.rect.y1,
+                x2: o.rect.x2,
+                y2: o.rect.y2,
+                score: o.score,
+                class: o.class.clone(),
+                animal: o.animal,
+                label: format!("{} {:.2}", o.class, o.score),
+            })
+            .collect(),
         persons: s.persons.iter().enumerate().map(|(i, p)| bx(&p.rect, p.score, format!("Person {}", i + 1), vec![], false)).collect(),
         faces: s
             .faces
@@ -276,11 +327,25 @@ impl Report {
         fn put(s: &Section, depth: usize, out: &mut String) {
             let pad = "  ".repeat(depth);
             out.push_str(&format!("{pad}{}\n", s.title));
+            // The Tags card reads best by group (what the colours mean on screen): one line per group, in the card's order.
+            if s.chips {
+                let chips: Vec<&Chip> = s.rows.iter().filter_map(|r| if let Some(Value::Chips(c)) = &r.value { Some(c) } else { None }).flatten().collect();
+                if chips.is_empty() {
+                    out.push_str(&format!("{pad}  -\n"));
+                }
+                for (group, name) in [("problems", "Problems"), ("detected", "Detected"), ("look", "Look"), ("camera", "Camera facts")] {
+                    let tags: Vec<&str> = chips.iter().filter(|c| c.group == group).map(|c| c.tag.as_str()).collect();
+                    if !tags.is_empty() {
+                        out.push_str(&format!("{pad}  {name}: {}\n", tags.join(", ")));
+                    }
+                }
+                return;
+            }
             for r in &s.rows {
                 let value = match &r.value {
                     Some(Value::Num(n)) => format!("{n}"),
                     Some(Value::Text(t)) => t.clone(),
-                    Some(Value::Tags(t)) => t.join(", "),
+                    Some(Value::Chips(c)) => c.iter().map(|c| c.tag.as_str()).collect::<Vec<_>>().join(", "),
                     None => "-".into(),
                 };
                 let unit = match (&r.value, &r.unit) {
@@ -365,7 +430,7 @@ fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Option<f32> {
 }
 
 fn section(id: &str, title: &str, rows: Vec<Row>, subsections: Vec<Section>) -> Section {
-    Section { id: id.into(), title: title.into(), rows, subsections }
+    Section { id: id.into(), title: title.into(), rows, subsections, chips: false }
 }
 
 // ------------------------------------------------------------------- sections
@@ -1032,9 +1097,9 @@ impl SectionPresenter for QualitySummary {
     }
 }
 
-/// Every search tag the frame has, a row per kind, each with where it comes
-/// from. On every frame, and every kind on it: a kind with no tags is a dash,
-/// so it is plain the kind exists.
+/// Every search tag the frame has, as one line of chips in the order of [`crate::tags::KINDS`] (problems, people and
+/// faces, objects, look, camera facts), each coloured by its kind and carrying its own tooltip (#677). A frame with
+/// none has a dash; a kind not yet measured just has no chips.
 struct Tags;
 
 impl SectionPresenter for Tags {
@@ -1047,22 +1112,47 @@ impl SectionPresenter for Tags {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
+    fn chips_only(&self) -> bool {
+        true
+    }
     fn present(&self, f: &FrameFacts) -> Body {
-        let rows = crate::tags::KINDS
+        let subjects = f.measured.subjects.as_ref();
+        // The boxes a tag can show: only when the detector has some to draw.
+        let boxes = |tag: &str| -> Option<String> {
+            let s = subjects?;
+            match tag {
+                "person" | "people" => (!s.persons.is_empty()).then(|| "person".to_string()),
+                "face" => (!s.faces.is_empty()).then(|| "face".to_string()),
+                "animal" => s.objects.iter().any(|o| o.animal).then(|| "animal".to_string()),
+                "no-people" => None,
+                other => s.objects.iter().any(|o| o.class == other).then(|| other.to_string()),
+            }
+        };
+        let chips: Vec<Chip> = crate::tags::KINDS
             .iter()
-            .map(|k| {
-                let tags = f.tags.of_kind(k);
-                Row {
-                    id: format!("tags_{}", k.id),
-                    name: k.title.into(),
-                    value: (!tags.is_empty()).then(|| Value::Tags(tags.to_vec())),
-                    unit: None,
-                    grade: None,
-                    note: Some(k.note.into()),
-                }
+            .flat_map(|k| {
+                let group = match k.id {
+                    "people" | "objects" => "detected",
+                    other => other,
+                };
+                f.tags.of_kind(k).iter().map(move |t| (*k, group, t))
+            })
+            .map(|(k, group, t)| Chip {
+                tag: t.clone(),
+                group: group.into(),
+                tip: crate::tags::tip_of(k, t),
+                boxes: if matches!(k.id, "people" | "objects") { boxes(t) } else { None },
             })
             .collect();
-        body(rows, vec![])
+        let row = Row {
+            id: "tags".into(),
+            name: "Tags".into(),
+            value: (!chips.is_empty()).then_some(Value::Chips(chips)),
+            unit: None,
+            grade: None,
+            note: None,
+        };
+        body(vec![row], vec![])
     }
 }
 
@@ -1070,6 +1160,35 @@ impl SectionPresenter for Tags {
 mod tests {
     use super::*;
     use crate::{ImageStats, Sharpness};
+
+    /// The tags the Tags card shows, in its order.
+    fn tag_names(r: &Report) -> Vec<String> {
+        match r.sections.iter().find(|s| s.id == "tags").and_then(|s| s.rows.first()).and_then(|row| row.value.clone()) {
+            Some(Value::Chips(c)) => c.into_iter().map(|c| c.tag).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// #677: the Tags card puts the kinds in JW's order on a frame that has all five, and the overlay carries the
+    /// objects with their class.
+    #[test]
+    fn a_frame_with_all_five_kinds_shows_problems_people_objects_look_camera_and_the_overlay_has_the_objects() {
+        let stats = ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
+        let exif = storylight_ingest::capture::ExifFacts { width: Some(6000), height: Some(4000), ..Default::default() };
+        let mut m = with_subjects(vec![person(0.9, 0.0)], vec![]);
+        m.subjects.as_mut().unwrap().objects = vec![crate::subjects::Object { class: "dog".into(), animal: true, rect: Rect { x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8 }, score: 0.87 }];
+        let stored = Stored { stats: Some(stats), exif: Some(exif), ..Default::default() };
+        let r = build_report("x", &FrameFacts::from_measured(m, stored, no_models()), &presenters());
+        assert_eq!(tag_names(&r), ["underexposed", "person", "animal", "dog", "flat", "wide"], "problems, people, objects, look, camera");
+        let Some(Value::Chips(c)) = &sec(&r, "tags").rows[0].value else { panic!("chips") };
+        let group = |tag: &str| c.iter().find(|x| x.tag == tag).unwrap().group.clone();
+        assert_eq!((group("underexposed"), group("person"), group("dog"), group("flat"), group("wide")), ("problems".into(), "detected".into(), "detected".into(), "look".into(), "camera".into()));
+        assert_eq!(c.iter().find(|x| x.tag == "dog").unwrap().boxes.as_deref(), Some("dog"));
+        assert_eq!(c.iter().find(|x| x.tag == "animal").unwrap().boxes.as_deref(), Some("animal"));
+        assert_eq!(c.iter().find(|x| x.tag == "wide").unwrap().boxes, None, "a camera chip shows nothing");
+        let o = r.overlay.as_ref().unwrap();
+        assert_eq!((o.objects.len(), o.objects[0].class.as_str(), o.objects[0].animal, o.objects[0].label.as_str()), (1, "dog", true, "dog 0.87"));
+    }
 
     fn find<'a>(s: &'a Section, id: &str) -> Option<&'a Row> {
         s.rows.iter().find(|r| r.id == id).or_else(|| s.subsections.iter().find_map(|x| find(x, id)))
@@ -1124,7 +1243,7 @@ mod tests {
                 match &row.value {
                     Some(Value::Num(_)) => assert!(row.unit.is_some(), "{} has a number but no unit", row.id),
                     Some(Value::Text(t)) => assert!(!t.is_empty()),
-                    Some(Value::Tags(t)) => assert!(!t.is_empty(), "{} has an empty tag list: a dash is None", row.id),
+                    Some(Value::Chips(c)) => assert!(!c.is_empty(), "{} has an empty chip list: a dash is None", row.id),
                     None => {}
                 }
             }
@@ -1289,7 +1408,7 @@ mod tests {
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
         assert_eq!(find(sec(&r, "subjects"), "people").unwrap().value, None);
-        assert_eq!(find(sec(&r, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["face".into()])));
+        assert_eq!(tag_names(&r), ["face"]);
         let face = sec(&r, "face");
         assert_eq!(find(face, "face1_eyes").unwrap().value, Some(Value::Num(0.8)));
         assert_eq!(find(face, "face1_eyes").unwrap().grade, Some(0.0));
@@ -1309,7 +1428,7 @@ mod tests {
         let nobody = report(with_subjects(vec![], vec![]));
         assert!(!ids(&nobody).contains(&"person") && !ids(&nobody).contains(&"face"));
         assert_eq!(find(sec(&nobody, "subjects"), "people").unwrap().value, Some(Value::Num(0.0)));
-        assert_eq!(find(sec(&nobody, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["no-people".into()])));
+        assert_eq!(tag_names(&nobody), ["no-people"]);
 
         let body_only = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         assert!(ids(&body_only).contains(&"person") && !ids(&body_only).contains(&"face"), "{:?}", ids(&body_only));
@@ -1328,7 +1447,7 @@ mod tests {
         }
         assert_eq!(find(f, "face1_luma").unwrap().unit.as_deref(), Some("of 255"));
         assert_eq!(find(f, "face1_vs_rest").unwrap().unit.as_deref(), Some("stops"));
-        assert_eq!(find(sec(&both, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into(), "people".into(), "face".into()])));
+        assert_eq!(tag_names(&both), ["person", "people", "face"]);
         let o = both.overlay.as_ref().unwrap();
         assert_eq!((o.persons.len(), o.faces.len(), o.faces[0].landmarks.len()), (2, 1, 5));
         assert_eq!(o.faces[0].label, "Face 1");
@@ -1388,8 +1507,7 @@ mod tests {
         assert_eq!(get("shot", "iso").value, Some(Value::Num(3200.0)));
         assert_eq!(get("shot", "orientation").value, Some(Value::Text("landscape".into())));
         assert_eq!(get("shot", "megapixels").value, Some(Value::Num(44.8)));
-        let tags = get("tags", "tags_camera").value;
-        assert_eq!(tags, Some(Value::Tags(["wide", "wide-angle", "low-light", "action"].map(String::from).to_vec())));
+        assert_eq!(tag_names(&r), ["wide", "wide-angle", "low-light", "action"]);
         assert_eq!(get("library", "flag").value, Some(Value::Text("pick".into())));
         assert_eq!(get("library", "label").value, Some(Value::Text("Keeper".into())));
     }
@@ -1410,25 +1528,29 @@ mod tests {
         assert!(light["value"].is_number());
         assert_eq!(j["sections"][1]["id"], "light");
         assert_eq!(j["sections"][0]["id"], "tags");
-        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
-        assert!(develop["value"].is_null(), "no stored stats in the catalog, so no develop tags: {develop}");
+        let tags = &j["sections"][0]["rows"][0];
+        assert!(tags["value"].is_null(), "no stored stats in the catalog, so no look or problem tags: {tags}");
+        assert_eq!(j["sections"][0]["chips"], true, "the Tags card is marked chips-only for the view");
+        assert_eq!(j["sections"][1]["chips"], false);
         let stored = Stored { stats: measured().stats, ..Default::default() };
         let j = serde_json::to_value(build_report("x", &FrameFacts::from_measured(measured(), stored, no_models()), &presenters())).unwrap();
-        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
-        assert_eq!(develop["value"], serde_json::json!(["muted", "warm-cast"]), "a tag list is a plain array");
+        let chips = j["sections"][0]["rows"][0]["value"].as_array().unwrap().clone();
+        let names: Vec<&str> = chips.iter().map(|c| c["tag"].as_str().unwrap()).collect();
+        assert_eq!(names, ["muted", "warm-cast"], "a chip list is a plain array of tags");
+        assert!(chips.iter().all(|c| c["group"] == "look" && c["tip"].as_str().unwrap().contains("preview") && c["boxes"].is_null()), "{chips:?}");
     }
 
-    /// The Tags section lists every kind, each tag once in the report, and a
-    /// kind with nothing is a dash rather than missing.
+    /// The Tags section is one line of chips, in the order problems, people and faces, objects, look, camera facts, each
+    /// with its group and tooltip; no other section repeats a tag (#677).
     #[test]
-    fn the_tags_section_lists_every_kind_and_no_other_section_repeats_a_tag() {
+    fn the_tags_section_is_one_line_of_chips_in_kind_order_and_no_other_section_repeats_a_tag() {
         let r = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         let t = sec(&r, "tags");
-        let kinds: Vec<_> = t.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(kinds, ["tags_camera", "tags_develop", "tags_people", "tags_objects"]);
-        assert!(t.rows.iter().all(|r| r.note.as_deref().is_some_and(|n| n.starts_with("From "))), "each kind says where it comes from");
-        assert_eq!(find(t, "tags_camera").unwrap().value, None, "no EXIF stored: a dash");
-        assert_eq!(find(t, "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into()])));
+        assert!(t.chips && t.rows.len() == 1 && t.rows[0].id == "tags");
+        assert_eq!(tag_names(&r), ["person"]);
+        let Some(Value::Chips(c)) = &t.rows[0].value else { panic!("chips") };
+        assert_eq!((c[0].group.as_str(), c[0].boxes.as_deref()), ("detected", Some("person")), "a person chip shows the person boxes");
+        assert!(c[0].tip.contains("Click"), "{}", c[0].tip);
         for s in r.sections.iter().filter(|s| s.id != "tags") {
             for row in all_rows(s) {
                 assert!(!row.id.contains("tags") && !row.name.to_lowercase().contains("tags"), "{} repeats tags in {}", row.id, s.id);

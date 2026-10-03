@@ -333,6 +333,8 @@ fn slider_strips() {
     // vignette's midpoint and feather) lists them in the second field.
     let slider = std::env::var("STORYLIGHT_STRIP_SLIDER").unwrap_or_else(|_| "contrast".to_string());
     let (index, companions, mut values): (usize, Vec<(usize, f32)>, Vec<f32>) = match slider.as_str() {
+        // Exposure is in stops, not the UI's -1..1: the values are the stops themselves.
+        "exposure" => (P_EXPOSURE, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "contrast" => (P_CONTRAST, vec![], vec![-1.0, -0.75, -0.5, -0.25, 0.0, 0.5, 1.0]),
         "dehaze" => (P_DEHAZE, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 0.75, 1.0]),
         "highlights" => (P_HIGHLIGHTS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),

@@ -71,11 +71,24 @@ const CANNED = {
   photo_analysis: {
     path: "E:/Photography/a.cr3",
     status: null,
+    overlay: {
+      persons: [{ x1: 0.2, y1: 0.1, x2: 0.6, y2: 0.95, score: 0.93, label: "Person 1", landmarks: [], tiled: false }],
+      faces: [{ x1: 0.35, y1: 0.15, x2: 0.45, y2: 0.3, score: 0.88, label: "Face 1", tiled: false,
+        landmarks: [[0.38, 0.2], [0.42, 0.2], [0.4, 0.23], [0.38, 0.26], [0.42, 0.26]] }],
+      objects: [{ x1: 0.6, y1: 0.5, x2: 0.9, y2: 0.9, score: 0.87, class: "dog", animal: true, label: "dog 0.87" }],
+    },
     sections: [
       {
-        id: "tags", title: "Tags", subsections: [], rows: [
-          { id: "tags_camera", name: "Camera facts", value: null, unit: null, grade: null, note: "From the camera facts" },
-          { id: "tags_people", name: "People and faces", value: ["person", "people", "<b>"], unit: null, grade: null, note: "From the detectors" },
+        id: "tags", title: "Tags", subsections: [], chips: true, rows: [
+          { id: "tags", name: "Tags", unit: null, grade: null, note: null, value: [
+            { tag: "underexposed", group: "problems", tip: "Underexposed: mean brightness below 60 of 255, measured on the camera's embedded preview, not on your edit.", boxes: null },
+            { tag: "person", group: "detected", tip: "Person: the person detector found at least one.", boxes: "person" },
+            { tag: "face", group: "detected", tip: "Face: the face detector found at least one.", boxes: "face" },
+            { tag: "dog", group: "detected", tip: "dog: the object detector found one.", boxes: "dog" },
+            { tag: "<b>", group: "detected", tip: "no boxes", boxes: null },
+            { tag: "muted", group: "look", tip: "Muted: mean saturation below 10%.", boxes: null },
+            { tag: "wide", group: "camera", tip: "Wide: as wide as tall or wider.", boxes: null },
+          ] },
         ],
       },
       {

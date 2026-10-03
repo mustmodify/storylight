@@ -233,6 +233,25 @@
     /* a tag row: the name keeps its width, the chips wrap in the rest */
     .an-row:has(.an-chip) { grid-template-columns: auto minmax(0, 1fr) 30px; }
     .an-val:has(.an-chip) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
+    /* The Tags card (#677): one wrapping line of chips, coloured by group. Tokens, not inline colours; the problem red is a
+       soft fill with a red edge so it does not read as the reject flag's red. */
+    :root {
+      --chip-problems: #e7776f; --chip-problems-bg: rgba(231,119,111,.14);
+      --chip-detected: #5aa2e8; --chip-detected-bg: rgba(90,162,232,.15);
+      --chip-look: #3fb8a8; --chip-look-bg: rgba(63,184,168,.15);
+      --chip-camera: #9a9894; --chip-camera-bg: rgba(154,152,148,.14);
+    }
+    .an-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 10px 8px; }
+    .an-dash { color: var(--faint); }
+    .an-chips .an-chip { color: var(--chip-c); background: var(--chip-bg); border: 1px solid var(--chip-c); }
+    .an-chip-problems { --chip-c: var(--chip-problems); --chip-bg: var(--chip-problems-bg); }
+    .an-chip-detected { --chip-c: var(--chip-detected); --chip-bg: var(--chip-detected-bg); }
+    .an-chip-look { --chip-c: var(--chip-look); --chip-bg: var(--chip-look-bg); }
+    .an-chip-camera { --chip-c: var(--chip-camera); --chip-bg: var(--chip-camera-bg); }
+    .an-chip-btn { cursor: pointer; }
+    .an-chip-btn:hover { filter: brightness(1.2); }
+    .an-chip-btn.on { background: var(--chip-c) !important; color: #111 !important; }
+    .an-box-object { border-color: #7be08a; }
     .an-chip {
       display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 9px;
       font-size: 11px; line-height: 16px; color: var(--text); white-space: nowrap;
