@@ -8,6 +8,7 @@ mod applog;
 mod bus_bridge;
 mod clipboard;
 mod commands;
+mod cutout;
 mod decodes;
 mod devtools;
 mod export;
@@ -657,6 +658,15 @@ struct RenderResult {
 #[tauri::command]
 fn set_viewport_rect(state: tauri::State<'_, AppState>, x: f64, y: f64, w: f64, h: f64) {
     state.render.send(render::Msg::Rect { x, y, w, h });
+    cutout::set_rect((x, y, w, h));
+}
+
+/// The command palette's rectangle (CSS pixels, like the viewport's), or nothing when it closes:
+/// the photo's window gets a hole there so the page shows through (#683). Runs on the window's
+/// thread, where `SetWindowRgn` is safe; see cutout.rs.
+#[tauri::command]
+fn set_viewport_cutout(x: Option<f64>, y: Option<f64>, w: Option<f64>, h: Option<f64>) {
+    cutout::set_cut(x.zip(y).zip(w).zip(h).map(|(((x, y), w), h)| (x, y, w, h)));
 }
 
 /// Progressive open, phase 1 (#128): paint the camera's embedded preview into
@@ -2468,6 +2478,7 @@ fn main() {
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
+                cutout::init(child.0 as isize);
                 app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
                 app.manage(decodes::init(decode_job));
                 Ok(())
@@ -2480,6 +2491,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
+            set_viewport_cutout,
             open_preview,
             winnow_page,
             winnow_release,
