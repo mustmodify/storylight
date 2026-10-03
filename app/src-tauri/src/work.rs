@@ -554,7 +554,50 @@ fn begin_stats_batched(
 
 struct AnalysisRun {
     body: Body,
-    total: usize,
+    /// The photos queued so far: fixed for a pass that listed its folder, growing while an import's
+    /// files land ([`LandingAnalysis`]).
+    total: std::sync::atomic::AtomicUsize,
+    /// An import is still copying into the folder: more photos will be queued, so the pass is not over
+    /// when the list runs empty.
+    open: std::sync::atomic::AtomicBool,
+    /// While the copy goes on only a few of an import's photos are on the queue at a time ([`Window`]).
+    window: Mutex<Window>,
+}
+
+/// How many of the landed photos may be on the queue, or being measured, while the copy is still going.
+/// The copy is what the person waits on, so the analysis gets only the idle moments: a first, cold-source
+/// run of the probe with every landed photo queued at once copied 50 to 70% slower (noisy: other builds
+/// shared the machine); with the source warm the copy took 8.0 s in every mode that held steady, queued at
+/// once or two at a time. Two at a time is the cautious end of that; the rest follow the moment the copy
+/// ends (landing_overlap_probe).
+const LANDING_WINDOW: usize = 2;
+
+#[derive(Default)]
+struct Window {
+    queue: Option<WorkQueue>,
+    /// Landed and not yet on the queue.
+    waiting: std::collections::VecDeque<Job>,
+    /// On the queue or being measured.
+    outstanding: usize,
+    cap: usize,
+}
+
+impl Window {
+    /// Put waiting jobs on the queue while there is room under the cap.
+    fn pump(&mut self) {
+        let Some(queue) = self.queue.clone() else { return };
+        while self.outstanding < self.cap {
+            let Some(job) = self.waiting.pop_front() else { break };
+            self.outstanding += 1;
+            queue.push(job);
+        }
+    }
+}
+
+impl AnalysisRun {
+    fn total(&self) -> usize {
+        self.total.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Run for AnalysisRun {
@@ -573,27 +616,136 @@ impl Run for AnalysisRun {
     fn record(&self, photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
         let (was, over) = self.body.take(photo);
         if was {
-            tasks::progress(self.body.task, self.body.done_count(self.total));
+            tasks::progress(self.body.task, self.body.done_count(self.total()));
+            let mut w = lock(&self.window);
+            w.outstanding = w.outstanding.saturating_sub(1);
+            w.pump();
         }
-        (was, was && over)
+        (was, was && over && !self.open.load(std::sync::atomic::Ordering::SeqCst))
     }
     fn complete(&self, _env: &Env) {
         if self.body.end() {
-            crate::applog::proc(&format!("post-import analysis DONE: {} - {} frames in {:.0} ms", self.body.label, self.total, self.body.ms()));
+            crate::applog::proc(&format!("post-import analysis DONE: {} - {} frames in {:.0} ms", self.body.label, self.total(), self.body.ms()));
         }
     }
 }
 
-/// Queue the analysis of the new frames of a freshly imported folder, at the
-/// `Background` lane: nothing the user is looking at waits behind it.
-pub fn start_analysis(collection: &str) -> u64 {
-    begin_analysis(&runtime().queue, collection)
-}
-
+/// Queue the analysis of every frame of a folder at the `Background` lane: nothing the user is looking
+/// at waits behind it. (An import's own pass is [`begin_landing_analysis`].)
+#[cfg(test)]
 fn begin_analysis(queue: &WorkQueue, collection: &str) -> u64 {
     let files = lib::media_files_under(collection, &HashSet::new());
-    let run = Arc::new(AnalysisRun { body: Body::new("analysis", "Analyzing new photos", collection, &files), total: files.len() });
+    let run = Arc::new(AnalysisRun {
+        body: Body::new("analysis", "Analyzing new photos", collection, &files),
+        total: files.len().into(),
+        open: false.into(),
+        window: Default::default(),
+    });
     launch(queue, run, &files)
+}
+
+/// The post-import analysis while the copy is still going (#226, #559 I2): each batch of landed
+/// photos is queued at `Background` right after its rows are committed, while the bytes are still in
+/// the OS file cache, instead of the whole folder after the copy ends. The copy stays first: the lane
+/// is `Background`, so the health hold and every user-facing job go ahead of it. Cheap to clone; the
+/// pass ends when the last clone is dropped or [`LandingAnalysis::end`] says the copy is over.
+#[derive(Clone)]
+pub struct LandingAnalysis(Arc<Landing>);
+
+struct Landing {
+    queue: WorkQueue,
+    run: Arc<AnalysisRun>,
+    /// Every photo queued so far, spelled canonically: what the end-of-copy listing leaves out.
+    queued: Mutex<HashSet<String>>,
+}
+
+/// Begin the pass for `collection`, the folder an import is copying into.
+pub fn begin_landing_analysis(collection: &str) -> LandingAnalysis {
+    landing_on(&runtime().queue, collection)
+}
+
+fn landing_on(queue: &WorkQueue, collection: &str) -> LandingAnalysis {
+    let run = Arc::new(AnalysisRun {
+        body: Body::new("analysis", "Analyzing new photos", collection, &[]),
+        total: 0.into(),
+        open: true.into(),
+        window: Mutex::new(Window { queue: Some(queue.clone()), cap: LANDING_WINDOW, ..Default::default() }),
+    });
+    registry().push(run.clone());
+    crate::applog::proc(&format!("analysis pass START: {} (as its photos land)", crate::applog::base(collection)));
+    LandingAnalysis(Arc::new(Landing { queue: queue.clone(), run, queued: Mutex::new(HashSet::new()) }))
+}
+
+impl LandingAnalysis {
+    /// Queue the photos that have landed (committed rows); one already queued is not queued again.
+    pub fn add(&self, paths: &[String]) {
+        let l = &*self.0;
+        let fresh: Vec<&String> = {
+            let mut queued = lock(&l.queued);
+            paths.iter().filter(|p| queued.insert(canon(p))).collect()
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        {
+            // On the list before the first job exists, so a quick worker finds its photo on it.
+            let mut todo = lock(&l.run.body.todo);
+            todo.extend(fresh.iter().map(|p| (*p).clone()));
+        }
+        let total = l.run.total.fetch_add(fresh.len(), std::sync::atomic::Ordering::SeqCst) + fresh.len();
+        tasks::set_total(l.run.body.task, total);
+        let want = Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() };
+        let run: Arc<dyn Run> = l.run.clone();
+        let first = total - fresh.len();
+        let mut w = lock(&l.run.window);
+        for (i, photo) in fresh.into_iter().enumerate() {
+            let (lane, order) = rank(photo, run.collection(), run.lane(), run.order_base() + (first + i) as u64);
+            w.waiting.push_back(Job { lane, photo: photo.clone(), collection: run.collection().to_string(), want, order });
+        }
+        w.pump();
+    }
+
+    /// The copy is over. `rest` lists what else is in the folder (files that were there before, or
+    /// whose rows were not written) and queues what was not queued; then the pass ends when its
+    /// last photo is measured, or now if there is nothing.
+    pub fn end(&self, rest: bool) {
+        let l = &*self.0;
+        if rest {
+            let files: Vec<String> = lib::media_files_under(l.run.collection(), &HashSet::new())
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| !lock(&l.queued).contains(&canon(p)))
+                .collect();
+            self.add(&files);
+        }
+        l.run.open.store(false, std::sync::atomic::Ordering::SeqCst);
+        {
+            // The copy no longer needs the disk: everything that waited goes on the queue.
+            let mut w = lock(&l.run.window);
+            w.cap = usize::MAX;
+            w.pump();
+        }
+        if lock(&l.run.body.todo).is_empty() {
+            let run: Arc<dyn Run> = l.run.clone();
+            finish(&run, &Env::real());
+        }
+    }
+}
+
+impl Drop for Landing {
+    /// An import that ended any other way (an error, a stop) closes the pass without a listing.
+    fn drop(&mut self) {
+        self.run.open.store(false, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut w = lock(&self.run.window);
+            w.cap = usize::MAX;
+            w.pump();
+        }
+        if lock(&self.run.body.todo).is_empty() {
+            let run: Arc<dyn Run> = self.run.clone();
+            finish(&run, &Env::real());
+        }
+    }
 }
 
 // ------------------------------------------------------------------ one step
@@ -1063,6 +1215,91 @@ mod tests {
         eventually("the analysis to be measured", || measured.load(SeqCst) == 2);
         eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
         workers.stop();
+    }
+
+    /// #226 (#559 I2): photos queued as they land are measured while the copy goes on; the pass does not
+    /// end when its list runs empty mid-copy, and ends when the copy does and the list is empty.
+    #[test]
+    fn photos_queued_as_they_land_are_measured_and_the_pass_ends_with_the_copy() {
+        let dir = folder("landing", &["a.jpg", "b.jpg", "c.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        let in_registry = || registry().iter().any(|r| canon(r.collection()) == canon(&dir));
+        let path = |n: &str| Path::new(&dir).join(n).to_string_lossy().into_owned();
+        let landing = landing_on(&q, &dir);
+        landing.add(&[path("a.jpg")]);
+        eventually("the first photo to be measured", || measured.load(SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(in_registry(), "the copy is still going: an empty list is not the end");
+        landing.add(&[path("a.jpg"), path("b.jpg")]); // a is announced twice: measured once
+        eventually("the second", || measured.load(SeqCst) == 2);
+        landing.end(false);
+        eventually("the pass to end with the copy", || !in_registry());
+        assert_eq!(measured.load(SeqCst), 2, "c.jpg never landed through this import and is not asked for");
+        workers.stop();
+    }
+
+    /// #226: at the end of the copy the photos that never came through a batch (they were in the folder
+    /// already, or their rows were not written) are queued too, so nothing the old whole-folder pass
+    /// measured is left out.
+    #[test]
+    fn the_end_of_the_copy_queues_what_never_landed_through_a_batch() {
+        let dir = folder("landing-rest", &["a.jpg", "b.jpg", "c.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        let landing = landing_on(&q, &dir);
+        landing.add(&[Path::new(&dir).join("a.jpg").to_string_lossy().into_owned()]);
+        landing.end(true);
+        assert_eq!(q.len(), 3, "the landed one and the two the listing found");
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("all three to be measured", || measured.load(SeqCst) == 3);
+        eventually("the pass to end", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
+        workers.stop();
+    }
+
+    /// #226: while the copy goes on only LANDING_WINDOW landed photos are on the queue (the copy is what the
+    /// person waits on); the next goes on as one is measured, and the rest the moment the copy ends.
+    #[test]
+    fn while_the_copy_goes_on_only_a_few_landed_photos_are_queued() {
+        let dir = folder("landing-window", &["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        let path = |n: &str| Path::new(&dir).join(n).to_string_lossy().into_owned();
+        let landing = landing_on(&q, &dir);
+        landing.add(&[path("a.jpg"), path("b.jpg"), path("c.jpg")]);
+        assert_eq!(q.len(), LANDING_WINDOW, "three landed, the window's worth queued");
+        // one is measured: the next takes its place
+        let job = q.try_pop_up_to(Lane::Background).unwrap();
+        step(&job, &env);
+        assert_eq!((measured.load(SeqCst), q.len()), (1, LANDING_WINDOW), "one measured, the next queued");
+        landing.add(&[path("d.jpg")]);
+        assert_eq!(q.len(), LANDING_WINDOW, "a late arrival waits its turn");
+        landing.end(false);
+        assert_eq!(q.len(), 3, "the copy is over: everything that waited is queued");
+        while let Some(j) = q.try_pop_up_to(Lane::Background) {
+            step(&j, &env);
+        }
+        assert_eq!(measured.load(SeqCst), 4);
+        assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "and the pass ended");
+    }
+
+    /// #226: an import that ends in an error drops its pass, which ends once what is queued is measured
+    /// (or at once when nothing is).
+    #[test]
+    fn a_pass_whose_import_failed_still_ends() {
+        let dir = folder("landing-drop", &["a.jpg"]);
+        let q = WorkQueue::new();
+        let landing = landing_on(&q, &dir);
+        assert!(registry().iter().any(|r| canon(r.collection()) == canon(&dir)));
+        drop(landing);
+        assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "nothing was queued, nothing to wait for");
     }
 
     /// #45 B3b: a raw-check frame is a job on the queue: the driver waits for its
