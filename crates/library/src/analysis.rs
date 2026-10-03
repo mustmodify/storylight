@@ -152,6 +152,13 @@ impl Measured {
         self.current_stats().map(crate::rubric::tone::sub_scores).or(self.tone)
     }
 
+    /// Nothing could be measured of this frame (#373): its preview did not decode, or no measurement of any kind
+    /// is stored. Such a frame is neither clean nor middling; it has no score and ranks below every measured
+    /// frame, so a broken file cannot win a stack's trophy or cover.
+    pub fn is_unmeasured(&self) -> bool {
+        self.undecodable || (self.sharp.is_none() && self.tone_scores().is_none() && self.blown.is_none() && self.subjects.is_none())
+    }
+
     /// The tone measurement, when it was measured the current way.
     pub fn current_stats(&self) -> Option<&ImageStats> {
         self.stats.as_ref().filter(|s| s.is_current())

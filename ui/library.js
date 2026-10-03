@@ -2444,10 +2444,15 @@ function paintQualityBadges() {
 // Best-of-stack ranking (docs/design/best-of-stack.md). Order a stack's frames
 // best-first by rank_score, keeping capture order as the stable tiebreak and for
 // any unscored frames; returns { frames, winner }. No scores yet -> unchanged.
+/// A frame that could not be measured (#373): it ranks last and never wins the trophy or the cover.
+function isUnmeasured(q) {
+  return !!q && Array.isArray(q.issues) && q.issues.some((i) => i.kind === "unmeasured");
+}
+
 function rankFrames(frames) {
   const rankOf = (f) => {
     const q = qualityScores[f.filename];
-    return q && typeof q.rank_score === "number" ? q.rank_score : null;
+    return q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
   };
   if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null };
   const ordered = frames
@@ -2518,7 +2523,7 @@ function paintTrophy(panel) {
   let bestFile = null, best = -1;
   scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
     const q = qualityScores[fig.dataset.file];
-    const r = q && typeof q.rank_score === "number" ? q.rank_score : null;
+    const r = q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
     if (r != null && r > best) { best = r; bestFile = fig.dataset.file; }
   });
   scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
