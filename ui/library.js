@@ -1514,9 +1514,19 @@ function showScanPhase(phase) {
   }
 }
 
+// A scan event whose id is not the one on screen is dropped (a departed collection's ticker). Said once per
+// pair of ids in the log, so a bar stuck at "Grouping 0 of N" with a scan running shows which ids disagreed (#186).
+const droppedScanIds = new Set();
+function noteDroppedScan(what, sid) {
+  const k = `${what}:${sid}:${scanGen}`;
+  if (droppedScanIds.has(k) || droppedScanIds.size > 50) return;
+  droppedScanIds.add(k);
+  try { Bus.send("ui.log.add", { level: "info", msg: `${what} for scan ${sid} dropped: the screen is on scan ${scanGen}` }); } catch (_) {}
+}
+
 listen("library://scan-progress", (ev) => {
   const [sid, done, total] = ev.payload || [0, 0, 0];
-  if (sid !== scanGen) return; // a departed collection's ticker
+  if (sid !== scanGen) return noteDroppedScan("scan-progress", sid); // a departed collection's ticker
   // The big bar (before the first partial) and the slim strip (after) — update
   // whichever is on screen.
   for (const [fillId, numId] of [
@@ -1536,7 +1546,8 @@ listen("library://scan-progress", (ev) => {
 // user can open a stack and start culling while the rest keeps arriving.
 listen("library://scan-partial", (ev) => {
   const p = ev.payload || {};
-  if (p.scanId !== scanGen || !scanActive) return;
+  if (p.scanId !== scanGen) return noteDroppedScan("scan-partial", p.scanId);
+  if (!scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
   // An incremental scan's partial holds only the photos it is adding: fold it into

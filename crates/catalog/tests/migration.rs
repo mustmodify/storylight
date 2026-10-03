@@ -253,6 +253,24 @@ fn accessors_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #385: a backup that fails leaves the earlier generations as they were, and the next good one rotates them as before.
+#[test]
+fn a_failed_backup_keeps_every_earlier_generation() {
+    let dir = scratch_dir("backup-keeps");
+    let cat = open_migrated(&dir);
+    let base = |n: &str| dir.join(format!("catalog.slcat.{n}"));
+    cat.backup_rotate().unwrap();
+    cat.backup_rotate().unwrap();
+    let (b1, b2) = (std::fs::read(base("bak1")).unwrap(), std::fs::read(base("bak2")).unwrap());
+    // The new copy cannot be made (its name is taken by a folder): the rotation fails, and nothing moved.
+    std::fs::create_dir(base("bak-new")).unwrap();
+    assert!(cat.backup_rotate().is_err(), "the backup could not be made");
+    assert_eq!(std::fs::read(base("bak1")).unwrap(), b1, "bak1 untouched");
+    assert_eq!(std::fs::read(base("bak2")).unwrap(), b2, "bak2 untouched");
+    assert!(!base("bak3").exists(), "no generation was pushed down");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #383: an edit read from a sidecar is stored under the canonical (lowercased) key,
 /// like every other path key. A keep-case row is invisible to `collection_relink`,
 /// which matches the lowercased prefix byte for byte, so the seeded edit stayed

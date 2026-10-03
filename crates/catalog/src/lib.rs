@@ -3819,13 +3819,23 @@ impl Catalog {
     pub fn backup_rotate(&self) -> Result<()> {
         let base = self.db_path.as_os_str().to_string_lossy().into_owned();
         let bak = |n: usize| PathBuf::from(format!("{base}.bak{n}"));
+        // The new copy is made and checked under a name of its own; the generations are shifted only once it is
+        // good, so a full disk or a cut-off run leaves every earlier backup as it was (#385).
+        let fresh = PathBuf::from(format!("{base}.bak-new"));
+        let _ = std::fs::remove_file(&fresh);
+        let made = self
+            .writer()
+            .execute("VACUUM INTO ?1", [fresh.to_string_lossy().into_owned()])
+            .map_err(anyhow::Error::from)
+            .and_then(|_| backup_is_whole(&fresh));
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(e);
+        }
         let _ = std::fs::remove_file(bak(3));
         let _ = std::fs::rename(bak(2), bak(3));
         let _ = std::fs::rename(bak(1), bak(2));
-        self.writer().execute(
-            "VACUUM INTO ?1",
-            [bak(1).to_string_lossy().into_owned()],
-        )?;
+        std::fs::rename(&fresh, bak(1))?;
         Ok(())
     }
 
@@ -4698,5 +4708,45 @@ mod tests {
         // No slot open: nothing is stamped, and nothing fails.
         let _ = cat.meta_get("z");
         assert!(super::timing::take().is_empty());
+    }
+}
+
+/// A backup that opens and passes SQLite's own check, and has the tables a catalog has: what a rotation needs before it
+/// lets the copy replace the newest generation.
+fn backup_is_whole(path: &Path) -> Result<()> {
+    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        anyhow::bail!("the new backup failed its check: {check}");
+    }
+    let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('photos','collections')", [], |r| r.get(0))?;
+    if tables != 2 {
+        anyhow::bail!("the new backup is missing the photos or collections table");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-backup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// #385: a file that is not a catalog (cut off, or garbage) is refused, so it never replaces a good backup.
+    #[test]
+    fn a_backup_that_is_not_a_catalog_is_refused() {
+        let d = scratch("whole");
+        let junk = d.join("junk");
+        std::fs::write(&junk, b"not a database at all, just bytes that are long enough to look like a page").unwrap();
+        assert!(backup_is_whole(&junk).is_err());
+        let empty_db = d.join("empty.db");
+        rusqlite::Connection::open(&empty_db).unwrap().execute_batch("CREATE TABLE other(x)").unwrap();
+        assert!(backup_is_whole(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

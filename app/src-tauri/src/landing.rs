@@ -49,6 +49,22 @@ impl Sink for CatalogSink {
     }
 }
 
+/// A sink that hands each committed batch's paths on, after the commit and the announcement: the
+/// analysis of the photos that have landed (#226) starts from here, not from the end of the copy.
+pub struct AndThen<S: Sink, F: FnMut(&[String])>(pub S, pub F);
+
+impl<S: Sink, F: FnMut(&[String])> Sink for AndThen<S, F> {
+    fn commit(&mut self, rows: &[(String, i64)]) -> Result<(), String> {
+        self.0.commit(rows)
+    }
+
+    fn announce(&mut self, collection: &str, rows: &[(String, i64)]) {
+        self.0.announce(collection, rows);
+        let paths: Vec<String> = rows.iter().map(|(p, _)| p.clone()).collect();
+        (self.1)(&paths);
+    }
+}
+
 pub struct Batcher<S: Sink> {
     sink: S,
     collection: String,
@@ -178,6 +194,21 @@ mod tests {
         assert_eq!(log.borrow().events, vec!["commit failed (1)"], "no fact for rows that were not written");
         b.landed(file("b", 2), ms(t0, 900));
         assert_eq!(log.borrow().events[1..], ["commit a,b", "announce E:/zoo 2"], "the retry keeps the order");
+    }
+
+    /// #226: the paths of a batch go on to the analysis only once the rows are committed, and not at all
+    /// for a batch that failed to commit.
+    #[test]
+    fn a_batch_is_handed_to_the_analysis_only_after_its_commit() {
+        let log = std::cell::RefCell::new(Log { fail_next: true, ..Default::default() });
+        let handed = std::cell::RefCell::new(Vec::<String>::new());
+        let t0 = Instant::now();
+        let mut b = Batcher::new(AndThen(Fake(&log), |p: &[String]| handed.borrow_mut().push(p.join(","))), "E:/zoo", BATCH_EVERY, t0);
+        b.landed(file("a", 1), ms(t0, 300));
+        assert!(handed.borrow().is_empty(), "nothing committed, nothing queued");
+        b.landed(file("b", 2), ms(t0, 900));
+        assert_eq!(*handed.borrow(), vec!["a,b"], "the retry's rows go on together, once");
+        assert_eq!(log.borrow().events.last().unwrap(), "announce E:/zoo 2", "the announcement comes first");
     }
 
     #[test]
