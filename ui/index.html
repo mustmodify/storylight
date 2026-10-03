@@ -1233,8 +1233,10 @@
        to a row above the picture (hysteresis in hdrLayoutFor). */
     #view-hdr { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
     .hdr { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; }
-    .hdr-head { display: flex; align-items: center; gap: 12px; padding: 8px 10px 0; min-width: 0; }
-    .hdr-tabs { display: flex; gap: 3px; padding: 3px; background: var(--panel); border-radius: 7px; min-width: 0; }
+    .hdr-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 10px 0; min-width: 0; }
+    .hdr-namerow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .hdr-name { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hdr-tabs { display: flex; align-self: flex-start; gap: 3px; padding: 3px; background: var(--panel); border-radius: 7px; min-width: 0; }
     .hdr-tab { border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 5px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
     .hdr-tab.active { background: var(--accent); color: #111; }
     .hdr-tab:disabled { opacity: .45; cursor: default; }
@@ -1686,6 +1688,8 @@
   </div>
 
   <!-- ---------------- home ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Welcome is a wall of tiles with no header at all, so there is no name,
+       metadata or actions row to arrange. -->
   <section id="view-home" class="view active">
     <div class="home-wrap" id="home-body"></div>
   </section>
@@ -1707,6 +1711,9 @@
   </section>
 
   <!-- ---------------- develop ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Develop is a tool, the photo and a panel of controls. Its Info card
+       carries what a header would (the Collection and Stack links, the frame stepper, the name), as a key/value list
+       inside the panel, so the order of rows does not apply. -->
   <section id="view-develop" class="view">
     <div id="viewport"></div>
     <aside>
@@ -1730,6 +1737,8 @@
   </section>
 
   <!-- ---------------- analysis ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Analysis is a photo beside a report table. It has no name, actions or
+       close of its own (the arrow keys step, the tab leaves), so there are no rows to arrange. -->
   <section id="view-analysis" class="view">
     <div id="analysis-photo"></div>
     <aside id="analysis-panel"></aside>
@@ -1739,8 +1748,14 @@
        from a bracket's badge in the open stack) ---------------- -->
   <section id="view-hdr" class="view">
     <div id="hdr" class="hdr layout-left">
+      <!-- STYLE.md "Screen layout" (#673): the name row with the close (Back) button right-aligned and outermost, then
+           the actions row (the tabs). -->
       <header class="hdr-head">
-        <button type="button" id="hdr-back" class="btn"></button>
+        <div class="hdr-namerow">
+          <h2 id="hdr-name" class="hdr-name"></h2>
+          <span style="flex:1"></span>
+          <button type="button" id="hdr-back" class="btn"></button>
+        </div>
         <div id="hdr-tabs" class="hdr-tabs" role="tablist"></div>
       </header>
       <div id="hdr-work" class="hdr-work">

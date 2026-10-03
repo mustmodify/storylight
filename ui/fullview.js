@@ -133,6 +133,8 @@ function fullViewEl() {
   el = document.createElement("div");
   el.id = "fullview";
   el.className = "fullview";
+  // STYLE.md "Screen layout" exception (#673): full-view is the bare photo; its bar is an overlay on the picture (name,
+  // place in the stack, flag), not a header with rows, and Esc leaves it.
   el.innerHTML =
     `<div class="fv-glow"></div>` +
     `<div class="fv-stage">` +

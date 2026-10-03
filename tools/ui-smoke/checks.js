@@ -2502,6 +2502,18 @@
       views.library.classList.toggle("active", saved.active);
     }
 
+    // HDR merge: the name row (Back right-aligned and outermost), then the actions row (the tabs), then the work area
+    try {
+      views.hdr.classList.add("active");
+      $("hdr-name").textContent = "HDR merge: IMG_1.CR3";
+      $("hdr-tabs").innerHTML = '<button type="button" class="hdr-tab active">Automatic</button>';
+      const nameRow = R(".hdr-namerow"), tabs = R("#hdr-tabs"), work = R("#hdr-work"), back = R("#hdr-back"), nm = R("#hdr-name");
+      ok("HDR: the name row is above the tabs, and the tabs above the work area", above(nameRow, tabs) && above(tabs, work), JSON.stringify([nameRow, tabs, work].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+      ok("...Back shares the name row's band and is its right-most control, right-aligned", back.top >= nameRow.top - 1 && back.bottom <= nameRow.bottom + 1 && back.left >= nm.right && near(back.right, nameRow.right), `${back.right} vs ${nameRow.right}`);
+    } finally {
+      views.hdr.classList.remove("active");
+    }
+
     // an Import card: name, metadata, actions, then the photos
     try {
       views.import.classList.add("active");
