@@ -2241,6 +2241,26 @@
     const n = rects().length;
     closeHealthDropdown(); // already closed: Esc fires this every time
     ok("Esc with nothing open does not touch the photo", rects().length === n);
+    // The Copy settings and Presets cards float over the photo too (#681): each suspends it while open, whatever closes it.
+    const has = (who) => viewportOverlays.has(who);
+    for (const [who, id, open, close] of [["copy-card", "copy-card", openCopyCard, closeCopyCard], ["preset-card", "preset-card", openPresetCard, closePresetCard]]) {
+      open();
+      ok(`${id}: opening it in Develop moves the photo out of its way`, has(who) && hidden(), JSON.stringify([...viewportOverlays]));
+      close();
+      ok(`${id}: closing it brings the photo back`, !has(who) && !hidden() && !document.getElementById(id), JSON.stringify(last()));
+      open();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok(`${id}: Esc closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click away closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.querySelector(`#${id}`).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click inside it leaves it open`, !!document.getElementById(id) && has(who));
+      showView("library");
+      ok(`${id}: leaving Develop closes it, so it never shows over another screen`, !document.getElementById(id) && !has(who), JSON.stringify([...viewportOverlays]));
+      showView("develop");
+    }
     // (Settings over Develop is checked in the async section: a dialog's
     // `close` event is dispatched asynchronously.)
     if (prev && prev !== "develop") showView(prev);

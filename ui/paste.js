@@ -64,9 +64,38 @@ function settingsGroupNames(ids) {
   return SETTINGS_GROUPS.filter((g) => ids.includes(g.id)).map((g) => g.name).join(", ");
 }
 
+/// The Copy settings and Presets cards float over Develop, whose photo is a native window that paints above
+/// every HTML element, so each holds the photo out of the way while it is open (STYLE.md, "the native viewport")
+/// and closes on Esc, on a click away, and when Develop is left (#681). `who` names the overlay for
+/// suspendViewportForOverlay; the returned function closes it, whatever closed it.
+function cardOverlay(card, who, close) {
+  suspendViewportForOverlay(true, who);
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+  const onAway = (e) => {
+    if (!card.contains(e.target)) close();
+  };
+  document.addEventListener("keydown", onKey);
+  // (The click that opened the card has already had its pointerdown; it does not close it.)
+  document.addEventListener("pointerdown", onAway);
+  card._dispose = () => {
+    document.removeEventListener("keydown", onKey);
+    document.removeEventListener("pointerdown", onAway);
+    suspendViewportForOverlay(false, who);
+  };
+}
+
+/// Remove a card and give the photo back. Safe when it is already gone.
+function removeCard(id) {
+  const c = document.getElementById(id);
+  if (!c) return;
+  c.remove();
+  if (c._dispose) c._dispose();
+}
+
 function closeCopyCard() {
-  const c = document.getElementById("copy-card");
-  if (c) c.remove();
+  removeCard("copy-card");
 }
 
 /// The card of groups; Copy takes the open photo's values of the ticked ones.
@@ -82,6 +111,7 @@ function openCopyCard() {
     SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
     `<div class="copy-actions"><button type="button" class="btn" id="copy-do">${esc(PASTE_WORDS.copy)}</button><button type="button" class="link" id="copy-cancel">${esc(PASTE_WORDS.cancel)}</button></div>`;
   document.body.appendChild(card);
+  cardOverlay(card, "copy-card", closeCopyCard);
   document.getElementById("copy-cancel").onclick = closeCopyCard;
   document.getElementById("copy-do").onclick = () => {
     const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);

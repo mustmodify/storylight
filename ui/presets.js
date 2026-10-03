@@ -100,8 +100,7 @@ async function deletePreset(name) {
 }
 
 function closePresetCard() {
-  const c = document.getElementById("preset-card");
-  if (c) c.remove();
+  removeCard("preset-card");
 }
 
 /// The card: the presets with Apply and Delete, and the form that saves a new one.
@@ -119,6 +118,7 @@ function openPresetCard() {
     SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
     `<div class="copy-actions"><button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button><button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
+  cardOverlay(card, "preset-card", closePresetCard);
   document.getElementById("preset-close").onclick = closePresetCard;
   const save = async () => {
     const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
