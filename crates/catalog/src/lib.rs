@@ -1977,7 +1977,7 @@ impl Catalog {
     /// path (the shape the UI's flagMap expects).
     /// Record that a decoder could not read this file, so we neither retry
     /// the (expensive, panicking) decode nor leave the user staring at a
-    /// placeholder with no explanation. Creates the photo row if the file has
+    /// placeholder with no explanation. Creates the photo row, if the file is in a registered collection and has
     /// never been seen — a thumbnail request can arrive before any scan.
     pub fn set_decode_error(&self, path: &str, reason: &str) -> Result<()> {
         // Canonical form at the boundary: callers pass whatever the OS or the
@@ -1988,11 +1988,18 @@ impl Catalog {
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string());
-        self.writer().execute(
-            "INSERT INTO photos(path, filename, decode_error, edited_at) VALUES(?1, ?2, ?3, 0)
-             ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
-            params![key, filename, reason],
-        )?;
+        let conn = self.writer();
+        // A row is made only for a photo of a registered collection (#261): a card file or a stray folder would
+        // become a phantom frame with a badge nobody can explain. One that is already there is still marked.
+        if Self::collection_for_photo(&conn, &key).is_some() {
+            conn.execute(
+                "INSERT INTO photos(path, filename, decode_error, edited_at) VALUES(?1, ?2, ?3, 0)
+                 ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
+                params![key, filename, reason],
+            )?;
+        } else {
+            conn.execute("UPDATE photos SET decode_error=?2 WHERE path=?1", params![key, reason])?;
+        }
         Ok(())
     }
 
