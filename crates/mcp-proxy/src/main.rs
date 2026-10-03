@@ -47,7 +47,7 @@
 //!
 //! Windows for now; a Unix port swaps the pipe path for a socket at this one seam.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
 
 use serde_json::{json, Value};
@@ -77,8 +77,34 @@ fn fallback_tools() -> Value {
 /// A duplex connection to the app's pipe: a buffered reader for line-framed replies
 /// and a second handle to write requests.
 struct Pipe {
-    reader: BufReader<File>,
-    writer: File,
+    reader: Box<dyn BufRead + Send>,
+    writer: Box<dyn Write + Send>,
+}
+
+/// How a request gets its connection to the app. The relay's is [`Pipe::connect`]; a test hands in its own.
+type Connect = dyn Fn() -> io::Result<Pipe> + Send + Sync;
+
+/// What the relay writes to Claude Code. A reply is one line, written in one call under one lock, so replies
+/// from requests running side by side never interleave.
+#[derive(Clone)]
+struct Out(std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>);
+
+impl Out {
+    fn new(w: impl Write + Send + 'static) -> Out {
+        Out(std::sync::Arc::new(std::sync::Mutex::new(Box::new(w))))
+    }
+}
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).write(buf)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).write_all(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).flush()
+    }
 }
 
 impl Pipe {
@@ -107,7 +133,7 @@ impl Pipe {
             }
         };
         let writer = file.try_clone()?;
-        Ok(Pipe { reader: BufReader::new(file), writer })
+        Ok(Pipe { reader: Box::new(BufReader::new(file)), writer: Box::new(writer) })
     }
 
     /// Send one request line and read its single reply line (returned with its
@@ -127,11 +153,11 @@ impl Pipe {
 
 /// Forward `line` to the app, (re)connecting as needed. One reconnect retry covers
 /// an app that restarted since the last request; a failure here means it is down.
-fn forward(slot: &mut Option<Pipe>, line: &str) -> io::Result<String> {
+fn forward(slot: &mut Option<Pipe>, line: &str, connect: &Connect) -> io::Result<String> {
     let mut last = None;
     for _ in 0..2 {
         if slot.is_none() {
-            *slot = Some(Pipe::connect()?);
+            *slot = Some(connect()?);
         }
         match slot.as_mut().unwrap().request(line) {
             Ok(reply) => return Ok(reply),
@@ -145,7 +171,9 @@ fn forward(slot: &mut Option<Pipe>, line: &str) -> io::Result<String> {
 }
 
 fn send(out: &mut impl Write, msg: &Value) {
-    let _ = writeln!(out, "{msg}");
+    let mut line = msg.to_string();
+    line.push('\n');
+    let _ = out.write_all(line.as_bytes());
     let _ = out.flush();
 }
 
@@ -227,7 +255,7 @@ fn cli(args: &[String]) -> i32 {
                 "params": { "name": args[1], "arguments": arguments }
             });
             let mut pipe = None;
-            let raw = match forward(&mut pipe, &req.to_string()) {
+            let raw = match forward(&mut pipe, &req.to_string(), &Pipe::connect) {
                 Ok(r) => r,
                 Err(_) => {
                     eprintln!("{APP_DOWN}");
@@ -334,21 +362,36 @@ fn decode_base64(s: &str) -> Option<Vec<u8>> {
 
 /// The MCP relay proper: pump JSON-RPC between Claude Code's stdio and the app.
 fn relay() {
-    let stdin = io::stdin();
-    let mut out = io::stdout();
+    let connect: std::sync::Arc<Connect> = std::sync::Arc::new(Pipe::connect);
+    relay_with(io::stdin().lock(), Out::new(io::stdout()), connect);
+}
 
-    let mut pipe: Option<Pipe> = None;
+/// [`relay`] over any input, output and way of reaching the app.
+///
+/// Each request the app owns is forwarded on its own thread and connection (a connection the app serves in
+/// turn is one request at a time, as it always has), so a slow call, a 13 s contact sheet, does not hold up
+/// the fast ones behind it: Claude Code sends the next request without waiting, and its reply goes out as
+/// soon as it is ready, in whatever order (JSON-RPC pairs by id, #400). Against an app that serves one
+/// request at a time per connection this changes nothing it can see; against an older relay the app is
+/// unchanged (this slice touches only the relay).
+fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect>) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+
+    // Connections that finished a request and can take the next, so a run of calls reuses them.
+    let idle: Arc<Mutex<Vec<Pipe>>> = Arc::new(Mutex::new(Vec::new()));
     // Whether we have answered tools/list from the fallback because the app was
     // down, and so still owe the client a refresh once the app answers for real.
-    let mut owes_refresh = false;
+    let owes_refresh = Arc::new(AtomicBool::new(false));
+    let mut running: Vec<std::thread::JoinHandle<()>> = Vec::new();
 
-    for line in stdin.lock().lines() {
+    for line in input.lines() {
         let Ok(line) = line else { break }; // stdin closed: Claude Code is gone
-        let line = line.trim();
+        let line = line.trim().to_string();
         if line.is_empty() {
             continue;
         }
-        let msg: Value = match serde_json::from_str(line) {
+        let msg: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
                 send(&mut out, &json!({
@@ -360,7 +403,7 @@ fn relay() {
         };
 
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
 
         // Notifications (no id) never get a reply. The app acts on none the client
         // sends (initialized, cancelled, …), so we drop them rather than forward.
@@ -368,7 +411,7 @@ fn relay() {
             continue;
         }
 
-        match method {
+        match method.as_str() {
             // Answered locally so the relay's handshake never depends on the app.
             // We advertise listChanged because we send that notification ourselves.
             "initialize" => {
@@ -385,41 +428,172 @@ fn relay() {
             }
             "ping" => reply(&mut out, &id, json!({})),
 
-            // Everything the app owns is forwarded. While it is down we keep the
-            // session alive with a fallback list / a readable tool error.
-            _ => match forward(&mut pipe, line) {
-                Ok(app_reply) => {
-                    let _ = out.write_all(app_reply.as_bytes()); // already newline-terminated
-                    let _ = out.flush();
-                    if owes_refresh {
-                        // The app is back: replace our fallback schemas with its own.
-                        send(&mut out, &json!({
-                            "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
-                        }));
-                        owes_refresh = false;
+            // Everything the app owns is forwarded, each request on a thread of its own. While the app is
+            // down we keep the session alive with a fallback list / a readable tool error.
+            _ => {
+                let (mut out, idle, owes_refresh, connect) = (out.clone(), idle.clone(), owes_refresh.clone(), connect.clone());
+                running.retain(|h| !h.is_finished());
+                running.push(std::thread::spawn(move || {
+                    let mut slot = idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+                    let result = forward(&mut slot, &line, &*connect);
+                    if let Some(pipe) = slot.take() {
+                        idle.lock().unwrap_or_else(|p| p.into_inner()).push(pipe);
                     }
-                }
-                Err(_) => match method {
-                    "tools/list" => {
-                        owes_refresh = true;
-                        reply(&mut out, &id, json!({ "tools": fallback_tools() }));
+                    match result {
+                        Ok(app_reply) => {
+                            let _ = out.write_all(app_reply.as_bytes()); // already newline-terminated
+                            let _ = out.flush();
+                            if owes_refresh.swap(false, SeqCst) {
+                                // The app is back: replace our fallback schemas with its own.
+                                send(&mut out, &json!({
+                                    "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
+                                }));
+                            }
+                        }
+                        Err(_) => match method.as_str() {
+                            "tools/list" => {
+                                owes_refresh.store(true, SeqCst);
+                                reply(&mut out, &id, json!({ "tools": fallback_tools() }));
+                            }
+                            // A tool call while down is tool output, not a protocol error,
+                            // so the model reads the reason and can retry once the app is up.
+                            "tools/call" => reply(&mut out, &id, json!({
+                                "content": [{ "type": "text", "text": APP_DOWN }],
+                                "isError": true
+                            })),
+                            _ => error(&mut out, &id, -32603, APP_DOWN),
+                        },
                     }
-                    // A tool call while down is tool output, not a protocol error,
-                    // so the model reads the reason and can retry once the app is up.
-                    "tools/call" => reply(&mut out, &id, json!({
-                        "content": [{ "type": "text", "text": APP_DOWN }],
-                        "isError": true
-                    })),
-                    _ => error(&mut out, &id, -32603, APP_DOWN),
-                },
-            },
+                }));
+            }
         }
+    }
+    // Claude Code closed its end: let the requests already running answer.
+    for h in running {
+        let _ = h.join();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for the app: one request per connection, in order, as the app serves a connection. A reply
+    /// to `tools/call` with name "slow" waits for `gate`; everything else answers at once.
+    fn fake_app(gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) -> std::sync::Arc<Connect> {
+        use std::sync::mpsc::{channel, Receiver};
+        struct Lines(Receiver<Vec<u8>>, Vec<u8>);
+        impl io::Read for Lines {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(b) => self.1 = b,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = buf.len().min(self.1.len());
+                buf[..n].copy_from_slice(&self.1[..n]);
+                self.1.drain(..n);
+                Ok(n)
+            }
+        }
+        struct Tx(std::sync::mpsc::Sender<Vec<u8>>);
+        impl Write for Tx {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                let _ = self.0.send(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        std::sync::Arc::new(move || {
+            let (to_app, app_in) = channel::<Vec<u8>>();
+            let (from_app, relay_in) = channel::<Vec<u8>>();
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(Lines(app_in, Vec::new()));
+                loop {
+                    let mut l = String::new();
+                    if lines.read_line(&mut l).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let msg: Value = serde_json::from_str(&l).unwrap();
+                    if msg["params"]["name"] == "slow" {
+                        let (m, cv) = &*gate;
+                        let mut open = m.lock().unwrap();
+                        while !*open {
+                            open = cv.wait(open).unwrap();
+                        }
+                    }
+                    let _ = from_app.send(format!("{}\n", json!({"jsonrpc":"2.0","id":msg["id"],"result":{"echo":msg["params"]["name"]}})).into_bytes());
+                }
+            });
+            Ok(Pipe { reader: Box::new(BufReader::new(Lines(relay_in, Vec::new()))), writer: Box::new(Tx(to_app)) })
+        })
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Sink {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #400: a slow call does not hold up the calls behind it. The slow one is sent first, and the fast one's
+    /// reply is written while it is still waiting; the slow one's reply follows once it can, paired by id.
+    /// The stand-in app answers one request per connection in order, as the app has always done, so this is
+    /// the new relay against an unchanged app.
+    #[test]
+    fn a_slow_call_does_not_hold_up_a_fast_one() {
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let sink = Sink::default();
+        let (g2, s2) = (gate.clone(), sink.clone());
+        let call = |id: i64, name: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{}}}).to_string();
+        // Claude Code's stdin: the slow call, the fast call, then it waits (the reader blocks) until released.
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct Stdin(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+        impl io::Read for Stdin {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(b) => self.1 = b,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = buf.len().min(self.1.len());
+                buf[..n].copy_from_slice(&self.1[..n]);
+                self.1.drain(..n);
+                Ok(n)
+            }
+        }
+        let relay = std::thread::spawn(move || relay_with(BufReader::new(Stdin(rx, Vec::new())), Out::new(s2), fake_app(g2)));
+        tx.send(format!("{}\n{}\n", call(1, "slow"), call(2, "fast")).into_bytes()).unwrap();
+        let seen = |id: i64| String::from_utf8(sink.0.lock().unwrap().clone()).unwrap().lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["id"] == id));
+        let t = std::time::Instant::now();
+        while !seen(2) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "the fast call waited behind the slow one");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!seen(1), "the slow call has not answered yet");
+        {
+            let (m, cv) = &*gate;
+            *m.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        drop(tx); // stdin closes: the relay lets the running call answer, then ends
+        relay.join().unwrap();
+        assert!(seen(1), "the slow call's reply arrives once it can");
+        let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        for l in text.lines() {
+            assert!(serde_json::from_str::<Value>(l).is_ok(), "every reply is one intact line: {l}");
+        }
+    }
 
     #[test]
     fn base64_decodes_every_padding_case() {
