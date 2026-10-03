@@ -13,8 +13,9 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 | G | #544 baseline exposure at four ISOs | 4 | yes |
+| H | #543 the slider ends, -100 and +100 | 28 | yes (small, quick) |
 
-61 exports are needed, 91 with A+. Nothing here is urgent: the builds that use
+89 exports are needed, 119 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
@@ -259,6 +260,32 @@ your folders. Before you export, glance at the virtual copy's Basic panel: every
 slider at 0 (an earlier "zeroed" turned out not to be).
 
 Four files.
+
+## H. Slider ends: -100 and +100 (#543)
+
+The Lightroom slider tables are measured at -60 to +80 and extend to the ends
+by a guess from the last two points, so the ends are the least certain part.
+Two raws that are already in your Lightroom catalog (the sunrise and the bird),
+the same zeroed start as batch A (their `zeroed` / base exports are in the
+folder). One slider at a time, the others at 0, and each slider at **-100 and
++100**:
+
+- `E:\Photography6\Meadow Rally 55, 2026\_T1A4597-2.CR3`
+- `E:\Photography6\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+
+| Slider | Values | File name |
+|---|---|---|
+| Blacks | -100, +100 | `<raw> end blacks -100.jpg` |
+| Whites | -100, +100 | `<raw> end whites +100.jpg` |
+| Shadows | -100, +100 | `<raw> end shadows -100.jpg` |
+| Highlights | -100, +100 | `<raw> end highlights +100.jpg` |
+| Contrast | -100, +100 | `<raw> end contrast -100.jpg` |
+| Vibrance | -100, +100 | `<raw> end vibrance +100.jpg` |
+| Saturation | -100, +100 | `<raw> end saturation -100.jpg` |
+
+Fourteen files per raw, 28 in all, into the one folder; the `end <slider>
+<value>` text in the name is what the builder reads (the embedded settings
+confirm the value). Virtual copies, same export preset as every batch.
 
 ## When you're done
 
