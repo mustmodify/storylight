@@ -3048,6 +3048,7 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
     use std::sync::{Arc, Mutex};
     let writer = Arc::new(Mutex::new(writer));
     let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
+    let mut warned_no_id = false;
     for line in reader.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -3064,11 +3065,18 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
             }
         };
         if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
-            let id = msg.pointer("/params/requestId").map(Value::to_string);
-            for (key, flag) in running.lock().unwrap_or_else(|p| p.into_inner()).iter() {
-                if id.as_deref().map_or(true, |id| id == key) {
-                    flag.set();
+            // The spec requires the id: a line without one is stray or malformed and cancels nothing.
+            match msg.pointer("/params/requestId").filter(|i| !i.is_null()).map(Value::to_string) {
+                Some(id) => {
+                    if let Some(flag) = running.lock().unwrap_or_else(|p| p.into_inner()).get(&id) {
+                        flag.set();
+                    }
                 }
+                None if !warned_no_id => {
+                    warned_no_id = true;
+                    crate::applog::warn("sys", "MCP: a notifications/cancelled without a requestId was ignored");
+                }
+                None => {}
             }
             continue;
         }
@@ -3278,6 +3286,18 @@ mod tests {
         assert_eq!(reply["id"], 7);
         assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("stopped by cancel"), "{reply}");
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "it stopped at once, not at its own 5 s limit");
+        // A cancel that names no id (stray, malformed) cancels nothing.
+        let call8 = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}});
+        to_app.send(format!("{call8}
+").into_bytes()).unwrap();
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{}}
+".to_vec()).unwrap();
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"}
+".to_vec()).unwrap();
+        assert!(next_reply(&replies, std::time::Duration::from_millis(300)).is_none(), "a cancel with no id does not stop a running call");
+        to_app.send(format!("{}
+", cancel(8)).into_bytes()).unwrap();
+        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).expect("the named cancel stops it")["id"], 8);
         drop(to_app); // the client goes
         serving.join().unwrap();
     }
