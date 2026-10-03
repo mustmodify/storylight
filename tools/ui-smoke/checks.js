@@ -5545,14 +5545,25 @@
         // The drawer's close finishes after the press (a busy machine takes longer), and the tiles move as it goes. Once
         // the layout has settled the pointer moves again, so the selection is read from the layout the rectangle is
         // judged against, not from one mid-close (#663's neighbour: the same check failed under load).
-        for (let i = 0; i < 100 && document.querySelector(".stack-loupe"); i++) await wait(20);
+        // ...and the cards slide to their places as it goes (#668): the same wait, for those animations too.
+        const sliding = () => document.getAnimations().some((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        for (let i = 0; i < 100 && (document.querySelector(".stack-loupe") || sliding()); i++) await wait(20);
         const t3c = tiles()[3].getBoundingClientRect();
         const to2b = [t3c.left + t3c.width / 2, t3c.top + t3c.height / 2];
         ptr("pointermove", document.body, to2b[0] + 1, to2b[1]);
         ptr("pointermove", document.body, to2b[0], to2b[1]);
         await wait(40);
-        ok("...and still selects what the rectangle crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2, to2b)), `${keys()} against ${crossed(g2, to2b)}`);
+        // The grid is given its room back as the drawer goes (and may scroll with it, #668), so the rectangle that began
+        // in the old layout is only checked for selecting something; one drawn in the settled layout is checked exactly.
+        ok("...and the rectangle that began with the press still selects", keys().length >= 1, keys().join());
         end(to2b);
+        selectedGroupings.clear();
+        const g2c = gapPoint();
+        const t3d = tiles()[3].getBoundingClientRect();
+        const to2c = [t3d.left + t3d.width / 2, t3d.top + t3d.height / 2];
+        await drag(g2c, to2c);
+        ok("...and a rectangle drawn once the drawer has gone selects what it crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2c, to2c)), `${keys()} against ${crossed(g2c, to2c)}`);
+        end(to2c);
         // a drag past the bottom edge scrolls the grid and goes on selecting what comes into view
         // (what scrolls is whichever ancestor the layout makes scroll, or the page)
         const scrollers = () => { const out = [document.scrollingElement || document.documentElement]; for (let el = body.querySelector(".groupings"); el; el = el.parentElement) out.push(el); return out; };
@@ -6020,7 +6031,9 @@
         const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
         const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
         const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
-        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); };
+        const sliding = () => document.getAnimations().some((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        // the cards slide to their places when the drawer opens (#668): measure once they have
+        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); for (let i = 0; i < 100 && sliding(); i++) await wait(20); };
         const pre = document.getElementById("sl-smoke-out") || document.querySelector("pre");
         const preWas = pre ? pre.style.display : "";
         if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
@@ -6105,6 +6118,135 @@
       }
     } catch (e) {
       results.push({ name: "drawer docking (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the stack cards slide when the drawer opens and closes (#668) ----------------------------------
+    // FLIP: each card plays from where it was to where it is. The open stack keeps its row at the side and its column at
+    // the bottom. Closing slides back as opening slid out. Reduced motion: no animation. Nothing is left mid-transform.
+    // (The harness's clock is virtual, so an animation stays at its first frame until the check finishes it.)
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, y: window.scrollY };
+      const layoutKeys = [];
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 60 }, (_, i) => mk(`s${i}`, 3));
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g));
+        selectedGroupings.clear();
+        const noMotion = document.createElement("style");
+        noMotion.id = "slide-test-style";
+        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
+        document.head.appendChild(noMotion);
+        const cards = () => [...body.querySelectorAll(".grouping")];
+        const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
+        const slides = () => document.getAnimations().filter((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        const finishSlides = () => slides().forEach((a) => a.finish());
+        const rects = () => new Map(cards().map((c) => [c.dataset.key, c.getBoundingClientRect()]));
+        const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
+        const settle = async () => { finishSlides(); await wait(30); finishSlides(); };
+        const closeAndSettle = async () => { closeLoupe(); await wait(30); finishSlides(); await wait(480); finishSlides(); };
+
+        // the card to open is a few rows down, so the grid has room to scroll
+        const target = groupings[20];
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const before = rects();
+        const beforeTop = before.get(target.key).top, beforeLeft = before.get(target.key).left;
+
+        // --- reduced motion: nothing animates, the cards still end where they should
+        window.__SL_MOTION = false;
+        force(target, "side");
+        expandStack(target, card(target.key).querySelector(".stack"));
+        await wait(60);
+        ok("with reduced motion no card animates when the drawer opens", slides().length === 0, String(slides().length));
+        ok("...and the grid made room at the side", body.style.paddingLeft !== "");
+        await closeAndSettle();
+        ok("...closing gives the room back, without animation", body.style.paddingLeft === "" && slides().length === 0);
+
+        // --- opening at the side: the cards slide, from where they were, and the open stack keeps its row
+        window.__SL_MOTION = true;
+        const pre = rects();
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const preOpen = rects();
+        expandStack(target, card(target.key).querySelector(".stack"));
+        await wait(60);
+        const anims = slides();
+        ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
+        const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
+        ok("...each card plays from where it was (its first frame is its old place)",
+          anims.length > 0 && anims.every((a) => {
+            const c = a.effect.target, was = preOpen.get(c.dataset.key), now = c.getBoundingClientRect();
+            return near(now.left, was.left, 2) && near(now.top, was.top, 2);
+          }), "");
+        ok("...for 200 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 200 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
+        await settle();
+        const open1 = card(target.key).getBoundingClientRect();
+        ok("the open stack stays in its row beside the side drawer (it slides right, not down)", near(open1.top, preOpen.get(target.key).top, 3) && open1.left >= preOpen.get(target.key).left - 1, `${open1.top} vs ${preOpen.get(target.key).top}; ${open1.left} vs ${preOpen.get(target.key).left}`);
+        ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform), String(slides().length));
+
+        // --- closing slides back, as opening slid out
+        closeLoupe();
+        await wait(60);
+        const closing = slides();
+        ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
+        await settle();
+        await wait(480);
+        finishSlides();
+        const after = rects();
+        ok("...to exactly where they were before the drawer opened", cards().every((c) => { const a = preOpen.get(c.dataset.key), b = after.get(c.dataset.key); return near(a.left, b.left, 2) && near(a.top, b.top, 2); }));
+        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
+
+        // --- at the bottom the open stack keeps its column
+        force(target, "bottom");
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const preBottom = rects();
+        expandStack(target, card(target.key).querySelector(".stack"));
+        await wait(60);
+        await settle();
+        const open2 = card(target.key).getBoundingClientRect();
+        ok("beside a bottom drawer the open stack keeps its column", near(open2.left, preBottom.get(target.key).left, 1.5), `${open2.left} vs ${preBottom.get(target.key).left}`);
+        await closeAndSettle();
+
+        // --- a quick open and close leaves nothing mid-transform
+        force(target, "side");
+        expandStack(target, card(target.key).querySelector(".stack"));
+        closeLoupe();
+        await wait(30);
+        finishSlides();
+        await wait(480);
+        finishSlides();
+        ok("after a quick open and close no card is animating or left transformed", slides().length === 0 && cards().every((c) => !c.style.transform && getComputedStyle(c).transform === "none"), String(slides().length));
+        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
+      } finally {
+        window.__SL_MOTION = false;
+        document.getElementById("slide-test-style")?.remove();
+        closeLoupe();
+        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        Object.keys(dimsMap).forEach((k) => delete dimsMap[k]);
+        Object.assign(dimsMap, saved.dims);
+        body.innerHTML = saved.html;
+        body.style.paddingLeft = "";
+        body.style.paddingBottom = "";
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        window.scrollTo(0, saved.y);
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "stack cards slide (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Ctrl+Right / Ctrl+Left: the next and the previous stack (#657) --------------------------------

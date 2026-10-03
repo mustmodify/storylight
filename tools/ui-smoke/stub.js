@@ -7,6 +7,18 @@
 // exercise UI logic, not to model the backend.
 window.__SL_CALLS = [];
 
+// The harness runs on a virtual clock, where an animation stays at its first frame: a card sliding to its place
+// (#668) would be measured where it started. So the slide's own question, `(prefers-reduced-motion)`, answers "reduced"
+// unless a check turns motion on (`window.__SL_MOTION = true`) to look at the animations themselves. Every other
+// media query is the browser's.
+(function stubReducedMotion() {
+  const real = window.matchMedia && window.matchMedia.bind(window);
+  window.matchMedia = (q) =>
+    q === "(prefers-reduced-motion)" && !window.__SL_MOTION
+      ? { matches: true, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }
+      : real(q);
+})();
+
 // The harness page is a data: URL, where touching `localStorage` throws a
 // SecurityError — so any UI code that remembers a preference (card collapse,
 // the Technical card order, drawer heights) could not run here at all. Give it

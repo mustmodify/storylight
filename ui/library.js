@@ -2897,22 +2897,67 @@ function markOpenStack(key) {
   if (el) el.classList.add("open-stack");
 }
 
-/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it.
-function padForDrawer() {
+/// How long the collection's stack cards take to slide to their new places when the drawer opens, closes or moves (#668).
+const GRID_SLIDE_MS = 200;
+const prefersReducedMotion = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion)").matches);
+
+/// The element that scrolls `el` (the first scrolling ancestor), or null for the window.
+function scrollerOf(el) {
+  for (let p = el && el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/// Run `change` (a change of the room the grid has) so that the stack cards SLIDE to where it puts them instead of
+/// jumping (#668): FLIP, measure each card, change, then play each from where it was to where it is. While the grid
+/// is at the side the open stack keeps its row (the scroll follows the card when the narrower grid wraps it down) and
+/// at the bottom it keeps its column (only the room under the grid changes). Only the cards near the viewport are
+/// animated; with reduced motion nothing is.
+function reflowForDrawer(change, keepKey = openGrouping) {
+  const body = document.getElementById("library-body");
+  if (!body) return change();
+  const near = (r) => r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
+  const first = new Map();
+  for (const card of body.querySelectorAll(".grouping")) {
+    const r = card.getBoundingClientRect();
+    if (near(r)) first.set(card, r);
+  }
+  const open = keepKey && body.querySelector(`.grouping[data-key="${CSS.escape(keepKey)}"]`);
+  const openTop = open ? open.getBoundingClientRect().top : 0;
+  change();
+  if (open && first.has(open)) {
+    const dy = open.getBoundingClientRect().top - openTop;
+    if (Math.abs(dy) > 1) {
+      const s = scrollerOf(open);
+      if (s) s.scrollBy(0, dy);
+      else window.scrollBy(0, dy);
+    }
+  }
+  if (prefersReducedMotion() || !first.size) return;
+  for (const [card, a] of first) {
+    const b = card.getBoundingClientRect();
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: GRID_SLIDE_MS, easing: "ease-out" });
+  }
+}
+
+/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it. Where the drawer is
+/// docked at the side the collection keeps the rest of the width instead. The cards slide to their new places.
+function padForDrawer(keepKey = openGrouping) {
   const body = document.getElementById("library-body");
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   if (!body) return;
-  if (!loupe) {
-    body.style.paddingBottom = "";
-    body.style.paddingLeft = "";
-  } else if (loupe.classList.contains("pv-side")) {
-    // docked at the side: the collection keeps the rest of the width
-    body.style.paddingBottom = "";
-    body.style.paddingLeft = `${Math.round(loupe.getBoundingClientRect().width) + 16}px`;
-  } else {
-    body.style.paddingLeft = "";
-    body.style.paddingBottom = `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
-  }
+  const left = !loupe ? "" : loupe.classList.contains("pv-side") ? `${Math.round(loupe.getBoundingClientRect().width) + 16}px` : "";
+  const bottom = !loupe ? "" : loupe.classList.contains("pv-side") ? "" : `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
+  if (body.style.paddingLeft === left && body.style.paddingBottom === bottom) return;
+  reflowForDrawer(() => {
+    body.style.paddingLeft = left;
+    body.style.paddingBottom = bottom;
+  }, keepKey);
 }
 
 /// Scroll the collection so the open stack's card sits above the drawer (the drawer covers the bottom of the grid).
@@ -2920,8 +2965,11 @@ function scrollOpenStackIntoView() {
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   const card = openGrouping && document.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
   if (!loupe || !card) return;
-  const gap = 16;
   padForDrawer();
+  // Docked at the side the drawer covers none of the grid: the open stack stays in its row (padForDrawer keeps it
+  // there) and nothing scrolls it above the drawer (#668).
+  if (loupe.classList.contains("pv-side")) return;
+  const gap = 16;
   const over = card.getBoundingClientRect().bottom - (loupe.getBoundingClientRect().top - gap);
   if (over <= 0) return;
   for (let el = card.parentElement; el; el = el.parentElement) {
@@ -2935,6 +2983,7 @@ function scrollOpenStackIntoView() {
 }
 
 function closeLoupe() {
+  const closing = openGrouping; // the stack that was open keeps its row as the grid widens again (#668)
   previewViewClose();
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
@@ -2957,6 +3006,7 @@ function closeLoupe() {
   }
   if (l) {
     l.classList.add("leaving");
+    padForDrawer(closing); // the cards slide back as the drawer leaves, not when it has gone (#668)
     l.addEventListener("transitionend", () => l.remove(), { once: true });
     setTimeout(() => l.remove(), 400); // fallback if the transition never fires
   }
