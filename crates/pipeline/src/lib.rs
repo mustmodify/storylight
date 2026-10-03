@@ -4825,14 +4825,13 @@ mod tests {
         assert!(out[1] >= 0.97, "white stays white, came out {}", out[1]);
     }
 
-    /// Highlights and Whites must move a raw (JW, 2026-08-30: "doesn't seem to do
-    /// anything"). They ran before the raw's default look, which squeezes scene
-    /// 0.3 to 1.0 into the top 20 display levels, so +100 moved a raw at most 6
-    /// levels. For a raw they now act on the displayed tones, after that look; a
-    /// plain picture (a JPEG) keeps its old maths exactly. All in display levels
-    /// (0-255, sRGB), over single grey pixels.
+    /// A raw's Highlights, Whites, Blacks, Shadows and Contrast are Lightroom's measured effect (`lr_tone`, #543),
+    /// applied after the default look on what the screen shows: over grey pixels the shader moves each by what the
+    /// table says at the grey's display level, within a level and a half. (Before, a raw's Highlights and Whites
+    /// were fitted by eye to "+100 lifts the upper mids 20 to 45 levels"; Lightroom's own +80 is 13 to 21.) A plain
+    /// picture (a JPEG) keeps its old maths exactly. All in display levels (0-255, sRGB), over single grey pixels.
     #[test]
-    fn highlights_and_whites_move_a_raw_and_leave_a_jpeg_alone() {
+    fn the_light_sliders_move_a_raw_as_lightroom_does_and_leave_a_jpeg_alone() {
         let Some((device, queue)) = gpu_device() else {
             eprintln!("skipping: no DX12 adapter");
             return;
@@ -4850,27 +4849,29 @@ mod tests {
                 .collect()
         };
         let base = shown(32, &[]);
-        let delta = |over: &[(usize, f32)]| -> Vec<f32> {
-            shown(32, over).iter().zip(&base).map(|(a, b)| a - b).collect()
-        };
-        let (h_up, h_dn) = (delta(&[(P_HIGHLIGHTS, 1.0)]), delta(&[(P_HIGHLIGHTS, -1.0)]));
-        let (w_up, w_dn) = (delta(&[(P_WHITES, 1.0)]), delta(&[(P_WHITES, -1.0)]));
         let mut wrong = Vec::new();
-        // [0.05, 0.18, 0.3, 0.5, 0.7, 1.0]
-        let mut want = |name: &str, got: f32, lo: f32, hi: f32| {
-            if !(lo..=hi).contains(&got) {
-                wrong.push(format!("{name}: {got:+.1} levels, wanted {lo:+} .. {hi:+}"));
+        let sliders: [(&str, usize, &crate::lr_tone::Effect); 5] = [
+            ("Blacks", P_BLACKS, &crate::lr_tone::BLACKS),
+            ("Shadows", P_SHADOWS, &crate::lr_tone::SHADOWS),
+            ("Highlights", P_HIGHLIGHTS, &crate::lr_tone::HIGHLIGHTS),
+            ("Whites", P_WHITES, &crate::lr_tone::WHITES),
+            ("Contrast", P_CONTRAST, &crate::lr_tone::CONTRAST),
+        ];
+        for (name, index, table) in sliders {
+            for v in [-1.0f32, -0.5, 0.5, 1.0] {
+                let got = shown(32, &[(index, v)]);
+                for (i, g) in scene.iter().enumerate() {
+                    // The table is read at the level the grey has without the slider; a grey the slider pushes
+                    // into black or white is clipped, so its change is bounded by the room it has.
+                    let want = table.at(v, base[i] / 255.0) * 255.0;
+                    let want = want.clamp(-base[i], 255.0 - base[i]);
+                    let d = got[i] - base[i];
+                    if (d - want).abs() > 1.5 {
+                        wrong.push(format!("{name} {v:+} at scene {g}: {d:+.1} levels, the table says {want:+.1}"));
+                    }
+                }
             }
-        };
-        want("Highlights +100 at scene 0.3", h_up[2], 15.0, 45.0);
-        want("Highlights +100 at scene 0.5", h_up[3], 15.0, 45.0);
-        want("Highlights -100 at scene 0.5", h_dn[3], -65.0, -30.0);
-        want("Whites +100 at scene 0.5", w_up[3], 15.0, 45.0);
-        want("Whites -100 at scene 0.5", w_dn[3], -50.0, -20.0);
-        want("Highlights +100 leaves a deep shadow alone (scene 0.05)", h_up[0], -0.5, 0.5);
-        want("Whites -100 leaves a deep shadow alone (scene 0.05)", w_dn[0], -0.5, 0.5);
-        want("Highlights +100 barely touches middle grey (scene 0.18)", h_up[1], -0.5, 8.0);
-        want("Whites +100 leaves middle grey alone (scene 0.18)", w_up[1], -0.5, 0.5);
+        }
         // A plain picture (no default look): the old maths, unchanged.
         let ss = |a: f32, b: f32, x: f32| {
             let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -4887,7 +4888,7 @@ mod tests {
         if (wh_plain[4] - old_w).abs() > 0.5 {
             wrong.push(format!("a plain picture's Whites +100 at 0.7 is {:.1}, the old maths gives {old_w:.1}", wh_plain[4]));
         }
-        assert!(wrong.is_empty(), "highlights and whites:
+        assert!(wrong.is_empty(), "the Light sliders:
 {}", wrong.join("
 "));
     }
