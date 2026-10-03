@@ -72,6 +72,32 @@ to get the native window out of the way while the overlay is up:
 
 ---
 
+## Screen layout — one order on every screen (JW, 2026-09-26)
+
+JW's rule, for every screen and panel that has a header (Home, Import, a
+collection, the stack drawer, Develop, Analysis, HDR, preview-view, full-view):
+top to bottom,
+
+```
+(optional breadcrumbs or "where am I" indicators)
+name (editable where it can be)          [orientation / height buttons] [close]
+metadata (how many photos, how many picked, ...)
+actions (Sort, Filter, ...) | secondary and tertiary actions (Utilities, ...)
+
+content
+
+pagination
+```
+
+- The size or dock buttons (full height, full width) and the close button are
+  right-aligned **on the name's row**, not on a row of their own. Close is the
+  outermost.
+- Where the content is a grid of photos, "right-aligned" means lined up with
+  the right edge of the right-most photo, not the panel's edge (#672).
+- A screen leaves out the rows it has nothing for; it never reorders them.
+- Pagination sits below the content, at the lower right, under the same
+  right edge.
+
 ## Modals, dropdowns & the drawer
 
 - **`hidden` needs help.** An author `display` (e.g. `display:flex` on a banner)
