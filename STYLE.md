@@ -41,7 +41,7 @@ gaps, pick the tier by *role*, not by "bigger than the thing it covers":
 | popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
 | context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
 | transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
-| modal dialogs | 600 | `<dialog>` (settings) — the browser's top layer already wins; a value is belt-and-suspenders |
+| modal dialogs | 600 | `<dialog>` (the HDR undo question and the like) — the browser's top layer already wins; a value is belt-and-suspenders |
 | startup splash | 9000 | `#sl-loading` — covers everything until first render |
 | debug panels | — | `#bus-log` message-bus log (`ui/bus.js`, now 2147483000) — no tier assigned yet |
 
@@ -72,6 +72,34 @@ to get the native window out of the way while the overlay is up:
 
 ---
 
+## Screen layout — one order on every screen (JW, 2026-09-26)
+
+JW's guideline, for every screen and panel that has a header (Home, Import, a
+collection, the stack drawer, Develop, Analysis, HDR, preview-view, full-view).
+In his words: "obviously not all of those are present, there may be exceptions,
+but I think in general that's a good guideline." Top to bottom,
+
+```
+(optional breadcrumbs or "where am I" indicators)
+name (editable where it can be)          [orientation / height buttons] [close]
+metadata (how many photos, how many picked, ...)
+actions (Sort, Filter, ...) | secondary and tertiary actions (Utilities, ...)
+
+content
+
+pagination
+```
+
+- The size or dock buttons (full height, full width) and the close button are
+  right-aligned **on the name's row**, not on a row of their own. Close is the
+  outermost.
+- Where the content is a grid of photos, "right-aligned" means lined up with
+  the right edge of the right-most photo, not the panel's edge (#672).
+- A screen leaves out the rows it has nothing for. An exception to the order
+  is fine when the screen needs it; say why in a comment next to the markup.
+- Pagination sits below the content, at the lower right, under the same
+  right edge.
+
 ## Modals, dropdowns & the drawer
 
 - **`hidden` needs help.** An author `display` (e.g. `display:flex` on a banner)
@@ -92,8 +120,10 @@ to get the native window out of the way while the overlay is up:
 - **Context menus** (`.ctx-menu`, `.decode-menu`) are fixed, positioned at the
   cursor, and dismissed on the next click; capture-phase + `stopPropagation` so
   the menu's own clicks don't self-dismiss.
-- **Settings** is a real `<dialog>` — use `.showModal()`/`.close()` and the
-  browser's top layer + `::backdrop`; don't hand-roll a modal for form dialogs.
+- **Settings** is a tab (`#view-settings`, after Analysis; #674), not a dialog: the sections on the left, the open
+  one on the right, each setting saved when it changes, a refusal said under its field. A small question the app must
+  ask (the HDR undo) is still a real `<dialog>` — use `.showModal()`/`.close()` and the browser's top layer +
+  `::backdrop`; don't hand-roll a modal for those.
 - **The stack drawer** (`.stack-loupe`) is a *bottom sheet*, deliberately **not** a
   full-screen swap: the collection grid stays visible, scrollable, and a live
   drop target above it (dragging a frame out onto a stack is the point). It

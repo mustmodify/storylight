@@ -28,6 +28,15 @@ const HEADER_ICONS = {
       '<rect x="7" y="6" width="12" height="12" rx="2" transform="rotate(10 13 12)"/>' +
       '<rect x="6" y="9" width="12" height="12" rx="2" stroke-width="2.8"/>'
   ),
+  // Tabler's ti-restore, ti-copy, ti-clipboard, ti-bookmark-plus, ti-bookmark, ti-eye, ti-eye-off: the rows of
+  // Develop's Utilities card and its Before / After button (#681)
+  restore: _svg('<path d="M3.06 13a9 9 0 1 0 .49 -4.087"/><path d="M3 4.001v5h5"/><path d="M12 8l0 4l2 2"/>'),
+  copy: _svg('<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/>'),
+  clipboard: _svg('<path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2"/><path d="M9 3m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z"/>'),
+  bookmarkPlus: _svg('<path d="M12 17l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v5"/><path d="M16 19h6"/><path d="M19 16v6"/>'),
+  bookmark: _svg('<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4z"/>'),
+  eye: _svg('<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/>'),
+  eyeOff: _svg('<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/>'),
   // Tabler's ti-tool
   utilities: _svg('<path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/>'),
 };
@@ -79,6 +88,11 @@ function stackStatusText(total, drafts, kept) {
 
 function utilitiesCardHtml() {
   return `<button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>`;
+}
+
+/// The Import screen's Utilities card (#675): look for camera cards again.
+function importUtilitiesCardHtml() {
+  return `<button type="button" class="btn hrow-btn" id="rescan-cards">Rescan cards</button>`;
 }
 
 // ------------------------------------------------------------------ wiring

@@ -64,7 +64,6 @@
        "System Health:" drops to its pill (the number is the information, the
        words are not), then Rescan hides, a rare action. */
     @media (max-width: 1050px) { #health-label { font-size: 0; gap: 0; } }
-    @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
     /* Scoped to `header` on purpose: a bare `nav` selector would also match the
@@ -234,6 +233,25 @@
     /* a tag row: the name keeps its width, the chips wrap in the rest */
     .an-row:has(.an-chip) { grid-template-columns: auto minmax(0, 1fr) 30px; }
     .an-val:has(.an-chip) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
+    /* The Tags card (#677): one wrapping line of chips, coloured by group. Tokens, not inline colours; the problem red is a
+       soft fill with a red edge so it does not read as the reject flag's red. */
+    :root {
+      --chip-problems: #e7776f; --chip-problems-bg: rgba(231,119,111,.14);
+      --chip-detected: #5aa2e8; --chip-detected-bg: rgba(90,162,232,.15);
+      --chip-look: #3fb8a8; --chip-look-bg: rgba(63,184,168,.15);
+      --chip-camera: #9a9894; --chip-camera-bg: rgba(154,152,148,.14);
+    }
+    .an-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 10px 8px; }
+    .an-dash { color: var(--faint); }
+    .an-chips .an-chip { color: var(--chip-c); background: var(--chip-bg); border: 1px solid var(--chip-c); }
+    .an-chip-problems { --chip-c: var(--chip-problems); --chip-bg: var(--chip-problems-bg); }
+    .an-chip-detected { --chip-c: var(--chip-detected); --chip-bg: var(--chip-detected-bg); }
+    .an-chip-look { --chip-c: var(--chip-look); --chip-bg: var(--chip-look-bg); }
+    .an-chip-camera { --chip-c: var(--chip-camera); --chip-bg: var(--chip-camera-bg); }
+    .an-chip-btn { cursor: pointer; }
+    .an-chip-btn:hover { filter: brightness(1.2); }
+    .an-chip-btn.on { background: var(--chip-c) !important; color: #111 !important; }
+    .an-box-object { border-color: #7be08a; }
     .an-chip {
       display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 9px;
       font-size: 11px; line-height: 16px; color: var(--text); white-space: nowrap;
@@ -247,6 +265,7 @@
     /* import */
     #view-import { grid-template-rows: 1fr; overflow-y: auto; }
     .import-wrap { padding: 22px 26px 60px; max-width: 1100px; width: 100%; margin: 0 auto; }
+    .import-actions { justify-content: flex-end; margin-top: 0; margin-bottom: 10px; }
     .devices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
     .device-chip {
       background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
@@ -736,6 +755,12 @@
     .coll-card small { color: var(--dim); font-variant-numeric: tabular-nums; }
 
     .collection-head { margin-bottom: 22px; }
+    /* actions | secondary actions: the second group ends at the right-most stack tile (--chrome-inset, #673) */
+    .collection-head .actions-split { justify-content: space-between; padding-right: var(--chrome-inset, 0px); }
+    .collection-head .actions-main, .collection-head .actions-more { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    /* a screen with nothing above the name: the name row, then the actions row (the Library list, #673) */
+    .screen-head { margin-bottom: 18px; }
+    .screen-name { font-size: 20px; font-weight: 600; }
     .collection-head h2 {
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
@@ -830,9 +855,12 @@
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .uf { color: var(--dim); }
 
-    /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
-       down and the Develop viewport follows by its ResizeObserver. */
-    .palette { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    /* The command palette (ui/palette.js) hovers over the page (#683): fixed under the header, or at the
+       bottom edge, on the popover tier (STYLE.md), so the page under it does not move. `.push` is the
+       in-flow strip Develop still uses until the photo window is cut out under it. */
+    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: 300; box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette.bottom { top: auto; bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.4); }
+    .palette.push { position: static; box-shadow: none; }
     .palette[hidden] { display: none; }
     .palette-line { display: flex; align-items: center; gap: 6px; }
     .palette-slash { color: var(--accent); font-weight: 600; }
@@ -848,6 +876,8 @@
     .palette.bottom { grid-row: 4; border-bottom: 0; border-top: 1px solid var(--line); display: flex; flex-direction: column-reverse; }
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
+    /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
+    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; }
     .palette-row.else { cursor: pointer; color: var(--text); }
     .palette-row.divider { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 5px; }
     .match-chip { align-self: center; margin-right: 8px; color: var(--accent); font-size: 12px; }
@@ -909,21 +939,30 @@
     .fullview .fv-edit:hover { filter: brightness(1.1); }
     /* Preview-view (#612): the rest of the screen beside or above the drawer; placed by
        placePreviewView (ui/previewview.js). Just under the drawer's own layer. */
-    .preview-view { position: fixed; z-index: 39; background: #050408; }
+    /* Every photo sits on a grey (#670), with one line under it: the filename and, when it is picked or rejected, a
+       16 x 16 icon. No glow here: the halo of #614 stays in full-view only. */
+    .preview-view { --pv-foot: 34px; position: fixed; z-index: 39; background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
-    .preview-view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+    .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--pv-foot)); object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
-    .preview-view .pv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 14px; padding: 10px 16px; font-size: 13px; color: var(--text); background: linear-gradient(rgba(0,0,0,.65), transparent); pointer-events: none; }
+    .preview-view .pv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; font-size: 13px; color: var(--text); pointer-events: none; }
+    .preview-view .pv-foot { position: absolute; left: 0; right: 0; bottom: 0; height: var(--pv-foot); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; font-size: 13px; color: var(--text); pointer-events: none; }
+    .preview-view .pv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-view .pv-flag { width: 16px; height: 16px; flex: 0 0 16px; display: none; align-items: center; justify-content: center; font-size: 14px; line-height: 16px; }
+    .preview-view .pv-flag[data-flag="pick"], .preview-view .pv-flag[data-flag="reject"] { display: inline-flex; }
     .preview-view .pv-flag[data-flag="pick"] { color: var(--good); }
     .preview-view .pv-flag[data-flag="reject"] { color: var(--bad); }
-    .preview-view .pv-flip { pointer-events: auto; border: 0; border-radius: 6px; padding: 2px 9px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
+    .preview-view .pv-flip, .preview-view .pv-close { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; padding: 5px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
+    .preview-view .pv-flip svg, .preview-view .pv-close svg { width: 16px; height: 16px; display: block; }
+    .preview-view .pv-flip:hover, .preview-view .pv-close:hover { background: rgba(0,0,0,.75); }
     .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
     /* The drawer down the left side while preview-view is open and the rule says side. */
     .stack-loupe.pv-side { top: var(--pv-top, 0px); right: auto; width: 30vw; height: auto !important; min-height: 0; border-radius: 0 14px 0 0; }
     .stack-loupe.pv-side .loupe-resize { display: none; }
-    .stack-loupe.pv-side .loupe-head { flex-wrap: wrap; }
+    /* Docked at the side the drawer is already full height: its size button makes it full width (#672). */
+    .stack-loupe.pv-side.full { right: 0; width: auto; height: auto !important; border-radius: 0; }
     .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
     .grouping.all-rejected { opacity: .4; }
@@ -1118,6 +1157,20 @@
     }
     @keyframes task-spin { to { transform: rotate(360deg); } }
     .settings-error { color: #e07a6b; }
+    /* Settings tab (#674) */
+    .settings-screen { display: flex; flex-direction: column; min-height: 0; width: 100%; }
+    .settings-head { padding: 12px 24px 8px; border-bottom: 1px solid var(--line); }
+    .settings-title { font-size: 17px; font-weight: 600; }
+    .settings-body { display: flex; flex: 1; min-height: 0; }
+    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 190px; flex: none; border-right: 1px solid var(--line); }
+    .settings-nav button { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--dim); padding: 8px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
+    .settings-nav button:hover { background: var(--raised); color: var(--text); }
+    .settings-nav button.active { background: var(--raised); color: var(--accent); }
+    .settings-panes { flex: 1; overflow-y: auto; padding: 18px 28px 40px; }
+    .settings-pane { max-width: 640px; }
+    .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
+    .field-error { color: #e07a6b; margin-top: 6px; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
       max-height: 70vh; overflow-y: auto;
@@ -1129,7 +1182,9 @@
     .task-row:hover { background: var(--raised); }
     .task-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
     .task-label { font-weight: 600; }
-    .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
+    .task-cancel { margin-left: 10px; font-size: 12px; cursor: pointer; }
+    .task-cancel:disabled { opacity: .55; cursor: default; }
     .task-row.done .task-state { color: var(--good); }
     .task-row.error .task-state { color: var(--bad); }
     .task-row .scan-track { margin-top: 6px; }
@@ -1210,8 +1265,10 @@
        to a row above the picture (hysteresis in hdrLayoutFor). */
     #view-hdr { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
     .hdr { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; }
-    .hdr-head { display: flex; align-items: center; gap: 12px; padding: 8px 10px 0; min-width: 0; }
-    .hdr-tabs { display: flex; gap: 3px; padding: 3px; background: var(--panel); border-radius: 7px; min-width: 0; }
+    .hdr-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 10px 0; min-width: 0; }
+    .hdr-namerow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .hdr-name { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hdr-tabs { display: flex; align-self: flex-start; gap: 3px; padding: 3px; background: var(--panel); border-radius: 7px; min-width: 0; }
     .hdr-tab { border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 5px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
     .hdr-tab.active { background: var(--accent); color: #111; }
     .hdr-tab:disabled { opacity: .45; cursor: default; }
@@ -1293,7 +1350,12 @@
     .copy-card label { font-size: 13px; display: flex; gap: 8px; align-items: center; }
     .copy-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
     .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 50; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
-    .settings-row { display: flex; gap: 8px; margin: 6px 0; }
+    /* Develop's actions row (#681): the Utilities menu and Before / After, side by side under the nav. */
+    .hrow-act { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
+    .hrow-act:disabled { opacity: .45; cursor: default; }
+    .hrow-act:disabled:hover { background: none; }
+    .group-actions .hbtn, .group-actions .btn-secondary { display: inline-flex; align-items: center; gap: 7px; }
+    .group-actions .hcard { min-width: 240px; z-index: 40; }
     .home-unfinished { color: var(--bad); font-weight: 600; }
     .hdr-bias-row { display: flex; align-items: center; gap: 8px; }
     .hdr-bias-row input[type=range] { flex: 1; min-width: 0; }
@@ -1332,13 +1394,17 @@
     .size-btn[data-size="l"] i { width: 16px; height: 16px; }
     .size-btn.on i { border-color: var(--accent); background: var(--accent); }
     .loupe-rename { margin-left: -8px; color: var(--dim); }
-    .loupe-gap { width: 14px; }
     .stack-loupe.full { height: 100vh !important; border-radius: 0; }
     .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateY(24px); }
-    .loupe-head {
-      display: flex; align-items: center; gap: 14px;
-      padding: 11px 20px; border-bottom: 1px solid var(--line);
-    }
+    /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
+       --chrome-inset is how far the right-most photo ends from the drawer's edge (alignDrawerChrome): the name row's
+       buttons and Winnow's pages end there, not at the edge. */
+    .loupe-head { display: flex; flex-direction: column; gap: 6px; padding: 10px 0 9px; border-bottom: 1px solid var(--line); }
+    .loupe-head > .loupe-row { display: flex; align-items: center; align-self: stretch; gap: 14px; padding: 0 20px; }
+    .loupe-head > .loupe-namerow { padding-right: var(--chrome-inset, 20px); }
+    .loupe-namerow .icon-btn { flex: none; }
+    .loupe-foot { display: flex; justify-content: flex-end; padding: 6px var(--chrome-inset, 20px) 10px 20px; border-top: 1px solid var(--line); }
+    .loupe-foot .winnow-nav { margin: 0; }
     .loupe-head h2 { font-size: 17px; font-weight: 600; }
     .loupe-title { cursor: pointer; border-radius: 4px; padding: 1px 5px; margin: -1px -5px; }
     .loupe-title:hover { background: var(--raised); }
@@ -1468,6 +1534,12 @@
     .stack-loupe .frame-grid figure.reject:hover::after { inset: 0; border-width: 2px; border-radius: 6px; }
     .stack-loupe .frame-grid figure.pick:hover:not(.selected),
     .stack-loupe .frame-grid figure.reject:hover:not(.selected) { outline: none; }
+    /* The current frame (#669): gold when unflagged (the focus ring above), a thicker red border when rejected and a much
+       thicker green one when picked, the same reds and greens as the flag. Drawn on the flag's own ::after (above the
+       photo) instead of the figure's inset shadow, which the photo's 4 px margin would hide. */
+    .stack-loupe .frame-grid figure.focus.pick, .stack-loupe .frame-grid figure.focus.reject { box-shadow: none; }
+    .stack-loupe .frame-grid figure.focus.reject::after, .stack-loupe .frame-grid figure.focus.reject:hover::after { inset: 0; border: 5px solid var(--bad); border-radius: 6px; }
+    .stack-loupe .frame-grid figure.focus.pick::after, .stack-loupe .frame-grid figure.focus.pick:hover::after { inset: 0; border: 8px solid var(--good); border-radius: 6px; }
 
     /* settings */
     dialog {
@@ -1620,6 +1692,7 @@
       <button id="tab-library">Library</button>
       <button id="tab-develop">Develop</button>
       <button id="tab-analysis">Analysis</button>
+      <button id="tab-settings">Settings</button>
       <button id="tab-dev" hidden>&lt;dev&gt;</button>
     </nav>
     <!-- An empty hook: renderDevelopNav clears it; nothing about the open photo
@@ -1628,8 +1701,6 @@
     <div class="spacer"></div>
     <div id="tasks-panel" class="tasks-panel" hidden></div>
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
-    <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
-    <button class="icon-btn" id="open-settings" title="Settings">&#9881;</button>
     <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
       System Health:
       <span id="health-pill" title="Click for the component scores"><span id="health-dot"></span><span id="health-num">&mdash;</span></span>
@@ -1659,6 +1730,8 @@
   </div>
 
   <!-- ---------------- home ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Welcome is a wall of tiles with no header at all, so there is no name,
+       metadata or actions row to arrange. -->
   <section id="view-home" class="view active">
     <div class="home-wrap" id="home-body"></div>
   </section>
@@ -1666,6 +1739,8 @@
   <!-- ---------------- import ---------------- -->
   <section id="view-import" class="view">
     <div class="import-wrap">
+      <!-- the actions row (STYLE.md, Screen layout): Import has no name or metadata to put above it -->
+      <div class="actions import-actions" id="import-actions"></div>
       <div class="devices" id="devices"></div>
       <div id="groups"></div>
     </div>
@@ -1680,6 +1755,9 @@
   </section>
 
   <!-- ---------------- develop ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Develop is a tool, the photo and a panel of controls. Its Info card
+       carries what a header would (the Collection and Stack links, the frame stepper, the name), as a key/value list
+       inside the panel, so the order of rows does not apply. -->
   <section id="view-develop" class="view">
     <div id="viewport"></div>
     <aside>
@@ -1703,6 +1781,8 @@
   </section>
 
   <!-- ---------------- analysis ---------------- -->
+  <!-- STYLE.md "Screen layout" exception (#673): Analysis is a photo beside a report table. It has no name, actions or
+       close of its own (the arrow keys step, the tab leaves), so there are no rows to arrange. -->
   <section id="view-analysis" class="view">
     <div id="analysis-photo"></div>
     <aside id="analysis-panel"></aside>
@@ -1712,8 +1792,14 @@
        from a bracket's badge in the open stack) ---------------- -->
   <section id="view-hdr" class="view">
     <div id="hdr" class="hdr layout-left">
+      <!-- STYLE.md "Screen layout" (#673): the name row with the close (Back) button right-aligned and outermost, then
+           the actions row (the tabs). -->
       <header class="hdr-head">
-        <button type="button" id="hdr-back" class="btn"></button>
+        <div class="hdr-namerow">
+          <h2 id="hdr-name" class="hdr-name"></h2>
+          <span style="flex:1"></span>
+          <button type="button" id="hdr-back" class="btn"></button>
+        </div>
         <div id="hdr-tabs" class="hdr-tabs" role="tablist"></div>
       </header>
       <div id="hdr-work" class="hdr-work">
@@ -1757,149 +1843,204 @@
     </div>
   </dialog>
 
-  <dialog id="settings">
-    <h2>Settings</h2>
-    <p class="hint">Where imported events are filed, and how they are grouped.</p>
-    <div class="field">
-      <label for="lib-root">Library folder</label>
-      <div class="row">
-        <input type="text" id="lib-root" placeholder="E:\Photography" />
-        <button class="btn" id="browse-root">Browse&hellip;</button>
+  <!-- ---------------- Settings (a tab, #674; was a dialog). STYLE.md "Screen layout": the name row, then the
+       sections on the left and the open section on the right. Each setting saves when it changes. ---------------- -->
+  <section id="view-settings" class="view">
+    <div class="settings-screen">
+      <header class="settings-head"><h1 class="settings-title">Settings</h1></header>
+      <div class="settings-body">
+        <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
+          <button type="button" data-section="import"><span class="settings-icon"></span><span>Import</span></button>
+          <button type="button" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
+          <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
+          <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
+          <button type="button" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
+          <button type="button" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
+          <button type="button" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
+          <button type="button" data-section="advanced"><span class="settings-icon"></span><span>Advanced</span></button>
+        </nav>
+        <div class="settings-panes">
+
+          <section class="settings-pane" data-section="import" hidden>
+            <h2>Import</h2>
+            <p class="hint">Where imported events are filed, and how they are grouped.</p>
+            <div class="field">
+              <label for="lib-root">Library folder</label>
+              <div class="row">
+                <input type="text" id="lib-root" placeholder="E:\Photography" />
+                <button class="btn" id="browse-root">Browse&hellip;</button>
+              </div>
+              <p class="field-error" data-error="library_root" hidden></p>
+            </div>
+            <div class="field">
+              <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
+              <input type="text" id="tmpl" />
+              <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
+              <p class="field-error" data-error="folder_template" hidden></p>
+            </div>
+            <div class="field">
+              <label for="gap">Start a new event after a gap of</label>
+              <div class="row">
+                <select id="gap-preset">
+                  <option value="1800">30 minutes</option>
+                  <option value="3600">1 hour</option>
+                  <option value="7200">2 hours</option>
+                  <option value="21600">6 hours</option>
+                  <option value="86400">a day</option>
+                  <option value="">Custom&hellip;</option>
+                </select>
+                <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
+                <span style="align-self:center;color:var(--dim)">seconds</span>
+              </div>
+              <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
+                Splitting a shoot into scenes for culling happens later, in the library.</div>
+              <p class="field-error" data-error="gap_secs" hidden></p>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="verify" />
+              <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
+                <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="organize" hidden>
+            <h2>Organize</h2>
+            <p class="hint">How the library is shown.</p>
+            <div class="checkline">
+              <input type="checkbox" id="show-flag-in-preview" />
+              <label for="show-flag-in-preview" style="margin:0">Show flag in preview
+                <small>A soft green or red glow around the big photo in full-view and the preview-view, so a pick or a
+                  reject shows on the picture itself. It is never shown in Develop.</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="culling" hidden>
+            <h2>Culling</h2>
+            <p class="hint">Picking, rejecting and labelling photos in the library.</p>
+            <div class="field">
+              <label>Culling shortcuts</label>
+              <div class="keymap" data-keymap-editor="culling"></div>
+              <div class="dest" style="margin-top:6px">These settings also available under keyboard</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="develop" hidden>
+            <h2>Develop</h2>
+            <div class="checkline">
+              <input type="checkbox" id="hdr-confirm-undo" />
+              <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge
+                <small>Undoing a merge deletes the merged file for good (not to the Recycle Bin), so Storylight asks
+                  first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
+              </label>
+            </div>
+            <div class="field">
+              <label>Technical card order</label>
+              <div id="tech-order-editor" class="order-list"></div>
+              <div class="row" style="margin-top:6px">
+                <span class="dest" style="flex:1;align-self:center">The order of the rows in the Info tab's Technical card.
+                  A row only shows when the photo carries it. Changes apply at once.</span>
+                <button type="button" class="btn" id="tech-order-reset">Reset to default</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="export" hidden>
+            <h2>Export</h2>
+            <div class="field">
+              <label for="export-folder">Export folder &mdash; where Export puts full-size JPEGs</label>
+              <div class="row">
+                <input type="text" id="export-folder" placeholder="Asked for at your first export" />
+                <button class="btn" id="browse-export">Browse&hellip;</button>
+              </div>
+              <p class="field-error" data-error="export_folder" hidden></p>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="keyboard" hidden>
+            <h2>Keyboard</h2>
+            <div class="field">
+              <label>Shortcuts</label>
+              <div class="keymap" data-keymap-editor="all"></div>
+              <div class="dest" style="margin-top:6px">Click a shortcut, then press the key you want.
+                Esc cancels; a key already used by another action is refused rather than silently stolen.
+                These apply in the Library drawer and on the collection grid.</div>
+            </div>
+            <h3 class="adv-head">Command palette</h3>
+            <div class="field">
+              <label for="palette-edge">Where the palette sits</label>
+              <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+              <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="integrations" hidden>
+            <h2>Integrations</h2>
+            <div class="checkline">
+              <input type="checkbox" id="xmp-sidecars" />
+              <label for="xmp-sidecars" style="margin:0">Store Lightroom-compatible edits
+                <small>Writes an <b>.xmp</b> sidecar next to each raw carrying your picks, color labels and develop
+                  settings, so Lightroom and other XMP-aware apps can read them. Turning this off keeps that work in
+                  Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
+                  sidecar. Sidecars other apps leave behind are still read either way.</small>
+              </label>
+            </div>
+            <div class="field">
+              <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
+              <div class="row">
+                <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
+                <button class="btn" id="browse-lensfun">Browse&hellip;</button>
+              </div>
+              <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
+                <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
+                <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
+                Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
+                database opens with its distortion, vignetting and colour fringing corrected.</p>
+              <p class="field-error" data-error="lensfun_folder" hidden></p>
+            </div>
+            <div class="field">
+              <label>Claude Code</label>
+              <div class="row">
+                <button class="btn" id="claude-setup">Set up Storylight for Claude Code</button>
+                <span id="claude-status" class="dest" style="align-self:center"></span>
+              </div>
+              <div class="dest" style="margin-top:6px">Registers Storylight's MCP server with Claude Code, so it can
+                see your shoots, help cull them and export photos, and installs two skills that teach it how
+                (using Storylight, and building a photo-album website). Writes only to your Claude config
+                (<code>~/.claude.json</code>, backed up first) and <code>~/.claude/skills/storylight*</code>.
+                Takes effect next time Claude Code starts.</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="advanced" hidden>
+            <h2>Advanced</h2>
+            <div class="field">
+              <div class="checkline">
+                <input type="checkbox" id="dev-mode" />
+                <label for="dev-mode" style="margin:0">Developer mode
+                  <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
+                    claims on todos, status updates and the build lease that the Claude sessions working on this
+                    code share. The dev tools those sessions call are a separate program
+                    (<code>storylight-dev-mcp</code>), so they work with this app closed. The two settings below are
+                    saved into the dev store, where that program reads them.</small>
+                </label>
+              </div>
+              <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
+              <label for="dev-repo">Repo folder</label>
+              <input type="text" id="dev-repo" />
+              <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
+              <input type="text" id="dev-wt-root" />
+              <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
+              <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
+              <div class="dest" id="dev-paths" style="margin-top:6px"></div>
+            </div>
+          </section>
+
+        </div>
       </div>
     </div>
-    <div class="field">
-      <label for="export-folder">Export folder &mdash; where Export puts full-size JPEGs</label>
-      <div class="row">
-        <input type="text" id="export-folder" placeholder="Asked for at your first export" />
-        <button class="btn" id="browse-export">Browse&hellip;</button>
-      </div>
-    </div>
-    <div class="field">
-      <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
-      <div class="row">
-        <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
-        <button class="btn" id="browse-lensfun">Browse&hellip;</button>
-      </div>
-      <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
-        <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
-        <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
-        Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
-        database opens with its distortion, vignetting and colour fringing corrected.</p>
-    </div>
-    <div class="field">
-      <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
-      <input type="text" id="tmpl" />
-      <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
-    </div>
-    <div class="field">
-      <label for="gap">Start a new event after a gap of</label>
-      <div class="row">
-        <select id="gap-preset">
-          <option value="1800">30 minutes</option>
-          <option value="3600">1 hour</option>
-          <option value="7200">2 hours</option>
-          <option value="21600">6 hours</option>
-          <option value="86400">a day</option>
-          <option value="">Custom&hellip;</option>
-        </select>
-        <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
-        <span style="align-self:center;color:var(--dim)">seconds</span>
-      </div>
-      <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
-        Splitting a shoot into scenes for culling happens later, in the library.</div>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="verify" />
-      <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
-        <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="hdr-confirm-undo" />
-      <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge
-        <small>Undoing a merge deletes the merged file for good (not to the Recycle Bin), so Storylight asks
-          first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="show-flag-in-preview" />
-      <label for="show-flag-in-preview" style="margin:0">Show flag in preview
-        <small>A soft green or red glow around the big photo in full-view and the preview-view, so a pick or a
-          reject shows on the picture itself. It is never shown in Develop.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="xmp-sidecars" />
-      <label for="xmp-sidecars" style="margin:0">Store Lightroom-compatible edits
-        <small>Writes an <b>.xmp</b> sidecar next to each raw carrying your picks, color labels and develop
-          settings, so Lightroom and other XMP-aware apps can read them. Turning this off keeps that work in
-          Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
-          sidecar. Sidecars other apps leave behind are still read either way.</small>
-      </label>
-    </div>
-    <h3 class="adv-head">Command palette</h3>
-    <div class="field">
-      <label for="palette-edge">Where the palette sits</label>
-      <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
-      <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
-    </div>
-    <h3 class="adv-head">Keyboard</h3>
-    <div class="field">
-      <label>Culling shortcuts</label>
-      <div id="keymap-editor" class="keymap"></div>
-      <div class="dest" style="margin-top:6px">Click a shortcut, then press the key you want.
-        Esc cancels; a key already used by another action is refused rather than silently stolen.
-        These apply in the Library drawer and on the collection grid.</div>
-    </div>
-    <h3 class="adv-head">Develop</h3>
-    <div class="field">
-      <label>Technical card order</label>
-      <div id="tech-order-editor" class="order-list"></div>
-      <div class="row" style="margin-top:6px">
-        <span class="dest" style="flex:1;align-self:center">The order of the rows in the Info tab's Technical card.
-          A row only shows when the photo carries it. Changes apply at once.</span>
-        <button type="button" class="btn" id="tech-order-reset">Reset to default</button>
-      </div>
-    </div>
-    <h3 class="adv-head">Advanced</h3>
-    <div class="field">
-      <label>Claude Code</label>
-      <div class="row">
-        <button class="btn" id="claude-setup">Set up Storylight for Claude Code</button>
-        <span id="claude-status" class="dest" style="align-self:center"></span>
-      </div>
-      <div class="dest" style="margin-top:6px">Registers Storylight's MCP server with Claude Code, so it can
-        see your shoots, help cull them and export photos, and installs two skills that teach it how
-        (using Storylight, and building a photo-album website). Writes only to your Claude config
-        (<code>~/.claude.json</code>, backed up first) and <code>~/.claude/skills/storylight*</code>.
-        Takes effect next time Claude Code starts.</div>
-    </div>
-    <div class="field">
-      <div class="checkline">
-        <input type="checkbox" id="dev-mode" />
-        <label for="dev-mode" style="margin:0">Developer mode
-          <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
-            claims on todos, status updates and the build lease that the Claude sessions working on this
-            code share. The dev tools those sessions call are a separate program
-            (<code>storylight-dev-mcp</code>), so they work with this app closed. The two settings below are
-            saved into the dev store, where that program reads them.</small>
-        </label>
-      </div>
-      <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
-      <label for="dev-repo">Repo folder</label>
-      <input type="text" id="dev-repo" />
-      <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
-      <input type="text" id="dev-wt-root" />
-      <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
-      <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
-      <div class="dest" id="dev-paths" style="margin-top:6px"></div>
-    </div>
-    <p id="settings-error" class="hint settings-error" role="alert" hidden></p>
-    <div class="dialog-actions">
-      <button class="btn" id="settings-cancel">Cancel</button>
-      <button class="primary" id="settings-save">Save</button>
-    </div>
-  </dialog>
+  </section>
 
   <script src="./loading.js"></script>
   <script src="./score.js"></script>

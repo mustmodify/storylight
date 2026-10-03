@@ -1,6 +1,7 @@
 // Presets (#649). A preset is a named look: the values of chosen setting groups (the same groups Copy
-// settings works by, ui/paste.js, #647), kept in the catalog. Develop has a "Presets" button beside Copy and Paste
-// settings: a card lists the presets (Apply, Delete) and saves the open photo's settings under a name. Applying one
+// settings works by, ui/paste.js, #647), kept in the catalog. Develop's Utilities menu (ui/develop.js, #681) has
+// "Save as preset..." (a card that saves the open photo's settings under a name) and "Apply preset..." (a short list,
+// with Delete until that moves to Settings, #674). Applying one
 // is ONE develop.preset.run request with every path, so a stack, a selection or a single photo is one step in the
 // library history (Ctrl+Z undoes all of it). The palette applies one by name: /preset . warm.
 //
@@ -40,6 +41,7 @@ async function loadPresets() {
     presetList = [];
   }
   paintPresetCard();
+  if (typeof renderGroupActions === "function") renderGroupActions(); // Apply preset is off with none saved (#681)
   return presetList;
 }
 
@@ -100,26 +102,34 @@ async function deletePreset(name) {
 }
 
 function closePresetCard() {
-  const c = document.getElementById("preset-card");
-  if (c) c.remove();
+  removeCard("preset-card");
 }
 
-/// The card: the presets with Apply and Delete, and the form that saves a new one.
-function openPresetCard() {
+/// The card of presets. `mode` "save" is the form that keeps the open photo's settings under a name; "apply" is the
+/// short list (a click applies one to the photo and closes the card; Delete stays here until it moves to Settings,
+/// #674); "both" is the whole card.
+function openPresetCard(mode = "both") {
   closePresetCard();
   const on = settingsGroupsOn();
   const card = document.createElement("div");
   card.id = "preset-card";
-  card.className = "copy-card preset-card";
+  card.className = `copy-card preset-card preset-${mode}`;
   card.setAttribute("role", "dialog");
+  const title = mode === "save" ? "Save as preset" : mode === "apply" ? "Apply preset" : PRESET_WORDS.title;
   card.innerHTML =
-    `<h3>${esc(PRESET_WORDS.title)}</h3><div class="preset-list" id="preset-list"></div>` +
-    `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
+    `<h3>${esc(title)}</h3>` +
+    (mode === "save" ? "" : `<div class="preset-list" id="preset-list"></div>`) +
+    (mode === "apply" ? "" : `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
     `<input type="text" id="preset-name" maxlength="60" placeholder="${esc(PRESET_WORDS.namePlaceholder)}" autocomplete="off">` +
-    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
-    `<div class="copy-actions"><button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button><button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
+    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
+    `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button>`}<button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
+  cardOverlay(card, "preset-card", closePresetCard);
   document.getElementById("preset-close").onclick = closePresetCard;
+  if (mode === "apply") {
+    paintPresetCard();
+    return;
+  }
   const save = async () => {
     const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
     try {
@@ -130,6 +140,7 @@ function openPresetCard() {
     if (await savePreset(document.getElementById("preset-name").value, ids)) {
       const n = document.getElementById("preset-name");
       if (n) n.value = "";
+      if (mode === "save") closePresetCard();
     }
   };
   document.getElementById("preset-save").onclick = save;
@@ -158,27 +169,15 @@ function paintPresetCard() {
     )
     .join("");
   host.querySelectorAll("[data-apply]").forEach((b) => {
-    b.onclick = () => applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
+    b.onclick = async () => {
+      const done = await applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
+      if (done && host.closest(".preset-apply")) closePresetCard();
+    };
   });
   host.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = () => deletePreset(presetList[+b.dataset.del].name);
   });
 }
-
-/// Develop's button, beside Copy and Paste settings.
-function mountPresetButton() {
-  const row = document.getElementById("settings-row");
-  if (!row || document.getElementById("settings-presets")) return;
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "btn";
-  b.id = "settings-presets";
-  b.title = PRESET_WORDS.buttonTitle;
-  b.textContent = PRESET_WORDS.button;
-  b.onclick = openPresetCard;
-  row.appendChild(b);
-}
-mountPresetButton();
 
 if (window.Bus) {
   window.Bus.on("develop.presets.changed", () => loadPresets());

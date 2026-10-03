@@ -5,8 +5,9 @@
 //   /pick 5811                   a photo by filename   /name . golden hour
 //   /show pn                     view words: /search /s, /winnow, /show, /back
 //
-// The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
-// and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
+// The strip hovers over the page (fixed, popover tier), so the page under it stays put. In Develop
+// it is still an in-flow row (class `push`) so the viewport follows by its ResizeObserver and the
+// strip never covers the photo.
 // This file is the component. The word table and the matching are in ui/palette-words.js
 // (pure, tested on their own); what is open and selected is answered by hooks in
 // ui/library.js (paletteTargets, paletteSelection, paletteStacks, markTarget, paletteGoTo).
@@ -247,6 +248,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "previewFlip" || entry.view === "previewClose") {
+    const ok = views.library.classList.contains("active") && previewViewIsOpen();
+    const flip = entry.view === "previewFlip";
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? (flip ? "put the stack at the other side of the photo" : "close preview-view, the drawer stays") : "open preview-view first" }],
+      plan: ok ? { run: () => (flip ? previewViewFlip() : previewViewClose()), what: flip ? "swap" : "close preview-view", word } : need("open preview-view first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "full") {
     const g = paletteOpenStack();
     const ok = views.library.classList.contains("active") && !!g;
@@ -398,6 +411,7 @@ function paletteDraw() {
   }
   palette.view = c;
   const list = $("palette-list");
+  list.classList.toggle("grid", input.value === "");
   list.innerHTML = c.rows
     .map((r, i) => {
       const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
@@ -490,6 +504,8 @@ function paletteApplyEdge() {
 function paletteOpen() {
   if (palette.open) return $("palette-input").focus();
   paletteApplyEdge();
+  // Develop's photo is a native window that paints over the page, so there the strip stays in the flow (#683).
+  $("palette").classList.toggle("push", views.develop.classList.contains("active"));
   palette.open = true;
   palette.returnTo = document.activeElement;
   palette.sel = 0;
@@ -539,6 +555,8 @@ window.addEventListener("keydown", (e) => {
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
   const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
+  const grid = $("palette-list").classList.contains("grid");
+  const across = grid ? getComputedStyle($("palette-list")).gridTemplateColumns.split(" ").length : 1;
   const move = (d) => {
     if (!pickable.length) return;
     const at = pickable.indexOf(palette.sel);
@@ -553,11 +571,17 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "ArrowDown":
       e.preventDefault();
       e.stopPropagation();
-      return move(1);
+      return move(across);
     case "ArrowUp":
       e.preventDefault();
       e.stopPropagation();
-      return move(-1);
+      return move(-across);
+    case "ArrowRight":
+    case "ArrowLeft":
+      if (!grid) return e.stopPropagation(); // in a line of text they move the caret
+      e.preventDefault();
+      e.stopPropagation();
+      return move(e.key === "ArrowRight" ? 1 : -1);
     case "Tab":
       e.preventDefault();
       e.stopPropagation();

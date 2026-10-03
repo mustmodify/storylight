@@ -383,7 +383,9 @@ sends, so it is recorded in the library history and undoable — and it carries 
 lets an assistant reorganise stacks through the same `stack.set` and
 `stack.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
-as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
+as "assistant" there. The assistant's `history_undo` / `history_redo` act only on its own step (a user step
+that landed meanwhile is named in the reply and left alone, #379); `step`, the `history_list` id of the newest
+step, is the deliberate way to reverse any step. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
@@ -397,7 +399,7 @@ section 2; a waiting build lease whose agent goes an hour without a dev-tool cal
 naming it ends `timed_out`). The data is a separate SQLite file,
 `storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
 The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
-tab's read; saving Settings also writes the builds-at-once and worktree-folder
+tab's read; changing them in Settings also writes the builds-at-once and worktree-folder
 settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they

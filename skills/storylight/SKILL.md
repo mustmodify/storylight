@@ -69,7 +69,7 @@ the Storylight repo.
 | `stack_set` | make a stack from frames (`collection_id`, `filenames`); with `stack_id`: add, remove, merge stacks, rename, or `dissolve: true` (photos untouched) | **writes** (each call one undoable step) |
 | `command_list` / `command_run` | every command the app runs, with its raw request schema; run one by id (only those with an agent tool) | `command_run` **writes** the way the command does |
 | `history_list` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
-| `history_undo` / `history_redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes the newest change whoever made it, the user's included |
+| `history_undo` / `history_redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes your own newest step; if the user's is on top, nothing changes and it says so (pass `step`, the `history_list` id of the newest step, to undo it on purpose) |
 
 Tags only exist after the collection has been opened in the app once.
 
@@ -132,8 +132,9 @@ Tags only exist after the collection has been opened in the app once.
 and listed by `frame_list`; the user's judgement outranks a score. Only call
 `photo_flag_set` when the user asked you to flag - each call is one step in the
 library history (shown as "Claude: ..."), so it can be undone, but it is their
-catalog. Before `history_undo`, check `history_list`: the newest step may be the
-user's, not yours. The same goes for stacks: reorganise them
+catalog. `history_undo` and `history_redo` undo only YOUR newest step: if the user's step is on top
+(they acted while you were thinking) nothing changes and the reply names it. To undo a step on purpose, pass
+`step`, its id from `history_list`, which must be the newest. The same goes for stacks: reorganise them
 (`stack_set`) only when asked, and prefer
 one `stack_set` call per intended change (e.g. `merge_stacks` plus a rename)
 so the user can undo it as a unit. A frame lives in one stack at most, so adding

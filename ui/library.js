@@ -296,6 +296,7 @@ const KEYMAP = {
   pick: ["p"],
   reject: ["x"],
   unflag: ["u"],
+  openSettings: ["ctrl+,"],
   // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
   // N N K N instead of X > X > K > X.
   // Color labels, as Lightroom has them (#111): the same key again clears; purple and "unlabel" are in the palette.
@@ -321,6 +322,8 @@ const KEYMAP = {
   // From the stack drawer, preview-view and full-view: the next stack (its first photo) and the previous one (its last).
   nextStack: ["ctrl+ArrowRight"],
   prevStack: ["ctrl+ArrowLeft"],
+  // The photo on the screen, with its edits, to the clipboard (#682). Text still copies as text: see photoCopyKey.
+  photoCopy: ["ctrl+c"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -433,10 +436,12 @@ const KEYMAP_LABELS = {
   winnow: "Winnow the stack",
   copySettings: "Copy settings",
   pasteSettings: "Paste settings",
+  openSettings: "Open Settings",
   crop: "Crop tool",
   eyedropper: "White balance eyedropper",
   nextStack: "Next stack",
   prevStack: "Previous stack",
+  photoCopy: "Copy photo to clipboard",
 };
 
 /// The drawer's flag legend, "P pick  X reject  U clear", from the keymap so it says what the keys really are.
@@ -469,10 +474,18 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 
 let keymapCapture = null; // the action currently listening for a keypress
 
+/// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
+const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel"];
+
+/// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {
-  const host = $("keymap-editor");
-  if (!host) return;
-  host.innerHTML = Object.keys(KEYMAP_LABELS)
+  document.querySelectorAll("[data-keymap-editor]").forEach((host) => {
+    renderKeymapEditorInto(host, host.dataset.keymapEditor === "culling" ? CULLING_ACTIONS : Object.keys(KEYMAP_LABELS));
+  });
+}
+
+function renderKeymapEditorInto(host, actions) {
+  host.innerHTML = actions
     .map((act) => {
       const keys = KEYMAP[act] || [];
       const extra = keys.slice(1).map(keyLabel).join(" ");
@@ -500,9 +513,9 @@ document.addEventListener(
   "keydown",
   (e) => {
     if (!keymapCapture) return;
-    // A capture belongs to the open Settings dialog (#408): with it shut, nothing is being rebound, and a capture
+    // A capture belongs to the open Settings tab (#408): with it away, nothing is being rebound, and a capture
     // left armed must not swallow keys or bind the first free one.
-    if (!$("settings").open) {
+    if (!views.settings.classList.contains("active")) {
       keymapCapture = null;
       return;
     }
@@ -663,6 +676,14 @@ async function showLibrary() {
   else await renderLibraryRoot();
 }
 
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
+function libraryRootHeadHtml() {
+  return (
+    `<div class="screen-head"><h2 class="screen-name">Library</h2>` +
+    `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button></div></div>`
+  );
+}
+
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
@@ -673,18 +694,19 @@ async function renderLibraryRoot() {
   rememberLocation();
   undecodable = {};
   verifyFailed = {};
-  $("library-crumbs").innerHTML =
-    `<span>Library</span><span style="flex:1"></span>` +
-    `<button class="btn" id="add-collection">+ Add collection</button>`;
+  // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
+  $("library-crumbs").innerHTML = "";
+  const rootHead = libraryRootHeadHtml();
+  $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireAddCollection();
-  $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
   let listed;
   try {
     listed = await invoke("library_collections");
   } catch (e) {
     slog(`library_collections failed: ${e}`, "error");
     if (!openCollection) {
-      $("library-body").innerHTML = `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+      $("library-body").innerHTML = rootHead + `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+      wireAddCollection();
     }
     return;
   }
@@ -693,10 +715,12 @@ async function renderLibraryRoot() {
   collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
-      '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
+      rootHead + '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
+    wireAddCollection();
     return;
   }
   $("library-body").innerHTML =
+    rootHead +
     '<div class="collections">' +
     collections
       .map(
@@ -712,6 +736,7 @@ async function renderLibraryRoot() {
       )
       .join("") +
     "</div>";
+  wireAddCollection();
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = () => {
       const c = collections[Number(el.dataset.i)];
@@ -870,10 +895,10 @@ function sendOwnStackRequest(topic, payload) {
   p.then(forget, forget);
   return p;
 }
-async function stackRequest({ path, uuid = null, images = null }) {
+async function stackRequest({ path, uuid = null, images = null, key = null, name = null }) {
   stackRequestsInFlight++;
   try {
-    const r = await Bus.request("stack.set", { path, actor: "user", uuid, images });
+    const r = await Bus.request("stack.set", { path, actor: "user", uuid, images, ...(key && name ? { key, name } : {}) });
     return r.groupings;
   } finally {
     stackRequestsInFlight--;
@@ -1172,6 +1197,22 @@ async function stackUpdate({ uuid = null, images = null }) {
   }
 }
 
+/// Naming a draft keeps it (#321): ONE `stack.set` carrying the name, so one Ctrl+Z undoes both, held like any stack
+/// edit (the scan stands aside and the stacks it streamed are reconciled), and filed under the collection that was
+/// open when the name was typed, not the one open when the reply came. Returns whether that collection is still the
+/// one on screen (then `groupings` is the new state and the caller paints).
+async function keepDraftNamed(g, name) {
+  if (!openCollection) return false;
+  const path = openCollection.path;
+  const release = await holdBackground(path);
+  try {
+    const persisted = await stackRequest({ path, uuid: g.uuid, images: g.frames.map((f) => f.filename), key: g.key, name });
+    return adoptStacks(path, persisted);
+  } finally {
+    release();
+  }
+}
+
 /// Merge the groupings named by `keys` into one. The survivor keeps its stack
 /// identity (prefer `preferKey`, else the first that is already a stack); loose
 /// singletons in the set just fold their frames in. Nothing needs the sources'
@@ -1389,9 +1430,8 @@ async function enterCollection(c, focusFrame) {
   // Show persisted stacks immediately (a read, no clustering) for instant
   // feedback — then always run the incremental pass below.
   try {
-    // library_open seeds from the folder's .xmp sidecars before reading stacks,
-    // the slow part of a first open on a big folder: say so on the bar (#113).
-    showScanPhase("sidecars");
+    // The stored stacks first: a read of a few ms. The folder's .xmp sidecars are seeded after they are on screen
+    // (the slow part of a first open on a big folder, #256), not before.
     const opened = await invoke("library_open", { path: c.path });
     // Moved on before the scan started: start nothing more for this visit.
     // The stacks are stored; the scan and the chores after it run, in order,
@@ -1407,9 +1447,19 @@ async function enterCollection(c, focusFrame) {
     if (opened && opened.length) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
-      renderCollection();
+      // A drawer already open on this collection is not rebuilt under the user's hands (#259); the same hold the
+      // scan's result takes.
+      if (document.querySelector(".stack-loupe")) pendingRegroup = true;
+      else renderCollection();
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
+    } else {
+      showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
+    }
+    await invoke("library_seed_sidecars", { path: c.path });
+    if (!here()) {
+      if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
+      return;
     }
   } catch (e) {
     slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
@@ -1505,7 +1555,7 @@ listen("library://scan-phase", (ev) => {
 });
 
 /// Name the phase on the big progress bar, if it is showing: "sidecars" while
-/// `library_open` seeds from .xmp files (set by enterCollection), anything else
+/// `library_seed_sidecars` reads the .xmp files (set by enterCollection), anything else
 /// restores the determinate "Grouping N / M" bar.
 function showScanPhase(phase) {
   const label = $("scan-label");
@@ -2231,21 +2281,27 @@ function renderCollection(keepLoupe = false) {
         <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
-      <div class="actions">
-        ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
-        ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
-        ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
-        ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
-          distance: groupingParams.max_distance,
-          word: similarityWord(groupingParams.max_distance),
-          total: groupings.length,
-          drafts: groupings.filter((g) => !g.is_stack).length,
-          kept: groupings.filter((g) => g.is_stack).length,
-        }), "frame-only")}
-        ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
-        <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
-                title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
-        <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+      <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the
+           right-most stack tile's edge (alignCollectionChrome). -->
+      <div class="actions actions-split">
+        <div class="actions-main">
+          ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
+          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
+          ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
+          ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
+            distance: groupingParams.max_distance,
+            word: similarityWord(groupingParams.max_distance),
+            total: groupings.length,
+            drafts: groupings.filter((g) => !g.is_stack).length,
+            kept: groupings.filter((g) => g.is_stack).length,
+          }), "frame-only")}
+        </div>
+        <div class="actions-more">
+          ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
+          <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
+                  title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
+          <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+        </div>
       </div>
     </div>`;
 
@@ -2331,6 +2387,7 @@ function renderCollection(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
+  alignCollectionChrome();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -2862,22 +2919,67 @@ function markOpenStack(key) {
   if (el) el.classList.add("open-stack");
 }
 
-/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it.
-function padForDrawer() {
+/// How long the collection's stack cards take to slide to their new places when the drawer opens, closes or moves (#668).
+const GRID_SLIDE_MS = 200;
+const prefersReducedMotion = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion)").matches);
+
+/// The element that scrolls `el` (the first scrolling ancestor), or null for the window.
+function scrollerOf(el) {
+  for (let p = el && el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/// Run `change` (a change of the room the grid has) so that the stack cards SLIDE to where it puts them instead of
+/// jumping (#668): FLIP, measure each card, change, then play each from where it was to where it is. While the grid
+/// is at the side the open stack keeps its row (the scroll follows the card when the narrower grid wraps it down) and
+/// at the bottom it keeps its column (only the room under the grid changes). Only the cards near the viewport are
+/// animated; with reduced motion nothing is.
+function reflowForDrawer(change, keepKey = openGrouping) {
+  const body = document.getElementById("library-body");
+  if (!body) return change();
+  const near = (r) => r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
+  const first = new Map();
+  for (const card of body.querySelectorAll(".grouping")) {
+    const r = card.getBoundingClientRect();
+    if (near(r)) first.set(card, r);
+  }
+  const open = keepKey && body.querySelector(`.grouping[data-key="${CSS.escape(keepKey)}"]`);
+  const openTop = open ? open.getBoundingClientRect().top : 0;
+  change();
+  if (open && first.has(open)) {
+    const dy = open.getBoundingClientRect().top - openTop;
+    if (Math.abs(dy) > 1) {
+      const s = scrollerOf(open);
+      if (s) s.scrollBy(0, dy);
+      else window.scrollBy(0, dy);
+    }
+  }
+  if (prefersReducedMotion() || !first.size) return;
+  for (const [card, a] of first) {
+    const b = card.getBoundingClientRect();
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: GRID_SLIDE_MS, easing: "ease-out" });
+  }
+}
+
+/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it. Where the drawer is
+/// docked at the side the collection keeps the rest of the width instead. The cards slide to their new places.
+function padForDrawer(keepKey = openGrouping) {
   const body = document.getElementById("library-body");
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   if (!body) return;
-  if (!loupe) {
-    body.style.paddingBottom = "";
-    body.style.paddingLeft = "";
-  } else if (loupe.classList.contains("pv-side")) {
-    // docked at the side: the collection keeps the rest of the width
-    body.style.paddingBottom = "";
-    body.style.paddingLeft = `${Math.round(loupe.getBoundingClientRect().width) + 16}px`;
-  } else {
-    body.style.paddingLeft = "";
-    body.style.paddingBottom = `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
-  }
+  const left = !loupe ? "" : loupe.classList.contains("pv-side") ? `${Math.round(loupe.getBoundingClientRect().width) + 16}px` : "";
+  const bottom = !loupe ? "" : loupe.classList.contains("pv-side") ? "" : `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
+  if (body.style.paddingLeft === left && body.style.paddingBottom === bottom) return;
+  reflowForDrawer(() => {
+    body.style.paddingLeft = left;
+    body.style.paddingBottom = bottom;
+  }, keepKey);
 }
 
 /// Scroll the collection so the open stack's card sits above the drawer (the drawer covers the bottom of the grid).
@@ -2885,8 +2987,11 @@ function scrollOpenStackIntoView() {
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   const card = openGrouping && document.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
   if (!loupe || !card) return;
-  const gap = 16;
   padForDrawer();
+  // Docked at the side the drawer covers none of the grid: the open stack stays in its row (padForDrawer keeps it
+  // there) and nothing scrolls it above the drawer (#668).
+  if (loupe.classList.contains("pv-side")) return;
+  const gap = 16;
   const over = card.getBoundingClientRect().bottom - (loupe.getBoundingClientRect().top - gap);
   if (over <= 0) return;
   for (let el = card.parentElement; el; el = el.parentElement) {
@@ -2900,6 +3005,7 @@ function scrollOpenStackIntoView() {
 }
 
 function closeLoupe() {
+  const closing = openGrouping; // the stack that was open keeps its row as the grid widens again (#668)
   previewViewClose();
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
@@ -2922,6 +3028,7 @@ function closeLoupe() {
   }
   if (l) {
     l.classList.add("leaving");
+    padForDrawer(closing); // the cards slide back as the drawer leaves, not when it has gone (#668)
     l.addEventListener("transitionend", () => l.remove(), { once: true });
     setTimeout(() => l.remove(), 400); // fallback if the transition never fires
   }
@@ -3054,6 +3161,64 @@ function scheduleDrawerLayout() {
 // stretched. Runs only against the single open drawer.
 let loupeSize = "s";
 try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
+/// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
+/// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
+function stackUtilitiesCardHtml(g) {
+  return `<label class="hrow"><input type="checkbox" data-util="winnow"> Winnow <kbd>W</kbd></label>` +
+    (g.uuid
+      ? `<button type="button" class="btn hrow-btn" data-act="dissolve" title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>`
+      : "");
+}
+
+/// The size button's icon and words follow the dock (#672): at the bottom it makes the drawer full height; docked at
+/// the side, where it already is full height, it makes it full width.
+function paintFullButton(loupe) {
+  const btn = loupe.querySelector('[data-act="full"]');
+  if (!btn) return;
+  const full = loupe.classList.contains("full");
+  const side = loupe.classList.contains("pv-side");
+  btn.textContent = side ? (full ? "←" : "→") : full ? "↓" : "↑";
+  btn.title = side
+    ? full ? "Restore the stack width" : "Make the stack full width"
+    : full ? "Restore the stack height" : "Make the stack full height";
+}
+
+/// How far the right edge of `els` (the photos or tiles of a screen) ends from the right edge of `box`: where the
+/// screen's right-aligned chrome ends (STYLE.md "Screen layout": lined up with the right-most photo, not the panel's
+/// edge; #672, #673). Never so far in that the row cannot hold `keep` pixels of its own (a narrow panel whose widest
+/// row is narrower than the panel), and `fallback` when nothing is laid out yet.
+function rightmostInset(box, els, keep = 0, fallback = 20) {
+  let right = 0;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0) right = Math.max(right, r.right);
+  }
+  if (right <= 0) return fallback;
+  const room = keep ? Math.max(fallback, Math.round(box.width - keep)) : Infinity;
+  return Math.min(Math.max(0, Math.round(box.right - right)), room);
+}
+
+/// Line the collection header's secondary actions up with its right-most stack tile (#673).
+function alignCollectionChrome() {
+  const head = document.querySelector("#library-body .collection-head");
+  if (!head) return;
+  const tiles = document.querySelectorAll("#library-body .groupings .grouping");
+  head.style.setProperty("--chrome-inset", `${rightmostInset(head.getBoundingClientRect(), tiles, 0, 0)}px`);
+}
+
+/// Line the drawer's chrome up with its photos (STYLE.md, #672): the close and size buttons on the name row, and
+/// Winnow's pages below, end where the right-most photo ends, not at the drawer's edge. Runs after every layout, so
+/// S/M/L, a resize, a dock switch, a Winnow page and a stack switch all re-align it.
+function alignDrawerChrome() {
+  const loupe = document.querySelector(".stack-loupe");
+  const grid = loupe && loupe.querySelector(".frame-grid");
+  if (!loupe || !grid) return;
+  paintFullButton(loupe);
+  const photos = [...grid.children].filter((el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out") && !el.classList.contains("winnow-off"));
+  // the name row must keep room for its title and buttons (a narrow side drawer whose widest row is narrower than it)
+  loupe.style.setProperty("--chrome-inset", `${rightmostInset(loupe.getBoundingClientRect(), photos, 200)}px`);
+}
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3061,6 +3226,7 @@ function layoutDrawer() {
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
   if (winnowLayout(grid)) {
     fitDrawerTiles(grid);
+    alignDrawerChrome();
     return;
   }
   grid.classList.remove("winnow");
@@ -3129,6 +3295,7 @@ function layoutDrawer() {
     i = j + 1;
   }
   fitDrawerTiles(grid);
+  alignDrawerChrome();
 }
 
 /// Each drawer tile asks for the picture size its drawn size needs (#645 step 0), again whenever
@@ -3144,6 +3311,7 @@ function fitDrawerTiles(grid) {
 
 window.addEventListener("resize", () => {
   if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
+  alignCollectionChrome();
 });
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
@@ -3292,6 +3460,79 @@ window.addEventListener(
   true
 );
 
+// ------------------------------------------------------------------ copy the photo (#682)
+// Ctrl+C on the photo that is on the screen puts it on the clipboard, as Storylight shows it (edits and crop), 2560 px
+// on the long edge, as a bitmap and a PNG: `photo_clipboard_set`. One photo only; text keeps its own copy.
+
+/// The photo Ctrl+C means on the screen that is showing: `{ path }`, `{ many: true }` for several selected, or `{}`
+/// when nothing is there to copy.
+function photoToCopy() {
+  if (views.develop.classList.contains("active")) return currentDevelopPath ? { path: currentDevelopPath, develop: true } : {};
+  if (views.analysis.classList.contains("active")) {
+    const f = typeof developContext !== "undefined" && developContext ? developContext.frames[developContext.index] : null;
+    return f ? { path: f.path } : {};
+  }
+  if (!views.library.classList.contains("active")) return {};
+  if (fullViewIsOpen()) return { path: fullView.frames[fullView.index].path };
+  if (previewViewIsOpen()) return { path: previewView.path };
+  if (document.querySelector(".stack-loupe:not(.leaving)")) {
+    // the drawer: the one selected frame, or the cursor's when nothing is selected
+    const sel = [...frameSelection];
+    if (sel.length > 1) return { many: true };
+    const frame = loupeFrames.find((f) => f.filename === (sel[0] || focusFile));
+    return frame ? { path: frame.path } : {};
+  }
+  // the collection: one selected photo, or one selected stack (the picture on its tile)
+  const keys = [...selectedGroupings];
+  if (keys.length > 1) return { many: true };
+  const g = keys.length ? groupings.find((x) => x.key === keys[0]) : null;
+  if (!g || !g.frames.length) return {};
+  const sheets = stackCardSheets(g);
+  return sheets.length ? { path: sheets[sheets.length - 1] } : {};
+}
+
+/// Copy `path`'s picture to the clipboard, with a toast for each stage.
+async function copyPhotoToClipboard({ path, develop }) {
+  showKeyHint("Copying\u2026");
+  try {
+    // an edit still waiting for its save (the 400 ms delay) belongs in the copy
+    if (develop && typeof flushDevelopSave === "function") {
+      flushDevelopSave();
+      await writesSettled(path);
+    }
+    const r = await invoke("photo_clipboard_set", { path });
+    showKeyHint(`Copied to the clipboard (${Math.max(r.width, r.height)} px, with edits)`);
+  } catch (e) {
+    showKeyHint(`Couldn't copy: ${String(e).replace(/^Error: /, "")}`);
+    slog(`copy to the clipboard failed: ${e}`, "warn");
+  }
+}
+
+/// Is Ctrl+C meant for text? In a field, or with some text selected on the page, the browser's copy keeps the key.
+function textOwnsCopy(e) {
+  if (e.target && e.target.matches && e.target.matches("input, textarea, select, [contenteditable]")) return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!sel && !sel.isCollapsed && String(sel).length > 0;
+}
+
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (keymapCapture) return; // the keyboard editor is listening for a key: it takes this one
+    if (keyAction(e) !== "photoCopy") return;
+    if (textOwnsCopy(e)) return;
+    const what = photoToCopy();
+    if (what.many) {
+      e.preventDefault();
+      return void showKeyHint("Select one photo to copy");
+    }
+    if (!what.path) return; // nothing here to copy: the key is the page's
+    e.preventDefault();
+    copyPhotoToClipboard(what);
+  },
+  true
+);
+
 /// A switch's number: a click on another stack while one is fading goes to the newest.
 let switchSeq = 0;
 /// The stack a switch in progress is going to (a second click on it does nothing).
@@ -3377,27 +3618,34 @@ function expandStack(g0, stackEl, keep) {
   loupe.innerHTML = `
     <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
-      <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
-      <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
-      <span class="loupe-sub">${loupeSubText(g)}</span>
-      <button class="link" data-act="dissolve" style="display:none"
-              title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>
-      <span style="flex:1"></span>
-      <span class="sel-count" data-sel-count></span>
-      <span class="flag-legend">${flagLegendHtml()}</span>
-      <button class="sort-btn winnow-btn" data-act="winnow"></button>
-      <span class="winnow-nav" hidden></span>
-      ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
-      <span class="size-picker">
-        <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
-        <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
-        <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
-      </span>
-      <span class="loupe-gap"></span>
-      <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
-      <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
+      <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
+           metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
+      <div class="loupe-row loupe-namerow">
+        <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
+        <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
+        <span style="flex:1"></span>
+        <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
+        <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
+      </div>
+      <div class="loupe-row loupe-meta">
+        <span class="loupe-sub">${loupeSubText(g)}</span>
+        <span style="flex:1"></span>
+        <span class="sel-count" data-sel-count></span>
+        <span class="flag-legend">${flagLegendHtml()}</span>
+      </div>
+      <div class="loupe-row loupe-actions">
+        ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        <span style="flex:1"></span>
+        ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}
+        <span class="size-picker">
+          <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
+          <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
+          <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
+        </span>
+      </div>
     </header>
-    <div class="loupe-scroll">${framePanel(gd)}</div>`;
+    <div class="loupe-scroll">${framePanel(gd)}</div>
+    <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>`;
   document.getElementById("view-library").appendChild(loupe);
   previewViewDock(loupe, g); // where preview-view will be, from the start (#656)
   wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
@@ -3433,20 +3681,20 @@ function expandStack(g0, stackEl, keep) {
   paintSize();
   const fullBtn = loupe.querySelector('[data-act="full"]');
   fullBtn.onclick = () => {
-    const full = loupe.classList.toggle("full");
-    fullBtn.textContent = full ? "↓" : "↑";
-    fullBtn.title = full ? "Restore the stack height" : "Make the stack full height";
+    loupe.classList.toggle("full");
+    paintFullButton(loupe);
     layoutDrawer();
   };
+  paintFullButton(loupe);
   // Click the title to name/rename the stack — the same act as on the grid.
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
-  if (g.uuid) {                       // a kept stack and an automatic one both have a uuid
-    dissolve.style.display = "";
+  if (dissolve) {                     // a kept stack and an automatic one both have a uuid
     dissolve.onclick = async () => {
+      closeHeaderMenus();
       // Delete the stack; its frames become single photos and stay that way
       // (grouping does not take them back). One Ctrl+Z restores the stack.
       // stackUpdate re-renders, which tears the loupe down.
@@ -3630,6 +3878,7 @@ function paintFlags(panel) {
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
   paintLabels();
+  previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
@@ -4709,18 +4958,10 @@ function beginGroupingRename(g, root) {
       if (name === (g.name || "")) {
         // unchanged: nothing to send
       } else if (name && !g.is_stack && g.uuid) {
-        // Naming a draft is the act of keeping it: record the name, and mark the
-        // stack kept by re-setting its own members (an actor:user edit promotes
-        // draft -> kept, so re-clustering won't dissolve it). update_stack returns
-        // the new state with the name re-applied.
+        // Naming a draft is the act of keeping it: one request records the name and marks the stack kept (an
+        // actor:user edit promotes draft -> kept, so re-clustering won't dissolve it).
         try {
-          await Bus.request("stack.name.set", { key: g.key, name, actor: "user" });
-          groupings = await stackRequest({
-            path: openCollection.path,
-            uuid: g.uuid,
-            images: g.frames.map((f) => f.filename),
-          });
-          groupingsCache.set(openCollection.path, groupings);
+          await keepDraftNamed(g, name);
           slog(`draft promoted to stack: ${name} (${g.frames.length} frames)`);
         } catch (e) {
           slog(`promote to stack failed: ${e}`, "error");
@@ -4787,15 +5028,8 @@ function beginLoupeRename(g, loupe) {
       const name = input.value.trim();
       try {
         if (name && !g.is_stack && g.uuid) {
-          // Naming a draft keeps it: record the name and re-set its own members
-          // as a user edit (promotes draft → kept), same as beginGroupingRename.
-          await Bus.request("stack.name.set", { key: g.key, name, actor: "user" });
-          groupings = await stackRequest({
-            path: openCollection.path,
-            uuid: g.uuid,
-            images: g.frames.map((f) => f.filename),
-          });
-          groupingsCache.set(openCollection.path, groupings);
+          // Naming a draft keeps it, in one request (see keepDraftNamed).
+          await keepDraftNamed(g, name);
           g.name = name;
         } else {
           renameGrouping(g, name, repaintTitle);

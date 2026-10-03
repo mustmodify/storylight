@@ -37,8 +37,59 @@ pub struct McpCtx {
     pub screen: uistate::Shared,
 }
 
-const SCREENS: [&str; 9] =
-    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "hdr", "dev"];
+thread_local! {
+    /// The cancel flag of the request this thread is answering (#400). A tool that runs long reads it once
+    /// ([`call_cancel`]) and checks it between tiles and frames; it is never set for a call nobody can cancel.
+    static CALL_CANCEL: std::cell::RefCell<storylight_pipeline::CancelFlag> = std::cell::RefCell::new(Default::default());
+}
+
+/// The cancel flag of the call being answered on this thread. Clone it before handing work to other threads.
+fn call_cancel() -> storylight_pipeline::CancelFlag {
+    CALL_CANCEL.with(|c| c.borrow().clone())
+}
+
+thread_local! {
+    /// The Tasks-panel task of the call being answered on this thread (#400), for [`call_progress`].
+    static CALL_TASK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Say how far the call has got, in whatever unit it counts (tiles, photos), so the Tasks panel shows it.
+fn call_progress(done: usize, total: usize) {
+    if let Some(id) = CALL_TASK.with(|t| t.get()) {
+        crate::tasks::set_total(id, total);
+        crate::tasks::progress(id, done);
+    }
+}
+
+/// The tools that decode pictures: one at a time across all sessions (`HEAVY`), shown in the Tasks panel while
+/// they run, and cancellable from it as well as by the client.
+fn is_heavy(name: &str) -> bool {
+    matches!(
+        name,
+        "sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get"
+    )
+}
+
+/// Tools that show in the Tasks panel while they run: the heavy ones (the test tool too, which stands in for one
+/// without taking the cross-session lock, so tests running side by side do not wait on each other).
+fn shows_in_panel(name: &str) -> bool {
+    is_heavy(name) || cfg!(test) && name == "zz_wait_for_cancel"
+}
+
+const CANCELLED: &str = "Cancelled by the client.";
+
+/// [`respond`] for a request the client can cancel: the tool sees `cancel` through [`call_cancel`].
+pub(crate) fn respond_cancellable(msg: &Value, ctx: &McpCtx, cancel: &storylight_pipeline::CancelFlag, task: Option<u64>) -> Option<Value> {
+    CALL_CANCEL.with(|c| *c.borrow_mut() = cancel.clone());
+    CALL_TASK.with(|t| t.set(task));
+    let reply = respond(msg, ctx);
+    CALL_TASK.with(|t| t.set(None));
+    CALL_CANCEL.with(|c| *c.borrow_mut() = Default::default());
+    reply
+}
+
+const SCREENS: [&str; 10] =
+    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "settings", "hdr", "dev"];
 
 /// The answer to `screen_get`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes
@@ -311,12 +362,16 @@ fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
 }
 
 /// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
-fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
+fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, String> {
     let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
-    let reply = storylight_bus::bus().call(
-        storylight_bus::Message::backend(topic, json!({ "scope": scope, "actor": Actor::Assistant })),
-        std::time::Duration::from_secs(30),
-    )?;
+    // Without a step id the assistant reverses only its own step; naming the id of the step on top is the
+    // deliberate way to reverse anyone's (#379).
+    let mut payload = json!({ "scope": scope, "actor": Actor::Assistant });
+    match step {
+        Some(id) => payload["expected"] = json!(id),
+        None => payload["own_only"] = json!(true),
+    }
+    let reply = storylight_bus::bus().call(storylight_bus::Message::backend(topic, payload), std::time::Duration::from_secs(30))?;
     let verb = if redo { "Redid" } else { "Undid" };
     let label = reply.get("label").and_then(Value::as_str).unwrap_or("");
     let n = reply.get("changes").and_then(Value::as_array).map_or(0, |a| a.len());
@@ -327,6 +382,19 @@ fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
             if redo { "redo" } else { "undo" },
             reply.get("paths").map(|p| p.to_string()).unwrap_or_default()
         ),
+        Some(status @ ("stale" | "not_yours")) => {
+            let top = reply.get("top").cloned().unwrap_or(Value::Null);
+            let (id, who, what) = (
+                top.get("id").and_then(Value::as_i64).unwrap_or(0),
+                top.get("actor").and_then(Value::as_str).unwrap_or("someone"),
+                top.get("label").and_then(Value::as_str).unwrap_or(""),
+            );
+            let verb = if redo { "redo" } else { "undo" };
+            let why = if status == "stale" { "that is not the step you named" } else { "it is not your step" };
+            format!(
+                "Nothing changed. The newest step is now #{id} by {who}: \"{what}\" - {why}. To {verb} it anyway, call again with step {id}; to {verb} your own step, wait until it is on top (history_list shows the order)."
+            )
+        }
         _ => format!("Nothing to {} in '{scope}'.", if redo { "redo" } else { "undo" }),
     };
     Ok(text_reply(text))
@@ -852,8 +920,15 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     // Each tile is the developed render when there is one for the photo as it is now, else the
     // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
     let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
+    let cancel = call_cancel();
+    let tiles_done = std::cell::Cell::new(0usize);
     let source = |path: &str, px: u32| -> Option<Vec<u8>> {
         use crate::rendered::ThumbKind;
+        if cancel.is_set() {
+            return None; // the rest of the tiles are placeholders at once; the call answers "cancelled" below
+        }
+        call_progress(tiles_done.get(), frames.len());
+        tiles_done.set(tiles_done.get() + 1);
         if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
             if let Some(b) = crate::rendered::thumb(cat, path, px) {
                 kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
@@ -865,6 +940,9 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     };
     let sheet = storylight_library::sheet::render_with(&frames, &title, tile, cols, &source)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
+    if cancel.is_set() {
+        return Err(CANCELLED.into());
+    }
     let kinds = kinds.into_inner();
 
     let mut key = format!("{title}\n{} tiles, {} columns, reading order:\n", frames.len(), sheet.cols);
@@ -1057,10 +1135,14 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
         return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
     }
     let mut photos = Vec::with_capacity(filenames.len());
-    for name in filenames {
+    let cancel = call_cancel();
+    for (i, name) in filenames.iter().enumerate() {
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
+        call_progress(i, filenames.len());
         let src = frame_file(&dir, name).expect("checked above");
         let src_str = pathkey::canon(&src.to_string_lossy());
-        let cancel = storylight_pipeline::CancelFlag::default();
         let measured = crate::export::develop_photo_as(cat, &src_str, Some(long_edge), &cancel, &mut |_, _| true, edited)
             .map_err(|e| e.message())
             .and_then(|d| {
@@ -1387,7 +1469,7 @@ fn crop_one(
     use crate::rendered::ThumbKind;
     let mut why = None;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, &storylight_pipeline::CancelFlag::default()) {
+        match crate::export::develop_crop(cat, src, x, y, size, &call_cancel()) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
@@ -1951,7 +2033,9 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
     let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
     let mut over_budget: Vec<(String, usize)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
-    for name in to_render {
+    let to_render_total = to_render.len();
+    for (i, name) in to_render.into_iter().enumerate() {
+        call_progress(i, to_render_total);
         let Some(src) = frame_file(&dir, name) else {
             failed.push((name.clone(), "not found in this collection".into()));
             continue;
@@ -1960,7 +2044,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         #[cfg(test)]
         RENDER_DEVELOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // One develop at the largest edge; the smaller sizes are shrunk from it.
-        let cancel = storylight_pipeline::CancelFlag::default();
+        let cancel = call_cancel();
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
         let developed = match &req.settings {
             Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
             None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
@@ -2560,7 +2647,7 @@ Before -> after:
         }
         "history.undo" | "history.redo" => {
             history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
-                .and_then(|scope| history_step(&scope, spec.id == "history.redo"))
+                .and_then(|scope| history_step(&scope, spec.id == "history.redo", args.and_then(|a| a.get("step")).and_then(Value::as_i64)))
         }
         other => Err(format!("{other} has no agent tool.")),
     }
@@ -2626,11 +2713,22 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             // core busy, and several sessions at once would crowd JW's machine
             // (principle 2). Catalog-only tools stay concurrent.
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _heavy = matches!(
-                name,
-                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get")
-            )
-            .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
+            let _heavy = if name.is_some_and(is_heavy) {
+                // Waiting behind another session's heavy call can be cancelled too (#400).
+                let cancel = call_cancel();
+                loop {
+                    match HEAVY.try_lock() {
+                        Ok(g) => break Some(g),
+                        Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                        Err(std::sync::TryLockError::WouldBlock) if cancel.is_set() => {
+                            return ok(json!({ "content": [{ "type": "text", "text": CANCELLED }], "isError": true }));
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    }
+                }
+            } else {
+                None
+            };
 
             let result = match name {
                 Some("screen_get") => Ok(text_reply(current_screen(&ctx.screen))),
@@ -2863,6 +2961,17 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some(tool) if crate::commands::for_tool(tool).is_some() => {
                     agent_call(ctx, crate::commands::for_tool(tool).expect("checked"), args)
                 }
+                #[cfg(test)]
+                Some("zz_wait_for_cancel") => {
+                    // Stands in for a long tool: waits until the call is cancelled, or fails the test after 5 s.
+                    let cancel = call_cancel();
+                    call_progress(1, args.and_then(|a| a.get("total")).and_then(Value::as_u64).unwrap_or(4) as usize);
+                    let t = std::time::Instant::now();
+                    while !cancel.is_set() && t.elapsed() < std::time::Duration::from_secs(5) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if cancel.is_set() { Ok(text_reply("stopped by cancel".into())) } else { Err("never cancelled".into()) }
+                }
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
@@ -2945,30 +3054,121 @@ pub fn serve_pipe(ctx: McpCtx) {
 /// Serve one connected client: JSON-RPC, one object per line, until EOF.
 #[cfg(windows)]
 fn serve_conn(file: std::fs::File, ctx: &McpCtx) {
-    let mut writer = match file.try_clone() {
+    let writer = match file.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
-    let reader = std::io::BufReader::new(file);
+    serve_lines(std::io::BufReader::new(file), writer, ctx);
+}
+
+/// One reply, as one line, under the writer's lock (calls running side by side answer in whatever order they
+/// finish). False when the client is gone.
+fn write_line<W: Write>(writer: &std::sync::Mutex<W>, reply: &Value) -> bool {
+    let mut line = reply.to_string();
+    line.push('\n');
+    let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+    w.write_all(line.as_bytes()).is_ok() && w.flush().is_ok()
+}
+
+/// The line loop of [`serve_conn`], over any reader and writer (a test hands in its own).
+///
+/// A tool call runs on a thread of its own so this loop keeps reading: a `notifications/cancelled` for it
+/// sets the call's [`storylight_pipeline::CancelFlag`], which the long tools check between tiles and frames
+/// (#400). Everything else is answered in place, as before. A relay that sends one request and waits for its
+/// reply sees no difference, and one that never cancels never sends the line: the cancel is additive on both
+/// sides (an older app reads the line after the call and ignores it as an unknown notification). When the
+/// client goes, every call still running is cancelled.
+fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx) {
+    use std::sync::{Arc, Mutex};
+    let writer = Arc::new(Mutex::new(writer));
+    let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
+    let mut warned_no_id = false;
     for line in reader.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => respond(&msg, ctx),
-            Err(_) => Some(json!({
-                "jsonrpc":"2.0","id":Value::Null,
-                "error":{"code":-32700,"message":"Parse error"}
-            })),
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => msg,
+            Err(_) => {
+                let parse_error = json!({"jsonrpc":"2.0","id":Value::Null,"error":{"code":-32700,"message":"Parse error"}});
+                if !write_line(&writer, &parse_error) {
+                    break;
+                }
+                continue;
+            }
         };
-        if let Some(reply) = reply {
-            // A broken pipe means the relay (or app) is gone; drop the client and
-            // go back to accepting.
-            if writeln!(writer, "{reply}").is_err() || writer.flush().is_err() {
-                break;
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            // The spec requires the id: a line without one is stray or malformed and cancels nothing.
+            match msg.pointer("/params/requestId").filter(|i| !i.is_null()).map(Value::to_string) {
+                Some(id) => {
+                    if let Some(flag) = running.lock().unwrap_or_else(|p| p.into_inner()).get(&id) {
+                        flag.set();
+                    }
+                }
+                None if !warned_no_id => {
+                    warned_no_id = true;
+                    crate::applog::warn("sys", "MCP: a notifications/cancelled without a requestId was ignored");
+                }
+                None => {}
+            }
+            continue;
+        }
+        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+        let id_key = msg.get("id").filter(|i| !i.is_null()).map(Value::to_string);
+        match (is_call, id_key) {
+            (true, Some(key)) => {
+                let flag = storylight_pipeline::CancelFlag::default();
+                running.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), flag.clone());
+                // A call that decodes pictures shows in the Tasks panel while it runs, with its progress, and the
+                // panel's Cancel stops it like the client's does.
+                let tool = msg.pointer("/params/name").and_then(Value::as_str).filter(|n| shows_in_panel(n)).map(str::to_string);
+                let task = tool.as_ref().map(|name| {
+                    let task = crate::tasks::Active::start(&crate::tasks::Spec {
+                        kind: "mcp",
+                        label: format!("Claude: {name}"),
+                        resource: crate::tasks::Resource::GpuDecode,
+                        class: crate::tasks::Class::Action,
+                        total: 0,
+                    });
+                    crate::tasks::register_cancel(task.id(), flag.clone());
+                    task
+                });
+                let (writer, running, ctx) = (writer.clone(), running.clone(), ctx.clone());
+                let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
+                    let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
+                    running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                    if let Some(task) = task {
+                        let failed = reply.as_ref().is_some_and(|r| r.pointer("/result/isError") == Some(&json!(true)));
+                        match (failed, flag.is_set()) {
+                            (true, true) => task.fail("cancelled"),
+                            (true, false) => task.fail("failed"),
+                            _ => task.finish(if flag.is_set() { "cancelled" } else { "done" }),
+                        }
+                    }
+                    if let Some(reply) = reply {
+                        let mut line = reply.to_string();
+                        line.push('\n');
+                        let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+                        let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+                    }
+                });
+                if let Err(e) = spawned {
+                    crate::applog::warn("sys", &format!("MCP call thread failed: {e}"));
+                }
+            }
+            _ => {
+                if let Some(reply) = respond(&msg, ctx) {
+                    // A broken pipe means the relay (or app) is gone; drop the client and go back to accepting.
+                    if !write_line(&writer, &reply) {
+                        break;
+                    }
+                }
             }
         }
+    }
+    for flag in running.lock().unwrap_or_else(|p| p.into_inner()).values() {
+        flag.set(); // the client is gone: nobody wants what is still running
     }
 }
 
@@ -3069,6 +3269,157 @@ mod tests {
             assert!(frame_file(&dir, bad).is_none(), "{bad:?} must not resolve");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A reader fed line by line from a channel, and a writer into another: a connection to `serve_lines`
+    /// without a pipe.
+    struct Wire(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+    impl std::io::Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.is_empty() {
+                match self.0.recv() {
+                    Ok(b) => self.1 = b,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.1.len());
+            buf[..n].copy_from_slice(&self.1[..n]);
+            self.1.drain(..n);
+            Ok(n)
+        }
+    }
+    struct Replies(std::sync::mpsc::Sender<Vec<u8>>);
+    impl Write for Replies {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(b.to_vec());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn connection() -> (std::sync::mpsc::Sender<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let (to_app, app_in) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (from_app, replies) = std::sync::mpsc::channel::<Vec<u8>>();
+        let serving = std::thread::spawn(move || serve_lines(std::io::BufReader::new(Wire(app_in, Vec::new())), Replies(from_app), &ctx));
+        (to_app, replies, serving)
+    }
+
+    fn next_reply(replies: &std::sync::mpsc::Receiver<Vec<u8>>, within: std::time::Duration) -> Option<Value> {
+        let mut acc = Vec::new();
+        let end = std::time::Instant::now() + within;
+        loop {
+            let left = end.checked_duration_since(std::time::Instant::now())?;
+            acc.extend(replies.recv_timeout(left).ok()?);
+            if acc.ends_with(b"
+") {
+                return serde_json::from_slice(&acc).ok();
+            }
+        }
+    }
+
+    /// #400: a `notifications/cancelled` for a call that is running stops it at its next stop point, and the
+    /// call answers (the client may ignore the answer). A cancel for another id leaves it running.
+    #[test]
+    fn a_cancel_stops_the_call_it_names() {
+        let (to_app, replies, serving) = connection();
+        let call = |id: i64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}});
+        let cancel = |id: i64| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        to_app.send(format!("{}
+", call(7)).into_bytes()).unwrap();
+        to_app.send(format!("{}
+", cancel(99)).into_bytes()).unwrap(); // some other request
+        assert!(next_reply(&replies, std::time::Duration::from_millis(300)).is_none(), "a cancel for another id does not stop it");
+        let t = std::time::Instant::now();
+        to_app.send(format!("{}
+", cancel(7)).into_bytes()).unwrap();
+        let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("the cancelled call answers");
+        assert_eq!(reply["id"], 7);
+        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("stopped by cancel"), "{reply}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "it stopped at once, not at its own 5 s limit");
+        // A cancel that names no id (stray, malformed) cancels nothing.
+        let call8 = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}});
+        to_app.send(format!("{call8}
+").into_bytes()).unwrap();
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{}}
+".to_vec()).unwrap();
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"}
+".to_vec()).unwrap();
+        assert!(next_reply(&replies, std::time::Duration::from_millis(300)).is_none(), "a cancel with no id does not stop a running call");
+        to_app.send(format!("{}
+", cancel(8)).into_bytes()).unwrap();
+        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).expect("the named cancel stops it")["id"], 8);
+        drop(to_app); // the client goes
+        serving.join().unwrap();
+    }
+
+    /// #400: a heavy call is a task in the panel while it runs, with its progress, and the panel's Cancel stops
+    /// it; it ends when the call does.
+    #[test]
+    fn a_heavy_call_is_a_task_the_panel_can_cancel() {
+        let (to_app, replies, serving) = connection();
+        // a total of its own, so this test finds its task among the other tests' that run side by side
+        let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{"total":4141}}});
+        to_app.send(format!("{call}
+").into_bytes()).unwrap();
+        let t = std::time::Instant::now();
+        let task = loop {
+            if let Some(task) = crate::tasks::list().into_iter().find(|t| t.kind == "mcp" && t.total == 4141 && t.state == "running") {
+                break task;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(3), "the call never showed in the Tasks panel");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((task.done, task.total), (1, 4141), "it says how far it has got");
+        assert!(crate::tasks::cancel(task.id), "the panel's Cancel finds it");
+        let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("the cancelled call answers");
+        assert_eq!(reply["id"], 5);
+        let t = std::time::Instant::now();
+        while crate::tasks::list().iter().any(|x| x.id == task.id && x.state == "running") {
+            assert!(t.elapsed() < std::time::Duration::from_secs(2), "the task ended with the call");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(to_app);
+        serving.join().unwrap();
+    }
+
+    /// #400: when the client goes while a call is running the call is cancelled, not left to run.
+    #[test]
+    fn a_call_is_cancelled_when_the_client_goes() {
+        let (to_app, replies, serving) = connection();
+        to_app.send(format!("{}
+", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}})).into_bytes()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let t = std::time::Instant::now();
+        drop(to_app);
+        serving.join().unwrap();
+        // the reply has nobody to go to, but the call ended promptly instead of running its 5 s
+        let reply = next_reply(&replies, std::time::Duration::from_secs(2));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the call ended with the connection");
+        drop(reply);
+    }
+
+    /// A relay that sends one request and waits for the reply (every relay before #400) is answered as ever,
+    /// and a fast call is not delayed by the machinery.
+    #[test]
+    fn a_lock_step_client_is_answered_in_order() {
+        let (to_app, replies, serving) = connection();
+        for id in 1..=3 {
+            to_app.send(format!("{}
+", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"screen_get","arguments":{}}})).into_bytes()).unwrap();
+            let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("answered");
+            assert_eq!(reply["id"], id);
+        }
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}
+".to_vec()).unwrap();
+        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).unwrap()["id"], 9);
+        drop(to_app);
+        serving.join().unwrap();
     }
 
     /// Call a tool the way the relay does; the reply's text, and whether the
@@ -3952,15 +4303,12 @@ mod tests {
 
         let report = storylight_library::presenter::photo_report(&ps, crate::library_cmds::stored_facts(cat, &ps));
         let section = report.sections.iter().find(|s| s.id == "tags").expect("a Tags section");
-        let kind = |id: &str| match section.rows.iter().find(|r| r.id == id).map(|r| &r.value) {
-            Some(Some(Shown::Tags(t))) => t.clone(),
+        let shown: Vec<String> = match section.rows.first().map(|r| &r.value) {
+            Some(Some(Shown::Chips(c))) => c.iter().map(|c| c.tag.clone()).collect(),
             Some(None) => vec![],
-            other => panic!("{id}: {other:?}"),
+            other => panic!("tags: {other:?}"),
         };
-        assert_eq!(kind("tags_people"), ["person", "people"]);
-        assert_eq!(kind("tags_develop"), ["underexposed", "flat"]);
-        assert!(kind("tags_camera").is_empty(), "no EXIF stored, so a dash");
-        let shown: Vec<String> = ["tags_camera", "tags_develop", "tags_people", "tags_objects"].iter().flat_map(|k| kind(k)).collect();
+        assert_eq!(shown, ["underexposed", "person", "people", "flat"], "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
@@ -3973,7 +4321,7 @@ mod tests {
             assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
         }
         let (t, _) = call(ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
-        assert!(t.contains("People and faces: person, people  (grade -)") && t.contains("Develop state: underexposed, flat"), "{t}");
+        assert!(t.contains("Detected: person, people") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
@@ -4302,6 +4650,35 @@ mod tests {
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
         assert!(!e, "stack_reset failed: {t}");
         assert!(call(&ctx, "stack_reset", json!({"collection_id": "no-such-collection"})).1);
+
+        // #379: Claude's undo undoes Claude's own step. The assistant rejects a, then the user picks b before
+        // Claude undoes: the user's pick is on top, and Claude's undo refuses and says whose step it is,
+        // instead of reversing the user's newest edit.
+        let (pa, pb) = (coll.join("a.jpg").to_string_lossy().into_owned(), coll.join("b.jpg").to_string_lossy().into_owned());
+        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(p)).unwrap();
+        let top = || cat.history_list("library", 1).unwrap().remove(0);
+        bus_request("photo.flag.set", json!({"paths": [pa], "flag": "reject", "actor": "assistant"})).unwrap();
+        let claude_step = top().id;
+        bus_request("photo.flag.set", json!({"paths": [pb], "flag": "pick"})).unwrap();
+        let user_step = top().id;
+        assert_ne!(claude_step, user_step);
+        let (t, _) = call(&ctx, "history_undo", json!({}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 1), "nothing was undone: {t}");
+        assert!(t.contains("newest step") && t.contains("user") && t.contains(&user_step.to_string()), "it says whose step is on top: {t}");
+        let (t, _) = call(&ctx, "history_undo", json!({"step": claude_step}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 1), "a step that is not on top is not undone: {t}");
+        assert!(t.contains("newest step"), "{t}");
+        // Naming the step on top is the deliberate way to undo someone else's step.
+        let (t, _) = call(&ctx, "history_undo", json!({"step": user_step}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 0), "the named newest step is undone: {t}");
+        // Now Claude's own step is on top: a plain undo takes it.
+        let (t, _) = call(&ctx, "history_undo", json!({}));
+        assert_eq!(flag(&pa), 0, "{t}");
+        // Redo is guarded the same way: the most recently undone step must be the one named.
+        let (t, _) = call(&ctx, "history_redo", json!({"step": user_step}));
+        assert_eq!(flag(&pa), 0, "the claude step was undone last, so the user's cannot be redone first: {t}");
+        let (t, _) = call(&ctx, "history_redo", json!({}));
+        assert_eq!(flag(&pa), -1, "Claude redoes its own step: {t}");
 
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);

@@ -73,6 +73,12 @@ function previewViewDock(loupe, g) {
   return layout;
 }
 
+/// The bar's two buttons, drawn at 16 x 16 px like the flag icon under the photo (#671).
+const PV_ICON_SWAP =
+  '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h11M10 2l3 3-3 3M14 11H3M6 8l-3 3 3 3"/></svg>';
+const PV_ICON_CLOSE =
+  '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>';
+
 function previewViewEl() {
   let el = document.getElementById("preview-view");
   if (el) return el;
@@ -82,12 +88,15 @@ function previewViewEl() {
   el.innerHTML =
     `<img class="pv-thumb" alt="" draggable="false">` +
     `<img class="pv-pic" alt="" draggable="false">` +
-    `<div class="pv-bar"><span class="pv-name"></span><span class="pv-flag"></span><span style="flex:1"></span>` +
-    `<button class="pv-flip" type="button" title="Put the stack at the side or the bottom">⇄</button></div>` +
+    `<div class="pv-bar">` +
+    `<button class="pv-flip" type="button" title="Put the stack at the side or the bottom">${PV_ICON_SWAP}</button>` +
+    `<button class="pv-close" type="button" title="Close preview-view (Esc)">${PV_ICON_CLOSE}</button></div>` +
+    `<div class="pv-foot"><span class="pv-name"></span><span class="pv-flag"></span></div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
   el.querySelector(".pv-flip").addEventListener("click", () => previewViewFlip());
+  el.querySelector(".pv-close").addEventListener("click", () => previewViewClose());
   const pic = el.querySelector(".pv-pic");
   pic.addEventListener("load", () => pic.classList.add("shown"));
   pic.addEventListener("error", () => pic.classList.remove("shown"));
@@ -157,10 +166,12 @@ function previewViewPaintFlag() {
   if (!previewView) return;
   const el = document.querySelector("#preview-view .pv-flag");
   if (!el) return;
+  // the 16 x 16 icon under the photo: the pick or reject glyph the tiles use, nothing for an unflagged photo (#670).
+  // No glow here (that is full-view's).
   const word = flagWord(previewView.path);
-  el.textContent = word === "none" ? "" : word;
+  el.textContent = word === "pick" ? "⚑" : word === "reject" ? "✕" : "";
   el.dataset.flag = word;
-  flagGlowPaint(document.getElementById("preview-view"), previewView.path);
+  el.title = word === "pick" ? "Picked" : word === "reject" ? "Rejected" : "";
 }
 
 /// The drawer's cursor moved (an arrow, a click): preview-view follows it if it is open.

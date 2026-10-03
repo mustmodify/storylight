@@ -86,3 +86,69 @@ fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
     assert_eq!(cat.transaction(|tx| tx.last_change("f:/archive/shoot/a.cr3", "flag")).unwrap(), change_before, "the last change of a flag follows");
     assert_eq!(cat.photo_edited_at(r"F:\Archive\Shoot\a.cr3").unwrap(), before, "a move is not an edit: a sidecar written before it still looks current");
 }
+
+/// What still named the old folder after a relink (#660): the history's paths, the grouping names' keys and the
+/// last-change marks of names, covers and orders. An undo of a change made before the move failed or made a row back
+/// at the old path; a name stayed under the key of a folder that was gone.
+#[test]
+fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
+    use storylight_catalog::ops::{cover_key, name_key, order_key, COVER, FLAG, NAME, ORDER};
+    use storylight_catalog::{NewHistory, Op, PrevMsg};
+    let cat = shoot();
+    cat.set_name("grouping", "e:/photos/shoot|a.cr3", Some("Sunset")).unwrap();
+    let flag = Op::SetFlag { path: "e:/photos/shoot/a.cr3".into(), flag: 1 };
+    let unflag = Op::SetFlag { path: "e:/photos/shoot/a.cr3".into(), flag: 0 };
+    let cover = Op::SetCover { collection: OLD.replace('\\', "/"), cover: Some("e:/photos/shoot/a.cr3".into()) };
+    let named = Op::SetName { scope: "grouping".into(), key: "e:/photos/shoot|a.cr3".into(), name: Some("Sunset".into()), stack: None };
+    let prev = |key: String, field: &str| vec![PrevMsg { key, field: field.into(), msg: Some("m0".into()) }];
+    let push = |scope: &str, msg: &str, op: &Op, inverse: &Op, prev: Vec<PrevMsg>| {
+        cat.transaction(|tx| {
+            tx.history_push(&NewHistory {
+                scope: scope.into(),
+                msg_id: msg.into(),
+                topic: "t".into(),
+                actor: "user".into(),
+                label: "l".into(),
+                op: serde_json::to_string(op)?,
+                inverse: serde_json::to_string(inverse)?,
+                prev: serde_json::to_string(&prev)?,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    push("library", "m-flag", &flag, &unflag, prev("e:/photos/shoot/a.cr3".into(), FLAG));
+    push("library", "m-cover", &cover, &cover, prev(cover_key(OLD), COVER));
+    push("library", "m-name", &named, &named, prev(name_key("e:/photos/shoot|a.cr3"), NAME));
+    push("image:e:/photos/shoot/a.cr3", "m-dev", &flag, &unflag, vec![]);
+    cat.transaction(|tx| {
+        tx.set_last_change(&order_key(OLD), ORDER, "m-ord")?;
+        tx.set_last_change(&name_key("e:/photos/shoot|a.cr3"), NAME, "m-name")?;
+        tx.set_last_change(&cover_key(OLD), COVER, "m-cover")?;
+        Ok(())
+    })
+    .unwrap();
+
+    cat.relink_import(KEY, NEW).unwrap();
+
+    let top = |scope: &str| cat.transaction(|tx| tx.history_undo_next(scope)).unwrap().expect("the entry is still there");
+    let moved = top("library"); // the newest library entry: the name
+    assert_eq!(moved.op, Op::SetName { scope: "grouping".into(), key: "f:/archive/shoot|a.cr3".into(), name: Some("Sunset".into()), stack: None }, "the name's key in the history");
+    assert_eq!(moved.prev[0].key, name_key("f:/archive/shoot|a.cr3"));
+    let all = cat.history_list("library", 10).unwrap();
+    let flag_entry = all.iter().find(|e| e.msg_id == "m-flag").unwrap();
+    assert_eq!(flag_entry.op, Op::SetFlag { path: "f:/archive/shoot/a.cr3".into(), flag: 1 }, "a flag's path in the history");
+    let cover_entry = all.iter().find(|e| e.msg_id == "m-cover").unwrap();
+    assert!(matches!(&cover_entry.op, Op::SetCover { collection, cover: Some(c) } if same_folder(collection, NEW) && c == "f:/archive/shoot/a.cr3"), "{:?}", cover_entry.op);
+    // a photo's own Develop history is its scope: it moves too, or its undo is unreachable
+    assert!(cat.transaction(|tx| tx.history_undo_next("image:f:/archive/shoot/a.cr3")).unwrap().is_some(), "the photo's own scope follows");
+    assert!(cat.transaction(|tx| tx.history_undo_next("image:e:/photos/shoot/a.cr3")).unwrap().is_none(), "nothing under the old scope");
+    // the grouping's name and the last-change marks
+    assert_eq!(cat.names("grouping").unwrap().get("f:/archive/shoot|a.cr3").map(String::as_str), Some("Sunset"), "the name follows its folder");
+    assert_eq!(cat.names("grouping").unwrap().get("e:/photos/shoot|a.cr3").cloned(), None, "nothing under the old key");
+    let change = |k: String, f: &str| cat.transaction(|tx| tx.last_change(&k, f)).unwrap();
+    assert_eq!(change(order_key(NEW), ORDER).as_deref(), Some("m-ord"), "the order's last change");
+    assert_eq!(change(cover_key(NEW), COVER).as_deref(), Some("m-cover"), "the cover's");
+    assert_eq!(change(name_key("f:/archive/shoot|a.cr3"), NAME).as_deref(), Some("m-name"), "the name's");
+    assert_eq!(change(order_key(OLD), ORDER), None, "nothing under the old order key");
+}
