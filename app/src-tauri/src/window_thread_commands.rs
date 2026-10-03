@@ -16,6 +16,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // The viewport: each sends one message to the render thread (render.rs),
     // in the order the UI sent them, and returns; the thread does the drawing.
     ("set_viewport_rect", "sends to the render thread in order (the last rectangle must win)"),
+    ("set_viewport_cutout", "SetWindowRgn must run on the window's own thread (a call from another thread is sent to it and can hang while it is busy); ordered with set_viewport_rect"),
     ("set_crop_tool", "sends to the render thread in order (an open queued ahead closes the tool)"),
     ("set_zoom_panes", "sends to the render thread in order (the last zoom must win)"),
     ("set_mask_overlay", "sends to the render thread in order (the last choice must win)"),

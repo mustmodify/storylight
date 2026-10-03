@@ -10291,12 +10291,12 @@
         views.library.classList.remove("active");
         views.develop.classList.add("active");
         r.open("pick");
-        ok("hover: in Develop the strip stays in the flow, so the photo's window follows it down", getComputedStyle(el).position !== "fixed" && el.classList.contains("push"), getComputedStyle(el).position);
+        ok("hover: in Develop the strip hovers too", getComputedStyle(el).position === "fixed", getComputedStyle(el).position);
         r.key("Escape");
         views.develop.classList.remove("active");
         views.library.classList.add("active");
         r.open("pick");
-        ok("hover: back in Library it hovers again", getComputedStyle(el).position === "fixed" && !el.classList.contains("push") && pageTop() === before);
+        ok("hover: back in Library it hovers, and no hole is cut in the photo", getComputedStyle(el).position === "fixed" && pageTop() === before);
         r.key("Escape");
       } finally {
         sel.value = "top";
@@ -10353,7 +10353,7 @@
       results.push({ name: "palette grid (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
+    // --- in Develop the strip hovers over the photo through a hole in its window, and a command means the open photo (#528 B, #683) ---
     try {
       const r = paletteRig();
       const savedPath = currentDevelopPath;
@@ -10364,13 +10364,21 @@
         viewportOverlays.clear(); // an earlier check's overlay would hold the photo hidden (all zeros)
         await wait(50);
         const h0 = viewportEl.getBoundingClientRect().height;
+        const cuts = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_cutout").map((c) => c.args);
+        const c0 = cuts().length;
         r.slash();
         await wait(100);
         const h1 = viewportEl.getBoundingClientRect().height;
-        ok("develop: opening the strip shrinks the viewport placeholder", r.isOpen() && h1 < h0, `${h0} -> ${h1}`);
-        // The native photo follows by main.js's own ResizeObserver on the placeholder (the plan asserts on the
-        // placeholder's rect, not the native window; the observer needs rendered frames, which a loaded
-        // machine does not always give a headless page).
+        ok("develop: opening the strip does not move or shrink the photo", r.isOpen() && h1 === h0, `${h0} -> ${h1}`);
+        // The native window cannot be painted over, so the strip's rectangle is cut out of it (#683).
+        const pr = document.getElementById("palette").getBoundingClientRect();
+        const last = cuts().slice(c0).pop();
+        ok("develop: the strip's rectangle is sent as the hole in the photo's window", !!last && last.x === pr.x && last.y === pr.y && last.w === pr.width && last.h === pr.height, JSON.stringify([last, pr]));
+        r.type("pick");
+        await wait(100);
+        const grown = document.getElementById("palette").getBoundingClientRect();
+        const last2 = cuts().slice(c0).pop();
+        ok("develop: the hole follows the list as it changes", grown.height !== pr.height && last2.h === grown.height, `${pr.height} -> ${grown.height} / ${last2 && last2.h}`);
         r.type("pick 5812");
         ok("develop: only the open photo can be named", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
         const n0 = sent("photo.flag.set").length;
@@ -10379,7 +10387,8 @@
         const s = sent("photo.flag.set").slice(n0);
         ok("develop: . is the open photo", s.length === 1 && JSON.stringify(s[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "reject" }), JSON.stringify(s.map((x) => x.args.payload)));
         await wait(100);
-        ok("develop: closing the strip gives the page back", !r.isOpen() && Math.abs(viewportEl.getBoundingClientRect().height - h0) < 1, `${viewportEl.getBoundingClientRect().height} vs ${h0}`);
+        const closed = cuts().slice(c0).pop();
+        ok("develop: closing the strip closes the hole", !r.isOpen() && !!closed && closed.x === null && closed.w === null, JSON.stringify(closed));
       } finally {
         currentDevelopPath = savedPath;
         r.done();
