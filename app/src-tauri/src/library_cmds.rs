@@ -994,6 +994,16 @@ pub fn library_flags(
     cat.0.flags_under(&dir).map_err(err)
 }
 
+/// The colour labels of the photos under a collection folder, keyed like [`library_flags`], as the colour word
+/// (#111). Only photos that have one are in it.
+#[tauri::command(async)]
+pub fn library_labels(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    cat.0.labels_under(&dir).map_err(err)
+}
+
 /// Stored display-oriented dimensions for photos under a collection folder,
 /// keyed by canonical path, as `[width, height]` (#141). The UI loads this
 /// beside `library_flags` when a collection opens and uses it instead of

@@ -38,12 +38,17 @@ pub struct Label {
 fn default_labels() -> Vec<Label> {
     let mk = |slot, color: &str, name: &str| Label { slot, color: color.into(), name: name.into() };
     vec![
-        mk(1, "red", "Reject-ish"),
-        mk(2, "yellow", "Maybe"),
-        mk(3, "green", "Good"),
-        mk(4, "blue", "Come back to this"),
-        mk(5, "purple", "Special"),
+        mk(1, "red", "Red"),
+        mk(2, "yellow", "Yellow"),
+        mk(3, "green", "Green"),
+        mk(4, "blue", "Blue"),
+        mk(5, "purple", "Purple"),
     ]
+}
+
+/// The slot of a colour label by Lightroom's word for it (Red=1 ... Purple=5), whatever the case.
+pub fn color_word_slot(word: &str) -> Option<u8> {
+    ["red", "yellow", "green", "blue", "purple"].iter().position(|w| w.eq_ignore_ascii_case(word.trim())).map(|i| i as u8 + 1)
 }
 
 pub fn appdata_dir() -> PathBuf {
@@ -490,6 +495,32 @@ impl CatalogTx<'_> {
             .query_row("SELECT flag FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))
             .optional()?
             .unwrap_or(0))
+    }
+
+    /// The colour label slot on one photo (None when it has none or is unknown).
+    pub fn label_of(&self, path: &str) -> Result<Option<u8>> {
+        Ok(self
+            .tx
+            .query_row("SELECT label_slot FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<u8>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// Set (or, with None, clear) a photo's colour label (#111). The slot must be one the catalog has, and the
+    /// photo must exist: a label never makes a row (a phantom frame). Clearing remembers that it was cleared here
+    /// (`label_clear`), which tells the sidecar drain to remove the `xmp:Label` it wrote; setting forgets it.
+    pub fn set_label(&self, path: &str, slot: Option<u8>) -> Result<()> {
+        if let Some(s) = slot {
+            let known = self.tx.query_row("SELECT 1 FROM labels WHERE slot=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_some();
+            if !known {
+                anyhow::bail!("there is no colour label in slot {s}");
+            }
+        }
+        self.tx.execute(
+            "UPDATE photos SET label_slot=?2, label_clear=?3, xmp_dirty=1 WHERE path=?1",
+            params![pathkey::canon(path), slot, slot.is_none() as i64],
+        )?;
+        Ok(())
     }
 
     /// The caption on one photo (None when it has none, was cleared, or is unknown). In the column,
@@ -2069,6 +2100,22 @@ impl Catalog {
         Ok(out)
     }
 
+    /// The colour labels of the photos under `dir`, keyed by canonical path, as the colour word (red ... purple).
+    pub fn labels_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        const WORDS: [&str; 5] = ["red", "yellow", "green", "blue", "purple"];
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, label_slot FROM photos WHERE label_slot IS NOT NULL AND path >= ?1 AND path < ?2")?;
+        let (lo, hi) = (prefix.clone(), prefix_upper(&prefix).unwrap_or_else(|| "\u{10FFFF}".to_string()));
+        let rows = st
+            .query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(p, slot)| WORDS.get((slot - 1).max(0) as usize).map(|w| (pathkey::canon(&p), w.to_string())))
+            .collect())
+    }
+
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
@@ -3594,6 +3641,17 @@ impl Catalog {
             .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
+        // Three states, like the caption: no label of ours leaves the sidecar's alone, one cleared here removes the
+        // `xmp:Label` we wrote (`Some("")`), one set here is written.
+        let cleared: bool = self
+            .reader()
+            .query_row("SELECT label_clear FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some_and(|c| c != 0);
+        let label = match label {
+            None if cleared => Some(String::new()),
+            other => other,
+        };
         Ok((
             xmp::SidecarState {
                 flag,
@@ -3715,9 +3773,14 @@ impl Catalog {
                     let coll = Self::collection_for_photo(&tx, &key);
                     let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
                     let slot: Option<u8> = match &read.label {
-                        Some(name) => tx
+                        Some(name) => match tx
                             .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))
-                            .optional()?,
+                            .optional()?
+                        {
+                            Some(s) => Some(s),
+                            // Lightroom's own colour word lands whatever the slots were renamed to (XMP-14).
+                            None => color_word_slot(name),
+                        },
                         None => None,
                     };
                     // A sidecar that says what the row already says is not news
@@ -3735,6 +3798,7 @@ impl Catalog {
                              ON CONFLICT(path) DO UPDATE SET
                                flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
                                label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
+                               label_clear=CASE WHEN ?7 THEN 0 ELSE photos.label_clear END,
                                edited_at=unixepoch('subsec'), xmp_dirty=0",
                             params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                         )?;

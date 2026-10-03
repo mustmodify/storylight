@@ -1410,6 +1410,18 @@
     .frame-grid figure.reject img { opacity: .42; }
     .frame-grid figure.reject figcaption { color: var(--bad); }
     .frame-grid figure.pick figcaption { color: var(--good); }
+    /* Color labels (#111): a coloured edge on a drawer frame, a grid tile, and the full-view photo. */
+    :root { --label-red: #e0554f; --label-yellow: #e4c14a; --label-green: #5fb36a; --label-blue: #4f8fe0; --label-purple: #a566d6; }
+    .frame-grid figure[data-label]::after, .stack[data-label]::after, #fullview[data-label]::after {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; z-index: 8; pointer-events: none;
+      border-radius: 3px 0 0 3px; background: var(--label-color);
+    }
+    #fullview[data-label]::after { z-index: 30; width: 7px; }
+    [data-label="red"] { --label-color: var(--label-red); }
+    [data-label="yellow"] { --label-color: var(--label-yellow); }
+    [data-label="green"] { --label-color: var(--label-green); }
+    [data-label="blue"] { --label-color: var(--label-blue); }
+    [data-label="purple"] { --label-color: var(--label-purple); }
     .flag-badge {
       position: absolute; top: 6px; left: 7px; z-index: 6;
       font-size: 15px; line-height: 1; pointer-events: none;
@@ -1896,6 +1908,7 @@
   <script src="./bus.js"></script>
   <script src="./main.js"></script>
   <script src="./library.js"></script>
+  <script src="./labels.js"></script>
   <script src="./winnow.js"></script>
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>

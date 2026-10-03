@@ -2540,6 +2540,7 @@ fn main() {
             library_cmds::library_open,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
+            library_cmds::library_labels,
             library_cmds::library_dims,
             fill::rendered_fill_start,
             fill::rendered_have,
