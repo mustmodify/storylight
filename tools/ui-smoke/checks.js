@@ -2465,6 +2465,59 @@
     }
   });
 
+  // --- STYLE.md's screen order on the other screens (#673) -------------------------------------
+  section("screen order", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, crumbs: $("library-crumbs").innerHTML, coll: openCollection, groupings, scan: scanActive, children: childCollections, filter: flagFilter, key: sortKeys.collection, active: views.library.classList.contains("active"), imp: views.import.classList.contains("active"), groupsHtml: $("groups").innerHTML };
+    const R = (sel, root = document) => root.querySelector(sel)?.getBoundingClientRect();
+    const above = (a, b) => !!a && !!b && a.bottom <= b.top + 1;
+    const near = (a, b) => Math.abs(a - b) <= 2;
+    try {
+      views.library.classList.add("active");
+      // the Library list: the name row, then the actions row
+      $("library-crumbs").innerHTML = "";
+      body.innerHTML = libraryRootHeadHtml() + '<div class="collections"><div class="coll-card">x</div></div>';
+      ok("the Library list has a name row, then an actions row with Add collection, then the cards",
+        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")) && !!R("#add-collection", body.querySelector(".actions")), "");
+      ok("...and no breadcrumbs above it", $("library-crumbs").textContent === "");
+
+      // a collection: breadcrumbs, name, metadata, actions, content
+      const mk = (n, key, at) => ({ key, uuid: `u-${key}`, count: n, seed: 1, start: at, end: at, is_stack: false, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/o/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })) });
+      openCollection = { path: "E:/o", name: "o", count: 7, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+      groupings = [mk(3, "a", "10:00"), mk(2, "b", "10:10"), mk(2, "c", "10:20")];
+      scanActive = false; childCollections = []; flagFilter = "all"; sortKeys.collection = "time";
+      libraryCrumbs(openCollection);
+      renderCollection();
+      const crumbs = R("#library-crumbs"), name = R(".collection-head h2"), meta = R(".collection-head .event-meta"), actions = R(".collection-head .actions"), tiles = R("#library-body .groupings");
+      ok("a collection's rows are in order: breadcrumbs, name, metadata, actions, content",
+        above(crumbs, name) && above(name, meta) && above(meta, actions) && above(actions, tiles), JSON.stringify([crumbs, name, meta, actions, tiles].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+      const main = R(".collection-head .actions-main"), more = R(".collection-head .actions-more");
+      ok("the actions are Filter, Sort and Stack, and the secondary ones (Utilities and the rest) follow to their right", !!main && !!more && main.right <= more.left + 1 && !!R("#menu-sort", $("library-body").querySelector(".actions-main")) && !!R("#menu-utilities", $("library-body").querySelector(".actions-more")));
+      const rightmost = Math.max(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().right));
+      ok("the secondary group ends at the right-most stack tile's right edge", near(more.right, rightmost), `${more.right} vs ${rightmost}`);
+    } finally {
+      body.innerHTML = saved.html;
+      $("library-crumbs").innerHTML = saved.crumbs;
+      openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.children; flagFilter = saved.filter; sortKeys.collection = saved.key;
+      views.library.classList.toggle("active", saved.active);
+    }
+
+    // an Import card: name, metadata, actions, then the photos
+    try {
+      views.import.classList.add("active");
+      const shot = (n) => ({ path: `D:/DCIM/IMG_${n}.CR3`, filename: `IMG_${n}.CR3`, captured: "2026-10-29 10:00:00", epoch: 1000 + n, size: 10, is_raw: true });
+      const g = { key: "vol|IMG_1.CR3|1000", name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 3, total_bytes: 30, shots: [1, 2, 3].map(shot), imported: null, changed_since_import: false };
+      $("groups").innerHTML = groupHtml(g);
+      const ev = $("groups").querySelector(".event");
+      const title = R(".event-title", ev), meta = R(".event-meta", ev), actions = R(".actions", ev), thumbs = R(".thumbs", ev);
+      ok("an Import card's rows are in order: name, metadata, actions, then the photos",
+        above(title, meta) && above(meta, actions) && above(actions, thumbs), JSON.stringify([title, meta, actions, thumbs].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+    } finally {
+      $("groups").innerHTML = saved.groupsHtml;
+      views.import.classList.toggle("active", saved.imp);
+    }
+  });
+
   section("the header's four buttons (#593)", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, key: sortKeys.collection, scan: scanActive, children: childCollections, active: views.library.classList.contains("active") };

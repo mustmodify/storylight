@@ -736,6 +736,12 @@
     .coll-card small { color: var(--dim); font-variant-numeric: tabular-nums; }
 
     .collection-head { margin-bottom: 22px; }
+    /* actions | secondary actions: the second group ends at the right-most stack tile (--chrome-inset, #673) */
+    .collection-head .actions-split { justify-content: space-between; padding-right: var(--chrome-inset, 0px); }
+    .collection-head .actions-main, .collection-head .actions-more { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    /* a screen with nothing above the name: the name row, then the actions row (the Library list, #673) */
+    .screen-head { margin-bottom: 18px; }
+    .screen-name { font-size: 20px; font-weight: 600; }
     .collection-head h2 {
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
