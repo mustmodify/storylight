@@ -4303,15 +4303,12 @@ mod tests {
 
         let report = storylight_library::presenter::photo_report(&ps, crate::library_cmds::stored_facts(cat, &ps));
         let section = report.sections.iter().find(|s| s.id == "tags").expect("a Tags section");
-        let kind = |id: &str| match section.rows.iter().find(|r| r.id == id).map(|r| &r.value) {
-            Some(Some(Shown::Tags(t))) => t.clone(),
+        let shown: Vec<String> = match section.rows.first().map(|r| &r.value) {
+            Some(Some(Shown::Chips(c))) => c.iter().map(|c| c.tag.clone()).collect(),
             Some(None) => vec![],
-            other => panic!("{id}: {other:?}"),
+            other => panic!("tags: {other:?}"),
         };
-        assert_eq!(kind("tags_people"), ["person", "people"]);
-        assert_eq!(kind("tags_develop"), ["underexposed", "flat"]);
-        assert!(kind("tags_camera").is_empty(), "no EXIF stored, so a dash");
-        let shown: Vec<String> = ["tags_camera", "tags_develop", "tags_people", "tags_objects"].iter().flat_map(|k| kind(k)).collect();
+        assert_eq!(shown, ["underexposed", "person", "people", "flat"], "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
@@ -4324,7 +4321,7 @@ mod tests {
             assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
         }
         let (t, _) = call(ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
-        assert!(t.contains("People and faces: person, people  (grade -)") && t.contains("Develop state: underexposed, flat"), "{t}");
+        assert!(t.contains("Detected: person, people") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,

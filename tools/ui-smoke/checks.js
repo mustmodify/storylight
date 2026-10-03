@@ -9381,10 +9381,16 @@
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
       ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
       ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
-      const chips = [...rowOf("tags_people").querySelectorAll(".an-val .an-chip")].map((c) => c.textContent);
-      ok("a tag list is drawn as one chip per tag, in order, escaped", chips.join("|") === "person|people|<b>" && !rowOf("tags_people").querySelector(".an-val b"), chips.join("|"));
-      ok("a kind with no tags still shows, with a dash", cell("tags_camera", ".an-name") === "Camera facts" && cell("tags_camera", ".an-val") === "—");
-      ok("a tag kind's note is its tooltip", rowOf("tags_people").title === "From the detectors");
+      const tagsCard = document.querySelector('#analysis-panel [data-section="tags"]');
+      const chipEls = () => [...tagsCard.querySelectorAll(".an-chip")];
+      ok("the Tags card is one line of chips in the report's order, escaped", chipEls().map((c) => c.textContent).join("|") === "underexposed|person|face|dog|<b>|muted|wide" && !tagsCard.querySelector("b"), chipEls().map((c) => c.textContent).join("|"));
+      ok("...with no name, value or grade cells, and the column header comes after it", !tagsCard.querySelector(".an-name, .an-grade, .an-row") && !!document.querySelector("#analysis-panel .an-head") && tagsCard.compareDocumentPosition(document.querySelector("#analysis-panel .an-head")) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const colour = (tag) => getComputedStyle(chipEls().find((c) => c.textContent === tag)).color;
+      const four = ["underexposed", "person", "muted", "wide"].map(colour);
+      ok("problem, detected, look and camera chips are four different colours", new Set(four).size === 4, four.join(" | "));
+      ok("...objects are the same blue as people and faces", colour("dog") === colour("person") && colour("face") === colour("person"));
+      ok("every chip carries its own tooltip", chipEls().every((c) => c.title.length > 5) && /preview/.test(chipEls().find((c) => c.textContent === "underexposed").title));
+      ok("only a chip with boxes is clickable", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join() === "person,face,dog", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join());
 
       document.querySelector('[data-an-toggle="light"]').click();
       ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));
@@ -9410,39 +9416,40 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("a late answer for the previous photo does not overwrite the panel", document.getElementById("analysis-panel").innerHTML === painted && !/STALE/.test(painted));
 
-      // "Show people and faces": the report's overlay drawn over the photo.
+      // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.
       const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
-      const tick = () => document.getElementById("analysis-boxes");
-      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
-      ok("with nothing detected there is no people-and-faces toggle", !tick() && boxes().length === 0);
-      const plain = CANNED.photo_analysis;
-      CANNED.photo_analysis = Object.assign({}, plain, {
-        overlay: {
-          persons: [{ x1: 0.2, y1: 0.1, x2: 0.6, y2: 0.95, score: 0.93, label: "Person 1", landmarks: [], tiled: false }],
-          faces: [{ x1: 0.35, y1: 0.15, x2: 0.45, y2: 0.3, score: 0.88, label: "Face 1", tiled: false,
-            landmarks: [[0.38, 0.2], [0.42, 0.2], [0.4, 0.23], [0.38, 0.26], [0.42, 0.26]] }],
-        },
-      });
+      const chip = (tag) => [...document.querySelectorAll('#analysis-panel [data-section="tags"] .an-chip')].find((c) => c.textContent === tag);
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("a frame with people offers the toggle, off at first", !!tick() && !tick().checked && boxes().length === 0);
-      tick().checked = true;
-      tick().dispatchEvent(new Event("change"));
-      ok("ticking it draws every person and face box over the photo", boxes().join() === "Person 1,Face 1", boxes().join());
-      ok("...with the face's five landmarks", document.querySelectorAll("#analysis-photo .an-boxes .an-mark").length === 5);
+      ok("with every chip off nothing is drawn and the old tick box is gone", boxes().length === 0 && !document.getElementById("analysis-boxes"));
+      chip("face").click();
+      ok("clicking the face chip draws the face box, with its landmarks", document.querySelectorAll("#analysis-photo .an-box-face").length === 1 && document.querySelectorAll("#analysis-photo .an-boxes .an-mark").length === 5 && chip("face").classList.contains("on"), boxes().join());
       const faceBox = document.querySelector('#analysis-photo .an-box[data-box="Face 1"]');
       ok("...placed by the overlay's fractions of the photo", faceBox && parseFloat(faceBox.style.left) === 35 && parseFloat(faceBox.style.width) === 10, faceBox && faceBox.style.cssText);
+      chip("dog").click();
+      ok("several chips can be on at once: the dog's box joins the face's", boxes().join() === "Face 1,dog" && chip("dog").classList.contains("on") && chip("face").classList.contains("on"), boxes().join());
+      ok("...an object's box is labelled with its class and score", document.querySelector('#analysis-photo .an-box-object span').textContent === "dog 0.87");
+      chip("wide").click();
+      ok("clicking a camera chip draws nothing", boxes().join() === "Face 1,dog");
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("the choice is remembered for the next report", !!tick() && tick().checked && boxes().length === 2);
-      tick().checked = false;
-      tick().dispatchEvent(new Event("change"));
-      ok("unticking it removes the boxes", boxes().length === 0);
+      ok("the chips that are on stay on for the next report", chip("face").classList.contains("on") && chip("dog").classList.contains("on") && boxes().join() === "Face 1,dog", boxes().join());
+      chip("face").click();
+      ok("clicking an on chip again removes its boxes", document.querySelectorAll("#analysis-photo .an-box-face").length === 0 && boxes().join() === "dog" && !chip("face").classList.contains("on"));
+      chip("dog").click();
+      chip("person").click();
+      ok("the person chip draws the person box", boxes().join() === "Person 1");
+      chip("person").click();
+      const plain = CANNED.photo_analysis;
+      CANNED.photo_analysis = Object.assign({}, plain, { overlay: null, sections: plain.sections.map((s) => (s.chips ? { ...s, rows: [{ ...s.rows[0], value: null }] } : s)) });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("a frame with no tags shows a dash on the line", document.querySelector('#analysis-panel [data-section="tags"] .an-dash') && !document.querySelector('#analysis-panel [data-section="tags"] .an-chip'));
       CANNED.photo_analysis = plain;
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("a frame with nobody detected draws no boxes and no toggle", !tick() && boxes().length === 0);
-      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
 
       // Going back to Develop opens the photo the context now points at.
       developContext.index = 1;
