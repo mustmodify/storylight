@@ -17,6 +17,7 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod resume;
 mod ingest_cmds;
 mod landing;
 mod lens;
@@ -2434,6 +2435,7 @@ fn main() {
                         lens::warm(&catalog);
                     });
                 }
+                resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
