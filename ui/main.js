@@ -1771,6 +1771,19 @@ Bus.on("task/", async (payload, msg) => {
 // task with live progress. Everything here is fed by `tasks://changed` events.
 
 let tasksList = [];
+/// Tasks whose Cancel was pressed (ids), so the button says so until the task ends.
+const tasksCancelling = new Set();
+
+/// Ask the backend to stop task `id` (the generic task.cancel).
+function cancelTask(id) {
+  tasksCancelling.add(id);
+  renderTasksPanel();
+  Bus.request("task.cancel", { task: id }).catch((e) => {
+    tasksCancelling.delete(id);
+    renderTasksPanel();
+    slog(`cancel task ${id} failed: ${e}`, "warn");
+  });
+}
 
 function renderTasksButton() {
   const btn = $("tasks-btn");
@@ -1811,12 +1824,18 @@ function renderTasksPanel() {
         : t.state === "running"
           ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
           : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
+      // A running task that can be stopped has a Cancel button (task.cancel, #588 4b). It reads "Cancelling..." once
+      // pressed, until the task ends and the row changes.
+      const cancel = t.state === "running" && t.cancellable
+        ? `<button type="button" class="task-cancel link" data-task="${t.id}"${tasksCancelling.has(t.id) ? " disabled" : ""}>${tasksCancelling.has(t.id) ? "Cancelling..." : "Cancel"}</button>`
+        : "";
       return `<div class="task-row ${t.state}${waiting ? " waiting" : ""}">
-        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span></div>
+        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span>${cancel}</div>
         ${body}</div>`;
     })
     .join("");
   panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
+  panel.querySelectorAll(".task-cancel").forEach((b) => (b.onclick = () => cancelTask(Number(b.dataset.task))));
 }
 
 listen("tasks://changed", (ev) => {

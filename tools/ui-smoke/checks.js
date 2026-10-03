@@ -204,6 +204,29 @@
     }
   });
 
+  // --- the Tasks panel offers Cancel on a task that can be stopped (#588 4b) ------------------
+  section("tasks cancel", () => {
+    const saved = { list: tasksList, open: !$("tasks-panel").hidden, calls: window.__SL_CALLS.length };
+    try {
+      const row = (id, extra) => ({ id, kind: "mcp", label: `Claude: t${id}`, state: "running", waiting: false, cancellable: false, done: 1, total: 4, started_ms: Date.now(), finished_ms: null, detail: "", ...extra });
+      tasksList = [row(1, { cancellable: true }), row(2, {}), row(3, { cancellable: true, state: "done", finished_ms: Date.now() })];
+      renderTasksPanel();
+      const buttons = [...$("tasks-panel").querySelectorAll(".task-cancel")];
+      ok("a running task that can be stopped has a Cancel button", buttons.length === 1 && buttons[0].dataset.task === "1" && buttons[0].textContent === "Cancel", String(buttons.length));
+      ok("...and a task that cannot be stopped, or has ended, has none", !$("tasks-panel").textContent.includes("t2 Cancel") && buttons.length === 1);
+      buttons[0].click();
+      const sent = window.__SL_CALLS.slice(saved.calls).filter((c) => c.cmd === "bus_request" && c.args.topic === "task.cancel");
+      ok("pressing it sends task.cancel for that task", sent.length === 1 && sent[0].args.payload.task === 1, JSON.stringify(sent.map((c) => c.args)));
+      const after = $("tasks-panel").querySelector(".task-cancel");
+      ok("...and the button says it is cancelling, and cannot be pressed twice", after.disabled && after.textContent === "Cancelling...");
+    } finally {
+      tasksCancelling.clear();
+      tasksList = saved.list;
+      renderTasksPanel();
+      window.__SL_CALLS.length = saved.calls;
+    }
+  });
+
   // --- a frame that could not be measured never wins (#373) --------------------------------
   section("unmeasured frames", () => {
     const saved = qualityScores;

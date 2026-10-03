@@ -124,16 +124,19 @@ fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
 
 // Highlights / Shadows recover or open a weighted part of the range; Whites /
 // Blacks move the endpoints, which is why pulling Blacks down crushes.
-fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks_in: f32) -> vec3<f32> {
+fn tone(c: vec3<f32>, highlights_in: f32, shadows_in: f32, whites_in: f32, blacks_in: f32) -> vec3<f32> {
     var col = c;
     let l = luma(col);
     // A raw's Highlights and Whites act after its default look, on what is
     // shown (see `top_tone`): before it, scene 0.3 to 1.0 is squeezed into the
     // top 20 display levels and the sliders moved a raw by a few levels.
     let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
+    // A raw's Blacks, Shadows, Highlights and Whites act after its look, as Lightroom's measured effect:
+    // `lr_lift` in display_encode (#543).
     let highlights = select(highlights_in, 0.0, raw_look);
     let whites = select(whites_in, 0.0, raw_look);
-    let blacks = select(blacks_in, 0.0, raw_look); // a raw's Blacks acts after its look: `lr_lift` in display_encode (#543)
+    let blacks = select(blacks_in, 0.0, raw_look);
+    let shadows = select(shadows_in, 0.0, raw_look);
 
     let lb = l * G_RATIO; // the local brightness the weights read (#650)
     let hw = smoothstep(0.35, 1.0, lb);
@@ -150,43 +153,39 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks_i
 }
 
 // ---- Lightroom's Light sliders as measured (crates/pipeline/src/lr_tone.rs, todo #543) -------------------
-// For a raw, Blacks acts after its default look, on what the screen shows: a table of how many display levels
-// Lightroom moved a pixel, by slider value and by the pixel's display luma, applied as a neutral lift or drop.
-// A test pins each table to the Rust copy.
+// For a raw the five Light sliders act after its default look, on what the screen shows: a table of how many
+// display levels Lightroom moved a pixel, by slider value and by the pixel's display luma, read from a texture
+// (binding 8: 9 tones wide, each slider 11 value rows tall, the five stacked in the order below) and applied as
+// one neutral lift. The value rows are 0.2 apart from -1 to 1. A test pins the order and the tone knots.
+@group(0) @binding(8) var lr_tbl: texture_2d<f32>;
+const LR_ROW_BLACKS = 0;
+const LR_ROW_SHADOWS = 11;
+const LR_ROW_HIGHLIGHTS = 22;
+const LR_ROW_WHITES = 33;
+const LR_ROW_CONTRAST = 44;
 var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(
     0.031373, 0.094118, 0.188235, 0.313725, 0.439216, 0.564706, 0.690196, 0.815686, 0.941176,
 );
-var<private> LR_BLACKS_VALUES: array<f32, 7> = array<f32, 7>(-1.00, -0.60, -0.20, 0.00, 0.40, 0.80, 1.00);
-var<private> LR_BLACKS_ROWS: array<f32, 63> = array<f32, 63>(
-    -0.06235, -0.14641, -0.16078, -0.12523, -0.09660, -0.07098, -0.04510, -0.02209, -0.00654,
-    -0.04353, -0.08719, -0.09124, -0.07072, -0.05451, -0.04000, -0.02536, -0.01242, -0.00366,
-    -0.02471, -0.02797, -0.02170, -0.01621, -0.01242, -0.00902, -0.00562, -0.00275, -0.00078,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    0.03569, 0.04065, 0.03778, 0.03386, 0.02928, 0.02183, 0.01373, 0.00627, 0.00170,
-    0.06039, 0.07804, 0.08235, 0.07980, 0.07118, 0.05255, 0.03176, 0.01431, 0.00333,
-    0.07275, 0.09673, 0.10464, 0.10278, 0.09212, 0.06791, 0.04078, 0.01833, 0.00415,
-);
 
-// One row of a table at tone `y`: linear between the knots, held at the ends.
-fn lr_row(rows: ptr<private, array<f32, 63>>, r: i32, y: f32) -> f32 {
+// One value row of a table at tone `y`: linear between the tone knots, held at the ends.
+fn lr_row(base: i32, r: i32, y: f32) -> f32 {
     let yy = clamp(y, LR_TONE_Y[0], LR_TONE_Y[8]);
     var j = 0;
     for (var k = 0; k < 7; k = k + 1) {
         if (yy > LR_TONE_Y[k + 1]) { j = k + 1; }
     }
     let ty = clamp((yy - LR_TONE_Y[j]) / (LR_TONE_Y[j + 1] - LR_TONE_Y[j]), 0.0, 1.0);
-    return mix((*rows)[r * 9 + j], (*rows)[r * 9 + j + 1], ty);
+    let a = textureLoad(lr_tbl, vec2<i32>(j, base + r), 0).r;
+    let b = textureLoad(lr_tbl, vec2<i32>(j + 1, base + r), 0).r;
+    return mix(a, b, ty);
 }
 
 // The effect at slider value `v` and display luma `y`, as a share of 255.
-fn lr_effect(rows: ptr<private, array<f32, 63>>, vals: ptr<private, array<f32, 7>>, v_in: f32, y: f32) -> f32 {
-    let v = clamp(v_in, (*vals)[0], (*vals)[6]);
-    var i = 0;
-    for (var k = 0; k < 5; k = k + 1) {
-        if (v > (*vals)[k + 1]) { i = k + 1; }
-    }
-    let tv = clamp((v - (*vals)[i]) / max((*vals)[i + 1] - (*vals)[i], 1e-6), 0.0, 1.0);
-    return mix(lr_row(rows, i, y), lr_row(rows, i + 1, y), tv);
+fn lr_effect(base: i32, v_in: f32, y: f32) -> f32 {
+    let pos = (clamp(v_in, -1.0, 1.0) + 1.0) * 5.0;
+    let i = min(i32(floor(pos)), 9);
+    let tv = pos - f32(i);
+    return mix(lr_row(base, i, y), lr_row(base, i + 1, y), tv);
 }
 
 fn srgb_decode_scalar(x: f32) -> f32 {
@@ -775,7 +774,9 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = tone(c, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.z + G_LOCAL.sh, params.vib_tone.w + G_LOCAL.wh, params.blacks_curve.x + G_LOCAL.bl);
 
     // Contrast pivots on middle grey so it does not shift overall brightness.
-    let k = contrast_exponent(params.ev_contrast.y + G_LOCAL.contrast);
+    // (A raw's Contrast is Lightroom's measured effect after its look: `lr_lift` in display_encode, #543.)
+    let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
+    let k = contrast_exponent(select(params.ev_contrast.y + G_LOCAL.contrast, 0.0, raw_look));
     let pivot = vec3<f32>(0.18);
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));
@@ -865,9 +866,14 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
     if (((i32(params.geom.w) >> 5) & 1) == 1) {
         let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
-        col = top_tone(col, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.w + G_LOCAL.wh);
+        // The five Light sliders, Lightroom's measured effect, as one neutral lift by the pixel's display tone (#543).
         let yb = srgb_scalar(clamp(luma(col), 0.0, 1.0));
-        col = lr_lift(col, lr_effect(&LR_BLACKS_ROWS, &LR_BLACKS_VALUES, params.blacks_curve.x + G_LOCAL.bl, yb));
+        let lift = lr_effect(LR_ROW_BLACKS, params.blacks_curve.x + G_LOCAL.bl, yb)
+            + lr_effect(LR_ROW_SHADOWS, params.vib_tone.z + G_LOCAL.sh, yb)
+            + lr_effect(LR_ROW_HIGHLIGHTS, params.vib_tone.y + G_LOCAL.hi, yb)
+            + lr_effect(LR_ROW_WHITES, params.vib_tone.w + G_LOCAL.wh, yb)
+            + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
+        col = lr_lift(col, lift);
     }
     return srgb_encode(col);
 }
