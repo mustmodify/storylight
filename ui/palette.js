@@ -6,8 +6,8 @@
 //   /show pn                     view words: /search /s, /winnow, /show, /back
 //
 // The strip hovers over the page (fixed, popover tier), so the page under it stays put. In Develop
-// it is still an in-flow row (class `push`) so the viewport follows by its ResizeObserver and the
-// strip never covers the photo.
+// it floats the same way, over the photo's native window, which has a hole cut in it where the
+// strip is (paletteSyncCutout) because that window paints above every HTML element.
 // This file is the component. The word table and the matching are in ui/palette-words.js
 // (pure, tested on their own); what is open and selected is answered by hooks in
 // ui/library.js (paletteTargets, paletteSelection, paletteStacks, markTarget, paletteGoTo).
@@ -397,6 +397,21 @@ function paletteStageB(entry, rest, p, spaced = false) {
 
 // ------------------------------------------------------------------ drawing
 
+/// The hole in Develop's photo window (#683): the native photo paints above every HTML element, so
+/// the strip's rectangle (the line, the status and the list, as they are now) is cut out of it and
+/// the page shows through. Sent only when it changed; nothing, or null, when the strip is closed or
+/// Develop is not showing.
+let paletteCut = "";
+function paletteSyncCutout() {
+  const el = $("palette");
+  const on = palette.open && views.develop.classList.contains("active") && !el.hidden;
+  const r = on ? el.getBoundingClientRect() : null;
+  const key = r ? `${r.x},${r.y},${r.width},${r.height}` : "";
+  if (key === paletteCut) return;
+  paletteCut = key;
+  invoke("set_viewport_cutout", r ? { x: r.x, y: r.y, w: r.width, h: r.height } : { x: null, y: null, w: null, h: null }).catch(() => {});
+}
+
 function paletteDraw() {
   const input = $("palette-input");
   let c = paletteCompute(input.value);
@@ -423,12 +438,14 @@ function paletteDraw() {
   $("palette-status").classList.remove("error");
   list.querySelector(".palette-row.sel")?.scrollIntoView({ block: "nearest" });
   markTarget(c.marks);
+  paletteSyncCutout();
 }
 
 function paletteSay(text, isError = true) {
   const el = $("palette-status");
   el.textContent = text;
   el.classList.toggle("error", isError);
+  paletteSyncCutout();
 }
 
 // ------------------------------------------------------------------ doing
@@ -503,8 +520,6 @@ function paletteApplyEdge() {
 function paletteOpen() {
   if (palette.open) return $("palette-input").focus();
   paletteApplyEdge();
-  // Develop's photo is a native window that paints over the page, so there the strip stays in the flow (#683).
-  $("palette").classList.toggle("push", views.develop.classList.contains("active"));
   palette.open = true;
   palette.returnTo = document.activeElement;
   palette.sel = 0;
@@ -531,6 +546,7 @@ function paletteClose() {
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1 };
   $("palette").hidden = true;
+  paletteSyncCutout();
   markTarget([]);
   const back = palette.returnTo;
   palette.returnTo = null;
@@ -605,6 +621,9 @@ $("palette-list").addEventListener("click", (e) => {
 });
 
 // The Settings choice (a select in the Settings dialog): applies at once, even while open.
+// The strip's size changes with fonts, wrapping and the window; the explicit syncs above cover the rest.
+if (typeof ResizeObserver === "function") new ResizeObserver(paletteSyncCutout).observe($("palette"));
+
 const paletteEdgeSelect = $("palette-edge");
 if (paletteEdgeSelect) {
   paletteEdgeSelect.value = paletteSetting("edge", "top");
