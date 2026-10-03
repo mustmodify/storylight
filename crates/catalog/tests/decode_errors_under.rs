@@ -9,6 +9,10 @@ fn the_list_of_a_folder_has_its_own_files_and_its_subfolders_but_not_a_sibling_w
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let (cat, _) = Catalog::open_at(&d.join("t.slcat"), None, None).unwrap();
+    // a failure is recorded only for a photo of a registered collection (#261)
+    for c in ["E:/Photos/Shoot", "E:/Photos/Shoot/sub", "E:/Photos/Shoot2", "E:/Photos/Shoo", "E:/Photos/Other"] {
+        cat.collection_add(c, "c", "import").unwrap();
+    }
     for p in ["E:/Photos/Shoot/a.cr3", "E:/Photos/Shoot/sub/b.cr3", "E:/Photos/Shoot2/c.cr3", "E:/Photos/Shoo/d.cr3", "E:/Photos/Other/e.cr3"] {
         cat.set_decode_error(p, "bad").unwrap();
     }
