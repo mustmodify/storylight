@@ -396,6 +396,30 @@ fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) 
     (texture, view)
 }
 
+/// Lightroom's measured slider effects (`lr_tone`, #543) as a texture the display and histogram shaders read with
+/// `textureLoad`: one f32 per texel, [`lr_tone::TABLE_WIDTH`] wide, the five tables stacked. A table in the shader's
+/// own text (five arrays of 99 floats) cost the histogram shader two more seconds to compile.
+fn lr_table_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texels = lr_tone::table_texels();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lr-tone-table"),
+        size: wgpu::Extent3d { width: lr_tone::TABLE_WIDTH, height: lr_tone::TABLE_HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(lr_tone::TABLE_WIDTH * 4), rows_per_image: Some(lr_tone::TABLE_HEIGHT) },
+        wgpu::Extent3d { width: lr_tone::TABLE_WIDTH, height: lr_tone::TABLE_HEIGHT, depth_or_array_layers: 1 },
+    );
+    texture.create_view(&Default::default())
+}
+
 fn no_base_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("no-base"),
@@ -1437,6 +1461,17 @@ impl HistogramPass {
                     },
                     count: None,
                 },
+                // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1811,6 +1846,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -1900,6 +1946,8 @@ pub struct Viewport {
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// Lightroom's measured slider effects ([`lr_table_view`]).
+    lr_view: wgpu::TextureView,
     /// What is on each raster layer, by the name the caller gave it (an empty one: nothing).
     raster_tags: Vec<String>,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
@@ -2078,6 +2126,7 @@ impl Viewport {
         });
         queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
         let (rasters_tex, rasters_view) = rasters_texture(&device);
+        let lr_view = lr_table_view(&device, &queue);
 
         let demosaic = DemosaicPass::new(&device);
         let denoise = DenoisePass::new(&device);
@@ -2130,6 +2179,7 @@ impl Viewport {
             masks_buf,
             rasters_tex,
             rasters_view,
+            lr_view,
             raster_tags: vec![String::new(); masks::MAX_RASTERS],
             preview_bind_group: None,
             preview_dims: None,
@@ -2472,6 +2522,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
             ],
         })
     }
@@ -3068,6 +3119,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 ],
             })
         });
@@ -3171,6 +3223,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 ],
             })
         });
@@ -4303,6 +4356,7 @@ mod tests {
         );
         let no_base = no_base_view(device, queue);
         let no_rasters = rasters_texture(device);
+        let no_lr = lr_table_view(device, queue);
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-no-masks"),
             size: (masks::BUFFER_FLOATS * 4) as u64,
@@ -4360,6 +4414,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
             ],
         });
 

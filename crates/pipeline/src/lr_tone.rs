@@ -104,6 +104,20 @@ pub const CONTRAST: Effect = Effect {
     ],
 };
 
+/// The texture the shaders read: [`TABLE_WIDTH`] texels wide ([`TONE_KNOTS`]), each table's [`VALUE_KNOTS`] rows
+/// stacked in the order Blacks, Shadows, Highlights, Whites, Contrast ([`TABLE_HEIGHT`] rows).
+pub const TABLE_WIDTH: u32 = 9;
+pub const TABLE_HEIGHT: u32 = 55;
+
+/// The five tables as the texels of that texture, row by row.
+pub fn table_texels() -> Vec<f32> {
+    let mut out = Vec::with_capacity((TABLE_WIDTH * TABLE_HEIGHT) as usize);
+    for e in [&BLACKS, &SHADOWS, &HIGHLIGHTS, &WHITES, &CONTRAST] {
+        out.extend_from_slice(&e.rows);
+    }
+    out
+}
+
 impl Effect {
     /// The change in display level (as a share of 255) at slider value `v` (-1..1) for a pixel whose display
     /// luma is `y` (0..1): linear between the knots in both, held at the ends.
@@ -203,26 +217,36 @@ mod tests {
         }
     }
 
-    /// The shader's copy of every table is this one.
+    /// The shader reads the tables from a texture and reads its place in them from a few constants: the five tables
+    /// stacked in this order, the value knots 0.2 apart (it works the row out by arithmetic), the tone knots its own copy.
     #[test]
-    fn the_shader_tables_match() {
+    fn the_shader_reads_the_tables_where_they_are() {
         let src = include_str!("shaders/pipeline_common.wgsl");
-        let read = |head: &str, n: usize| -> Vec<f32> {
-            let start = src.find(head).unwrap_or_else(|| panic!("{head} in the shader")) + head.len();
-            let body = &src[start..start + src[start..].find(");").unwrap()];
-            let nums: Vec<f32> = body.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
-            assert_eq!(nums.len(), n, "{head}");
-            nums
-        };
-        for (a, b) in read("var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(", 9).iter().zip(TONE_KNOTS.iter()) {
-            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
-        }
-        assert_eq!(read("var<private> LR_VALUES: array<f32, 11> = array<f32, 11>(", 11), VALUE_KNOTS.to_vec());
+        assert_eq!(table_texels().len(), (TABLE_WIDTH * TABLE_HEIGHT) as usize);
         for (name, e) in all() {
-            let head = format!("var<private> LR_{}_ROWS: array<f32, 99> = array<f32, 99>(", name.to_uppercase());
-            for (a, b) in read(&head, 99).iter().zip(e.rows.iter()) {
-                assert!((a - b).abs() < 1e-6, "{name}: {a} vs {b}");
-            }
+            let k = VALUE_KNOTS.len();
+            let at = match name {
+                "blacks" => 0,
+                "shadows" => 1,
+                "highlights" => 2,
+                "whites" => 3,
+                _ => 4,
+            };
+            assert_eq!(&table_texels()[at * k * 9..(at + 1) * k * 9], &e.rows[..], "{name}");
+            let konst = format!("const LR_ROW_{} = {};", name.to_uppercase(), at * k);
+            assert!(src.contains(&konst), "{konst}");
+        }
+        for (i, v) in VALUE_KNOTS.iter().enumerate() {
+            assert!((v - (-1.0 + 0.2 * i as f32)).abs() < 1e-6, "value knot {i} is {v}: the shader steps by 0.2");
+        }
+        assert!(src.contains("(clamp(v_in, -1.0, 1.0) + 1.0) * 5.0"));
+        let head = "var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(";
+        let start = src.find(head).expect("LR_TONE_Y in the shader") + head.len();
+        let body = &src[start..start + src[start..].find(");").unwrap()];
+        let nums: Vec<f32> = body.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        assert_eq!(nums.len(), 9);
+        for (a, b) in nums.iter().zip(TONE_KNOTS.iter()) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
         }
     }
 }

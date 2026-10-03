@@ -153,99 +153,39 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows_in: f32, whites_in: f32, black
 }
 
 // ---- Lightroom's Light sliders as measured (crates/pipeline/src/lr_tone.rs, todo #543) -------------------
-// For a raw, Blacks acts after its default look, on what the screen shows: a table of how many display levels
-// Lightroom moved a pixel, by slider value and by the pixel's display luma, applied as a neutral lift or drop.
-// A test pins each table to the Rust copy.
+// For a raw the five Light sliders act after its default look, on what the screen shows: a table of how many
+// display levels Lightroom moved a pixel, by slider value and by the pixel's display luma, read from a texture
+// (binding 8: 9 tones wide, each slider 11 value rows tall, the five stacked in the order below) and applied as
+// one neutral lift. The value rows are 0.2 apart from -1 to 1. A test pins the order and the tone knots.
+@group(0) @binding(8) var lr_tbl: texture_2d<f32>;
+const LR_ROW_BLACKS = 0;
+const LR_ROW_SHADOWS = 11;
+const LR_ROW_HIGHLIGHTS = 22;
+const LR_ROW_WHITES = 33;
+const LR_ROW_CONTRAST = 44;
 var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(
     0.031373, 0.094118, 0.188235, 0.313725, 0.439216, 0.564706, 0.690196, 0.815686, 0.941176,
 );
-var<private> LR_VALUES: array<f32, 11> = array<f32, 11>(-1.0, -0.8, -0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0);
-var<private> LR_BLACKS_ROWS: array<f32, 99> = array<f32, 99>(
-    -0.06235, -0.14641, -0.16078, -0.12523, -0.09660, -0.07098, -0.04510, -0.02209, -0.00654,
-    -0.05294, -0.11680, -0.12601, -0.09797, -0.07556, -0.05549, -0.03523, -0.01725, -0.00510,
-    -0.04353, -0.08719, -0.09124, -0.07072, -0.05451, -0.04000, -0.02536, -0.01242, -0.00366,
-    -0.03412, -0.05758, -0.05647, -0.04346, -0.03346, -0.02451, -0.01549, -0.00758, -0.00222,
-    -0.02471, -0.02797, -0.02170, -0.01621, -0.01242, -0.00902, -0.00562, -0.00275, -0.00078,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    0.01784, 0.02033, 0.01889, 0.01693, 0.01464, 0.01092, 0.00686, 0.00314, 0.00085,
-    0.03569, 0.04065, 0.03778, 0.03386, 0.02928, 0.02183, 0.01373, 0.00627, 0.00170,
-    0.04804, 0.05935, 0.06007, 0.05683, 0.05023, 0.03719, 0.02275, 0.01029, 0.00252,
-    0.06039, 0.07804, 0.08235, 0.07980, 0.07118, 0.05255, 0.03176, 0.01431, 0.00333,
-    0.07275, 0.09673, 0.10464, 0.10278, 0.09212, 0.06791, 0.04078, 0.01833, 0.00415,
-);
-var<private> LR_SHADOWS_ROWS: array<f32, 99> = array<f32, 99>(
-    -0.03529, -0.06980, -0.09000, -0.09412, -0.07922, -0.04843, -0.02000, -0.01039, -0.00490,
-    -0.02863, -0.05471, -0.06765, -0.06961, -0.05804, -0.03510, -0.01451, -0.00745, -0.00333,
-    -0.02196, -0.03961, -0.04529, -0.04510, -0.03686, -0.02176, -0.00902, -0.00451, -0.00176,
-    -0.01529, -0.02451, -0.02294, -0.02059, -0.01569, -0.00843, -0.00353, -0.00157, -0.00020,
-    -0.00922, -0.01425, -0.01516, -0.01412, -0.01085, -0.00614, -0.00275, -0.00118, -0.00026,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    0.00824, 0.00824, 0.00980, 0.01020, 0.00863, 0.00471, 0.00157, 0.00078, 0.00039,
-    0.02059, 0.03033, 0.03425, 0.03072, 0.02301, 0.01242, 0.00549, 0.00261, 0.00105,
-    0.03578, 0.04271, 0.04408, 0.03850, 0.02817, 0.01484, 0.00618, 0.00307, 0.00101,
-    0.05098, 0.05510, 0.05392, 0.04627, 0.03333, 0.01725, 0.00686, 0.00353, 0.00098,
-    0.06618, 0.06748, 0.06376, 0.05405, 0.03850, 0.01967, 0.00755, 0.00399, 0.00095,
-);
-var<private> LR_HIGHLIGHTS_ROWS: array<f32, 99> = array<f32, 99>(
-    0.00039, -0.00000, -0.00314, -0.00824, -0.02000, -0.04588, -0.09059, -0.12118, -0.07451,
-    0.00000, -0.00078, -0.00353, -0.00765, -0.01529, -0.03118, -0.06059, -0.08392, -0.05784,
-    -0.00039, -0.00157, -0.00392, -0.00706, -0.01059, -0.01647, -0.03059, -0.04667, -0.04118,
-    0.00000, 0.00000, -0.00118, -0.00235, -0.00392, -0.00588, -0.01529, -0.02549, -0.01843,
-    0.00000, -0.00039, -0.00118, -0.00255, -0.00471, -0.00902, -0.01608, -0.01980, -0.01333,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    0.00000, 0.00000, 0.00039, 0.00118, 0.00196, 0.00275, 0.00745, 0.01255, 0.00863,
-    0.00039, 0.00098, 0.00275, 0.00510, 0.00941, 0.01843, 0.03157, 0.03804, 0.02882,
-    0.00000, 0.00000, 0.00157, 0.00353, 0.00588, 0.00863, 0.02235, 0.03608, 0.02235,
-    0.00078, 0.00235, 0.00588, 0.01098, 0.02392, 0.05098, 0.08235, 0.08745, 0.05686,
-    0.00157, 0.00471, 0.01020, 0.01843, 0.04196, 0.09333, 0.14235, 0.13882, 0.09137,
-);
-var<private> LR_WHITES_ROWS: array<f32, 99> = array<f32, 99>(
-    -0.00039, -0.00248, -0.00719, -0.01686, -0.03438, -0.05490, -0.07869, -0.10013, -0.08562,
-    -0.00039, -0.00209, -0.00614, -0.01425, -0.02856, -0.04510, -0.06379, -0.08013, -0.06791,
-    -0.00039, -0.00170, -0.00510, -0.01163, -0.02275, -0.03529, -0.04889, -0.06013, -0.05020,
-    -0.00039, -0.00131, -0.00405, -0.00902, -0.01693, -0.02549, -0.03399, -0.04013, -0.03248,
-    -0.00039, -0.00092, -0.00301, -0.00641, -0.01111, -0.01569, -0.01908, -0.02013, -0.01477,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    0.00020, 0.00059, 0.00163, 0.00379, 0.00732, 0.01098, 0.01497, 0.01974, 0.01673,
-    0.00039, 0.00118, 0.00327, 0.00758, 0.01464, 0.02196, 0.02993, 0.03948, 0.03346,
-    0.00137, 0.00353, 0.01026, 0.02310, 0.04291, 0.05961, 0.07477, 0.07905, 0.04379,
-    0.00235, 0.00588, 0.01725, 0.03863, 0.07118, 0.09725, 0.11961, 0.11863, 0.05412,
-    0.00333, 0.00824, 0.02425, 0.05415, 0.09944, 0.13490, 0.16444, 0.15820, 0.06444,
-);
-var<private> LR_CONTRAST_ROWS: array<f32, 99> = array<f32, 99>(
-    0.06255, 0.08098, 0.08725, 0.06549, 0.01549, -0.04392, -0.08098, -0.08490, -0.05549,
-    0.04971, 0.06461, 0.06990, 0.05265, 0.01255, -0.03529, -0.06490, -0.06775, -0.04412,
-    0.03686, 0.04824, 0.05255, 0.03980, 0.00961, -0.02667, -0.04882, -0.05059, -0.03275,
-    0.02402, 0.03186, 0.03520, 0.02696, 0.00667, -0.01804, -0.03275, -0.03343, -0.02137,
-    0.01118, 0.01549, 0.01784, 0.01412, 0.00373, -0.00941, -0.01667, -0.01627, -0.01000,
-    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
-    -0.01049, -0.01637, -0.01931, -0.01588, -0.00422, 0.01069, 0.01843, 0.01755, 0.01059,
-    -0.02098, -0.03275, -0.03863, -0.03176, -0.00843, 0.02137, 0.03686, 0.03510, 0.02118,
-    -0.02794, -0.04804, -0.05794, -0.04784, -0.01294, 0.03196, 0.05520, 0.05255, 0.03157,
-    -0.03490, -0.06333, -0.07725, -0.06392, -0.01745, 0.04255, 0.07353, 0.07000, 0.04196,
-    -0.04186, -0.07863, -0.09657, -0.08000, -0.02196, 0.05314, 0.09186, 0.08745, 0.05235,
-);
 
-// One row of a table at tone `y`: linear between the knots, held at the ends.
-fn lr_row(rows: ptr<private, array<f32, 99>>, r: i32, y: f32) -> f32 {
+// One value row of a table at tone `y`: linear between the tone knots, held at the ends.
+fn lr_row(base: i32, r: i32, y: f32) -> f32 {
     let yy = clamp(y, LR_TONE_Y[0], LR_TONE_Y[8]);
     var j = 0;
     for (var k = 0; k < 7; k = k + 1) {
         if (yy > LR_TONE_Y[k + 1]) { j = k + 1; }
     }
     let ty = clamp((yy - LR_TONE_Y[j]) / (LR_TONE_Y[j + 1] - LR_TONE_Y[j]), 0.0, 1.0);
-    return mix((*rows)[r * 9 + j], (*rows)[r * 9 + j + 1], ty);
+    let a = textureLoad(lr_tbl, vec2<i32>(j, base + r), 0).r;
+    let b = textureLoad(lr_tbl, vec2<i32>(j + 1, base + r), 0).r;
+    return mix(a, b, ty);
 }
 
 // The effect at slider value `v` and display luma `y`, as a share of 255.
-fn lr_effect(rows: ptr<private, array<f32, 99>>, v_in: f32, y: f32) -> f32 {
-    let v = clamp(v_in, -1.0, 1.0);
-    var i = 0;
-    for (var k = 0; k < 9; k = k + 1) {
-        if (v > LR_VALUES[k + 1]) { i = k + 1; }
-    }
-    let tv = clamp((v - LR_VALUES[i]) / (LR_VALUES[i + 1] - LR_VALUES[i]), 0.0, 1.0);
-    return mix(lr_row(rows, i, y), lr_row(rows, i + 1, y), tv);
+fn lr_effect(base: i32, v_in: f32, y: f32) -> f32 {
+    let pos = (clamp(v_in, -1.0, 1.0) + 1.0) * 5.0;
+    let i = min(i32(floor(pos)), 9);
+    let tv = pos - f32(i);
+    return mix(lr_row(base, i, y), lr_row(base, i + 1, y), tv);
 }
 
 fn srgb_decode_scalar(x: f32) -> f32 {
@@ -928,11 +868,11 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
         // The five Light sliders, Lightroom's measured effect, as one neutral lift by the pixel's display tone (#543).
         let yb = srgb_scalar(clamp(luma(col), 0.0, 1.0));
-        let lift = lr_effect(&LR_BLACKS_ROWS, params.blacks_curve.x + G_LOCAL.bl, yb)
-            + lr_effect(&LR_SHADOWS_ROWS, params.vib_tone.z + G_LOCAL.sh, yb)
-            + lr_effect(&LR_HIGHLIGHTS_ROWS, params.vib_tone.y + G_LOCAL.hi, yb)
-            + lr_effect(&LR_WHITES_ROWS, params.vib_tone.w + G_LOCAL.wh, yb)
-            + lr_effect(&LR_CONTRAST_ROWS, params.ev_contrast.y + G_LOCAL.contrast, yb);
+        let lift = lr_effect(LR_ROW_BLACKS, params.blacks_curve.x + G_LOCAL.bl, yb)
+            + lr_effect(LR_ROW_SHADOWS, params.vib_tone.z + G_LOCAL.sh, yb)
+            + lr_effect(LR_ROW_HIGHLIGHTS, params.vib_tone.y + G_LOCAL.hi, yb)
+            + lr_effect(LR_ROW_WHITES, params.vib_tone.w + G_LOCAL.wh, yb)
+            + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
     }
     return srgb_encode(col);
