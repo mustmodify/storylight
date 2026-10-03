@@ -2340,6 +2340,28 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
+                // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
+                // first screen has had its work, so the launch itself is no slower.
+                {
+                    let cat = catalog.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(45));
+                        let age = cat.newest_backup_age();
+                        let line = match age {
+                            Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
+                            None => "no catalog backup yet".to_string(),
+                        };
+                        if !storylight_catalog::backup_due(age, std::time::Duration::from_secs(24 * 3600)) {
+                            applog::sys(&format!("{line}; none needed"));
+                            return;
+                        }
+                        match cat.backup_rotate() {
+                            Ok(()) => applog::sys(&format!("{line}; catalog backup rotated at startup")),
+                            Err(e) => applog::warn("sys", &format!("{line}; catalog backup at startup failed: {e}")),
+                        }
+                    });
+                }
                 let drain_lock = std::sync::Arc::new(Mutex::new(()));
                 // XMP sidecar writer. **Woken by the message bus**, not by a
                 // poll: the events that dirty a sidecar announce themselves on

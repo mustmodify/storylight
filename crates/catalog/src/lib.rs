@@ -3812,6 +3812,12 @@ impl Catalog {
     // ---------------------------------------------------------------- backup
 
     /// Rotating backup (`.bak1` newest … `.bak3` oldest) via VACUUM INTO.
+    /// How old the newest backup is (its file's age), or None when there is none yet or its time cannot be read.
+    pub fn newest_backup_age(&self) -> Option<Duration> {
+        let base = self.db_path.as_os_str().to_string_lossy().into_owned();
+        std::fs::metadata(format!("{base}.bak1")).ok()?.modified().ok()?.elapsed().ok()
+    }
+
     pub fn backup_rotate(&self) -> Result<()> {
         let base = self.db_path.as_os_str().to_string_lossy().into_owned();
         let bak = |n: usize| PathBuf::from(format!("{base}.bak{n}"));
@@ -4722,9 +4728,24 @@ fn backup_is_whole(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether a backup taken at startup is due: none yet, or the newest older than `max` (a clock that ran backwards
+/// reads as due too, rather than trusting a date in the future).
+pub fn backup_due(newest_age: Option<Duration>, max: Duration) -> bool {
+    newest_age.map_or(true, |age| age >= max)
+}
+
 #[cfg(test)]
 mod backup_tests {
     use super::*;
+
+    /// #385: the exit backup misses a kill, a crash or a shutdown, so startup takes one when the newest is a day old.
+    #[test]
+    fn a_startup_backup_is_due_when_there_is_none_or_the_newest_is_a_day_old() {
+        let day = Duration::from_secs(24 * 3600);
+        assert!(backup_due(None, day), "no backup yet");
+        assert!(backup_due(Some(day), day) && backup_due(Some(day * 9), day));
+        assert!(!backup_due(Some(day - Duration::from_secs(1)), day), "a fresh one is left alone");
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sl-backup-{name}-{}", std::process::id()));
