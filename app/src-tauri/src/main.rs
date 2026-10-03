@@ -2500,6 +2500,7 @@ fn main() {
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_scan,
             ingest_cmds::ingest_skipped,
+            ingest_cmds::ingest_importing,
             ingest_cmds::ingest_merge,
             ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
