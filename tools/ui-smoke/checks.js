@@ -3364,6 +3364,110 @@
     ok("portrait frames: no other column count covers more", Math.abs(area - best(portrait, 1400, 700)) < 1, `${area} vs ${best(portrait, 1400, 700)}`);
   });
 
+  // --- the stack drawer's chrome: STYLE.md's rows, Utilities, pages below, buttons over the right-most photo (#672) ---
+  section("drawer chrome", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const R = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const near = (a, b) => Math.abs(a - b) <= 2;
+    const photos = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off") && f.getBoundingClientRect().width > 0);
+    // the right edge of the right-most photo that is laid out
+    const rightmost = () => Math.max(...photos().map((f) => f.getBoundingClientRect().right));
+    try {
+      views.library.classList.add("active");
+      const names = "abcdefghij".split("");
+      const mk = (key, list, uuid) => ({ key, uuid, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p", "q"], null)];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-k1"); } catch (e) {}
+
+      expandStack(groupings[0], null);
+      const loupe = document.querySelector(".stack-loupe");
+      loupe.classList.remove("entering", "pv-side"); // docked at the bottom first (a window this size would put it at the side)
+      layoutDrawer();
+      const name = R(".loupe-namerow"), meta = R(".loupe-meta"), actions = R(".loupe-actions"), scroll = R(".loupe-scroll");
+      ok("the header's rows are in STYLE.md's order: name, metadata, actions, then the photos",
+        name.bottom <= meta.top + 1 && meta.bottom <= actions.top + 1 && actions.bottom <= scroll.top + 1, JSON.stringify([name.bottom, meta.top, meta.bottom, actions.top, actions.bottom, scroll.top]));
+      const full = R('[data-act="full"]'), close = R('[data-act="back"]');
+      ok("the size and close buttons are on the name row, close outermost",
+        full.top >= name.top - 1 && close.bottom <= name.bottom + 1 && close.left > full.left, JSON.stringify([full.left, close.left]));
+      ok("the close button's right edge is the right-most photo's right edge", near(close.right, rightmost()), `${close.right} vs ${rightmost()}`);
+      ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
+      const card = loupe.querySelector("#card-stack-utilities");
+      ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
+      ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
+      removeLoupe();
+      expandStack(groupings[1], null);
+      ok("a stack with no uuid has no Dissolve stack", !document.querySelector('.stack-loupe [data-act="dissolve"]'));
+      removeLoupe();
+      expandStack(groupings[0], null);
+      document.querySelector(".stack-loupe").classList.remove("entering", "pv-side");
+      layoutDrawer();
+
+      // the close button stays over the right-most photo after a size change and a resize
+      for (const size of ["l", "s"]) {
+        loupeSize = size;
+        layoutDrawer();
+        ok(`...after S/M/L (${size})`, near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      }
+      const lp = document.querySelector(".stack-loupe");
+      const h0 = lp.style.height;
+      lp.style.height = "300px";
+      layoutDrawer();
+      ok("...and after the drawer is resized", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
+      lp.style.height = h0;
+      layoutDrawer();
+
+      // Utilities > Winnow is the W key (in a drawer tall enough for a page and its footer)
+      lp.style.height = "420px";
+      layoutDrawer();
+      const row = document.querySelector('.stack-loupe [data-util="winnow"]');
+      row.checked = true;
+      row.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("Utilities > Winnow turns Winnow on, like W", winnowOn(), String(winnowOn()));
+      ok("...the row reads as on, and so does the Utilities button", row.checked && document.querySelector("#menu-stack-utilities").classList.contains("on"));
+      const foot = R(".loupe-foot"), nav = R(".loupe-foot .winnow-nav");
+      const lastPhoto = Math.max(...photos().map((f) => f.getBoundingClientRect().bottom));
+      ok("the pages are below the last row of photos", !!nav && nav.top >= lastPhoto - 1, `${nav && nav.top} vs ${lastPhoto}`);
+      ok("...with its right edge at the right-most photo's right edge", !!nav && near(nav.right, rightmost()), `${nav && nav.right} vs ${rightmost()}`);
+      ok("...and no photo overlaps the footer", !!foot && photos().every((f) => f.getBoundingClientRect().bottom <= foot.top + 1));
+      ok("the close button is still over the right-most photo in Winnow", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      press("w");
+      ok("with Winnow off there is no footer", document.querySelector(".loupe-foot").hidden && !winnowOn());
+
+      // docked at the bottom the size button is full height; at the side it is full width
+      const fullBtn = () => document.querySelector('.stack-loupe [data-act="full"]');
+      ok("docked at the bottom the size button says full height", /full height/.test(fullBtn().title), fullBtn().title);
+      lp.classList.add("pv-side");
+      lp.style.width = "560px"; // a side drawer wide enough for its name row
+      layoutDrawer();
+      ok("docked at the side it says full width", /full width/.test(fullBtn().title) && fullBtn().textContent === "→", `${fullBtn().title} ${fullBtn().textContent}`);
+      ok("...and the close button is still over the right-most photo", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      lp.style.width = ""; // the stylesheet's side width; the button widens it
+      fullBtn().click();
+      const view = views.library.getBoundingClientRect();
+      ok("pressing it makes the drawer as wide as the Library view", Math.abs(lp.getBoundingClientRect().width - view.width) <= 2 && /Restore the stack width/.test(fullBtn().title), `${lp.getBoundingClientRect().width} vs ${view.width}`);
+      fullBtn().click();
+      lp.style.width = "";
+      lp.classList.remove("pv-side");
+      layoutDrawer();
+      ok("back at the bottom the size button says full height again", /full height/.test(fullBtn().title), fullBtn().title);
+    } finally {
+      removeLoupe();
+      try { if (winnowOn()) winnowToggle(false); } catch (e) {}
+      loupeSize = saved.size;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; qualityScores = saved.qualityScores;
+      views.library.classList.toggle("active", saved.wasActive);
+    }
+  });
+
   section("winnow in the open stack", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, keys: KEYMAP.winnow, wasActive: views.library.classList.contains("active"), focus: focusFile };
