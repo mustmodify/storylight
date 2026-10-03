@@ -5907,9 +5907,12 @@ function renderHome() {
     shown
       .map((t) => {
         if (t.type === "import") {
-          return `<div class="home-tile home-import" data-t="import">
+          // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
+          // one-click Finish (it needs the card), and nothing is copied unasked (#551)
+          const cut = (homeData && homeData.unfinished_imports) || 0;
+          return `<div class="home-tile home-import" data-t="import"${cut ? ` title="${cut === 1 ? "An import didn't finish" : `${cut} imports didn't finish`}: open Import to finish ${cut === 1 ? "it" : "them"} (the card is needed)"` : ""}>
             <div class="art"><span class="big">+</span></div>
-            <div class="cap">Import photos</div></div>`;
+            <div class="cap">Import photos${cut ? `<br><small class="home-unfinished">${cut === 1 ? "1 import didn't finish" : `${cut} imports didn't finish`}</small>` : ""}</div></div>`;
         }
         if (t.type === "coll") {
           const z = sizeOf(t.i, t.c);

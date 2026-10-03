@@ -5829,6 +5829,31 @@
       results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Home says an import did not finish (#551) ---------------------------------------------------------
+    try {
+      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: views.home.classList.contains("active") };
+      try {
+        views.home.classList.add("active");
+        const base = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: true };
+        homeData = { ...base, unfinished_imports: 0 };
+        renderHome();
+        ok("with every import finished the Import tile says nothing extra", !!document.querySelector(".home-import") && !document.querySelector(".home-import .home-unfinished") && !document.querySelector(".home-import").title, document.querySelector(".home-import")?.innerHTML);
+        homeData = { ...base, unfinished_imports: 1 };
+        renderHome();
+        ok("with one cut-off import the Import tile says so", /1 import didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
+        homeData = { ...base, unfinished_imports: 3 };
+        renderHome();
+        ok("...with the count for several, and where to finish them", /3 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || "") && /open Import to finish them/.test(document.querySelector(".home-import").title), document.querySelector(".home-import")?.title);
+        ok("...and the tile is still the Import tile (data-t)", document.querySelector(".home-import").dataset.t === "import");
+      } finally {
+        homeData = saved.data;
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) views.home.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "home unfinished imports (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings

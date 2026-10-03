@@ -1207,6 +1207,8 @@ pub struct HomeData {
     pub random_stacks: Vec<StackCard>,
     pub recent_photos: Vec<PhotoCard>,
     pub has_any: bool,
+    /// Imports that never finished (the app closed or crashed mid-copy): the Import tile says so (#551).
+    pub unfinished_imports: usize,
 }
 
 /// Up to `k` media paths spread evenly across a folder, by sorted filename.
@@ -1341,7 +1343,8 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .collect();
 
     let has_any = !known.is_empty();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any }
+    let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
