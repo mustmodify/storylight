@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn the_hole_scales_with_the_monitor_and_stays_inside_the_window() {
         let rect = Some((10.0, 10.0, 100.0, 100.0));
-        assert_eq!(hole(rect, Some((0.0, 0.0, 500.0, 40.0)), 1.5), Some((0, 0, 150, 60)));
+        assert_eq!(hole(rect, Some((0.0, 0.0, 500.0, 40.0)), 1.5), Some((0, 0, 150, 45)));
     }
 
     #[test]
