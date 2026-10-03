@@ -1129,7 +1129,9 @@
     .task-row:hover { background: var(--raised); }
     .task-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
     .task-label { font-weight: 600; }
-    .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
+    .task-cancel { margin-left: 10px; font-size: 12px; cursor: pointer; }
+    .task-cancel:disabled { opacity: .55; cursor: default; }
     .task-row.done .task-state { color: var(--good); }
     .task-row.error .task-state { color: var(--bad); }
     .task-row .scan-track { margin-top: 6px; }
