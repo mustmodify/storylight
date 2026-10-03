@@ -4549,7 +4549,7 @@ mod tests {
         let own_before = own();
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg", "d.jpg"]}));
         assert!(!e, "a paste failed: {t}");
-        assert!(t.contains("Light") && t.contains("Colour") && t.contains("Detail") && t.contains("Effects") && !t.contains("Geometry"), "the reply names the groups, the default ones: {t}");
+        assert!(t.contains("Light") && t.contains("Color") && t.contains("Detail") && t.contains("Effects") && !t.contains("Geometry"), "the reply names the groups, the default ones: {t}");
         for f in ["c.jpg", "d.jpg"] {
             assert!((value(f, "exposure") - 1.0).abs() < 1e-6 && value(f, "contrast") == 20.0 && value(f, "temp") == 15.0 && value(f, "sharpen_amount") == 60.0, "{f} has the source's Light, Colour and Detail");
             assert_eq!(value(f, "crop_left"), 0.0, "Geometry is off unless asked for ({f})");
