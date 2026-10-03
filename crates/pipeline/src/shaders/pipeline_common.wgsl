@@ -124,7 +124,7 @@ fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
 
 // Highlights / Shadows recover or open a weighted part of the range; Whites /
 // Blacks move the endpoints, which is why pulling Blacks down crushes.
-fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: f32) -> vec3<f32> {
+fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks_in: f32) -> vec3<f32> {
     var col = c;
     let l = luma(col);
     // A raw's Highlights and Whites act after its default look, on what is
@@ -133,6 +133,7 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: 
     let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
     let highlights = select(highlights_in, 0.0, raw_look);
     let whites = select(whites_in, 0.0, raw_look);
+    let blacks = select(blacks_in, 0.0, raw_look); // a raw's Blacks acts after its look: `lr_lift` in display_encode (#543)
 
     let lb = l * G_RATIO; // the local brightness the weights read (#650)
     let hw = smoothstep(0.35, 1.0, lb);
@@ -146,6 +147,59 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: 
     col = col + vec3<f32>(blacks * 0.12 * bw);
 
     return max(col, vec3<f32>(0.0));
+}
+
+// ---- Lightroom's Light sliders as measured (crates/pipeline/src/lr_tone.rs, todo #543) -------------------
+// For a raw, Blacks acts after its default look, on what the screen shows: a table of how many display levels
+// Lightroom moved a pixel, by slider value and by the pixel's display luma, applied as a neutral lift or drop.
+// A test pins each table to the Rust copy.
+var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(
+    0.031373, 0.094118, 0.188235, 0.313725, 0.439216, 0.564706, 0.690196, 0.815686, 0.941176,
+);
+var<private> LR_BLACKS_VALUES: array<f32, 7> = array<f32, 7>(-1.00, -0.60, -0.20, 0.00, 0.40, 0.80, 1.00);
+var<private> LR_BLACKS_ROWS: array<f32, 63> = array<f32, 63>(
+    -0.06235, -0.14641, -0.16078, -0.12523, -0.09660, -0.07098, -0.04510, -0.02209, -0.00654,
+    -0.04353, -0.08719, -0.09124, -0.07072, -0.05451, -0.04000, -0.02536, -0.01242, -0.00366,
+    -0.02471, -0.02797, -0.02170, -0.01621, -0.01242, -0.00902, -0.00562, -0.00275, -0.00078,
+    0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000,
+    0.03569, 0.04065, 0.03778, 0.03386, 0.02928, 0.02183, 0.01373, 0.00627, 0.00170,
+    0.06039, 0.07804, 0.08235, 0.07980, 0.07118, 0.05255, 0.03176, 0.01431, 0.00333,
+    0.07275, 0.09673, 0.10464, 0.10278, 0.09212, 0.06791, 0.04078, 0.01833, 0.00415,
+);
+
+// One row of a table at tone `y`: linear between the knots, held at the ends.
+fn lr_row(rows: ptr<private, array<f32, 63>>, r: i32, y: f32) -> f32 {
+    let yy = clamp(y, LR_TONE_Y[0], LR_TONE_Y[8]);
+    var j = 0;
+    for (var k = 0; k < 7; k = k + 1) {
+        if (yy > LR_TONE_Y[k + 1]) { j = k + 1; }
+    }
+    let ty = clamp((yy - LR_TONE_Y[j]) / (LR_TONE_Y[j + 1] - LR_TONE_Y[j]), 0.0, 1.0);
+    return mix((*rows)[r * 9 + j], (*rows)[r * 9 + j + 1], ty);
+}
+
+// The effect at slider value `v` and display luma `y`, as a share of 255.
+fn lr_effect(rows: ptr<private, array<f32, 63>>, vals: ptr<private, array<f32, 7>>, v_in: f32, y: f32) -> f32 {
+    let v = clamp(v_in, (*vals)[0], (*vals)[6]);
+    var i = 0;
+    for (var k = 0; k < 5; k = k + 1) {
+        if (v > (*vals)[k + 1]) { i = k + 1; }
+    }
+    let tv = clamp((v - (*vals)[i]) / max((*vals)[i + 1] - (*vals)[i], 1e-6), 0.0, 1.0);
+    return mix(lr_row(rows, i, y), lr_row(rows, i + 1, y), tv);
+}
+
+fn srgb_decode_scalar(x: f32) -> f32 {
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+
+// Move the display luma of `col` (display-linear) by `delta` display levels (as a share of 255), neutrally:
+// the same linear amount on every channel, as a black point moves, so a lift desaturates a little.
+fn lr_lift(col: vec3<f32>, delta: f32) -> vec3<f32> {
+    let l = luma(col);
+    let y = srgb_scalar(clamp(l, 0.0, 1.0));
+    let l2 = srgb_decode_scalar(clamp(y + delta, 0.0, 1.0));
+    return max(col + vec3<f32>(l2 - l), vec3<f32>(0.0));
 }
 
 // Highlights and Whites for a raw, applied to display-linear colour after the
@@ -812,6 +866,8 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
         let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
         col = top_tone(col, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.w + G_LOCAL.wh);
+        let yb = srgb_scalar(clamp(luma(col), 0.0, 1.0));
+        col = lr_lift(col, lr_effect(&LR_BLACKS_ROWS, &LR_BLACKS_VALUES, params.blacks_curve.x + G_LOCAL.bl, yb));
     }
     return srgb_encode(col);
 }
