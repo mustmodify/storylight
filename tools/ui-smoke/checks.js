@@ -8676,7 +8676,7 @@
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
-      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName() };
+      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName(), devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, device, devs: devices };
       const dest = "E:/Photography/2026/Zoo Visit";
       const shot = { path: "D:/DCIM/100CANON/_T1A0201.CR3", filename: "_T1A0201.CR3", captured: "2026-10-05 12:00:00", epoch: 1, size: 10, is_raw: true };
       const mkGroup = (key) => ({ key, name: "Zoo Visit", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false });
@@ -8704,8 +8704,12 @@
         ok("ingest://done ends the import and builds the done card", !importing.has(g.key) && doneCards.get(g.key)?.outcome.copied === 1 && groups[0].imported?.imported_at === "2026-10-26 09:00:00",
           `importing=${importing.has(g.key)} card=${!!doneCards.get(g.key)}`);
 
-        // An import that failed says so and gives the buttons back.
+        // An import that failed says so and gives the buttons back. (Coming back to Import looks for the card again, #675:
+        // the card is there, and reading it gives the same events.)
+        CANNED.ingest_devices = [{ volume_id: "v-smoke", label: "CARD", root: "D:/", file_count: 2, total_bytes: 20 }];
+        CANNED.ingest_scan = [{ ...g }, { ...g2 }];
         showView("import");
+        await wait(60);
         at(g2.key).querySelector('[data-act="import"]').click();
         await wait(60);
         ok("a second import is busy too", importing.has(g2.key));
@@ -8720,6 +8724,10 @@
         importing.delete(g.key);
         importing.delete(g2.key);
         doneCards.delete(g.key);
+        if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
+        if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
+        devices = saved.devs;
+        device = saved.device;
         groups = saved.groups;
         settings = saved.settings;
         window.render();
@@ -8727,6 +8735,75 @@
       }
     } catch (e) {
       results.push({ name: "import answers at once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the Import screen looks for cards each time it is shown; Rescan is in its Utilities menu (#675) ---
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, devs: devices, device, groups, view: activeViewName(), cardSkipped };
+      const card = { volume_id: "v-675", label: "EOS_DIGITAL", root: "F:/", file_count: 2, total_bytes: 20 };
+      const shot = { path: "F:/DCIM/100CANON/_T675.CR3", filename: "_T675.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
+      const ev = { key: "smoke|675|1", name: "Smoke 675", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false };
+      const asked = (n) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "ingest_devices").length;
+      try {
+        devices = [];
+        device = null;
+        groups = [];
+        CANNED.ingest_devices = [];
+        CANNED.ingest_scan = [];
+        showView("home");
+        let n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        ok("showing the Import screen looks for cards (ingest_devices), once", asked(n) === 1, String(asked(n)));
+        ok("...and with none the empty state says where Rescan went", /Utilities.*Rescan cards/.test($("groups").textContent) && !/press Rescan/.test($("groups").textContent), $("groups").textContent);
+
+        CANNED.ingest_devices = [card];
+        CANNED.ingest_scan = [ev];
+        showView("home");
+        n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        ok("a card inserted since is found on the next visit", asked(n) === 1 && devices.length === 1 && !!document.querySelector(`.device-chip[data-vol="v-675"]`) && !!document.querySelector(`.event[data-key="${ev.key}"]`));
+
+        // a revisit with the cards on screen does not blank them while it looks
+        const seen = [];
+        const mo = new MutationObserver(() => seen.push($("groups").textContent));
+        mo.observe($("groups"), { childList: true, subtree: true, characterData: true });
+        showView("home");
+        n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        mo.disconnect();
+        ok("a revisit with cards on screen looks again", asked(n) === 1);
+        ok("...without a 'Looking for cards' or 'Reading' flash over the list", !seen.some((t) => /Looking for cards|Reading /.test(t)), JSON.stringify(seen.slice(0, 3)));
+        ok("...and the chosen card stays chosen", device && device.volume_id === "v-675");
+
+        // the Utilities menu has Rescan cards, and the top bar's button is gone
+        ok("the top bar has no Rescan", !document.getElementById("rescan"));
+        const menu = document.querySelector("#import-actions .hmenu[data-menu='import-utilities']");
+        ok("the Import screen has a Utilities menu", !!menu && /Utilities/.test(menu.textContent));
+        menu.querySelector(".hbtn").click();
+        const row = document.getElementById("rescan-cards");
+        ok("...with a Rescan cards row", !!row && !row.closest(".hcard").hidden && /Rescan cards/.test(row.textContent));
+        n = window.__SL_CALLS.length;
+        row.click();
+        await wait(60);
+        ok("...which looks for cards again", asked(n) === 1);
+        ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
+      } finally {
+        closeHeaderMenus();
+        if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
+        if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
+        devices = saved.devs;
+        device = saved.device;
+        groups = saved.groups;
+        cardSkipped = saved.cardSkipped;
+        window.render();
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "Import looks for cards (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the Library while an import fills a collection (#559, lane B) -----------

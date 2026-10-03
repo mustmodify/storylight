@@ -64,7 +64,6 @@
        "System Health:" drops to its pill (the number is the information, the
        words are not), then Rescan hides, a rare action. */
     @media (max-width: 1050px) { #health-label { font-size: 0; gap: 0; } }
-    @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
     /* Scoped to `header` on purpose: a bare `nav` selector would also match the
@@ -247,6 +246,7 @@
     /* import */
     #view-import { grid-template-rows: 1fr; overflow-y: auto; }
     .import-wrap { padding: 22px 26px 60px; max-width: 1100px; width: 100%; margin: 0 auto; }
+    .import-actions { justify-content: flex-end; margin-top: 0; margin-bottom: 10px; }
     .devices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
     .device-chip {
       background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
@@ -1672,7 +1672,6 @@
     <div class="spacer"></div>
     <div id="tasks-panel" class="tasks-panel" hidden></div>
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
-    <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
       System Health:
       <span id="health-pill" title="Click for the component scores"><span id="health-dot"></span><span id="health-num">&mdash;</span></span>
@@ -1711,6 +1710,8 @@
   <!-- ---------------- import ---------------- -->
   <section id="view-import" class="view">
     <div class="import-wrap">
+      <!-- the actions row (STYLE.md, Screen layout): Import has no name or metadata to put above it -->
+      <div class="actions import-actions" id="import-actions"></div>
       <div class="devices" id="devices"></div>
       <div id="groups"></div>
     </div>

@@ -471,7 +471,10 @@ function showView(name) {
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.
   if (name === "home") setWindowTitle();
-  else if (name === "import") setWindowTitle("Import");
+  else if (name === "import") {
+    setWindowTitle("Import");
+    loadDevices().catch((e) => slog(`looking for cards failed: ${e}`, "error")); // each visit looks again (#675)
+  }
   else if (name === "settings") setWindowTitle("Settings");
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
@@ -653,13 +656,16 @@ let selected = new Set();
 // ------------------------------------------------------------------ devices
 
 async function loadDevices() {
-  $("groups").innerHTML = `<div class="empty">Looking for cards…</div>`;
-  devices = await invoke("ingest_devices");
+  // Looked for each time the Import screen is shown (#675): a list of cards already on screen stays as it is until the
+  // answer comes, instead of flashing "Looking for cards…".
+  if (!devices.length && !groups.length) $("groups").innerHTML = `<div class="empty">Looking for cards…</div>`;
+  devices = (await invoke("ingest_devices")) || [];
   const el = $("devices");
   if (!devices.length) {
     el.innerHTML = "";
+    groups = [];
     $("groups").innerHTML =
-      `<div class="empty">No camera card found.<br><small>Insert a card with a DCIM folder and press Rescan.</small></div>`;
+      `<div class="empty">No camera card found.<br><small>Insert a card with a DCIM folder; Storylight looks each time you open Import, or use Utilities › Rescan cards.</small></div>`;
     return;
   }
   if (!device || !devices.find((d) => d.volume_id === device.volume_id)) device = devices[0];
@@ -675,6 +681,7 @@ async function loadDevices() {
   el.querySelectorAll(".device-chip").forEach((c) => {
     c.onclick = () => {
       device = devices.find((d) => d.volume_id === c.dataset.vol);
+      groups = []; // another card: the events of the last one are not its own
       loadDevices().then(scan);
     };
   });
@@ -718,7 +725,7 @@ function skippedDeleteWarning(list) {
 
 async function scan() {
   if (!device) return;
-  $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`;
+  if (!groups.length) $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`; // events already shown stay until the read answers (#675)
   try {
     groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
     cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
@@ -1735,7 +1742,15 @@ async function saveDevSettings() {
   }
 }
 for (const id of ["dev-mode", "dev-repo", "dev-wt-root", "dev-max-builds"]) $(id).addEventListener("change", saveDevSettings);
-$("rescan").onclick = () => loadDevices();
+{
+  // The Import screen's Utilities menu (#675): the top bar's Rescan moved here.
+  $("import-actions").innerHTML = headerMenuHtml("import-utilities", "Utilities", "utilities", importUtilitiesCardHtml());
+  wireHeaderMenus($("import-actions"));
+  $("rescan-cards").onclick = () => {
+    closeHeaderMenus();
+    loadDevices();
+  };
+}
 
 // ------------------------------------------------------------------ develop
 

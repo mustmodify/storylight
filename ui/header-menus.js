@@ -81,6 +81,11 @@ function utilitiesCardHtml() {
   return `<button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>`;
 }
 
+/// The Import screen's Utilities card (#675): look for camera cards again.
+function importUtilitiesCardHtml() {
+  return `<button type="button" class="btn hrow-btn" id="rescan-cards">Rescan cards</button>`;
+}
+
 // ------------------------------------------------------------------ wiring
 
 /// Close every open card.
