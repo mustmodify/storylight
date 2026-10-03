@@ -3825,8 +3825,10 @@ impl Catalog {
         // good, so a full disk or a cut-off run leaves every earlier backup as it was (#385).
         let fresh = PathBuf::from(format!("{base}.bak-new"));
         let _ = std::fs::remove_file(&fresh);
+        // On a read connection, not the writer: the copy is a snapshot under WAL, so a flag pressed meanwhile is
+        // written at once instead of waiting for the whole copy.
         let made = self
-            .writer()
+            .reader()
             .execute("VACUUM INTO ?1", [fresh.to_string_lossy().into_owned()])
             .map_err(anyhow::Error::from)
             .and_then(|_| backup_is_whole(&fresh));
@@ -4752,6 +4754,25 @@ mod backup_tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// #385: the copy is taken on a read connection, so it neither waits for the writer nor makes a flag press wait:
+    /// with the write connection held by another thread the backup still completes.
+    #[test]
+    fn a_backup_does_not_need_the_writer() {
+        let d = scratch("nowriter");
+        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+        let cat = std::sync::Arc::new(cat);
+        let held = cat.lock_conn();
+        let c = cat.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(c.backup_rotate().map_err(|e| e.to_string())).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the backup finished while the writer was held");
+        drop(held);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(d.join("catalog.slcat.bak1").exists());
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// #385: a file that is not a catalog (cut off, or garbage) is refused, so it never replaces a good backup.
