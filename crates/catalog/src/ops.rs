@@ -28,6 +28,7 @@ pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
 pub const CAPTION: &str = "caption";
+pub const LABEL: &str = "label";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
 
@@ -69,6 +70,8 @@ pub struct StackName {
 pub enum Op {
     /// A photo's pick/reject flag (1, -1, 0).
     SetFlag { path: String, flag: i8 },
+    /// A photo's colour label (#111), by slot; `None` clears it.
+    SetLabel { path: String, slot: Option<u8> },
     /// A photo's caption (#529); `None` clears it.
     SetCaption { path: String, caption: Option<String> },
     /// A grouping's stored name, and the name of the stack it sits in.
@@ -163,6 +166,8 @@ pub enum Fact {
     HdrRegions { merge: String },
     /// This photo's caption, now `caption`.
     Caption { path: String, caption: Option<String> },
+    /// This photo's colour label, now `slot` (None: no label).
+    Label { path: String, slot: Option<u8> },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -221,6 +226,14 @@ impl Op {
                 }
                 tx.set_flag(path, *flag, by.actor, by.seq)?;
                 Ok(Op::SetFlag { path: path.clone(), flag: before })
+            }
+            Op::SetLabel { path, slot } => {
+                let before = tx.label_of(path)?;
+                if before == *slot {
+                    return Ok(Op::none());
+                }
+                tx.set_label(path, *slot)?;
+                Ok(Op::SetLabel { path: path.clone(), slot: before })
             }
             Op::SetCaption { path, caption } => {
                 let before = tx.caption_of(path)?;
@@ -377,6 +390,7 @@ impl Op {
             match op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
                 Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
+                Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
                 Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
@@ -401,7 +415,7 @@ impl Op {
         self.flat()
             .into_iter()
             .filter_map(|op| match op {
-                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } => Some(path.as_str()),
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } => Some(path.as_str()),
                 _ => None,
             })
             .collect()
@@ -434,6 +448,9 @@ impl Op {
             // separate state check (a regroup replaces the stack, not the name).
             (Op::SetCaption { path: p, caption: c }, Op::SetCaption { path: q, caption: d }) => {
                 pathkey::canon(p) == pathkey::canon(q) && c == d
+            }
+            (Op::SetLabel { path: p, slot: a }, Op::SetLabel { path: q, slot: b }) => {
+                pathkey::canon(p) == pathkey::canon(q) && a == b
             }
             (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
                 s == t && k == l && n == m
@@ -524,6 +541,7 @@ impl Op {
                 }
                 Op::SetHdrRegions { merge, .. } => out.push(Fact::HdrRegions { merge: merge.clone() }),
                 Op::SetCaption { path, caption } => out.push(Fact::Caption { path: pathkey::canon(path), caption: caption.clone() }),
+                Op::SetLabel { path, slot } => out.push(Fact::Label { path: pathkey::canon(path), slot: *slot }),
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {

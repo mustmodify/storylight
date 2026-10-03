@@ -298,6 +298,13 @@ const KEYMAP = {
   unflag: ["u"],
   // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
   // N N K N instead of X > X > K > X.
+  // Color labels, as Lightroom has them (#111): the same key again clears; purple and "unlabel" are in the palette.
+  red: ["6"],
+  yellow: ["7"],
+  green: ["8"],
+  blue: ["9"],
+  purple: [],
+  unlabel: [],
   pickNext: ["k"],
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
@@ -409,6 +416,12 @@ const KEYMAP_LABELS = {
   pick: "Pick",
   reject: "Reject",
   unflag: "Clear flag",
+  red: "Red label",
+  yellow: "Yellow label",
+  green: "Green label",
+  blue: "Blue label",
+  purple: "Purple label",
+  unlabel: "Clear color label",
   pickNext: "Pick and next",
   rejectNext: "Reject and next",
   next: "Next frame",
@@ -1129,6 +1142,7 @@ async function enterImporting(c) {
   }
   if (!here()) return;
   invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+  loadLabels(c.path, here);
   scheduleRegroup(c.path);
 }
 
@@ -1351,6 +1365,7 @@ async function enterCollection(c, focusFrame) {
     loadChildStrip(c);
     const here = () => openCollection && openCollection.path === c.path;
     invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+  loadLabels(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
@@ -1430,6 +1445,7 @@ async function enterCollection(c, focusFrame) {
     });
     const flags = await flagsP;
     if (here()) flagMap = flags;
+    loadLabels(c.path, here);
     const result = await scanP;
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
@@ -3617,6 +3633,7 @@ function paintFlags(panel) {
     const badge = fig.querySelector(".flag-badge");
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
+  paintLabels();
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
@@ -3705,6 +3722,7 @@ let gridRepainting = false;
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
 function paintGridFlags() {
+  paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
   // What the grid shows is derived from the flags: when a flag (or the filter) changed
   // which frames a tile shows, or which stacks there are, draw the grid again (#591).
@@ -4023,6 +4041,8 @@ window.addEventListener("keydown", (e) => {
   if (act === "pick") { e.preventDefault(); applyFlag(1); }
   else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
+  else if (labelWordOf(act)) { e.preventDefault(); applyLabel(labelWordOf(act)); }
+  else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
@@ -4093,6 +4113,7 @@ function loadFlagFor(path) {
       if (path === currentDevelopPath) paintDevelopFlag();
     })
     .catch(() => {});
+  loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
 }
 
 /// Redraw the Info card's Flag row for the open photo.
@@ -4125,6 +4146,8 @@ window.addEventListener("keydown", (e) => {
   if (act === "pick") { e.preventDefault(); applyGridFlag(1); }
   else if (act === "reject") { e.preventDefault(); applyGridFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
+  else if (labelWordOf(act)) { e.preventDefault(); applyGridLabel(labelWordOf(act)); }
+  else if (act === "unlabel") { e.preventDefault(); sendLabel(gridLabelPaths(), null); }
 });
 
 // --- right-click actions on a frame selection --------------------------

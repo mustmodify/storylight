@@ -2233,6 +2233,34 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 num("was_tint"),
             )))
         }
+        "photo.label.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to label (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let label = args.and_then(|a| a.get("label")).cloned().ok_or("label is required: red, yellow, green, blue or purple, or null to clear it.")?;
+            let reply = bus_request(
+                crate::mutations::label::TOPIC,
+                json!({ "paths": paths, "label": label, "actor": Actor::Assistant }),
+            )?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let said = reply
+                .get("label")
+                .and_then(Value::as_str)
+                .map(|c| format!("Labelled {c}:"))
+                .unwrap_or_else(|| "Cleared the color label on".to_string());
+            Ok(text_reply(if n == 0 {
+                format!("Nothing changed: {} photo(s) already had that label.", names.len())
+            } else {
+                format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            }))
+        }
         "photo.caption.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let names = strings("filenames");

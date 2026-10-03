@@ -204,6 +204,72 @@
     }
   });
 
+  // --- color labels (#111) ---------------------------------------------------------------
+  section("color labels", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "lb", uuid: "u-lb", is_stack: true, count: 3, start: 0, end: 0, frames, name: "LB" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.label.set").map((c) => c.args.payload);
+      openInDevelop = () => {};
+      libraryWas = views.library.classList.contains("active");
+      views.library.classList.add("active"); // the drawer's keys belong to the Library
+      focusFile = "a.cr3";
+      frameSelection.clear();
+
+      ok("the keymap has Lightroom's keys, 6 to 9 on red to blue, and purple on none", KEYMAP.red[0] === "6" && KEYMAP.yellow[0] === "7" && KEYMAP.green[0] === "8" && KEYMAP.blue[0] === "9" && KEYMAP.purple.length === 0);
+      const at = focusFile;
+      press("7");
+      ok("7 labels the focused frame yellow", labelMap[`e:/x/${at}`] === "yellow", JSON.stringify(labelMap));
+      ok("...the frame wears the colour", fig(at.replace(".cr3", "")).dataset.label === "yellow");
+      ok("...as the undoable photo.label.set request, for that one photo", sent().length === 1 && sent()[0].label === "yellow" && sent()[0].paths.length === 1, JSON.stringify(sent()));
+      press("7");
+      ok("7 again clears it", labelMap[`e:/x/${at}`] === undefined && fig(at.replace(".cr3", "")).dataset.label === undefined && sent()[1].label === null, JSON.stringify(sent()));
+      press("6");
+      press("8");
+      ok("another colour replaces the label", labelMap[`e:/x/${at}`] === "green" && sent().slice(-1)[0].label === "green");
+      frameSelection.clear();
+      frameSelection.add("a.cr3");
+      frameSelection.add("b.cr3");
+      press("9");
+      ok("with two frames selected the key labels both, in one request", labelMap["e:/x/a.cr3"] === "blue" && labelMap["e:/x/b.cr3"] === "blue" && sent().slice(-1)[0].paths.length === 2, JSON.stringify(sent().slice(-1)));
+      ok("...and a mixed selection is set, not cleared", (() => { labelMap["e:/x/a.cr3"] = "red"; press("9"); return labelMap["e:/x/a.cr3"] === "blue" && labelMap["e:/x/b.cr3"] === "blue"; })());
+
+      // A label put on a photo by anything else (Claude, an undo) arrives as a fact and shows at once.
+      window.__SL_EMIT("bus://message", { topic: "photo.label.changed", payload: { path: "e:/x/c.cr3", label: "purple" }, origin: "backend" });
+      ok("a photo.label.changed fact paints the frame", labelMap["e:/x/c.cr3"] === "purple" && fig("c").dataset.label === "purple");
+
+      // Full-view: the keys act on the photo shown.
+      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      const el = document.getElementById("fullview");
+      press("8");
+      ok("in full-view 8 labels the photo shown green, and the sheet wears it", labelMap["e:/x/b.cr3"] === "green" && el.dataset.label === "green", JSON.stringify(labelMap));
+      press("8");
+      ok("...and again clears it", labelMap["e:/x/b.cr3"] === undefined && el.dataset.label === undefined);
+      press("Escape");
+    } finally {
+      if (fullViewIsOpen()) fullViewClose();
+      goBack();
+      views.library.classList.toggle("active", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      Object.assign(labelMap, saved.labels);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- full-view: one photo of the open stack at the whole window (#605) ----------------
   section("full-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };

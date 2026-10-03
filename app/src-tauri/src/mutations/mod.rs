@@ -14,6 +14,7 @@
 //! directory system").
 
 pub mod caption;
+pub mod label;
 pub mod cover;
 pub mod develop;
 pub mod flag;
