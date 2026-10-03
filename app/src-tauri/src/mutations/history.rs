@@ -53,11 +53,36 @@ fn scope_of(payload: &Value) -> String {
     payload.get("scope").and_then(Value::as_str).unwrap_or(LIBRARY).to_string()
 }
 
+/// The sender's guard on which step it is about to undo or redo (#379). `expected` is the history entry id the
+/// sender means; `own_only` says it means its own step, whichever that turns out to be. A step made in the gap
+/// between the sender looking and the undo arriving is not the sender's to reverse: the reply names it instead.
+/// `None`: go ahead.
+fn refusal(top: Option<&storylight_catalog::HistoryEntry>, payload: &Value, actor: Actor, scope: &str, redo: bool) -> Option<Value> {
+    let top = top?;
+    let expected = payload.get("expected").and_then(Value::as_i64);
+    let own_only = payload.get("own_only").and_then(Value::as_bool).unwrap_or(false);
+    let status = match expected {
+        Some(id) if id != top.id => "stale",
+        None if own_only && serde_json::to_value(actor).ok().as_ref().and_then(Value::as_str) != Some(top.actor.as_str()) => "not_yours",
+        _ => return None,
+    };
+    Some(json!({
+        "status": status, "scope": scope, "redo": redo,
+        "top": { "id": top.id, "actor": top.actor, "label": top.label },
+    }))
+}
+
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
     let scope = scope_of(&msg.payload);
     let scope = scope.as_str();
     let actor = super::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
+    if msg.payload.get("expected").is_some() || msg.payload.get("own_only").is_some() {
+        let top = cat.transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) }).ok().flatten();
+        if let Some(refused) = refusal(top.as_ref(), &msg.payload, actor, scope, redo) {
+            return Ok(refused);
+        }
+    }
     // An HDR merge is a file (hdr-merge-plan.md D1): undoing it deletes the file for good, so the
     // history asks first ("Are you sure? This can't be undone."), unless the sender already has an
     // answer (`confirmed`: the dialog's yes, or Settings turned the question off); redoing it

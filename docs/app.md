@@ -383,7 +383,9 @@ sends, so it is recorded in the library history and undoable — and it carries 
 lets an assistant reorganise stacks through the same `stack.set` and
 `stack.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
-as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
+as "assistant" there. The assistant's `history_undo` / `history_redo` act only on its own step (a user step
+that landed meanwhile is named in the reply and left alone, #379); `step`, the `history_list` id of the newest
+step, is the deliberate way to reverse any step. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions

@@ -311,12 +311,16 @@ fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
 }
 
 /// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
-fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
+fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, String> {
     let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
-    let reply = storylight_bus::bus().call(
-        storylight_bus::Message::backend(topic, json!({ "scope": scope, "actor": Actor::Assistant })),
-        std::time::Duration::from_secs(30),
-    )?;
+    // Without a step id the assistant reverses only its own step; naming the id of the step on top is the
+    // deliberate way to reverse anyone's (#379).
+    let mut payload = json!({ "scope": scope, "actor": Actor::Assistant });
+    match step {
+        Some(id) => payload["expected"] = json!(id),
+        None => payload["own_only"] = json!(true),
+    }
+    let reply = storylight_bus::bus().call(storylight_bus::Message::backend(topic, payload), std::time::Duration::from_secs(30))?;
     let verb = if redo { "Redid" } else { "Undid" };
     let label = reply.get("label").and_then(Value::as_str).unwrap_or("");
     let n = reply.get("changes").and_then(Value::as_array).map_or(0, |a| a.len());
@@ -327,6 +331,19 @@ fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
             if redo { "redo" } else { "undo" },
             reply.get("paths").map(|p| p.to_string()).unwrap_or_default()
         ),
+        Some(status @ ("stale" | "not_yours")) => {
+            let top = reply.get("top").cloned().unwrap_or(Value::Null);
+            let (id, who, what) = (
+                top.get("id").and_then(Value::as_i64).unwrap_or(0),
+                top.get("actor").and_then(Value::as_str).unwrap_or("someone"),
+                top.get("label").and_then(Value::as_str).unwrap_or(""),
+            );
+            let verb = if redo { "redo" } else { "undo" };
+            let why = if status == "stale" { "that is not the step you named" } else { "it is not your step" };
+            format!(
+                "Nothing changed. The newest step is now #{id} by {who}: \"{what}\" - {why}. To {verb} it anyway, call again with step {id}; to {verb} your own step, wait until it is on top (history_list shows the order)."
+            )
+        }
         _ => format!("Nothing to {} in '{scope}'.", if redo { "redo" } else { "undo" }),
     };
     Ok(text_reply(text))
@@ -2560,7 +2577,7 @@ Before -> after:
         }
         "history.undo" | "history.redo" => {
             history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
-                .and_then(|scope| history_step(&scope, spec.id == "history.redo"))
+                .and_then(|scope| history_step(&scope, spec.id == "history.redo", args.and_then(|a| a.get("step")).and_then(Value::as_i64)))
         }
         other => Err(format!("{other} has no agent tool.")),
     }
@@ -4302,6 +4319,35 @@ mod tests {
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
         assert!(!e, "stack_reset failed: {t}");
         assert!(call(&ctx, "stack_reset", json!({"collection_id": "no-such-collection"})).1);
+
+        // #379: Claude's undo undoes Claude's own step. The assistant rejects a, then the user picks b before
+        // Claude undoes: the user's pick is on top, and Claude's undo refuses and says whose step it is,
+        // instead of reversing the user's newest edit.
+        let (pa, pb) = (coll.join("a.jpg").to_string_lossy().into_owned(), coll.join("b.jpg").to_string_lossy().into_owned());
+        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(p)).unwrap();
+        let top = || cat.history_list("library", 1).unwrap().remove(0);
+        bus_request("photo.flag.set", json!({"paths": [pa], "flag": "reject", "actor": "assistant"})).unwrap();
+        let claude_step = top().id;
+        bus_request("photo.flag.set", json!({"paths": [pb], "flag": "pick"})).unwrap();
+        let user_step = top().id;
+        assert_ne!(claude_step, user_step);
+        let (t, _) = call(&ctx, "history_undo", json!({}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 1), "nothing was undone: {t}");
+        assert!(t.contains("newest step") && t.contains("user") && t.contains(&user_step.to_string()), "it says whose step is on top: {t}");
+        let (t, _) = call(&ctx, "history_undo", json!({"step": claude_step}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 1), "a step that is not on top is not undone: {t}");
+        assert!(t.contains("newest step"), "{t}");
+        // Naming the step on top is the deliberate way to undo someone else's step.
+        let (t, _) = call(&ctx, "history_undo", json!({"step": user_step}));
+        assert_eq!((flag(&pa), flag(&pb)), (-1, 0), "the named newest step is undone: {t}");
+        // Now Claude's own step is on top: a plain undo takes it.
+        let (t, _) = call(&ctx, "history_undo", json!({}));
+        assert_eq!(flag(&pa), 0, "{t}");
+        // Redo is guarded the same way: the most recently undone step must be the one named.
+        let (t, _) = call(&ctx, "history_redo", json!({"step": user_step}));
+        assert_eq!(flag(&pa), 0, "the claude step was undone last, so the user's cannot be redone first: {t}");
+        let (t, _) = call(&ctx, "history_redo", json!({}));
+        assert_eq!(flag(&pa), -1, "Claude redoes its own step: {t}");
 
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
