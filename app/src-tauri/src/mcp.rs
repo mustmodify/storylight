@@ -37,6 +37,27 @@ pub struct McpCtx {
     pub screen: uistate::Shared,
 }
 
+thread_local! {
+    /// The cancel flag of the request this thread is answering (#400). A tool that runs long reads it once
+    /// ([`call_cancel`]) and checks it between tiles and frames; it is never set for a call nobody can cancel.
+    static CALL_CANCEL: std::cell::RefCell<storylight_pipeline::CancelFlag> = std::cell::RefCell::new(Default::default());
+}
+
+/// The cancel flag of the call being answered on this thread. Clone it before handing work to other threads.
+fn call_cancel() -> storylight_pipeline::CancelFlag {
+    CALL_CANCEL.with(|c| c.borrow().clone())
+}
+
+const CANCELLED: &str = "Cancelled by the client.";
+
+/// [`respond`] for a request the client can cancel: the tool sees `cancel` through [`call_cancel`].
+pub(crate) fn respond_cancellable(msg: &Value, ctx: &McpCtx, cancel: &storylight_pipeline::CancelFlag) -> Option<Value> {
+    CALL_CANCEL.with(|c| *c.borrow_mut() = cancel.clone());
+    let reply = respond(msg, ctx);
+    CALL_CANCEL.with(|c| *c.borrow_mut() = Default::default());
+    reply
+}
+
 const SCREENS: [&str; 9] =
     ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "hdr", "dev"];
 
@@ -869,8 +890,12 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     // Each tile is the developed render when there is one for the photo as it is now, else the
     // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
     let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
+    let cancel = call_cancel();
     let source = |path: &str, px: u32| -> Option<Vec<u8>> {
         use crate::rendered::ThumbKind;
+        if cancel.is_set() {
+            return None; // the rest of the tiles are placeholders at once; the call answers "cancelled" below
+        }
         if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
             if let Some(b) = crate::rendered::thumb(cat, path, px) {
                 kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
@@ -882,6 +907,9 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     };
     let sheet = storylight_library::sheet::render_with(&frames, &title, tile, cols, &source)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
+    if cancel.is_set() {
+        return Err(CANCELLED.into());
+    }
     let kinds = kinds.into_inner();
 
     let mut key = format!("{title}\n{} tiles, {} columns, reading order:\n", frames.len(), sheet.cols);
@@ -1074,10 +1102,13 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
         return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
     }
     let mut photos = Vec::with_capacity(filenames.len());
+    let cancel = call_cancel();
     for name in filenames {
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
         let src = frame_file(&dir, name).expect("checked above");
         let src_str = pathkey::canon(&src.to_string_lossy());
-        let cancel = storylight_pipeline::CancelFlag::default();
         let measured = crate::export::develop_photo_as(cat, &src_str, Some(long_edge), &cancel, &mut |_, _| true, edited)
             .map_err(|e| e.message())
             .and_then(|d| {
@@ -1404,7 +1435,7 @@ fn crop_one(
     use crate::rendered::ThumbKind;
     let mut why = None;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, &storylight_pipeline::CancelFlag::default()) {
+        match crate::export::develop_crop(cat, src, x, y, size, &call_cancel()) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
@@ -1977,7 +2008,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         #[cfg(test)]
         RENDER_DEVELOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // One develop at the largest edge; the smaller sizes are shrunk from it.
-        let cancel = storylight_pipeline::CancelFlag::default();
+        let cancel = call_cancel();
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
         let developed = match &req.settings {
             Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
             None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
@@ -2643,11 +2677,25 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             // core busy, and several sessions at once would crowd JW's machine
             // (principle 2). Catalog-only tools stay concurrent.
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _heavy = matches!(
+            let _heavy = if matches!(
                 name,
                 Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get")
-            )
-            .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
+            ) {
+                // Waiting behind another session's heavy call can be cancelled too (#400).
+                let cancel = call_cancel();
+                loop {
+                    match HEAVY.try_lock() {
+                        Ok(g) => break Some(g),
+                        Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                        Err(std::sync::TryLockError::WouldBlock) if cancel.is_set() => {
+                            return ok(json!({ "content": [{ "type": "text", "text": CANCELLED }], "isError": true }));
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    }
+                }
+            } else {
+                None
+            };
 
             let result = match name {
                 Some("screen_get") => Ok(text_reply(current_screen(&ctx.screen))),
@@ -2880,6 +2928,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some(tool) if crate::commands::for_tool(tool).is_some() => {
                     agent_call(ctx, crate::commands::for_tool(tool).expect("checked"), args)
                 }
+                #[cfg(test)]
+                Some("zz_wait_for_cancel") => {
+                    // Stands in for a long tool: waits until the call is cancelled, or fails the test after 5 s.
+                    let cancel = call_cancel();
+                    let t = std::time::Instant::now();
+                    while !cancel.is_set() && t.elapsed() < std::time::Duration::from_secs(5) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if cancel.is_set() { Ok(text_reply("stopped by cancel".into())) } else { Err("never cancelled".into()) }
+                }
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
@@ -2962,30 +3020,91 @@ pub fn serve_pipe(ctx: McpCtx) {
 /// Serve one connected client: JSON-RPC, one object per line, until EOF.
 #[cfg(windows)]
 fn serve_conn(file: std::fs::File, ctx: &McpCtx) {
-    let mut writer = match file.try_clone() {
+    let writer = match file.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
-    let reader = std::io::BufReader::new(file);
+    serve_lines(std::io::BufReader::new(file), writer, ctx);
+}
+
+/// One reply, as one line, under the writer's lock (calls running side by side answer in whatever order they
+/// finish). False when the client is gone.
+fn write_line<W: Write>(writer: &std::sync::Mutex<W>, reply: &Value) -> bool {
+    let mut line = reply.to_string();
+    line.push('\n');
+    let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+    w.write_all(line.as_bytes()).is_ok() && w.flush().is_ok()
+}
+
+/// The line loop of [`serve_conn`], over any reader and writer (a test hands in its own).
+///
+/// A tool call runs on a thread of its own so this loop keeps reading: a `notifications/cancelled` for it
+/// sets the call's [`storylight_pipeline::CancelFlag`], which the long tools check between tiles and frames
+/// (#400). Everything else is answered in place, as before. A relay that sends one request and waits for its
+/// reply sees no difference, and one that never cancels never sends the line: the cancel is additive on both
+/// sides (an older app reads the line after the call and ignores it as an unknown notification). When the
+/// client goes, every call still running is cancelled.
+fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx) {
+    use std::sync::{Arc, Mutex};
+    let writer = Arc::new(Mutex::new(writer));
+    let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
     for line in reader.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => respond(&msg, ctx),
-            Err(_) => Some(json!({
-                "jsonrpc":"2.0","id":Value::Null,
-                "error":{"code":-32700,"message":"Parse error"}
-            })),
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => msg,
+            Err(_) => {
+                let parse_error = json!({"jsonrpc":"2.0","id":Value::Null,"error":{"code":-32700,"message":"Parse error"}});
+                if !write_line(&writer, &parse_error) {
+                    break;
+                }
+                continue;
+            }
         };
-        if let Some(reply) = reply {
-            // A broken pipe means the relay (or app) is gone; drop the client and
-            // go back to accepting.
-            if writeln!(writer, "{reply}").is_err() || writer.flush().is_err() {
-                break;
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            let id = msg.pointer("/params/requestId").map(Value::to_string);
+            for (key, flag) in running.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+                if id.as_deref().map_or(true, |id| id == key) {
+                    flag.set();
+                }
+            }
+            continue;
+        }
+        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+        let id_key = msg.get("id").filter(|i| !i.is_null()).map(Value::to_string);
+        match (is_call, id_key) {
+            (true, Some(key)) => {
+                let flag = storylight_pipeline::CancelFlag::default();
+                running.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), flag.clone());
+                let (writer, running, ctx) = (writer.clone(), running.clone(), ctx.clone());
+                let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
+                    let reply = respond_cancellable(&msg, &ctx, &flag);
+                    running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                    if let Some(reply) = reply {
+                        let mut line = reply.to_string();
+                        line.push('\n');
+                        let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+                        let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+                    }
+                });
+                if let Err(e) = spawned {
+                    crate::applog::warn("sys", &format!("MCP call thread failed: {e}"));
+                }
+            }
+            _ => {
+                if let Some(reply) = respond(&msg, ctx) {
+                    // A broken pipe means the relay (or app) is gone; drop the client and go back to accepting.
+                    if !write_line(&writer, &reply) {
+                        break;
+                    }
+                }
             }
         }
+    }
+    for flag in running.lock().unwrap_or_else(|p| p.into_inner()).values() {
+        flag.set(); // the client is gone: nobody wants what is still running
     }
 }
 
@@ -3086,6 +3205,115 @@ mod tests {
             assert!(frame_file(&dir, bad).is_none(), "{bad:?} must not resolve");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A reader fed line by line from a channel, and a writer into another: a connection to `serve_lines`
+    /// without a pipe.
+    struct Wire(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+    impl std::io::Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.is_empty() {
+                match self.0.recv() {
+                    Ok(b) => self.1 = b,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.1.len());
+            buf[..n].copy_from_slice(&self.1[..n]);
+            self.1.drain(..n);
+            Ok(n)
+        }
+    }
+    struct Replies(std::sync::mpsc::Sender<Vec<u8>>);
+    impl Write for Replies {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(b.to_vec());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn connection() -> (std::sync::mpsc::Sender<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let (to_app, app_in) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (from_app, replies) = std::sync::mpsc::channel::<Vec<u8>>();
+        let serving = std::thread::spawn(move || serve_lines(std::io::BufReader::new(Wire(app_in, Vec::new())), Replies(from_app), &ctx));
+        (to_app, replies, serving)
+    }
+
+    fn next_reply(replies: &std::sync::mpsc::Receiver<Vec<u8>>, within: std::time::Duration) -> Option<Value> {
+        let mut acc = Vec::new();
+        let end = std::time::Instant::now() + within;
+        loop {
+            let left = end.checked_duration_since(std::time::Instant::now())?;
+            acc.extend(replies.recv_timeout(left).ok()?);
+            if acc.ends_with(b"
+") {
+                return serde_json::from_slice(&acc).ok();
+            }
+        }
+    }
+
+    /// #400: a `notifications/cancelled` for a call that is running stops it at its next stop point, and the
+    /// call answers (the client may ignore the answer). A cancel for another id leaves it running.
+    #[test]
+    fn a_cancel_stops_the_call_it_names() {
+        let (to_app, replies, serving) = connection();
+        let call = |id: i64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}});
+        let cancel = |id: i64| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        to_app.send(format!("{}
+", call(7)).into_bytes()).unwrap();
+        to_app.send(format!("{}
+", cancel(99)).into_bytes()).unwrap(); // some other request
+        assert!(next_reply(&replies, std::time::Duration::from_millis(300)).is_none(), "a cancel for another id does not stop it");
+        let t = std::time::Instant::now();
+        to_app.send(format!("{}
+", cancel(7)).into_bytes()).unwrap();
+        let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("the cancelled call answers");
+        assert_eq!(reply["id"], 7);
+        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("stopped by cancel"), "{reply}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "it stopped at once, not at its own 5 s limit");
+        drop(to_app); // the client goes
+        serving.join().unwrap();
+    }
+
+    /// #400: when the client goes while a call is running the call is cancelled, not left to run.
+    #[test]
+    fn a_call_is_cancelled_when_the_client_goes() {
+        let (to_app, replies, serving) = connection();
+        to_app.send(format!("{}
+", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}})).into_bytes()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let t = std::time::Instant::now();
+        drop(to_app);
+        serving.join().unwrap();
+        // the reply has nobody to go to, but the call ended promptly instead of running its 5 s
+        let reply = next_reply(&replies, std::time::Duration::from_secs(2));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the call ended with the connection");
+        drop(reply);
+    }
+
+    /// A relay that sends one request and waits for the reply (every relay before #400) is answered as ever,
+    /// and a fast call is not delayed by the machinery.
+    #[test]
+    fn a_lock_step_client_is_answered_in_order() {
+        let (to_app, replies, serving) = connection();
+        for id in 1..=3 {
+            to_app.send(format!("{}
+", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"screen_get","arguments":{}}})).into_bytes()).unwrap();
+            let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("answered");
+            assert_eq!(reply["id"], id);
+        }
+        to_app.send(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}
+".to_vec()).unwrap();
+        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).unwrap()["id"], 9);
+        drop(to_app);
+        serving.join().unwrap();
     }
 
     /// Call a tool the way the relay does; the reply's text, and whether the

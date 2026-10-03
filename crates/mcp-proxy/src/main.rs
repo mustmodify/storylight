@@ -78,7 +78,8 @@ fn fallback_tools() -> Value {
 /// and a second handle to write requests.
 struct Pipe {
     reader: Box<dyn BufRead + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Shared so a `notifications/cancelled` can be written to the connection a call is running on.
+    writer: std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
 }
 
 /// How a request gets its connection to the app. The relay's is [`Pipe::connect`]; a test hands in its own.
@@ -108,6 +109,10 @@ impl Write for Out {
 }
 
 impl Pipe {
+    fn new(reader: Box<dyn BufRead + Send>, writer: Box<dyn Write + Send>) -> Pipe {
+        Pipe { reader, writer: std::sync::Arc::new(std::sync::Mutex::new(writer)) }
+    }
+
     /// Open the app's pipe. The app keeps one instance listening and makes the
     /// next only once a client has taken it, so a relay racing another session's
     /// relay can briefly find every instance busy (ERROR_PIPE_BUSY) or, in the
@@ -133,16 +138,18 @@ impl Pipe {
             }
         };
         let writer = file.try_clone()?;
-        Ok(Pipe { reader: Box::new(BufReader::new(file)), writer: Box::new(writer) })
+        Ok(Pipe::new(Box::new(BufReader::new(file)), Box::new(writer)))
     }
 
     /// Send one request line and read its single reply line (returned with its
     /// trailing newline). The app answers every request with exactly one line and
     /// never pushes unsolicited messages, so this stays in lock-step.
     fn request(&mut self, line: &str) -> io::Result<String> {
-        self.writer.write_all(line.as_bytes())?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        {
+            let mut w = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+            w.write_all(format!("{line}\n").as_bytes())?;
+            w.flush()?;
+        }
         let mut reply = String::new();
         if self.reader.read_line(&mut reply)? == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "pipe closed"));
@@ -384,6 +391,9 @@ fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect
     // down, and so still owe the client a refresh once the app answers for real.
     let owes_refresh = Arc::new(AtomicBool::new(false));
     let mut running: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    // The connection each request in flight is on, by request id, so a cancel finds it (#400).
+    type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+    let in_flight: Arc<Mutex<std::collections::HashMap<String, Writer>>> = Arc::new(Mutex::new(Default::default()));
 
     for line in input.lines() {
         let Ok(line) = line else { break }; // stdin closed: Claude Code is gone
@@ -405,9 +415,19 @@ fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
 
-        // Notifications (no id) never get a reply. The app acts on none the client
-        // sends (initialized, cancelled, …), so we drop them rather than forward.
+        // Notifications (no id) never get a reply. The one the app acts on is `cancelled`: it goes to the
+        // connection the request is running on, as one line, and the app stops the call at its next stop
+        // point. An app that does not know it reads it after the call and ignores it. The rest are dropped.
         if id.is_null() {
+            if msg.get("method").and_then(|m| m.as_str()) == Some("notifications/cancelled") {
+                if let Some(req) = msg.pointer("/params/requestId") {
+                    let target = in_flight.lock().unwrap_or_else(|p| p.into_inner()).get(&req.to_string()).cloned();
+                    if let Some(w) = target {
+                        let mut w = w.lock().unwrap_or_else(|p| p.into_inner());
+                        let _ = w.write_all(format!("{line}\n").as_bytes()).and_then(|_| w.flush());
+                    }
+                }
+            }
             continue;
         }
 
@@ -432,10 +452,19 @@ fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect
             // down we keep the session alive with a fallback list / a readable tool error.
             _ => {
                 let (mut out, idle, owes_refresh, connect) = (out.clone(), idle.clone(), owes_refresh.clone(), connect.clone());
+                let in_flight = in_flight.clone();
                 running.retain(|h| !h.is_finished());
                 running.push(std::thread::spawn(move || {
                     let mut slot = idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+                    if slot.is_none() {
+                        slot = connect().ok();
+                    }
+                    let key = id.to_string();
+                    if let Some(pipe) = &slot {
+                        in_flight.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), pipe.writer.clone());
+                    }
                     let result = forward(&mut slot, &line, &*connect);
+                    in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                     if let Some(pipe) = slot.take() {
                         idle.lock().unwrap_or_else(|p| p.into_inner()).push(pipe);
                     }
@@ -480,7 +509,7 @@ mod tests {
 
     /// A stand-in for the app: one request per connection, in order, as the app serves a connection. A reply
     /// to `tools/call` with name "slow" waits for `gate`; everything else answers at once.
-    fn fake_app(gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) -> std::sync::Arc<Connect> {
+    fn fake_app(gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>, wrote: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> std::sync::Arc<Connect> {
         use std::sync::mpsc::{channel, Receiver};
         struct Lines(Receiver<Vec<u8>>, Vec<u8>);
         impl io::Read for Lines {
@@ -497,9 +526,10 @@ mod tests {
                 Ok(n)
             }
         }
-        struct Tx(std::sync::mpsc::Sender<Vec<u8>>);
+        struct Tx(std::sync::mpsc::Sender<Vec<u8>>, std::sync::Arc<std::sync::Mutex<Vec<String>>>);
         impl Write for Tx {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.1.lock().unwrap().push(String::from_utf8_lossy(b).trim().to_string());
                 let _ = self.0.send(b.to_vec());
                 Ok(b.len())
             }
@@ -510,7 +540,7 @@ mod tests {
         std::sync::Arc::new(move || {
             let (to_app, app_in) = channel::<Vec<u8>>();
             let (from_app, relay_in) = channel::<Vec<u8>>();
-            let gate = gate.clone();
+            let (gate, wrote) = (gate.clone(), wrote.clone());
             std::thread::spawn(move || {
                 let mut lines = BufReader::new(Lines(app_in, Vec::new()));
                 loop {
@@ -529,7 +559,7 @@ mod tests {
                     let _ = from_app.send(format!("{}\n", json!({"jsonrpc":"2.0","id":msg["id"],"result":{"echo":msg["params"]["name"]}})).into_bytes());
                 }
             });
-            Ok(Pipe { reader: Box::new(BufReader::new(Lines(relay_in, Vec::new()))), writer: Box::new(Tx(to_app)) })
+            Ok(Pipe::new(Box::new(BufReader::new(Lines(relay_in, Vec::new()))), Box::new(Tx(to_app, wrote.clone()))))
         })
     }
 
@@ -572,7 +602,7 @@ mod tests {
                 Ok(n)
             }
         }
-        let relay = std::thread::spawn(move || relay_with(BufReader::new(Stdin(rx, Vec::new())), Out::new(s2), fake_app(g2)));
+        let relay = std::thread::spawn(move || relay_with(BufReader::new(Stdin(rx, Vec::new())), Out::new(s2), fake_app(g2, Default::default())));
         tx.send(format!("{}\n{}\n", call(1, "slow"), call(2, "fast")).into_bytes()).unwrap();
         let seen = |id: i64| String::from_utf8(sink.0.lock().unwrap().clone()).unwrap().lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["id"] == id));
         let t = std::time::Instant::now();
@@ -593,6 +623,64 @@ mod tests {
         for l in text.lines() {
             assert!(serde_json::from_str::<Value>(l).is_ok(), "every reply is one intact line: {l}");
         }
+    }
+
+    /// #400: a `notifications/cancelled` is written, as one line, to the connection the named request is
+    /// running on, and only to that one; one for a request that is not running goes nowhere. The stand-in
+    /// app reads one request per connection in order, as an older app does, and ignores what it cannot read
+    /// yet: the old app against this relay.
+    #[test]
+    fn a_cancel_reaches_the_connection_its_request_is_on() {
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let wrote: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = Sink::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct Stdin(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+        impl io::Read for Stdin {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(b) => self.1 = b,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = buf.len().min(self.1.len());
+                buf[..n].copy_from_slice(&self.1[..n]);
+                self.1.drain(..n);
+                Ok(n)
+            }
+        }
+        let (g2, s2, w2) = (gate.clone(), sink.clone(), wrote.clone());
+        let relay = std::thread::spawn(move || relay_with(BufReader::new(Stdin(rx, Vec::new())), Out::new(s2), fake_app(g2, w2)));
+        let slow = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}});
+        tx.send(format!("{slow}
+").into_bytes()).unwrap();
+        let t = std::time::Instant::now();
+        while wrote.lock().unwrap().is_empty() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "the request never reached the app");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let cancel = |id: i64| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}}).to_string();
+        tx.send(format!("{}
+{}
+", cancel(99), cancel(1)).into_bytes()).unwrap();
+        let t = std::time::Instant::now();
+        while wrote.lock().unwrap().len() < 2 {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "the cancel never reached the app");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let lines = wrote.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2, "only the cancel for the running request was sent: {lines:?}");
+        let sent: Value = serde_json::from_str(&lines[1]).unwrap();
+        assert_eq!((sent["method"].as_str(), sent["params"]["requestId"].clone()), (Some("notifications/cancelled"), json!(1)));
+        {
+            let (m, cv) = &*gate;
+            *m.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        drop(tx);
+        relay.join().unwrap();
     }
 
     #[test]
