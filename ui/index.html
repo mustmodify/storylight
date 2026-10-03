@@ -855,9 +855,12 @@
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .uf { color: var(--dim); }
 
-    /* The command palette (ui/palette.js): an in-flow strip in #banners, so opening it pushes the page
-       down and the Develop viewport follows by its ResizeObserver. */
-    .palette { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    /* The command palette (ui/palette.js) hovers over the page (#683): fixed under the header, or at the
+       bottom edge, on the popover tier (STYLE.md), so the page under it does not move. `.push` is the
+       in-flow strip Develop still uses until the photo window is cut out under it. */
+    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: 300; box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette.bottom { top: auto; bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.4); }
+    .palette.push { position: static; box-shadow: none; }
     .palette[hidden] { display: none; }
     .palette-line { display: flex; align-items: center; gap: 6px; }
     .palette-slash { color: var(--accent); font-weight: 600; }
@@ -873,6 +876,8 @@
     .palette.bottom { grid-row: 4; border-bottom: 0; border-top: 1px solid var(--line); display: flex; flex-direction: column-reverse; }
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
+    /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
+    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; }
     .palette-row.else { cursor: pointer; color: var(--text); }
     .palette-row.divider { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 5px; }
     .match-chip { align-self: center; margin-right: 8px; color: var(--accent); font-size: 12px; }
@@ -1345,7 +1350,12 @@
     .copy-card label { font-size: 13px; display: flex; gap: 8px; align-items: center; }
     .copy-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
     .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 50; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
-    .settings-row { display: flex; gap: 8px; margin: 6px 0; }
+    /* Develop's actions row (#681): the Utilities menu and Before / After, side by side under the nav. */
+    .hrow-act { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
+    .hrow-act:disabled { opacity: .45; cursor: default; }
+    .hrow-act:disabled:hover { background: none; }
+    .group-actions .hbtn, .group-actions .btn-secondary { display: inline-flex; align-items: center; gap: 7px; }
+    .group-actions .hcard { min-width: 240px; z-index: 40; }
     .home-unfinished { color: var(--bad); font-weight: 600; }
     .hdr-bias-row { display: flex; align-items: center; gap: 8px; }
     .hdr-bias-row input[type=range] { flex: 1; min-width: 0; }

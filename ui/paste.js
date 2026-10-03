@@ -9,7 +9,7 @@
 
 const SETTINGS_GROUPS = [
   { id: "light", name: "Light", on: true, keys: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"] },
-  { id: "colour", name: "Colour", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
+  { id: "colour", name: "Color", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
   { id: "detail", name: "Detail", on: true, keys: ["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"] },
   { id: "effects", name: "Effects", on: true, keys: ["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"] },
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"] },
@@ -64,9 +64,38 @@ function settingsGroupNames(ids) {
   return SETTINGS_GROUPS.filter((g) => ids.includes(g.id)).map((g) => g.name).join(", ");
 }
 
+/// The Copy settings and Presets cards float over Develop, whose photo is a native window that paints above
+/// every HTML element, so each holds the photo out of the way while it is open (STYLE.md, "the native viewport")
+/// and closes on Esc, on a click away, and when Develop is left (#681). `who` names the overlay for
+/// suspendViewportForOverlay; the returned function closes it, whatever closed it.
+function cardOverlay(card, who, close) {
+  suspendViewportForOverlay(true, who);
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+  const onAway = (e) => {
+    if (!card.contains(e.target)) close();
+  };
+  document.addEventListener("keydown", onKey);
+  // (The click that opened the card has already had its pointerdown; it does not close it.)
+  document.addEventListener("pointerdown", onAway);
+  card._dispose = () => {
+    document.removeEventListener("keydown", onKey);
+    document.removeEventListener("pointerdown", onAway);
+    suspendViewportForOverlay(false, who);
+  };
+}
+
+/// Remove a card and give the photo back. Safe when it is already gone.
+function removeCard(id) {
+  const c = document.getElementById(id);
+  if (!c) return;
+  c.remove();
+  if (c._dispose) c._dispose();
+}
+
 function closeCopyCard() {
-  const c = document.getElementById("copy-card");
-  if (c) c.remove();
+  removeCard("copy-card");
 }
 
 /// The card of groups; Copy takes the open photo's values of the ticked ones.
@@ -82,6 +111,7 @@ function openCopyCard() {
     SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
     `<div class="copy-actions"><button type="button" class="btn" id="copy-do">${esc(PASTE_WORDS.copy)}</button><button type="button" class="link" id="copy-cancel">${esc(PASTE_WORDS.cancel)}</button></div>`;
   document.body.appendChild(card);
+  cardOverlay(card, "copy-card", closeCopyCard);
   document.getElementById("copy-cancel").onclick = closeCopyCard;
   document.getElementById("copy-do").onclick = () => {
     const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
@@ -144,6 +174,8 @@ function pasteTargets() {
 
 /// The bar at the bottom: shown while something is copied and something is selected.
 function updatePasteBar() {
+  // Develop's Utilities menu reads the clipboard: Paste settings is off until something is copied (#681).
+  if (typeof renderGroupActions === "function") renderGroupActions();
   let bar = document.getElementById("paste-bar");
   const target = settingsClipboard ? pasteTargets() : null;
   if (!target) {
@@ -160,20 +192,6 @@ function updatePasteBar() {
   bar.innerHTML = `<span>${esc(settingsGroupNames(settingsClipboard.groups))} from ${esc(settingsClipboard.name)}</span><button type="button" class="btn" id="paste-do" title="${esc(PASTE_WORDS.pasteTitle)}">${esc(text)}</button>`;
   document.getElementById("paste-do").onclick = () => pasteSettings(target.paths);
 }
-
-/// Develop's own two buttons under the nav, and the shortcuts.
-function mountSettingsRow() {
-  const nav = document.getElementById("group-actions");
-  if (!nav || document.getElementById("settings-row")) return;
-  const row = document.createElement("div");
-  row.id = "settings-row";
-  row.className = "settings-row";
-  row.innerHTML = `<button type="button" class="btn" id="settings-copy" title="${esc(PASTE_WORDS.copyButtonTitle + " (" + keyLabel((KEYMAP.copySettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.copyTitle)}</button><button type="button" class="btn" id="settings-paste" title="${esc(PASTE_WORDS.pasteTitle + " (" + keyLabel((KEYMAP.pasteSettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.paste)}</button>`;
-  nav.after(row);
-  document.getElementById("settings-copy").onclick = openCopyCard;
-  document.getElementById("settings-paste").onclick = () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
-}
-mountSettingsRow();
 
 /// Copy settings: in Develop, the open photo's card.
 function copySettingsAction() {

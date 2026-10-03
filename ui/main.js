@@ -451,6 +451,12 @@ function showView(name) {
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
   const wasDevelop = views.develop.classList.contains("active");
+  // The Copy settings and Presets cards belong to Develop (#681).
+  if (name !== "develop" && typeof closeCopyCard === "function") {
+    closeCopyCard();
+    closePresetCard();
+    if (typeof closeHeaderMenus === "function") closeHeaderMenus(); // Develop's Utilities card
+  }
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
   if (typeof publishAttention === "function") {

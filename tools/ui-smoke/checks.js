@@ -69,9 +69,9 @@
     ok("Shape's section is NOT collapsed (it is the only one)", !document.querySelector("#develop-controls .dev-section.collapsed"));
     setDevelopTab("info");
     ok("Info shows the card, not sliders", document.getElementById("develop-controls").innerHTML === "");
-    ok("Info hides the group actions", document.getElementById("group-actions").hidden);
+    ok("Info keeps the Utilities menu, with Reset off, and hides Before / After (#681)", !document.getElementById("group-actions").hidden && !!document.querySelector("#group-actions .hmenu") && document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     setDevelopTab("light");
-    ok("leaving Info shows the actions again", !document.getElementById("group-actions").hidden);
+    ok("leaving Info shows Reset and Before / After again", !document.getElementById("util-reset").disabled && !!document.getElementById("group-bypass"));
   });
 
   // --- switching groups must not forget the photo (#206) ------------------
@@ -807,7 +807,7 @@
     const savedList = presetList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
     try {
-      ok("the Presets button sits beside Copy and Paste settings in Develop", !!document.getElementById("settings-presets") && document.getElementById("settings-presets").parentElement === document.getElementById("settings-row"));
+      ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
       presetList = [];
       openPresetCard();
       ok("with none saved the card says so and offers the groups to keep", /No presets yet/.test(document.getElementById("preset-list").textContent) && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
@@ -838,6 +838,92 @@
       closePresetCard();
       presetList = savedList;
       Object.assign(developState, savedState);
+    }
+  });
+
+  // --- Develop's Utilities menu and Before / After (#681) ------------------------------------
+  section("develop utilities menu", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    const savedState = { exposure: developState.exposure, saturation: developState.saturation };
+    const savedClip = settingsClipboard;
+    const savedList = presetList.slice();
+    const savedPath = currentDevelopPath;
+    const savedTab = developTab;
+    const mark = window.__SL_CALLS.length;
+    const requestsOf = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const openMenu = () => document.querySelector("#group-actions .hmenu .hbtn").click();
+    try {
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      setDevelopTab("light");
+      const ids = ["util-reset", "settings-copy", "settings-paste", "util-save-preset", "util-apply-preset"];
+      ok("Develop has one Utilities menu with Reset, Copy settings, Paste settings, Save as preset and Apply preset", document.querySelectorAll("#group-actions .hmenu").length === 1 && /Utilities/.test(document.querySelector("#group-actions .hbtn").textContent) && ids.every((i) => !!document.getElementById(i)));
+      ok("...each row with an icon", ids.every((i) => !!document.querySelector(`#${i} svg.hicon`)));
+      ok("...and the old Reset button and settings row are gone", !document.getElementById("group-reset") && !document.getElementById("settings-row") && !document.getElementById("settings-presets"));
+      ok("Reset names the group it resets", document.getElementById("util-reset").textContent.trim() === "Reset Light", document.getElementById("util-reset").textContent);
+      setDevelopTab("color");
+      ok("...on Color too", document.getElementById("util-reset").textContent.trim() === "Reset Color");
+      ok("the key hints show on Copy and Paste", !!document.querySelector("#settings-copy kbd") && !!document.querySelector("#settings-paste kbd"));
+
+      // Reset resets the shown group only
+      setDevelopTab("light");
+      developState.exposure = 1;
+      developState.saturation = 40;
+      document.getElementById("util-reset").click();
+      ok("Utilities > Reset on Light puts Light's sliders back and leaves Color alone", developState.exposure === 0 && developState.saturation === 40, JSON.stringify({ e: developState.exposure, s: developState.saturation }));
+
+      // Paste is off until something is copied
+      settingsClipboard = null;
+      renderGroupActions();
+      openMenu();
+      ok("Paste settings is off before anything is copied", document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+      developState.exposure = 0.5;
+      copySettings(["light"]);
+      openMenu();
+      ok("...and on after a copy", !document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+
+      // Apply preset is off with none saved; the two preset rows open the card in its two shapes
+      presetList = [];
+      renderGroupActions();
+      ok("Apply preset is off with no presets saved", document.getElementById("util-apply-preset").disabled);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      renderGroupActions();
+      ok("...and on with one", !document.getElementById("util-apply-preset").disabled);
+      document.getElementById("util-save-preset").click();
+      ok("Save as preset opens the name field and the groups, with no list", !!document.getElementById("preset-name") && !document.getElementById("preset-list") && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
+      closePresetCard();
+      document.getElementById("util-apply-preset").click();
+      ok("Apply preset opens the short list, with no form", !!document.getElementById("preset-list") && !document.getElementById("preset-name") && /Warm/.test(document.getElementById("preset-list").textContent));
+      closePresetCard();
+      ok("the card's group list says Color", SETTINGS_GROUPS.some((g) => g.id === "colour" && g.name === "Color") && !SETTINGS_GROUPS.some((g) => g.name === "Colour"));
+
+      // Before / After
+      setDevelopTab("light");
+      const eye = () => document.querySelector("#group-bypass svg.hicon").innerHTML;
+      const before = eye();
+      ok("Before / After shows an eye and reads Before", !!document.querySelector("#group-bypass svg.hicon") && /Before/.test(document.getElementById("group-bypass").textContent));
+      document.getElementById("group-bypass").click();
+      ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
+      document.getElementById("group-bypass").click();
+      ok("pressing again brings it back", bypassTab === null && eye() === before);
+      setDevelopTab("info");
+      ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
+    } finally {
+      closeHeaderMenus();
+      closePresetCard();
+      closeCopyCard();
+      settingsClipboard = savedClip;
+      presetList = savedList;
+      Object.assign(developState, savedState);
+      bypassTab = null;
+      currentDevelopPath = savedPath;
+      setDevelopTab(savedTab);
+      window.__SL_CALLS.splice(mark);
+      if (prev && prev !== "develop") showView(prev);
+      if (!wasDevelop) views.develop.classList.remove("active");
     }
   });
 
@@ -2241,6 +2327,26 @@
     const n = rects().length;
     closeHealthDropdown(); // already closed: Esc fires this every time
     ok("Esc with nothing open does not touch the photo", rects().length === n);
+    // The Copy settings and Presets cards float over the photo too (#681): each suspends it while open, whatever closes it.
+    const has = (who) => viewportOverlays.has(who);
+    for (const [who, id, open, close] of [["copy-card", "copy-card", openCopyCard, closeCopyCard], ["preset-card", "preset-card", openPresetCard, closePresetCard]]) {
+      open();
+      ok(`${id}: opening it in Develop moves the photo out of its way`, has(who) && hidden(), JSON.stringify([...viewportOverlays]));
+      close();
+      ok(`${id}: closing it brings the photo back`, !has(who) && !hidden() && !document.getElementById(id), JSON.stringify(last()));
+      open();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok(`${id}: Esc closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click away closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.querySelector(`#${id}`).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click inside it leaves it open`, !!document.getElementById(id) && has(who));
+      showView("library");
+      ok(`${id}: leaving Develop closes it, so it never shows over another screen`, !document.getElementById(id) && !has(who), JSON.stringify([...viewportOverlays]));
+      showView("develop");
+    }
     // (Settings over Develop is checked in the async section: a dialog's
     // `close` event is dispatched asynchronously.)
     if (prev && prev !== "develop") showView(prev);
@@ -5861,7 +5967,7 @@
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
-        ok("...and says what it copied from where", /Copied Light, Colour, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and says what it copied from where", /Copied Light, Color, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         openCopyCard();
         document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
         document.querySelector('#copy-card input[data-group="light"]').checked = false;
@@ -5869,7 +5975,7 @@
         ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
         try { localStorage.removeItem("sl.copyGroups"); } catch {}
         openCopyCard();
-        document.getElementById("copy-do").click(); // the defaults again: Light, Colour, Detail, Effects
+        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Detail, Effects
         const values = { ...settingsClipboard.values };
 
         // onto the selected stacks
@@ -5894,7 +6000,7 @@
         const sent = requests("develop.set").slice(before);
         ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
         ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
-        ok("...and the screen says it pasted", /Pasted Light, Colour, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and the screen says it pasted", /Pasted Light, Color, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
 
         // onto the selected photos of the open stack
         selectedGroupings.clear();
@@ -10160,6 +10266,93 @@
       results.push({ name: "palette edge (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the strip hovers over the page instead of pushing it down, top and bottom; Develop keeps the push (#683) ---
+    try {
+      const r = paletteRig();
+      const sel = document.getElementById("palette-edge");
+      const el = document.getElementById("palette");
+      const pageTop = () => document.getElementById("library-body").getBoundingClientRect().top;
+      try {
+        for (const edge of ["top", "bottom"]) {
+          sel.value = edge;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          const before = pageTop();
+          r.open("pick");
+          const cs = getComputedStyle(el);
+          ok(`hover (${edge}): opening the strip leaves the page where it was`, r.isOpen() && pageTop() === before, `${before} -> ${pageTop()}`);
+          ok(`hover (${edge}): the strip is fixed on the popover tier, above the stack drawer`, cs.position === "fixed" && Number(cs.zIndex) === 300, `${cs.position} ${cs.zIndex}`);
+          const box = el.getBoundingClientRect();
+          ok(`hover (${edge}): it is full width at the ${edge} edge`, box.left === 0 && Math.round(box.width) === document.documentElement.clientWidth && (edge === "top" ? box.top === 44 : Math.round(box.bottom) === window.innerHeight), JSON.stringify(box));
+          r.key("Escape");
+        }
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const before = pageTop();
+        views.library.classList.remove("active");
+        views.develop.classList.add("active");
+        r.open("pick");
+        ok("hover: in Develop the strip stays in the flow, so the photo's window follows it down", getComputedStyle(el).position !== "fixed" && el.classList.contains("push"), getComputedStyle(el).position);
+        r.key("Escape");
+        views.develop.classList.remove("active");
+        views.library.classList.add("active");
+        r.open("pick");
+        ok("hover: back in Library it hovers again", getComputedStyle(el).position === "fixed" && !el.classList.contains("push") && pageTop() === before);
+        r.key("Escape");
+      } finally {
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
+    try {
+      const r = paletteRig();
+      const list = document.getElementById("palette-list");
+      const cols = () => new Set(r.rows().map((x) => x.offsetLeft)).size;
+      try {
+        r.open("");
+        const n = r.rows().length;
+        ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
+        const perRow = cols();
+        const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
+        ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
+        r.key("ArrowRight");
+        ok("grid: Right moves one across", sel() === 1, String(sel()));
+        r.key("ArrowDown");
+        ok("grid: Down moves a whole row", sel() === 1 + perRow, `${sel()} with ${perRow} per row`);
+        r.key("ArrowLeft");
+        ok("grid: Left moves one back", sel() === perRow, String(sel()));
+        r.key("ArrowUp");
+        ok("grid: Up moves a whole row back", sel() === 0, String(sel()));
+        r.key("ArrowLeft");
+        ok("grid: Left at the first option stays put", sel() === 0);
+        const plan = paletteCompute("").plan; // what Enter acts on is the line and the highlight, not the layout
+        r.key("Enter");
+        ok("grid: Enter acts on the highlighted option as it does in the column (a refusal stays open and says why; a command runs and closes)", plan.error ? r.isOpen() && r.status() === plan.error : !r.isOpen(), `${JSON.stringify(plan.error)} open=${r.isOpen()} status=${r.status()}`);
+        if (!r.isOpen()) r.open("");
+        r.type("pi");
+        ok("grid: once a letter is typed the list is the column it was", getComputedStyle(list).display !== "grid" && cols() === 1, getComputedStyle(list).display);
+        r.type("");
+        ok("grid: clearing the line brings the grid back", getComputedStyle(list).display === "grid");
+        r.key("Escape");
+        const edgeSel = document.getElementById("palette-edge");
+        edgeSel.value = "bottom";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.open("");
+        ok("grid: at the bottom edge too", getComputedStyle(list).display === "grid" && cols() >= 2, getComputedStyle(list).display);
+        r.key("Escape");
+        edgeSel.value = "top";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette grid (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
     try {
       const r = paletteRig();
@@ -10193,6 +10386,36 @@
       }
     } catch (e) {
       results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- Develop's Utilities card is an overlay over the photo (#681) ---
+    try {
+      const savedPath = currentDevelopPath;
+      const wasDevelop = views.develop.classList.contains("active");
+      const prev = activeViewName();
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      viewportOverlays.clear();
+      setDevelopTab("light");
+      try {
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        ok("opening the Utilities card holds the photo out of its way", viewportOverlays.has("develop-utilities"), JSON.stringify([...viewportOverlays]));
+        closeHeaderMenus();
+        await wait(20);
+        ok("closing it brings the photo back", !viewportOverlays.has("develop-utilities"));
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        showView("library");
+        await wait(20);
+        ok("leaving Develop closes it, so the photo is not held away for nothing", !viewportOverlays.has("develop-utilities") && document.querySelector("#group-actions .hcard").hidden);
+      } finally {
+        closeHeaderMenus();
+        currentDevelopPath = savedPath;
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) views.develop.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;
