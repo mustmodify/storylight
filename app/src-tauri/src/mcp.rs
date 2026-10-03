@@ -48,12 +48,42 @@ fn call_cancel() -> storylight_pipeline::CancelFlag {
     CALL_CANCEL.with(|c| c.borrow().clone())
 }
 
+thread_local! {
+    /// The Tasks-panel task of the call being answered on this thread (#400), for [`call_progress`].
+    static CALL_TASK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Say how far the call has got, in whatever unit it counts (tiles, photos), so the Tasks panel shows it.
+fn call_progress(done: usize, total: usize) {
+    if let Some(id) = CALL_TASK.with(|t| t.get()) {
+        crate::tasks::set_total(id, total);
+        crate::tasks::progress(id, done);
+    }
+}
+
+/// The tools that decode pictures: one at a time across all sessions (`HEAVY`), shown in the Tasks panel while
+/// they run, and cancellable from it as well as by the client.
+fn is_heavy(name: &str) -> bool {
+    matches!(
+        name,
+        "sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get"
+    )
+}
+
+/// Tools that show in the Tasks panel while they run: the heavy ones (the test tool too, which stands in for one
+/// without taking the cross-session lock, so tests running side by side do not wait on each other).
+fn shows_in_panel(name: &str) -> bool {
+    is_heavy(name) || cfg!(test) && name == "zz_wait_for_cancel"
+}
+
 const CANCELLED: &str = "Cancelled by the client.";
 
 /// [`respond`] for a request the client can cancel: the tool sees `cancel` through [`call_cancel`].
-pub(crate) fn respond_cancellable(msg: &Value, ctx: &McpCtx, cancel: &storylight_pipeline::CancelFlag) -> Option<Value> {
+pub(crate) fn respond_cancellable(msg: &Value, ctx: &McpCtx, cancel: &storylight_pipeline::CancelFlag, task: Option<u64>) -> Option<Value> {
     CALL_CANCEL.with(|c| *c.borrow_mut() = cancel.clone());
+    CALL_TASK.with(|t| t.set(task));
     let reply = respond(msg, ctx);
+    CALL_TASK.with(|t| t.set(None));
     CALL_CANCEL.with(|c| *c.borrow_mut() = Default::default());
     reply
 }
@@ -891,11 +921,14 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
     let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
     let cancel = call_cancel();
+    let tiles_done = std::cell::Cell::new(0usize);
     let source = |path: &str, px: u32| -> Option<Vec<u8>> {
         use crate::rendered::ThumbKind;
         if cancel.is_set() {
             return None; // the rest of the tiles are placeholders at once; the call answers "cancelled" below
         }
+        call_progress(tiles_done.get(), frames.len());
+        tiles_done.set(tiles_done.get() + 1);
         if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
             if let Some(b) = crate::rendered::thumb(cat, path, px) {
                 kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
@@ -1103,10 +1136,11 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
     }
     let mut photos = Vec::with_capacity(filenames.len());
     let cancel = call_cancel();
-    for name in filenames {
+    for (i, name) in filenames.iter().enumerate() {
         if cancel.is_set() {
             return Err(CANCELLED.into());
         }
+        call_progress(i, filenames.len());
         let src = frame_file(&dir, name).expect("checked above");
         let src_str = pathkey::canon(&src.to_string_lossy());
         let measured = crate::export::develop_photo_as(cat, &src_str, Some(long_edge), &cancel, &mut |_, _| true, edited)
@@ -1999,7 +2033,9 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
     let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
     let mut over_budget: Vec<(String, usize)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
-    for name in to_render {
+    let to_render_total = to_render.len();
+    for (i, name) in to_render.into_iter().enumerate() {
+        call_progress(i, to_render_total);
         let Some(src) = frame_file(&dir, name) else {
             failed.push((name.clone(), "not found in this collection".into()));
             continue;
@@ -2677,10 +2713,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             // core busy, and several sessions at once would crowd JW's machine
             // (principle 2). Catalog-only tools stay concurrent.
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _heavy = if matches!(
-                name,
-                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render" | "histogram_get" | "develop_wb_eyedropper_run" | "develop_hue_get")
-            ) {
+            let _heavy = if name.is_some_and(is_heavy) {
                 // Waiting behind another session's heavy call can be cancelled too (#400).
                 let cancel = call_cancel();
                 loop {
@@ -2932,6 +2965,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("zz_wait_for_cancel") => {
                     // Stands in for a long tool: waits until the call is cancelled, or fails the test after 5 s.
                     let cancel = call_cancel();
+                    call_progress(1, args.and_then(|a| a.get("total")).and_then(Value::as_u64).unwrap_or(4) as usize);
                     let t = std::time::Instant::now();
                     while !cancel.is_set() && t.elapsed() < std::time::Duration::from_secs(5) {
                         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -3086,10 +3120,32 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
             (true, Some(key)) => {
                 let flag = storylight_pipeline::CancelFlag::default();
                 running.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), flag.clone());
+                // A call that decodes pictures shows in the Tasks panel while it runs, with its progress, and the
+                // panel's Cancel stops it like the client's does.
+                let tool = msg.pointer("/params/name").and_then(Value::as_str).filter(|n| shows_in_panel(n)).map(str::to_string);
+                let task = tool.as_ref().map(|name| {
+                    let task = crate::tasks::Active::start(&crate::tasks::Spec {
+                        kind: "mcp",
+                        label: format!("Claude: {name}"),
+                        resource: crate::tasks::Resource::GpuDecode,
+                        class: crate::tasks::Class::Action,
+                        total: 0,
+                    });
+                    crate::tasks::register_cancel(task.id(), flag.clone());
+                    task
+                });
                 let (writer, running, ctx) = (writer.clone(), running.clone(), ctx.clone());
                 let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
-                    let reply = respond_cancellable(&msg, &ctx, &flag);
+                    let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
                     running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                    if let Some(task) = task {
+                        let failed = reply.as_ref().is_some_and(|r| r.pointer("/result/isError") == Some(&json!(true)));
+                        match (failed, flag.is_set()) {
+                            (true, true) => task.fail("cancelled"),
+                            (true, false) => task.fail("failed"),
+                            _ => task.finish(if flag.is_set() { "cancelled" } else { "done" }),
+                        }
+                    }
                     if let Some(reply) = reply {
                         let mut line = reply.to_string();
                         line.push('\n');
@@ -3299,6 +3355,36 @@ mod tests {
 ", cancel(8)).into_bytes()).unwrap();
         assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).expect("the named cancel stops it")["id"], 8);
         drop(to_app); // the client goes
+        serving.join().unwrap();
+    }
+
+    /// #400: a heavy call is a task in the panel while it runs, with its progress, and the panel's Cancel stops
+    /// it; it ends when the call does.
+    #[test]
+    fn a_heavy_call_is_a_task_the_panel_can_cancel() {
+        let (to_app, replies, serving) = connection();
+        // a total of its own, so this test finds its task among the other tests' that run side by side
+        let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{"total":4141}}});
+        to_app.send(format!("{call}
+").into_bytes()).unwrap();
+        let t = std::time::Instant::now();
+        let task = loop {
+            if let Some(task) = crate::tasks::list().into_iter().find(|t| t.kind == "mcp" && t.total == 4141 && t.state == "running") {
+                break task;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(3), "the call never showed in the Tasks panel");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((task.done, task.total), (1, 4141), "it says how far it has got");
+        assert!(crate::tasks::cancel(task.id), "the panel's Cancel finds it");
+        let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("the cancelled call answers");
+        assert_eq!(reply["id"], 5);
+        let t = std::time::Instant::now();
+        while crate::tasks::list().iter().any(|x| x.id == task.id && x.state == "running") {
+            assert!(t.elapsed() < std::time::Duration::from_secs(2), "the task ended with the call");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(to_app);
         serving.join().unwrap();
     }
 
