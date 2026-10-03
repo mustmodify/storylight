@@ -455,6 +455,7 @@ function showView(name) {
   if (name !== "develop" && typeof closeCopyCard === "function") {
     closeCopyCard();
     closePresetCard();
+    if (typeof closeHeaderMenus === "function") closeHeaderMenus(); // Develop's Utilities card
   }
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);

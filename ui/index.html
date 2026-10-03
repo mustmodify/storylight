@@ -1350,7 +1350,12 @@
     .copy-card label { font-size: 13px; display: flex; gap: 8px; align-items: center; }
     .copy-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
     .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 50; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
-    .settings-row { display: flex; gap: 8px; margin: 6px 0; }
+    /* Develop's actions row (#681): the Utilities menu and Before / After, side by side under the nav. */
+    .hrow-act { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
+    .hrow-act:disabled { opacity: .45; cursor: default; }
+    .hrow-act:disabled:hover { background: none; }
+    .group-actions .hbtn, .group-actions .btn-secondary { display: inline-flex; align-items: center; gap: 7px; }
+    .group-actions .hcard { min-width: 240px; z-index: 40; }
     .home-unfinished { color: var(--bad); font-weight: 600; }
     .hdr-bias-row { display: flex; align-items: center; gap: 8px; }
     .hdr-bias-row input[type=range] { flex: 1; min-width: 0; }

@@ -9,7 +9,7 @@
 
 const SETTINGS_GROUPS = [
   { id: "light", name: "Light", on: true, keys: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"] },
-  { id: "colour", name: "Colour", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
+  { id: "colour", name: "Color", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
   { id: "detail", name: "Detail", on: true, keys: ["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"] },
   { id: "effects", name: "Effects", on: true, keys: ["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"] },
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"] },
@@ -174,6 +174,8 @@ function pasteTargets() {
 
 /// The bar at the bottom: shown while something is copied and something is selected.
 function updatePasteBar() {
+  // Develop's Utilities menu reads the clipboard: Paste settings is off until something is copied (#681).
+  if (typeof renderGroupActions === "function") renderGroupActions();
   let bar = document.getElementById("paste-bar");
   const target = settingsClipboard ? pasteTargets() : null;
   if (!target) {
@@ -190,20 +192,6 @@ function updatePasteBar() {
   bar.innerHTML = `<span>${esc(settingsGroupNames(settingsClipboard.groups))} from ${esc(settingsClipboard.name)}</span><button type="button" class="btn" id="paste-do" title="${esc(PASTE_WORDS.pasteTitle)}">${esc(text)}</button>`;
   document.getElementById("paste-do").onclick = () => pasteSettings(target.paths);
 }
-
-/// Develop's own two buttons under the nav, and the shortcuts.
-function mountSettingsRow() {
-  const nav = document.getElementById("group-actions");
-  if (!nav || document.getElementById("settings-row")) return;
-  const row = document.createElement("div");
-  row.id = "settings-row";
-  row.className = "settings-row";
-  row.innerHTML = `<button type="button" class="btn" id="settings-copy" title="${esc(PASTE_WORDS.copyButtonTitle + " (" + keyLabel((KEYMAP.copySettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.copyTitle)}</button><button type="button" class="btn" id="settings-paste" title="${esc(PASTE_WORDS.pasteTitle + " (" + keyLabel((KEYMAP.pasteSettings || [""])[0]) + ")")}">${esc(PASTE_WORDS.paste)}</button>`;
-  nav.after(row);
-  document.getElementById("settings-copy").onclick = openCopyCard;
-  document.getElementById("settings-paste").onclick = () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
-}
-mountSettingsRow();
 
 /// Copy settings: in Develop, the open photo's card.
 function copySettingsAction() {

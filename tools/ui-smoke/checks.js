@@ -69,9 +69,9 @@
     ok("Shape's section is NOT collapsed (it is the only one)", !document.querySelector("#develop-controls .dev-section.collapsed"));
     setDevelopTab("info");
     ok("Info shows the card, not sliders", document.getElementById("develop-controls").innerHTML === "");
-    ok("Info hides the group actions", document.getElementById("group-actions").hidden);
+    ok("Info keeps the Utilities menu, with Reset off, and hides Before / After (#681)", !document.getElementById("group-actions").hidden && !!document.querySelector("#group-actions .hmenu") && document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     setDevelopTab("light");
-    ok("leaving Info shows the actions again", !document.getElementById("group-actions").hidden);
+    ok("leaving Info shows Reset and Before / After again", !document.getElementById("util-reset").disabled && !!document.getElementById("group-bypass"));
   });
 
   // --- switching groups must not forget the photo (#206) ------------------
@@ -807,7 +807,7 @@
     const savedList = presetList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
     try {
-      ok("the Presets button sits beside Copy and Paste settings in Develop", !!document.getElementById("settings-presets") && document.getElementById("settings-presets").parentElement === document.getElementById("settings-row"));
+      ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
       presetList = [];
       openPresetCard();
       ok("with none saved the card says so and offers the groups to keep", /No presets yet/.test(document.getElementById("preset-list").textContent) && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
@@ -838,6 +838,92 @@
       closePresetCard();
       presetList = savedList;
       Object.assign(developState, savedState);
+    }
+  });
+
+  // --- Develop's Utilities menu and Before / After (#681) ------------------------------------
+  section("develop utilities menu", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    const savedState = { exposure: developState.exposure, saturation: developState.saturation };
+    const savedClip = settingsClipboard;
+    const savedList = presetList.slice();
+    const savedPath = currentDevelopPath;
+    const savedTab = developTab;
+    const mark = window.__SL_CALLS.length;
+    const requestsOf = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const openMenu = () => document.querySelector("#group-actions .hmenu .hbtn").click();
+    try {
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      setDevelopTab("light");
+      const ids = ["util-reset", "settings-copy", "settings-paste", "util-save-preset", "util-apply-preset"];
+      ok("Develop has one Utilities menu with Reset, Copy settings, Paste settings, Save as preset and Apply preset", document.querySelectorAll("#group-actions .hmenu").length === 1 && /Utilities/.test(document.querySelector("#group-actions .hbtn").textContent) && ids.every((i) => !!document.getElementById(i)));
+      ok("...each row with an icon", ids.every((i) => !!document.querySelector(`#${i} svg.hicon`)));
+      ok("...and the old Reset button and settings row are gone", !document.getElementById("group-reset") && !document.getElementById("settings-row") && !document.getElementById("settings-presets"));
+      ok("Reset names the group it resets", document.getElementById("util-reset").textContent.trim() === "Reset Light", document.getElementById("util-reset").textContent);
+      setDevelopTab("color");
+      ok("...on Color too", document.getElementById("util-reset").textContent.trim() === "Reset Color");
+      ok("the key hints show on Copy and Paste", !!document.querySelector("#settings-copy kbd") && !!document.querySelector("#settings-paste kbd"));
+
+      // Reset resets the shown group only
+      setDevelopTab("light");
+      developState.exposure = 1;
+      developState.saturation = 40;
+      document.getElementById("util-reset").click();
+      ok("Utilities > Reset on Light puts Light's sliders back and leaves Color alone", developState.exposure === 0 && developState.saturation === 40, JSON.stringify({ e: developState.exposure, s: developState.saturation }));
+
+      // Paste is off until something is copied
+      settingsClipboard = null;
+      renderGroupActions();
+      openMenu();
+      ok("Paste settings is off before anything is copied", document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+      developState.exposure = 0.5;
+      copySettings(["light"]);
+      openMenu();
+      ok("...and on after a copy", !document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+
+      // Apply preset is off with none saved; the two preset rows open the card in its two shapes
+      presetList = [];
+      renderGroupActions();
+      ok("Apply preset is off with no presets saved", document.getElementById("util-apply-preset").disabled);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      renderGroupActions();
+      ok("...and on with one", !document.getElementById("util-apply-preset").disabled);
+      document.getElementById("util-save-preset").click();
+      ok("Save as preset opens the name field and the groups, with no list", !!document.getElementById("preset-name") && !document.getElementById("preset-list") && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
+      closePresetCard();
+      document.getElementById("util-apply-preset").click();
+      ok("Apply preset opens the short list, with no form", !!document.getElementById("preset-list") && !document.getElementById("preset-name") && /Warm/.test(document.getElementById("preset-list").textContent));
+      closePresetCard();
+      ok("the card's group list says Color", SETTINGS_GROUPS.some((g) => g.id === "colour" && g.name === "Color") && !SETTINGS_GROUPS.some((g) => g.name === "Colour"));
+
+      // Before / After
+      setDevelopTab("light");
+      const eye = () => document.querySelector("#group-bypass svg.hicon").innerHTML;
+      const before = eye();
+      ok("Before / After shows an eye and reads Before", !!document.querySelector("#group-bypass svg.hicon") && /Before/.test(document.getElementById("group-bypass").textContent));
+      document.getElementById("group-bypass").click();
+      ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
+      document.getElementById("group-bypass").click();
+      ok("pressing again brings it back", bypassTab === null && eye() === before);
+      setDevelopTab("info");
+      ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
+    } finally {
+      closeHeaderMenus();
+      closePresetCard();
+      closeCopyCard();
+      settingsClipboard = savedClip;
+      presetList = savedList;
+      Object.assign(developState, savedState);
+      bypassTab = null;
+      currentDevelopPath = savedPath;
+      setDevelopTab(savedTab);
+      window.__SL_CALLS.splice(mark);
+      if (prev && prev !== "develop") showView(prev);
+      if (!wasDevelop) views.develop.classList.remove("active");
     }
   });
 
@@ -5710,7 +5796,7 @@
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
-        ok("...and says what it copied from where", /Copied Light, Colour, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and says what it copied from where", /Copied Light, Color, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         openCopyCard();
         document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
         document.querySelector('#copy-card input[data-group="light"]').checked = false;
@@ -5718,7 +5804,7 @@
         ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
         try { localStorage.removeItem("sl.copyGroups"); } catch {}
         openCopyCard();
-        document.getElementById("copy-do").click(); // the defaults again: Light, Colour, Detail, Effects
+        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Detail, Effects
         const values = { ...settingsClipboard.values };
 
         // onto the selected stacks
@@ -5743,7 +5829,7 @@
         const sent = requests("develop.set").slice(before);
         ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
         ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
-        ok("...and the screen says it pasted", /Pasted Light, Colour, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and the screen says it pasted", /Pasted Light, Color, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
 
         // onto the selected photos of the open stack
         selectedGroupings.clear();
@@ -10129,6 +10215,36 @@
       }
     } catch (e) {
       results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- Develop's Utilities card is an overlay over the photo (#681) ---
+    try {
+      const savedPath = currentDevelopPath;
+      const wasDevelop = views.develop.classList.contains("active");
+      const prev = activeViewName();
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      viewportOverlays.clear();
+      setDevelopTab("light");
+      try {
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        ok("opening the Utilities card holds the photo out of its way", viewportOverlays.has("develop-utilities"), JSON.stringify([...viewportOverlays]));
+        closeHeaderMenus();
+        await wait(20);
+        ok("closing it brings the photo back", !viewportOverlays.has("develop-utilities"));
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        showView("library");
+        await wait(20);
+        ok("leaving Develop closes it, so the photo is not held away for nothing", !viewportOverlays.has("develop-utilities") && document.querySelector("#group-actions .hcard").hidden);
+      } finally {
+        closeHeaderMenus();
+        currentDevelopPath = savedPath;
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) views.develop.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;
