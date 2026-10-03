@@ -144,8 +144,8 @@ fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
     assert!(cat.transaction(|tx| tx.history_undo_next("image:f:/archive/shoot/a.cr3")).unwrap().is_some(), "the photo's own scope follows");
     assert!(cat.transaction(|tx| tx.history_undo_next("image:e:/photos/shoot/a.cr3")).unwrap().is_none(), "nothing under the old scope");
     // the grouping's name and the last-change marks
-    assert_eq!(cat.name_of("grouping", "f:/archive/shoot|a.cr3").unwrap().as_deref(), Some("Sunset"), "the name follows its folder");
-    assert_eq!(cat.name_of("grouping", "e:/photos/shoot|a.cr3").unwrap(), None, "nothing under the old key");
+    assert_eq!(cat.names("grouping").unwrap().get("f:/archive/shoot|a.cr3").map(String::as_str), Some("Sunset"), "the name follows its folder");
+    assert_eq!(cat.names("grouping").unwrap().get("e:/photos/shoot|a.cr3").cloned(), None, "nothing under the old key");
     let change = |k: String, f: &str| cat.transaction(|tx| tx.last_change(&k, f)).unwrap();
     assert_eq!(change(order_key(NEW), ORDER).as_deref(), Some("m-ord"), "the order's last change");
     assert_eq!(change(cover_key(NEW), COVER).as_deref(), Some("m-cover"), "the cover's");

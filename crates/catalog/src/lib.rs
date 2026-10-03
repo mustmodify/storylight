@@ -1977,7 +1977,7 @@ impl Catalog {
         }
         let marks: Vec<(String, String)> = {
             let mut st = tx.prepare(
-                "SELECT path, field FROM last_change WHERE substr(path, 1, 6) IN ('name:', 'order:', 'cover:') AND instr(lower(path), ?1) > 0",
+                "SELECT path, field FROM last_change WHERE (path LIKE 'name:%' OR path LIKE 'order:%' OR path LIKE 'cover:%') AND instr(lower(path), ?1) > 0",
             )?;
             let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
