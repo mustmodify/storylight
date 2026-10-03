@@ -28,13 +28,13 @@ fn census(conn: &Connection) -> Result<BTreeMap<String, i64>> {
 }
 
 /// Every stored value that is a path, so we can prove none kept a backslash.
+/// (Not `imports.destination`: it holds the folder as the OS spells it, backslashes on Windows, by design.)
 const PATH_COLUMNS: &[(&str, &str)] = &[
     ("photos", "path"),
     ("develop_edits", "path"),
     ("recents", "path"),
     ("collections", "path"),
     ("collections", "cover_path"),
-    ("imports", "destination"),
     ("names", "key"),
     ("splits", "key"),
     ("merges", "keys"),

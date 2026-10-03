@@ -964,6 +964,8 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         col: f32,
         accept: f32,
         flag: i8,
+        /// Nothing could be measured (an unreadable file): last, and never the winner (#373).
+        unmeasured: bool,
     }
     // Each frame is judged in its burst (the stack's frames with their capture
     // times), as the app's own ranking does.
@@ -978,14 +980,15 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
             let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
             let flag = flag_in(&flags, path);
-            Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag }
+            let unmeasured = issues.iter().any(|i| i.kind == "unmeasured");
+            Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag, unmeasured }
         })
         .collect();
     // Best first; ties broken by sharpness then filename (stable), per best-of-stack.
     rows.sort_by(|a, b| {
-        b.rank
-            .partial_cmp(&a.rank)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        a.unmeasured
+            .cmp(&b.unmeasured)
+            .then(b.rank.partial_cmp(&a.rank).unwrap_or(std::cmp::Ordering::Equal))
             .then(b.sharp.partial_cmp(&a.sharp).unwrap_or(std::cmp::Ordering::Equal))
             .then(a.name.cmp(&b.name))
     });
@@ -1000,10 +1003,11 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
     // 3.15 vs 3.15 decide "winners"): mark every frame within RANK_TIE of the
     // top as tied, so the caller knows to choose by eye.
     const RANK_TIE: f32 = 0.05;
-    let top = rows.first().map(|r| r.rank).unwrap_or(0.0);
-    let tied = rows.iter().filter(|r| top - r.rank <= RANK_TIE).count();
+    let top = rows.iter().find(|r| !r.unmeasured).map(|r| r.rank).unwrap_or(0.0);
+    let tied = rows.iter().filter(|r| !r.unmeasured && top - r.rank <= RANK_TIE).count();
     for (i, r) in rows.iter().take(limit).enumerate() {
-        let tag = match (i, tied > 1 && top - r.rank <= RANK_TIE) {
+        let tag = match (i, !r.unmeasured && tied > 1 && top - r.rank <= RANK_TIE) {
+            _ if r.unmeasured => " [unmeasured: could not be read]",
             (_, true) => " [tied for top]",
             (0, false) => " [winner]",
             _ => "",
