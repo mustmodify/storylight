@@ -31,6 +31,8 @@ const PALETTE_WORDS = [
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" },
   { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" },
+  { words: ["swap", "dock"], view: "previewFlip", label: "Swap preview-view: stack at the side or the bottom", takes: "none" },
+  { words: ["closepreview", "unpreview"], view: "previewClose", label: "Close preview-view (Esc)", takes: "none" },
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },

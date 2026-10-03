@@ -909,15 +909,23 @@
     .fullview .fv-edit:hover { filter: brightness(1.1); }
     /* Preview-view (#612): the rest of the screen beside or above the drawer; placed by
        placePreviewView (ui/previewview.js). Just under the drawer's own layer. */
-    .preview-view { position: fixed; z-index: 39; background: #050408; }
+    /* Every photo sits on a grey (#670), with one line under it: the filename and, when it is picked or rejected, a
+       16 x 16 icon. No glow here: the halo of #614 stays in full-view only. */
+    .preview-view { --pv-foot: 34px; position: fixed; z-index: 39; background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
-    .preview-view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+    .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--pv-foot)); object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
-    .preview-view .pv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 14px; padding: 10px 16px; font-size: 13px; color: var(--text); background: linear-gradient(rgba(0,0,0,.65), transparent); pointer-events: none; }
+    .preview-view .pv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; font-size: 13px; color: var(--text); pointer-events: none; }
+    .preview-view .pv-foot { position: absolute; left: 0; right: 0; bottom: 0; height: var(--pv-foot); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; font-size: 13px; color: var(--text); pointer-events: none; }
+    .preview-view .pv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-view .pv-flag { width: 16px; height: 16px; flex: 0 0 16px; display: none; align-items: center; justify-content: center; font-size: 14px; line-height: 16px; }
+    .preview-view .pv-flag[data-flag="pick"], .preview-view .pv-flag[data-flag="reject"] { display: inline-flex; }
     .preview-view .pv-flag[data-flag="pick"] { color: var(--good); }
     .preview-view .pv-flag[data-flag="reject"] { color: var(--bad); }
-    .preview-view .pv-flip { pointer-events: auto; border: 0; border-radius: 6px; padding: 2px 9px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
+    .preview-view .pv-flip, .preview-view .pv-close { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; padding: 5px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
+    .preview-view .pv-flip svg, .preview-view .pv-close svg { width: 16px; height: 16px; display: block; }
+    .preview-view .pv-flip:hover, .preview-view .pv-close:hover { background: rgba(0,0,0,.75); }
     .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
     /* The drawer down the left side while preview-view is open and the rule says side. */
@@ -1489,6 +1497,12 @@
     .stack-loupe .frame-grid figure.reject:hover::after { inset: 0; border-width: 2px; border-radius: 6px; }
     .stack-loupe .frame-grid figure.pick:hover:not(.selected),
     .stack-loupe .frame-grid figure.reject:hover:not(.selected) { outline: none; }
+    /* The current frame (#669): gold when unflagged (the focus ring above), a thicker red border when rejected and a much
+       thicker green one when picked, the same reds and greens as the flag. Drawn on the flag's own ::after (above the
+       photo) instead of the figure's inset shadow, which the photo's 4 px margin would hide. */
+    .stack-loupe .frame-grid figure.focus.pick, .stack-loupe .frame-grid figure.focus.reject { box-shadow: none; }
+    .stack-loupe .frame-grid figure.focus.reject::after, .stack-loupe .frame-grid figure.focus.reject:hover::after { inset: 0; border: 5px solid var(--bad); border-radius: 6px; }
+    .stack-loupe .frame-grid figure.focus.pick::after, .stack-loupe .frame-grid figure.focus.pick:hover::after { inset: 0; border: 8px solid var(--good); border-radius: 6px; }
 
     /* settings */
     dialog {

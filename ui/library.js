@@ -3717,6 +3717,7 @@ function paintFlags(panel) {
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
   paintLabels();
+  previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).

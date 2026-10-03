@@ -1161,6 +1161,95 @@
     }
   });
 
+  // --- the preview-view panel (#670, #671) and the current frame's border (#669) ------------
+  section("preview-view panel and current frame", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, lib: views.library.classList.contains("active") };
+    const mark = window.__SL_CALLS.length;
+    try {
+      views.library.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pp", uuid: "u-pp", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PP" };
+      expandStack(g, null);
+      flagMap["e:/x/a.cr3"] = 1;
+      flagMap["e:/x/b.cr3"] = -1;
+      const el = () => document.getElementById("preview-view");
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+      // #670: grey behind every photo, the name and the icon in one line under the image
+      previewViewOpen("E:/x/a.cr3", g);
+      const grey = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return !!m && Math.abs(m[1] - m[2]) < 8 && Math.abs(m[2] - m[3]) < 8 && +m[1] > 0x20 && +m[1] < 0xa0; };
+      ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
+      const foot = () => el().querySelector(".pv-foot");
+      const pic = () => el().querySelector(".pv-pic");
+      ok("the filename is in the line under the image, not in the bar at the top", foot().contains(el().querySelector(".pv-name")) && !el().querySelector(".pv-bar").contains(el().querySelector(".pv-name")) && el().querySelector(".pv-name").textContent === "a.cr3");
+      ok("...below the picture", foot().getBoundingClientRect().top >= pic().getBoundingClientRect().bottom - 1, `${foot().getBoundingClientRect().top} vs ${pic().getBoundingClientRect().bottom}`);
+      const icon = () => el().querySelector(".pv-flag");
+      const vis = (n) => getComputedStyle(n).display !== "none";
+      ok("a picked photo has a 16 x 16 pick icon", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 16 && icon().getBoundingClientRect().height === 16, JSON.stringify(icon().getBoundingClientRect()));
+      previewViewShow("E:/x/b.cr3");
+      ok("...a rejected one a 16 x 16 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 16);
+      previewViewShow("E:/x/c.cr3");
+      ok("...an unflagged one none, and still its name", !vis(icon()) && el().querySelector(".pv-name").textContent === "c.cr3");
+      focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      press("p");
+      ok("pressing P shows the icon at once", vis(icon()) && icon().dataset.flag === "pick", `${icon().dataset.flag} ${previewView && previewView.path} focus=${focusFile} sel=${[...frameSelection]} map=${JSON.stringify(flagMap)}`);
+      window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: "E:/x/c.cr3", before: 1, after: -1 }] }, origin: "backend" });
+      ok("...and a flag changed from elsewhere (an undo, Claude) repaints it", icon().dataset.flag === "reject");
+
+      // #671: the swap icon at 16 x 16 and an X of the same size beside it
+      const flip = el().querySelector(".pv-flip svg"), close = el().querySelector(".pv-close svg");
+      ok("the swap icon is 16 x 16", !!flip && flip.getBoundingClientRect().width === 16 && flip.getBoundingClientRect().height === 16, flip && JSON.stringify(flip.getBoundingClientRect()));
+      ok("the X is 16 x 16 too, to the right of it", !!close && close.getBoundingClientRect().width === 16 && close.getBoundingClientRect().height === 16 && close.getBoundingClientRect().left > flip.getBoundingClientRect().right);
+      ok("both have a tooltip", !!el().querySelector(".pv-flip").title && !!el().querySelector(".pv-close").title);
+      el().querySelector(".pv-close").click();
+      ok("the X closes preview-view and leaves the drawer open, docked", !previewViewIsOpen() && !!document.querySelector(".stack-loupe"));
+      previewViewOpen("E:/x/a.cr3", g);
+      const layout = previewView.layout;
+      el().querySelector(".pv-flip").click();
+      ok("the swap icon swaps the layout", previewView.layout !== layout);
+      ok("swap and close are palette words too", PALETTE_WORDS.some((w) => w.view === "previewFlip") && PALETTE_WORDS.some((w) => w.view === "previewClose"));
+      previewViewClose();
+
+      // #669: the current frame's border
+      const fig = (n) => document.querySelector(`.stack-loupe .frame-grid figure[data-file="${n}.cr3"]`);
+      const ring = (f) => {
+        const a = getComputedStyle(f, "::after");
+        const gold = getComputedStyle(f).boxShadow;
+        return { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor, shadow: gold };
+      };
+      focusFile = "c.cr3";
+      delete flagMap["e:/x/c.cr3"];
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const gold = ring(fig("c"));
+      ok("the current frame is gold when unflagged", fig("c").classList.contains("focus") && /217, 164, 65/.test(gold.shadow), gold.shadow);
+      flagMap["e:/x/c.cr3"] = -1;
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const red = ring(fig("c"));
+      ok("...red and thicker when rejected", red.w > 3 && /205, 90, 85/.test(red.c), JSON.stringify(red));
+      flagMap["e:/x/c.cr3"] = 1;
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const green = ring(fig("c"));
+      ok("...green and much thicker when picked", green.w >= red.w + 2 && /111, 174, 122/.test(green.c), JSON.stringify(green));
+      focusFile = "b.cr3";
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      ok("a flagged frame that is not the current one keeps its thin flag border; the new current one has the thick one", ring(fig("c")).w <= 2 && ring(fig("b")).w > 3, JSON.stringify([ring(fig("c")), ring(fig("b"))]));
+      delete flagMap["e:/x/b.cr3"];
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      ok("...and the border follows the focus and the flag: unflagged again, gold", /217, 164, 65/.test(ring(fig("b")).shadow) && ring(fig("b")).w === 0);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      previewViewClose();
+      removeLoupe();
+      views.library.classList.toggle("active", saved.lib);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- the flag glow on the big photo (#614) ---------------------------------------------
   section("flag glow", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, settings, lib: views.library.classList.contains("active") };
@@ -1197,12 +1286,12 @@
       fullViewClose(false);
 
       previewViewOpen("E:/x/a.cr3", g);
-      ok("preview-view shows it the same way: a pick", /drop-shadow/.test(glow("preview-view", "pv-pic")) && glow("preview-view", "pv-pic") === pick, glow("preview-view", "pv-pic"));
+      ok("preview-view has no glow, for a pick", glow("preview-view", "pv-pic") === "none" && !document.getElementById("preview-view").classList.contains("flag-glow"), glow("preview-view", "pv-pic"));
       previewViewShow("E:/x/b.cr3");
-      ok("...a reject", glow("preview-view", "pv-pic") === rej, glow("preview-view", "pv-pic"));
+      ok("...a reject", glow("preview-view", "pv-pic") === "none");
+      previewViewShow("E:/x/c.cr3");
+      ok("...or an unflagged photo (#670: the icon under the photo says it instead)", glow("preview-view", "pv-pic") === "none");
       settings = { ...settings, show_flag_in_preview: false };
-      previewViewShow("E:/x/a.cr3");
-      ok("...and nothing when the setting is off", glow("preview-view", "pv-pic") === "none");
       ok("Develop never shows it", !document.querySelector("#view-develop .flag-glow") && !document.querySelector("#view-develop [data-flag]"));
 
       settings = { ...settings, show_flag_in_preview: false };
