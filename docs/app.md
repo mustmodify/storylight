@@ -399,7 +399,7 @@ section 2; a waiting build lease whose agent goes an hour without a dev-tool cal
 naming it ends `timed_out`). The data is a separate SQLite file,
 `storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
 The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
-tab's read; saving Settings also writes the builds-at-once and worktree-folder
+tab's read; changing them in Settings also writes the builds-at-once and worktree-folder
 settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they

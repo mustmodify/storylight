@@ -64,6 +64,36 @@ fn text<'a>(m: &'a Message, field: &str) -> Result<&'a str, String> {
     m.payload.get(field).and_then(Value::as_str).ok_or_else(|| format!("{}: {field} (text) is required", m.topic))
 }
 
+/// What a settings change is refused for (#674: each setting saves when it changes, so a bad value is said at once, next
+/// to its field, and the settings in force stay as they were). The message starts with the field's name, which the
+/// screen uses to show it under the right field.
+pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> {
+    let folder = |field: &str, value: &str| -> Result<(), String> {
+        let v = value.trim();
+        if !v.is_empty() && !std::path::Path::new(v).is_dir() {
+            return Err(format!("{field}: this folder does not exist"));
+        }
+        Ok(())
+    };
+    folder("library_root", &s.library_root)?;
+    folder("export_folder", &s.export_folder)?;
+    folder("lensfun_folder", &s.lensfun_folder)?;
+    let t = s.folder_template.trim();
+    if t.is_empty() {
+        return Err("folder_template: the pattern cannot be empty".into());
+    }
+    if let Some(c) = t.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
+        return Err(format!("folder_template: {c:?} cannot be in a folder name"));
+    }
+    if t.split(['/', '\\']).any(|part| part == "..") {
+        return Err("folder_template: \"..\" would leave the library folder".into());
+    }
+    if !(30..=172_800).contains(&s.gap_secs) {
+        return Err("gap_secs: between 30 seconds and 2 days".into());
+    }
+    Ok(())
+}
+
 fn handle(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let err = |e: anyhow::Error| e.to_string();
     match m.topic.as_str() {
@@ -91,6 +121,7 @@ fn handle(cat: &Catalog, m: &Message) -> Result<Value, String> {
         INGEST_SETTINGS_SET => {
             let settings: storylight_ingest::Settings =
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+            validate_settings(&settings)?;
             cat.save_settings(&settings).map_err(err)?;
         }
         INGEST_NAME_SET => crate::ingest_cmds::set_event_name(cat, text(m, "key")?, text(m, "name")?)?,
@@ -115,6 +146,36 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    /// #674: a settings change that names a folder that is not there, an empty or impossible pattern or a gap out of
+    /// range is refused with the field's name first, and the settings in force are unchanged.
+    #[test]
+    fn a_bad_setting_is_refused_by_field_and_the_old_ones_stay() {
+        let (bus, cat, _lane) = lane("settings");
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let good = storylight_ingest::Settings { library_root: here.clone(), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
+        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": good })), WAIT).unwrap();
+        assert_eq!(cat.settings().library_root, here);
+        let refused = |change: &dyn Fn(&mut storylight_ingest::Settings)| {
+            let mut s = good.clone();
+            change(&mut s);
+            bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": s })), WAIT).err().expect("refused")
+        };
+        assert!(refused(&|s| s.library_root = "Z:/no/such/folder".into()).starts_with("library_root:"));
+        assert!(refused(&|s| s.export_folder = "Z:/no/such/folder".into()).starts_with("export_folder:"));
+        assert!(refused(&|s| s.lensfun_folder = "Z:/no/such/folder".into()).starts_with("lensfun_folder:"));
+        assert!(refused(&|s| s.folder_template = "  ".into()).starts_with("folder_template:"));
+        assert!(refused(&|s| s.folder_template = "{name}?".into()).starts_with("folder_template:"));
+        assert!(refused(&|s| s.folder_template = "../{name}".into()).starts_with("folder_template:"));
+        assert!(refused(&|s| s.gap_secs = 5).starts_with("gap_secs:"));
+        assert_eq!(cat.settings().library_root, here, "the settings in force are as they were");
+        assert_eq!(cat.settings().gap_secs, 3600);
+        // empty folders are allowed (nothing chosen yet), and so is a folder pattern with subfolders
+        let mut empty = good.clone();
+        empty.export_folder = String::new();
+        empty.lensfun_folder = String::new();
+        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": empty })), WAIT).unwrap();
+    }
 
     /// Writes sent one after another are applied in that order: the last one wins,
     /// whichever topic carries it, and each is answered.

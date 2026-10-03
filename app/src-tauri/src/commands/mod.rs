@@ -499,6 +499,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(PRESET_REMOVE_AGENT),
     },
     CommandSpec {
+        id: "settings.open",
+        label: "Open Settings",
+        menu: &[],
+        bindings: &[Binding { action: "openSettings", label: "Open Settings", keys: &["ctrl+,"], params: "{}" }],
+        params: r#"{"type":"object","properties":{"section":{"type":"string","description":"The section to show (import, organize, culling, develop, export, keyboard, integrations, advanced)."}}}"#,
+        enabled: always,
+        // the Settings tab is a screen: the command asks the screen to show it, at the section named if any
+        run: |c| {
+            crate::bus_bridge::publish("settings.requested", json!({ "section": c.msg.payload.get("section").cloned().unwrap_or(Value::Null) }));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
         id: "develop.copy.open",
         label: "Copy settings",
         menu: &[],
@@ -922,7 +936,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 14, "pick, reject, unflag, the six color label actions, cover, copy settings, paste settings, the crop tool and the eyedropper are the bound actions");
+        assert_eq!(seen, 15, "pick, reject, unflag, the six color label actions, cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every

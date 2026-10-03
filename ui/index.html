@@ -1119,6 +1119,20 @@
     }
     @keyframes task-spin { to { transform: rotate(360deg); } }
     .settings-error { color: #e07a6b; }
+    /* Settings tab (#674) */
+    .settings-screen { display: flex; flex-direction: column; min-height: 0; width: 100%; }
+    .settings-head { padding: 12px 24px 8px; border-bottom: 1px solid var(--line); }
+    .settings-title { font-size: 17px; font-weight: 600; }
+    .settings-body { display: flex; flex: 1; min-height: 0; }
+    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 190px; flex: none; border-right: 1px solid var(--line); }
+    .settings-nav button { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--dim); padding: 8px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
+    .settings-nav button:hover { background: var(--raised); color: var(--text); }
+    .settings-nav button.active { background: var(--raised); color: var(--accent); }
+    .settings-panes { flex: 1; overflow-y: auto; padding: 18px 28px 40px; }
+    .settings-pane { max-width: 640px; }
+    .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
+    .field-error { color: #e07a6b; margin-top: 6px; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
       max-height: 70vh; overflow-y: auto;
@@ -1627,6 +1641,7 @@
       <button id="tab-library">Library</button>
       <button id="tab-develop">Develop</button>
       <button id="tab-analysis">Analysis</button>
+      <button id="tab-settings">Settings</button>
       <button id="tab-dev" hidden>&lt;dev&gt;</button>
     </nav>
     <!-- An empty hook: renderDevelopNav clears it; nothing about the open photo
@@ -1636,7 +1651,6 @@
     <div id="tasks-panel" class="tasks-panel" hidden></div>
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
-    <button class="icon-btn" id="open-settings" title="Settings">&#9881;</button>
     <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
       System Health:
       <span id="health-pill" title="Click for the component scores"><span id="health-dot"></span><span id="health-num">&mdash;</span></span>
@@ -1764,149 +1778,204 @@
     </div>
   </dialog>
 
-  <dialog id="settings">
-    <h2>Settings</h2>
-    <p class="hint">Where imported events are filed, and how they are grouped.</p>
-    <div class="field">
-      <label for="lib-root">Library folder</label>
-      <div class="row">
-        <input type="text" id="lib-root" placeholder="E:\Photography" />
-        <button class="btn" id="browse-root">Browse&hellip;</button>
+  <!-- ---------------- Settings (a tab, #674; was a dialog). STYLE.md "Screen layout": the name row, then the
+       sections on the left and the open section on the right. Each setting saves when it changes. ---------------- -->
+  <section id="view-settings" class="view">
+    <div class="settings-screen">
+      <header class="settings-head"><h1 class="settings-title">Settings</h1></header>
+      <div class="settings-body">
+        <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
+          <button type="button" data-section="import"><span class="settings-icon"></span><span>Import</span></button>
+          <button type="button" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
+          <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
+          <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
+          <button type="button" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
+          <button type="button" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
+          <button type="button" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
+          <button type="button" data-section="advanced"><span class="settings-icon"></span><span>Advanced</span></button>
+        </nav>
+        <div class="settings-panes">
+
+          <section class="settings-pane" data-section="import" hidden>
+            <h2>Import</h2>
+            <p class="hint">Where imported events are filed, and how they are grouped.</p>
+            <div class="field">
+              <label for="lib-root">Library folder</label>
+              <div class="row">
+                <input type="text" id="lib-root" placeholder="E:\Photography" />
+                <button class="btn" id="browse-root">Browse&hellip;</button>
+              </div>
+              <p class="field-error" data-error="library_root" hidden></p>
+            </div>
+            <div class="field">
+              <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
+              <input type="text" id="tmpl" />
+              <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
+              <p class="field-error" data-error="folder_template" hidden></p>
+            </div>
+            <div class="field">
+              <label for="gap">Start a new event after a gap of</label>
+              <div class="row">
+                <select id="gap-preset">
+                  <option value="1800">30 minutes</option>
+                  <option value="3600">1 hour</option>
+                  <option value="7200">2 hours</option>
+                  <option value="21600">6 hours</option>
+                  <option value="86400">a day</option>
+                  <option value="">Custom&hellip;</option>
+                </select>
+                <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
+                <span style="align-self:center;color:var(--dim)">seconds</span>
+              </div>
+              <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
+                Splitting a shoot into scenes for culling happens later, in the library.</div>
+              <p class="field-error" data-error="gap_secs" hidden></p>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="verify" />
+              <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
+                <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="organize" hidden>
+            <h2>Organize</h2>
+            <p class="hint">How the library is shown.</p>
+            <div class="checkline">
+              <input type="checkbox" id="show-flag-in-preview" />
+              <label for="show-flag-in-preview" style="margin:0">Show flag in preview
+                <small>A soft green or red glow around the big photo in full-view and the preview-view, so a pick or a
+                  reject shows on the picture itself. It is never shown in Develop.</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="culling" hidden>
+            <h2>Culling</h2>
+            <p class="hint">Picking, rejecting and labelling photos in the library.</p>
+            <div class="field">
+              <label>Culling shortcuts</label>
+              <div class="keymap" data-keymap-editor="culling"></div>
+              <div class="dest" style="margin-top:6px">These settings also available under keyboard</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="develop" hidden>
+            <h2>Develop</h2>
+            <div class="checkline">
+              <input type="checkbox" id="hdr-confirm-undo" />
+              <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge
+                <small>Undoing a merge deletes the merged file for good (not to the Recycle Bin), so Storylight asks
+                  first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
+              </label>
+            </div>
+            <div class="field">
+              <label>Technical card order</label>
+              <div id="tech-order-editor" class="order-list"></div>
+              <div class="row" style="margin-top:6px">
+                <span class="dest" style="flex:1;align-self:center">The order of the rows in the Info tab's Technical card.
+                  A row only shows when the photo carries it. Changes apply at once.</span>
+                <button type="button" class="btn" id="tech-order-reset">Reset to default</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="export" hidden>
+            <h2>Export</h2>
+            <div class="field">
+              <label for="export-folder">Export folder &mdash; where Export puts full-size JPEGs</label>
+              <div class="row">
+                <input type="text" id="export-folder" placeholder="Asked for at your first export" />
+                <button class="btn" id="browse-export">Browse&hellip;</button>
+              </div>
+              <p class="field-error" data-error="export_folder" hidden></p>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="keyboard" hidden>
+            <h2>Keyboard</h2>
+            <div class="field">
+              <label>Shortcuts</label>
+              <div class="keymap" data-keymap-editor="all"></div>
+              <div class="dest" style="margin-top:6px">Click a shortcut, then press the key you want.
+                Esc cancels; a key already used by another action is refused rather than silently stolen.
+                These apply in the Library drawer and on the collection grid.</div>
+            </div>
+            <h3 class="adv-head">Command palette</h3>
+            <div class="field">
+              <label for="palette-edge">Where the palette sits</label>
+              <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+              <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="integrations" hidden>
+            <h2>Integrations</h2>
+            <div class="checkline">
+              <input type="checkbox" id="xmp-sidecars" />
+              <label for="xmp-sidecars" style="margin:0">Store Lightroom-compatible edits
+                <small>Writes an <b>.xmp</b> sidecar next to each raw carrying your picks, color labels and develop
+                  settings, so Lightroom and other XMP-aware apps can read them. Turning this off keeps that work in
+                  Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
+                  sidecar. Sidecars other apps leave behind are still read either way.</small>
+              </label>
+            </div>
+            <div class="field">
+              <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
+              <div class="row">
+                <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
+                <button class="btn" id="browse-lensfun">Browse&hellip;</button>
+              </div>
+              <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
+                <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
+                <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
+                Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
+                database opens with its distortion, vignetting and colour fringing corrected.</p>
+              <p class="field-error" data-error="lensfun_folder" hidden></p>
+            </div>
+            <div class="field">
+              <label>Claude Code</label>
+              <div class="row">
+                <button class="btn" id="claude-setup">Set up Storylight for Claude Code</button>
+                <span id="claude-status" class="dest" style="align-self:center"></span>
+              </div>
+              <div class="dest" style="margin-top:6px">Registers Storylight's MCP server with Claude Code, so it can
+                see your shoots, help cull them and export photos, and installs two skills that teach it how
+                (using Storylight, and building a photo-album website). Writes only to your Claude config
+                (<code>~/.claude.json</code>, backed up first) and <code>~/.claude/skills/storylight*</code>.
+                Takes effect next time Claude Code starts.</div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="advanced" hidden>
+            <h2>Advanced</h2>
+            <div class="field">
+              <div class="checkline">
+                <input type="checkbox" id="dev-mode" />
+                <label for="dev-mode" style="margin:0">Developer mode
+                  <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
+                    claims on todos, status updates and the build lease that the Claude sessions working on this
+                    code share. The dev tools those sessions call are a separate program
+                    (<code>storylight-dev-mcp</code>), so they work with this app closed. The two settings below are
+                    saved into the dev store, where that program reads them.</small>
+                </label>
+              </div>
+              <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
+              <label for="dev-repo">Repo folder</label>
+              <input type="text" id="dev-repo" />
+              <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
+              <input type="text" id="dev-wt-root" />
+              <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
+              <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
+              <div class="dest" id="dev-paths" style="margin-top:6px"></div>
+            </div>
+          </section>
+
+        </div>
       </div>
     </div>
-    <div class="field">
-      <label for="export-folder">Export folder &mdash; where Export puts full-size JPEGs</label>
-      <div class="row">
-        <input type="text" id="export-folder" placeholder="Asked for at your first export" />
-        <button class="btn" id="browse-export">Browse&hellip;</button>
-      </div>
-    </div>
-    <div class="field">
-      <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
-      <div class="row">
-        <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
-        <button class="btn" id="browse-lensfun">Browse&hellip;</button>
-      </div>
-      <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
-        <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
-        <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
-        Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
-        database opens with its distortion, vignetting and colour fringing corrected.</p>
-    </div>
-    <div class="field">
-      <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
-      <input type="text" id="tmpl" />
-      <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
-    </div>
-    <div class="field">
-      <label for="gap">Start a new event after a gap of</label>
-      <div class="row">
-        <select id="gap-preset">
-          <option value="1800">30 minutes</option>
-          <option value="3600">1 hour</option>
-          <option value="7200">2 hours</option>
-          <option value="21600">6 hours</option>
-          <option value="86400">a day</option>
-          <option value="">Custom&hellip;</option>
-        </select>
-        <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
-        <span style="align-self:center;color:var(--dim)">seconds</span>
-      </div>
-      <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
-        Splitting a shoot into scenes for culling happens later, in the library.</div>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="verify" />
-      <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
-        <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="hdr-confirm-undo" />
-      <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge
-        <small>Undoing a merge deletes the merged file for good (not to the Recycle Bin), so Storylight asks
-          first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="show-flag-in-preview" />
-      <label for="show-flag-in-preview" style="margin:0">Show flag in preview
-        <small>A soft green or red glow around the big photo in full-view and the preview-view, so a pick or a
-          reject shows on the picture itself. It is never shown in Develop.</small>
-      </label>
-    </div>
-    <div class="checkline">
-      <input type="checkbox" id="xmp-sidecars" />
-      <label for="xmp-sidecars" style="margin:0">Store Lightroom-compatible edits
-        <small>Writes an <b>.xmp</b> sidecar next to each raw carrying your picks, color labels and develop
-          settings, so Lightroom and other XMP-aware apps can read them. Turning this off keeps that work in
-          Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
-          sidecar. Sidecars other apps leave behind are still read either way.</small>
-      </label>
-    </div>
-    <h3 class="adv-head">Command palette</h3>
-    <div class="field">
-      <label for="palette-edge">Where the palette sits</label>
-      <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
-      <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
-    </div>
-    <h3 class="adv-head">Keyboard</h3>
-    <div class="field">
-      <label>Culling shortcuts</label>
-      <div id="keymap-editor" class="keymap"></div>
-      <div class="dest" style="margin-top:6px">Click a shortcut, then press the key you want.
-        Esc cancels; a key already used by another action is refused rather than silently stolen.
-        These apply in the Library drawer and on the collection grid.</div>
-    </div>
-    <h3 class="adv-head">Develop</h3>
-    <div class="field">
-      <label>Technical card order</label>
-      <div id="tech-order-editor" class="order-list"></div>
-      <div class="row" style="margin-top:6px">
-        <span class="dest" style="flex:1;align-self:center">The order of the rows in the Info tab's Technical card.
-          A row only shows when the photo carries it. Changes apply at once.</span>
-        <button type="button" class="btn" id="tech-order-reset">Reset to default</button>
-      </div>
-    </div>
-    <h3 class="adv-head">Advanced</h3>
-    <div class="field">
-      <label>Claude Code</label>
-      <div class="row">
-        <button class="btn" id="claude-setup">Set up Storylight for Claude Code</button>
-        <span id="claude-status" class="dest" style="align-self:center"></span>
-      </div>
-      <div class="dest" style="margin-top:6px">Registers Storylight's MCP server with Claude Code, so it can
-        see your shoots, help cull them and export photos, and installs two skills that teach it how
-        (using Storylight, and building a photo-album website). Writes only to your Claude config
-        (<code>~/.claude.json</code>, backed up first) and <code>~/.claude/skills/storylight*</code>.
-        Takes effect next time Claude Code starts.</div>
-    </div>
-    <div class="field">
-      <div class="checkline">
-        <input type="checkbox" id="dev-mode" />
-        <label for="dev-mode" style="margin:0">Developer mode
-          <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
-            claims on todos, status updates and the build lease that the Claude sessions working on this
-            code share. The dev tools those sessions call are a separate program
-            (<code>storylight-dev-mcp</code>), so they work with this app closed. The two settings below are
-            saved into the dev store, where that program reads them.</small>
-        </label>
-      </div>
-      <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
-      <label for="dev-repo">Repo folder</label>
-      <input type="text" id="dev-repo" />
-      <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
-      <input type="text" id="dev-wt-root" />
-      <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
-      <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
-      <div class="dest" id="dev-paths" style="margin-top:6px"></div>
-    </div>
-    <p id="settings-error" class="hint settings-error" role="alert" hidden></p>
-    <div class="dialog-actions">
-      <button class="btn" id="settings-cancel">Cancel</button>
-      <button class="primary" id="settings-save">Save</button>
-    </div>
-  </dialog>
+  </section>
 
   <script src="./loading.js"></script>
   <script src="./score.js"></script>
