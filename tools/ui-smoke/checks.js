@@ -204,6 +204,31 @@
     }
   });
 
+  // --- a frame that could not be measured never wins (#373) --------------------------------
+  section("unmeasured frames", () => {
+    const saved = qualityScores;
+    try {
+      const q = (rank, kind) => ({ score: kind ? 0 : 2, rank_score: rank, issues: kind ? [{ kind, score: 0, detail: "x" }] : [] });
+      qualityScores = { "soft1.cr3": q(1.2), "soft2.cr3": q(1.6), "soft3.cr3": q(0.9), "broken.cr3": q(0, "unmeasured") };
+      const frames = Object.keys(qualityScores).map((filename) => ({ filename }));
+      const r = rankFrames(frames);
+      ok("an unmeasured frame is ranked last", r.frames[r.frames.length - 1].filename === "broken.cr3", r.frames.map((f) => f.filename).join(","));
+      ok("...and the best measured frame wins", r.winner === "soft2.cr3", String(r.winner));
+      const holder = document.createElement("div");
+      holder.innerHTML = '<div class="frame-grid">' + frames.map((f) => `<figure data-file="${f.filename}"></figure>`).join("") + "</div>";
+      paintTrophy(holder);
+      ok("the trophy goes to a measured frame", holder.querySelector("figure.trophy")?.dataset.file === "soft2.cr3");
+      qualityScores = { "broken.cr3": q(0, "unmeasured"), "also.cr3": q(0, "unmeasured") };
+      const all = rankFrames([{ filename: "broken.cr3" }, { filename: "also.cr3" }]);
+      ok("a stack of only unmeasured frames has no winner", all.winner === null);
+      holder.innerHTML = '<div class="frame-grid"><figure data-file="broken.cr3"></figure><figure data-file="also.cr3"></figure></div>';
+      paintTrophy(holder);
+      ok("...and no trophy", !holder.querySelector("figure.trophy"));
+    } finally {
+      qualityScores = saved;
+    }
+  });
+
   // --- color labels (#111) ---------------------------------------------------------------
   section("color labels", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };

@@ -1839,6 +1839,10 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
 /// blink or a held pose.
 fn rank_parts_in(m: &analysis::Measured, burst: rubric::face::Burst) -> (f32, f32, f32, f32, f32) {
     use rubric::Rubric;
+    // Nothing measured: no neutral guesses to average into a middling rank (#373).
+    if m.is_unmeasured() {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
     let face = m.subjects.as_ref().and_then(rubric::face::judged);
     // With a judged face, the sharpness that ranks the frame is the face's
     // (`FaceSharpnessRank`): in a burst of a person, the frame to keep is the
@@ -1912,6 +1916,35 @@ mod rank_tests {
 
     fn frame(best_region: f64) -> analysis::Measured {
         analysis::Measured { sharp: Some(Sharpness { overall: best_region / 2.0, best_region }), tone: Some((0.8, 0.6, 0.5)), ..Default::default() }
+    }
+
+    /// #373: a frame that could not be measured (a truncated file from a failed card copy) is not a clean
+    /// 4.0 with a middling rank: it says so, scores nothing and ranks below every measured frame, so
+    /// in a burst of soft frames and one broken file the broken one never wins.
+    #[test]
+    fn an_unmeasured_frame_scores_zero_ranks_last_and_says_so() {
+        let measured: std::collections::BTreeMap<String, analysis::Measured> = [
+            ("soft1.cr3", frame(30.0)),
+            ("soft2.cr3", frame(35.0)),
+            ("soft3.cr3", frame(25.0)),
+            ("broken.cr3", analysis::Measured { undecodable: true, ..Default::default() }),
+            ("never.cr3", analysis::Measured::default()),
+        ]
+        .into_iter()
+        .map(|(n, m)| (n.to_string(), m))
+        .collect();
+        let q = quality_in_stacks(&measured, &[]);
+        let best_soft = ["soft1.cr3", "soft2.cr3", "soft3.cr3"].iter().map(|n| q[*n].rank_score).fold(f32::MIN, f32::max);
+        for n in ["broken.cr3", "never.cr3"] {
+            assert_eq!(q[n].score, 0.0, "{n}: not a clean 4.0");
+            assert!(q[n].issues.iter().any(|i| i.kind == "unmeasured"), "{n}: the issue is listed: {:?}", q[n].issues);
+            assert_eq!(q[n].rank_score, 0.0, "{n}");
+            assert!(q[n].rank_score < best_soft, "{n} must rank below even the softest measured frame ({best_soft})");
+        }
+        assert!(q["soft1.cr3"].issues.iter().all(|i| i.kind != "unmeasured"), "a measured frame is never called unmeasured");
+        // the same through the single-frame path the metrics tool uses
+        assert!(issues_of(&measured["broken.cr3"]).iter().any(|i| i.kind == "unmeasured"));
+        assert_eq!(rank_parts(&measured["broken.cr3"]).4, 0.0);
     }
 
     fn face(sharp: f64, eyes: Option<subjects::Eyes>) -> subjects::Face {
@@ -2195,6 +2228,14 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
 
 /// [`issues_of`] for a frame whose place in its burst is `burst`.
 fn issues_in(m: &analysis::Measured, burst: rubric::face::Burst) -> Vec<Issue> {
+    // A frame that could not be measured has no other issue to find, and is not clean (#373).
+    if m.is_unmeasured() {
+        return vec![Issue {
+            kind: "unmeasured".into(),
+            score: 0.0,
+            detail: if m.undecodable { "could not be read, so it was not measured".into() } else { "not measured yet".into() },
+        }];
+    }
     let mut issues = Vec::new();
     if let Some(s) = m.sharp {
         let score = sharpness_score(s.best_region);
