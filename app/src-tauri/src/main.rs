@@ -17,6 +17,8 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod pause;
+mod resume;
 mod ingest_cmds;
 mod landing;
 mod lens;
@@ -2434,6 +2436,10 @@ fn main() {
                         lens::warm(&catalog);
                     });
                 }
+                pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
+                // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
+                mutations::stack::recover_resets(&catalog);
+                resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
@@ -2494,6 +2500,7 @@ fn main() {
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_scan,
             ingest_cmds::ingest_skipped,
+            ingest_cmds::ingest_importing,
             ingest_cmds::ingest_merge,
             ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,

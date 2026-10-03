@@ -102,6 +102,7 @@ const CANNED = {
   collection_image_counts: [],
   library_undecodable: {},
   ingest_skipped: [],
+  ingest_importing: [],
   library_verify_failures: {},
   library_verify_dismiss: null,
   tasks_list: [],

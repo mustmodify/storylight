@@ -97,13 +97,71 @@ fn all_stacks(tx: &CatalogTx, collection: &str) -> anyhow::Result<Vec<StackSnap>
     snaps(tx, &tx.stack_uuids(coll)?)
 }
 
-/// Reset, first step (on the lane): the stacks as they are, then forget the kept ones.
+/// The note a reset leaves while it runs: what it is about to forget (#257).
+const PENDING_PREFIX: &str = "stack.reset.pending:";
+
+fn pending_key(collection: &str) -> String {
+    format!("{PENDING_PREFIX}{}", pathkey::canon(collection))
+}
+
+/// `stack.reset` is refused up front when the collection's folder is not there or cannot be read: the re-cluster
+/// could not run, and the kept stacks must not be forgotten for nothing (#257).
+pub fn reset_enabled(ctx: &crate::commands::Ctx) -> Result<(), String> {
+    match ctx.msg.payload.get("path").and_then(Value::as_str) {
+        Some(path) => check_folder(path),
+        None => Ok(()), // the missing path is the request's own error
+    }
+}
+
+pub fn check_folder(path: &str) -> Result<(), String> {
+    match std::fs::read_dir(path) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(format!("Reset to drafts needs the collection's folder, and {} cannot be read: nothing was changed.", pathkey::display(path))),
+    }
+}
+
+/// Reset, first step (on the lane): the stacks as they are, then forget the kept ones. What is about to be forgotten is
+/// written down first, so a quit or a crash before the re-cluster finishes does not lose it ([`recover_resets`]).
 pub fn reset_begin(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
     let collection = pathkey::canon_keep_case(path);
     let before = cat.transaction(|tx| all_stacks(tx, &collection)).map_err(|e| e.to_string())?;
-    cat.reset_collection_structure(path, super::name::SCOPE).map_err(|e| e.to_string())?;
+    let note = json!({ "collection": collection, "before": before }).to_string();
+    cat.meta_set(&pending_key(&collection), &note).map_err(|e| e.to_string())?;
+    if let Err(e) = cat.reset_collection_structure(path, super::name::SCOPE) {
+        let _ = cat.meta_take(&pending_key(&collection)); // nothing was forgotten
+        return Err(e.to_string());
+    }
     Ok(json!({ "before": before }))
+}
+
+/// At startup: a reset that was cut off (the app quit or crashed between forgetting the kept stacks and the end of
+/// the re-cluster) gets its kept stacks back, as themselves, and the note is cleared. Returns how many were put back.
+pub fn recover_resets(cat: &Catalog) -> usize {
+    let mut put_back = 0;
+    for (key, note) in cat.meta_prefixed(PENDING_PREFIX).unwrap_or_default() {
+        let parsed: Option<(String, Vec<StackSnap>)> = serde_json::from_str::<Value>(&note).ok().and_then(|v| {
+            let coll = v.get("collection")?.as_str()?.to_string();
+            let before: Vec<StackSnap> = serde_json::from_value(v.get("before")?.clone()).ok()?;
+            Some((coll, before))
+        });
+        if let Some((collection, before)) = parsed {
+            let restore = Op::SetStacks { collection: collection.clone(), stacks: before, remove: Vec::new(), ungroup: Vec::new() };
+            let by = ops::By { actor: Actor::User, seq: storylight_catalog::SeqId::next() };
+            match cat.transaction(|tx| restore.apply(tx, &by).map(|_| ())) {
+                Ok(()) => {
+                    put_back += 1;
+                    crate::applog::warn("proc", &format!("a Reset to drafts of {} was cut off: its kept stacks are back", pathkey::display(&collection)));
+                }
+                Err(e) => {
+                    crate::applog::warn("proc", &format!("could not put back the kept stacks of {}: {e}", pathkey::display(&collection)));
+                    continue; // the note stays for the next start
+                }
+            }
+        }
+        let _ = cat.meta_take(&key);
+    }
+    put_back
 }
 
 /// Reset, last step (on the lane): record what the reset did, as one history
@@ -140,6 +198,7 @@ pub fn reset_finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
             Ok(kinds)
         })
         .map_err(|e| e.to_string())?;
+    let _ = cat.meta_take(&pending_key(&collection)); // the reset is over: nothing to put back
     publish(path, by, "update", &kinds);
     Ok(Value::Null)
 }
@@ -307,6 +366,62 @@ mod tests {
 
     fn files(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A collection folder that exists, registered, with a kept stack of two frames and a draft (#257).
+    fn kept_shoot(tag: &str) -> (Catalog, String, String) {
+        let c = cat(tag);
+        let dir = std::env::temp_dir().join(format!("storylight-stack-reset-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a", "b", "c", "d"] {
+            image::RgbImage::new(4, 4).save(dir.join(format!("{n}.png"))).unwrap();
+        }
+        let coll = pathkey::canon_keep_case(&dir.to_string_lossy());
+        c.collection_add(&coll, "Shoot", "import").unwrap();
+        c.replace_draft_stacks(&coll, &[storylight_catalog::NewDraftStack { name: None, files: files(&["a.png", "b.png"]) }, storylight_catalog::NewDraftStack { name: None, files: files(&["c.png", "d.png"]) }]).unwrap();
+        let (kept, _) = update_with_kinds(&c, "keep-1", &coll, None, Some(&files(&["a.png", "b.png"])), Actor::User).unwrap();
+        (c, coll, kept.expect("a kept stack"))
+    }
+
+    fn kept_uuids(c: &Catalog, coll: &str) -> Vec<String> {
+        c.stacks_of(coll).unwrap().into_iter().filter(|s| !s.draft).map(|s| s.uuid).collect()
+    }
+
+    /// Reset to drafts forgets the kept stacks first and re-clusters after. A quit or a crash between the two lost them
+    /// for good (#257): the begin step now leaves a note of what it forgot, and the next start puts the kept stacks back.
+    #[test]
+    fn a_reset_cut_off_by_a_quit_gives_the_kept_stacks_back_at_the_next_start() {
+        let (c, coll, kept) = kept_shoot("cutoff");
+        assert_eq!(kept_uuids(&c, &coll), vec![kept.clone()]);
+        let msg = Message::backend(RESET_BEGIN, json!({ "path": coll }));
+        reset_begin(&c, &msg).unwrap();
+        assert!(kept_uuids(&c, &coll).is_empty(), "the reset forgot the kept stack");
+        // ... and the app quits here: no scan finished, no RESET_FINISH ...
+        assert_eq!(recover_resets(&c), 1, "one reset was cut off");
+        assert_eq!(kept_uuids(&c, &coll), vec![kept.clone()], "the kept stack is back, as itself");
+        assert_eq!(recover_resets(&c), 0, "and there is nothing more to do");
+    }
+
+    #[test]
+    fn a_reset_that_finished_leaves_nothing_to_recover() {
+        let (c, coll, _kept) = kept_shoot("finished");
+        let begun = reset_begin(&c, &Message::backend(RESET_BEGIN, json!({ "path": coll }))).unwrap();
+        reset_finish(&c, &Message::backend(RESET_FINISH, json!({ "path": coll, "before": begun["before"], "by": "reset-1", "actor": "user" }))).unwrap();
+        assert_eq!(recover_resets(&c), 0, "a finished reset is not undone at the next start");
+        assert!(kept_uuids(&c, &coll).is_empty(), "the reset stands");
+    }
+
+    #[test]
+    fn a_reset_of_a_folder_that_is_gone_is_refused_and_forgets_nothing() {
+        let (c, coll, kept) = kept_shoot("gone");
+        assert!(check_folder(&coll).is_ok(), "a folder that is there passes");
+        std::fs::remove_dir_all(&coll).unwrap();
+        let err = check_folder(&coll).unwrap_err();
+        assert!(err.contains("folder") && err.contains("nothing was changed"), "{err}");
+        // the command is refused by `enabled` before its steps run: the kept stack is still there and nothing is pending
+        assert_eq!(kept_uuids(&c, &coll), vec![kept], "nothing was forgotten");
+        assert_eq!(recover_resets(&c), 0);
     }
 
     /// An edit says which stacks it added, changed and removed, so a screen

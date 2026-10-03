@@ -1645,6 +1645,14 @@ impl Catalog {
         Ok(v)
     }
 
+    /// Every meta entry whose key starts with `prefix`: `(key, value)`, by key.
+    pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.writer();
+        let mut st = conn.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)

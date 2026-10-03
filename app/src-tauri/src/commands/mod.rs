@@ -361,7 +361,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: &[],
         bindings: &[],
         params: STACK_RESET_PARAMS,
-        enabled: always,
+        enabled: stack::reset_enabled,
         run: |c| stack::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
         mcp: Some(RESET_AGENT),
     },

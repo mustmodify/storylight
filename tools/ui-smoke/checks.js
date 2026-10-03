@@ -5829,6 +5829,66 @@
       results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Home says an import did not finish (#551) ---------------------------------------------------------
+    try {
+      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: views.home.classList.contains("active") };
+      try {
+        views.home.classList.add("active");
+        const base = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: true };
+        homeData = { ...base, unfinished_imports: 0 };
+        renderHome();
+        ok("with every import finished the Import tile says nothing extra", !!document.querySelector(".home-import") && !document.querySelector(".home-import .home-unfinished") && !document.querySelector(".home-import").title, document.querySelector(".home-import")?.innerHTML);
+        homeData = { ...base, unfinished_imports: 1 };
+        renderHome();
+        ok("with one cut-off import the Import tile says so", /1 import didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
+        homeData = { ...base, unfinished_imports: 3 };
+        renderHome();
+        ok("...with the count for several, and where to finish them", /3 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || "") && /open Import to finish them/.test(document.querySelector(".home-import").title), document.querySelector(".home-import")?.title);
+        ok("...and the tile is still the Import tile (data-t)", document.querySelector(".home-import").dataset.t === "import");
+      } finally {
+        homeData = saved.data;
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) views.home.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "home unfinished imports (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a pause of the scan is held while the request is out (#255) ---------------------------------------
+    // The backend lets a pause lapse after 10 s unless it is renewed, so a screen that goes away mid-request cannot
+    // leave the scan parked. While a stack edit is in flight the screen renews; the resume stops the renewing.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const was = PAUSE_RENEW_MS;
+      try {
+        PAUSE_RENEW_MS = 40;
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "library_pause_background").map((c) => c.args);
+        const before = calls().length;
+        const release = await holdBackground("E:/x/shoot");
+        ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
+        await wait(260);
+        const during = calls().slice(before);
+        ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
+        await release();
+        const after = calls().slice(before);
+        ok("releasing sends the resume for the same collection", after[after.length - 1].paused === false && after[after.length - 1].path === "E:/x/shoot", JSON.stringify(after[after.length - 1]));
+        const n = calls().length;
+        await wait(200);
+        ok("...and the renewing stops", calls().length === n, `${calls().length - n} more`);
+        // a collection that was left (openCollection gone) is still resumed under its own path
+        const release2 = await holdBackground("E:/y/other");
+        const keep = openCollection;
+        openCollection = null;
+        await release2();
+        openCollection = keep;
+        ok("the resume goes to the collection that was paused even when none is open by then", calls().slice(-1)[0].path === "E:/y/other" && calls().slice(-1)[0].paused === false, JSON.stringify(calls().slice(-1)[0]));
+      } finally {
+        PAUSE_RENEW_MS = was;
+      }
+    } catch (e) {
+      results.push({ name: "the pause lease keepalive (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
@@ -7172,6 +7232,36 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- after a reload mid-import the event shows it is importing, asked of the backend (#252) -----------
+    try {
+      const key = "vol|IMG_0001.CR3|5000";
+      const event = [{
+        key, name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 1, total_bytes: 10,
+        shots: [{ path: "D:/DCIM/IMG_0001.CR3", filename: "IMG_0001.CR3", captured: "2026-10-29 10:00:00", epoch: 5000, size: 10, is_raw: true }],
+        // The record a copy under way leaves: started, not finished.
+        imported: { destination: "E:/Photos/Concert", imported_at: "", file_count: 0, verified: false, content_hash: "h", copies: [] }, changed_since_import: false,
+      }];
+      const savedDevice = device, savedGroups = groups;
+      const savedScan = window.__SL_CANNED.ingest_scan, savedRunning = window.__SL_CANNED.ingest_importing;
+      device = { root: "D:\\", volume_id: "vol", label: "CARD" };
+      window.__SL_CANNED.ingest_scan = event;
+      window.__SL_CANNED.ingest_importing = [];
+      await scan();
+      const buttons = () => [...document.querySelectorAll(`.event[data-key="${key}"] button`)];
+      ok("a card with an unfinished record and no copy running offers Finish import", /Finish import/.test(document.querySelector(`.event[data-key="${key}"]`)?.textContent || "") && buttons().some((b) => !b.disabled));
+      window.__SL_CANNED.ingest_importing = [key]; // the page was reloaded while its copy runs
+      await scan();
+      ok("with its copy running, the event is busy: no live button", importing.has(key) && buttons().length > 0 && buttons().every((b) => b.disabled), `importing=${importing.has(key)} live=${buttons().filter((b) => !b.disabled).map((b) => b.textContent.trim())}`);
+      importing.delete(key);
+      window.__SL_CANNED.ingest_scan = savedScan;
+      window.__SL_CANNED.ingest_importing = savedRunning;
+      device = savedDevice;
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "importing after a reload (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a second card with the same file names shows its own pictures, not the first card's (#292) ------
     try {
       const path = "D:/DCIM/100CANON/IMG_0001.CR3";
@@ -8128,8 +8218,10 @@
       Object.defineProperty(CANNED, "ingest_import", {
         configurable: true,
         enumerable: true,
-        get: () => Promise.reject("This event is already importing."),
+        get: () => Promise.reject("any refusal at all: the backend is asked, the text is not read (#252)"),
       });
+      const savedRunning = CANNED.ingest_importing;
+      CANNED.ingest_importing = ["smoke|resumed|1"];
       const savedGroups = groups;
       const shot = { path: "D:/DCIM/100CANON/_T1A0009.CR3", filename: "_T1A0009.CR3", captured: "2026-10-05 11:00:00", epoch: 9, size: 10, is_raw: true };
       groups = [{ key: "smoke|resumed|1", name: "Resumed", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false }];
@@ -8142,6 +8234,7 @@
       window.render();
       ok("...through a re-render too", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
       Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: real });
+      CANNED.ingest_importing = savedRunning;
       groups = savedGroups;
       window.render();
     } catch (e) {

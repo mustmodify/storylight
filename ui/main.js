@@ -675,6 +675,20 @@ async function loadDevices() {
   await scan();
 }
 
+/// Events whose copy is running in the backend are busy here too, whatever this page remembers: after a reload
+/// (Ctrl+R, a crash recovery) it remembers nothing, and the card read "This import didn't finish" with live
+/// buttons while the copy went on. The backend says which are running; their progress repaints them, and
+/// `ingest://done` ends them (#252).
+async function markRunningImports() {
+  try {
+    for (const key of (await invoke("ingest_importing")) || []) {
+      if (!importing.has(key)) importing.set(key, null);
+    }
+  } catch (_) {
+    // Nothing to mark: the events show as the scan found them.
+  }
+}
+
 /// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
 /// (HIF, CRM, WAV), which are copied along (#295).
 let cardSkipped = [];
@@ -702,6 +716,7 @@ async function scan() {
   try {
     groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
     cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    await markRunningImports();
     render();
   } catch (e) {
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
@@ -1043,10 +1058,6 @@ function updateMergeBar() {
 /// Groups with an import running, by key -> its latest progress (null before
 /// the first). Outlives render(), which rebuilds every group's DOM.
 const importing = new Map();
-/// Of those, the ones this page didn't start (they were running before a
-/// reload): nothing awaits their result, so their "done" rescans the card.
-const resumed = new Set();
-
 /// The background verify of fresh copies, by `verifyKey(key, destination)`:
 /// `{ done, total, ended: null }` while it runs (`done` is the file it is on,
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An
@@ -1125,11 +1136,6 @@ function repaintEvent(g) {
 listen("ingest://progress", (e) => {
   const p = e.payload;
   if (importing.has(p.key)) importing.set(p.key, p);
-  if (p.phase === "done" && resumed.delete(p.key)) {
-    importing.delete(p.key);
-    // The record is written just after "done"; give it a moment.
-    setTimeout(() => Promise.resolve().then(scan).catch(() => {}), 500);
-  }
   const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
   if (root) paintProgress(root, p);
 });
@@ -1208,12 +1214,10 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
-  } else if (String(failed).includes("already importing")) {
-    // Started before a reload of this page: the backend is still copying.
-    // Keep the event busy; its progress events repaint it, and its "done"
-    // rescans (see the ingest://progress listener).
+  } else if ((await invoke("ingest_importing").catch(() => [])).includes(g.key)) {
+    // Started before a reload of this page, or from another window: the backend is still copying. Keep
+    // the event busy; its progress events repaint it and its ingest://done ends it.
     importing.set(g.key, null);
-    resumed.add(g.key);
     if (now) {
       now.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
       const note = now.querySelector(".progress-note");
@@ -1269,7 +1273,6 @@ async function openImportingCollection(destination, key, total) {
 listen("ingest://done", async (e) => {
   const d = e.payload;
   importing.delete(d.key);
-  resumed.delete(d.key);
   if (typeof importEnded === "function") importEnded(d.destination, d.key);
   const g = groups.find((x) => x.key === d.key);
   if (!g) return; // this screen was reloaded meanwhile: the next scan shows the record

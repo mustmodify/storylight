@@ -799,6 +799,20 @@ function pauseBackground(paused, path = openCollection && openCollection.path) {
   return invoke("library_pause_background", { path, paused }).catch(() => {});
 }
 
+/// How often a held pause is renewed. The backend lets a pause lapse after 10 s without a renewal (#255), so a screen
+/// that goes away mid-request cannot leave the scan parked; while the request is out this keeps the pause up.
+let PAUSE_RENEW_MS = 3000;
+
+/// Pause the collection's background work and keep it paused until the returned function is called (the resume).
+async function holdBackground(path) {
+  await pauseBackground(true, path);
+  const timer = setInterval(() => pauseBackground(true, path), PAUSE_RENEW_MS);
+  return () => {
+    clearInterval(timer);
+    return pauseBackground(false, path);
+  };
+}
+
 /// Fold the backend's authoritative stacks into the on-screen ones DURING a scan.
 /// Mid-scan the backend only knows the *persisted* stacks (the streamed clusters
 /// aren't saved yet), so adopting it wholesale would wipe everything still
@@ -1135,12 +1149,12 @@ if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
 async function stackUpdate({ uuid = null, images = null }) {
   if (!openCollection) return;
   const path = openCollection.path;
-  await pauseBackground(true, path);
+  const release = await holdBackground(path);
   try {
     const persisted = await stackRequest({ path, uuid, images });
     if (adoptStacks(path, persisted)) renderCollection();
   } finally {
-    pauseBackground(false, path);
+    release();
   }
 }
 
@@ -4294,7 +4308,7 @@ function wireFrameDrag(fig, g, panel) {
         .filter(Boolean);
     }
 
-    await pauseBackground(true, path); // the user's move preempts the scan
+    const release = await holdBackground(path); // the user's move preempts the scan
     try {
       if (s.target) {
         // Dropped on a stack: add these frames to that stack. Exclusive
@@ -4324,7 +4338,7 @@ function wireFrameDrag(fig, g, panel) {
     } catch (e) {
       alert(`Could not update stacks: ${e}`);
     } finally {
-      pauseBackground(false, path);
+      release();
     }
     renderCollection();
   };
@@ -5907,9 +5921,12 @@ function renderHome() {
     shown
       .map((t) => {
         if (t.type === "import") {
-          return `<div class="home-tile home-import" data-t="import">
+          // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
+          // one-click Finish (it needs the card), and nothing is copied unasked (#551)
+          const cut = (homeData && homeData.unfinished_imports) || 0;
+          return `<div class="home-tile home-import" data-t="import"${cut ? ` title="${cut === 1 ? "An import didn't finish" : `${cut} imports didn't finish`}: open Import to finish ${cut === 1 ? "it" : "them"} (the card is needed)"` : ""}>
             <div class="art"><span class="big">+</span></div>
-            <div class="cap">Import photos</div></div>`;
+            <div class="cap">Import photos${cut ? `<br><small class="home-unfinished">${cut === 1 ? "1 import didn't finish" : `${cut} imports didn't finish`}</small>` : ""}</div></div>`;
         }
         if (t.type === "coll") {
           const z = sizeOf(t.i, t.c);
