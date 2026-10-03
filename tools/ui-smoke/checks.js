@@ -7158,6 +7158,36 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- after a reload mid-import the event shows it is importing, asked of the backend (#252) -----------
+    try {
+      const key = "vol|IMG_0001.CR3|5000";
+      const event = [{
+        key, name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 1, total_bytes: 10,
+        shots: [{ path: "D:/DCIM/IMG_0001.CR3", filename: "IMG_0001.CR3", captured: "2026-10-29 10:00:00", epoch: 5000, size: 10, is_raw: true }],
+        // The record a copy under way leaves: started, not finished.
+        imported: { destination: "E:/Photos/Concert", imported_at: "", file_count: 0, verified: false, content_hash: "h", copies: [] }, changed_since_import: false,
+      }];
+      const savedDevice = device, savedGroups = groups;
+      const savedScan = window.__SL_CANNED.ingest_scan, savedRunning = window.__SL_CANNED.ingest_importing;
+      device = { root: "D:\\", volume_id: "vol", label: "CARD" };
+      window.__SL_CANNED.ingest_scan = event;
+      window.__SL_CANNED.ingest_importing = [];
+      await scan();
+      const buttons = () => [...document.querySelectorAll(`.event[data-key="${key}"] button`)];
+      ok("a card with an unfinished record and no copy running offers Finish import", /Finish import/.test(document.querySelector(`.event[data-key="${key}"]`)?.textContent || "") && buttons().some((b) => !b.disabled));
+      window.__SL_CANNED.ingest_importing = [key]; // the page was reloaded while its copy runs
+      await scan();
+      ok("with its copy running, the event is busy: no live button", importing.has(key) && buttons().length > 0 && buttons().every((b) => b.disabled), `importing=${importing.has(key)} live=${buttons().filter((b) => !b.disabled).map((b) => b.textContent.trim())}`);
+      importing.delete(key);
+      window.__SL_CANNED.ingest_scan = savedScan;
+      window.__SL_CANNED.ingest_importing = savedRunning;
+      device = savedDevice;
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "importing after a reload (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a second card with the same file names shows its own pictures, not the first card's (#292) ------
     try {
       const path = "D:/DCIM/100CANON/IMG_0001.CR3";
@@ -8114,8 +8144,10 @@
       Object.defineProperty(CANNED, "ingest_import", {
         configurable: true,
         enumerable: true,
-        get: () => Promise.reject("This event is already importing."),
+        get: () => Promise.reject("any refusal at all: the backend is asked, the text is not read (#252)"),
       });
+      const savedRunning = CANNED.ingest_importing;
+      CANNED.ingest_importing = ["smoke|resumed|1"];
       const savedGroups = groups;
       const shot = { path: "D:/DCIM/100CANON/_T1A0009.CR3", filename: "_T1A0009.CR3", captured: "2026-10-05 11:00:00", epoch: 9, size: 10, is_raw: true };
       groups = [{ key: "smoke|resumed|1", name: "Resumed", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false }];
@@ -8128,6 +8160,7 @@
       window.render();
       ok("...through a re-render too", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
       Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: real });
+      CANNED.ingest_importing = savedRunning;
       groups = savedGroups;
       window.render();
     } catch (e) {
