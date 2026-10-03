@@ -1957,6 +1957,51 @@ impl Catalog {
              WHERE lower(replace(substr(cover_path, 1, length(?1)), char(92), '/')) = ?1",
             params![old_prefix.as_str(), new_prefix.as_str()],
         )?;
+        // What still names the old folder (#660): the grouping names (`<collection dir>|<anchor file>`), the last-change
+        // marks of names, covers and orders (`name:`, `cover:`, `order:` + the same), and the history's own text, whose
+        // JSON holds photo and collection paths and whose `image:<path>` scope is a photo's Develop history.
+        let reroot = PathReroot::new(&old_path, &new_path_kept);
+        let names: Vec<(String, String, String)> = {
+            let mut st = tx.prepare("SELECT scope, key, name FROM names WHERE instr(lower(key), ?1) > 0")?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (scope, key, name) in names {
+            if let Some(new_key) = reroot.string(&key) {
+                tx.execute("DELETE FROM names WHERE scope=?1 AND key=?2", params![scope, key])?;
+                tx.execute(
+                    "INSERT INTO names(scope, key, name) VALUES(?1, ?2, ?3) ON CONFLICT(scope, key) DO UPDATE SET name=excluded.name",
+                    params![scope, new_key, name],
+                )?;
+            }
+        }
+        let marks: Vec<(String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT path, field FROM last_change WHERE substr(path, 1, 6) IN ('name:', 'order:', 'cover:') AND instr(lower(path), ?1) > 0",
+            )?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (path, field) in marks {
+            if let Some(new_path) = reroot.string(&path) {
+                tx.execute("UPDATE OR IGNORE last_change SET path=?3 WHERE path=?1 AND field=?2", params![path, field, new_path])?;
+            }
+        }
+        let entries: Vec<(i64, String, String, String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT id, scope, op, inverse, prev FROM history
+                 WHERE instr(lower(scope), ?1) > 0 OR instr(lower(op), ?1) > 0 OR instr(lower(inverse), ?1) > 0 OR instr(lower(prev), ?1) > 0",
+            )?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (id, scope, op, inverse, prev) in entries {
+            let scope = reroot.string(&scope).unwrap_or(scope);
+            tx.execute(
+                "UPDATE history SET scope=?2, op=?3, inverse=?4, prev=?5 WHERE id=?1",
+                params![id, scope, reroot.json_text(&op), reroot.json_text(&inverse), reroot.json_text(&prev)],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -4296,6 +4341,70 @@ fn delete_emptied_stacks(conn: &rusqlite::Connection, coll: i64, keep: Option<i6
 /// prefix_upper` matches exactly the rows whose value starts with `prefix`.
 /// `None` only for a final char with no successor code point, where the caller
 /// falls back to an unscoped query.
+/// A relink's way of saying where a path string goes: the old folder's name for anything that starts with it, in the
+/// forms the catalog keeps paths in (a photo's path, a collection, a grouping key `dir|file`, and those after the
+/// `image:`, `order:`, `cover:` and `name:` of a scope or a last-change key).
+struct PathReroot {
+    old_canon: String,
+    new_canon: String,
+    new_kept: String,
+}
+
+impl PathReroot {
+    fn new(old: &str, new_kept: &str) -> Self {
+        let trim = |s: String| s.trim_end_matches('/').to_string();
+        PathReroot { old_canon: trim(pathkey::canon(old)), new_canon: trim(pathkey::canon(new_kept)), new_kept: trim(new_kept.replace('\\', "/")) }
+    }
+
+    /// `s` with the old folder replaced, or `None` when it does not start with it (as a whole folder: a sibling whose name
+    /// starts the same way is not it).
+    fn string(&self, s: &str) -> Option<String> {
+        let t = s.replace('\\', "/");
+        for lead in ["", "image:", "order:", "cover:", "name:"] {
+            if t.len() < lead.len() || !t.is_char_boundary(lead.len()) || !t[..lead.len()].eq_ignore_ascii_case(lead) {
+                continue;
+            }
+            let rest = &t[lead.len()..];
+            let n = self.old_canon.len();
+            if rest.len() < n || !rest.is_char_boundary(n) || rest[..n].to_lowercase() != self.old_canon {
+                continue;
+            }
+            let after = &rest[n..];
+            if !(after.is_empty() || after.starts_with('/') || after.starts_with('|')) {
+                continue;
+            }
+            // lower case where it was (a photo's or a grouping's key), as the user typed it where it was (a collection)
+            let new = if rest[..n] == self.old_canon { &self.new_canon } else { &self.new_kept };
+            return Some(format!("{}{new}{after}", &t[..lead.len()]));
+        }
+        None
+    }
+
+    fn walk(&self, v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(n) = self.string(s) {
+                    *s = n;
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| self.walk(x)),
+            serde_json::Value::Object(o) => o.values_mut().for_each(|x| self.walk(x)),
+            _ => {}
+        }
+    }
+
+    /// A JSON column's text with every path in it re-rooted; text that is not JSON is left as it was.
+    fn json_text(&self, text: &str) -> String {
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(mut v) => {
+                self.walk(&mut v);
+                v.to_string()
+            }
+            Err(_) => text.to_string(),
+        }
+    }
+}
+
 fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
     let prefix = prefix.as_str();
     let last = prefix.chars().next_back()?;
