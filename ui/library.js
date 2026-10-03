@@ -3063,6 +3063,49 @@ function scheduleDrawerLayout() {
 // stretched. Runs only against the single open drawer.
 let loupeSize = "s";
 try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
+/// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
+/// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
+function stackUtilitiesCardHtml(g) {
+  return `<label class="hrow"><input type="checkbox" data-util="winnow"> Winnow <kbd>W</kbd></label>` +
+    (g.uuid
+      ? `<button type="button" class="btn hrow-btn" data-act="dissolve" title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>`
+      : "");
+}
+
+/// The size button's icon and words follow the dock (#672): at the bottom it makes the drawer full height; docked at
+/// the side, where it already is full height, it makes it full width.
+function paintFullButton(loupe) {
+  const btn = loupe.querySelector('[data-act="full"]');
+  if (!btn) return;
+  const full = loupe.classList.contains("full");
+  const side = loupe.classList.contains("pv-side");
+  btn.textContent = side ? (full ? "←" : "→") : full ? "↓" : "↑";
+  btn.title = side
+    ? full ? "Restore the stack width" : "Make the stack full width"
+    : full ? "Restore the stack height" : "Make the stack full height";
+}
+
+/// Line the drawer's chrome up with its photos (STYLE.md, #672): the close and size buttons on the name row, and
+/// Winnow's pages below, end where the right-most photo ends, not at the drawer's edge. Runs after every layout, so
+/// S/M/L, a resize, a dock switch, a Winnow page and a stack switch all re-align it.
+function alignDrawerChrome() {
+  const loupe = document.querySelector(".stack-loupe");
+  const grid = loupe && loupe.querySelector(".frame-grid");
+  if (!loupe || !grid) return;
+  paintFullButton(loupe);
+  let right = 0;
+  for (const el of grid.children) {
+    if (el.tagName !== "FIGURE" || el.classList.contains("filtered-out") || el.classList.contains("winnow-off")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0) right = Math.max(right, r.right);
+  }
+  const box = loupe.getBoundingClientRect();
+  // no photos laid out yet: the grid's own padding edge. Never so far in that the name row cannot hold its title
+  // and buttons (a narrow side drawer whose widest row is narrower than the drawer).
+  const inset = right > 0 ? Math.min(Math.max(0, Math.round(box.right - right)), Math.max(20, Math.round(box.width - 200))) : 20;
+  loupe.style.setProperty("--chrome-inset", `${inset}px`);
+}
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3070,6 +3113,7 @@ function layoutDrawer() {
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
   if (winnowLayout(grid)) {
     fitDrawerTiles(grid);
+    alignDrawerChrome();
     return;
   }
   grid.classList.remove("winnow");
@@ -3138,6 +3182,7 @@ function layoutDrawer() {
     i = j + 1;
   }
   fitDrawerTiles(grid);
+  alignDrawerChrome();
 }
 
 /// Each drawer tile asks for the picture size its drawn size needs (#645 step 0), again whenever
@@ -3386,27 +3431,34 @@ function expandStack(g0, stackEl, keep) {
   loupe.innerHTML = `
     <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
-      <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
-      <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
-      <span class="loupe-sub">${loupeSubText(g)}</span>
-      <button class="link" data-act="dissolve" style="display:none"
-              title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>
-      <span style="flex:1"></span>
-      <span class="sel-count" data-sel-count></span>
-      <span class="flag-legend">${flagLegendHtml()}</span>
-      <button class="sort-btn winnow-btn" data-act="winnow"></button>
-      <span class="winnow-nav" hidden></span>
-      ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
-      <span class="size-picker">
-        <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
-        <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
-        <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
-      </span>
-      <span class="loupe-gap"></span>
-      <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
-      <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
+      <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
+           metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
+      <div class="loupe-row loupe-namerow">
+        <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
+        <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
+        <span style="flex:1"></span>
+        <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
+        <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
+      </div>
+      <div class="loupe-row loupe-meta">
+        <span class="loupe-sub">${loupeSubText(g)}</span>
+        <span style="flex:1"></span>
+        <span class="sel-count" data-sel-count></span>
+        <span class="flag-legend">${flagLegendHtml()}</span>
+      </div>
+      <div class="loupe-row loupe-actions">
+        ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        <span style="flex:1"></span>
+        ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}
+        <span class="size-picker">
+          <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
+          <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
+          <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
+        </span>
+      </div>
     </header>
-    <div class="loupe-scroll">${framePanel(gd)}</div>`;
+    <div class="loupe-scroll">${framePanel(gd)}</div>
+    <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>`;
   document.getElementById("view-library").appendChild(loupe);
   previewViewDock(loupe, g); // where preview-view will be, from the start (#656)
   wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
@@ -3442,20 +3494,20 @@ function expandStack(g0, stackEl, keep) {
   paintSize();
   const fullBtn = loupe.querySelector('[data-act="full"]');
   fullBtn.onclick = () => {
-    const full = loupe.classList.toggle("full");
-    fullBtn.textContent = full ? "↓" : "↑";
-    fullBtn.title = full ? "Restore the stack height" : "Make the stack full height";
+    loupe.classList.toggle("full");
+    paintFullButton(loupe);
     layoutDrawer();
   };
+  paintFullButton(loupe);
   // Click the title to name/rename the stack — the same act as on the grid.
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
-  if (g.uuid) {                       // a kept stack and an automatic one both have a uuid
-    dissolve.style.display = "";
+  if (dissolve) {                     // a kept stack and an automatic one both have a uuid
     dissolve.onclick = async () => {
+      closeHeaderMenus();
       // Delete the stack; its frames become single photos and stay that way
       // (grouping does not take them back). One Ctrl+Z restores the stack.
       // stackUpdate re-renders, which tears the loupe down.
