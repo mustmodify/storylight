@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 20;
+pub const CURRENT_VERSION: i64 = 21;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -121,6 +121,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         18 => v18_mask_rasters(tx),
         19 => v19_caption(tx),
         20 => v20_verify_failed(tx),
+        21 => v21_color_labels(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1041,6 +1042,22 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
 /// of the photo, so it does not bump `edited_at` or make its sidecar stale.
 fn v20_verify_failed(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_failed TEXT;")?;
+    Ok(())
+}
+
+/// v21 — colour labels (#111): `photos.label_clear` is 1 when the label was cleared here, so the sidecar drain
+/// removes the `xmp:Label` it wrote (and only then: a photo that never had a label of ours leaves a Lightroom
+/// label alone, as a caption does), and the starter label names that were never the user's become the colour
+/// words Lightroom uses (a slot still carrying its old starter name; a renamed one stays as it is).
+fn v21_color_labels(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE photos ADD COLUMN label_clear INTEGER NOT NULL DEFAULT 0;
+         UPDATE labels SET name='Red'    WHERE slot=1 AND name='Reject-ish';
+         UPDATE labels SET name='Yellow' WHERE slot=2 AND name='Maybe';
+         UPDATE labels SET name='Green'  WHERE slot=3 AND name='Good';
+         UPDATE labels SET name='Blue'   WHERE slot=4 AND name='Come back to this';
+         UPDATE labels SET name='Purple' WHERE slot=5 AND name='Special';",
+    )?;
     Ok(())
 }
 
