@@ -595,8 +595,21 @@ pub fn library_open(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<Vec<lib::Grouping>, String> {
+    open_stacks(&cat.0, &path)
+}
+
+/// What `library_open` answers: the stored stacks, read as they are. It seeds nothing: a read after an undo, a
+/// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
+/// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
+pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    read_stacks(cat, path)
+}
+
+/// The first open's seed of flags, edits and captions from the folder's `.xmp` sidecars, run after the stacks
+/// are on screen. The flags it changed go out as a `photo.flag.changed` fact like any other.
+#[tauri::command(async)]
+pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) {
     seed_sidecars(&cat.0, &path);
-    read_stacks(&cat.0, &path)
 }
 
 // A stack-membership edit is a message now: the `stack.set` request, received
@@ -2852,6 +2865,32 @@ mod new_collection_tests {
 mod seed_fact_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// #256: the read behind `library_open` (the first paint, and every reload after an undo, a recycle or a stack
+    /// fact) never parses a sidecar; only the seed does.
+    #[test]
+    fn opening_the_stacks_reads_no_sidecar() {
+        let root = std::env::temp_dir().join(format!("sl-open-noseed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let media = shoot.join("IMG_000.CR3");
+        std::fs::write(&media, b"raw").unwrap();
+        storylight_catalog::xmp::write_sidecar(
+            &media,
+            &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+        )
+        .unwrap();
+        let dir = shoot.to_string_lossy().into_owned();
+        let flags = |c: &storylight_catalog::Catalog| c.flags_under(&dir).unwrap().values().copied().collect::<Vec<i8>>();
+
+        open_stacks(&cat, &dir).unwrap();
+        assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
+        seed_sidecars(&cat, &dir);
+        assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// XMP-22: the flags a sidecar seed changes are announced like any other flag change.
     #[test]

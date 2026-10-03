@@ -1374,9 +1374,8 @@ async function enterCollection(c, focusFrame) {
   // Show persisted stacks immediately (a read, no clustering) for instant
   // feedback — then always run the incremental pass below.
   try {
-    // library_open seeds from the folder's .xmp sidecars before reading stacks,
-    // the slow part of a first open on a big folder: say so on the bar (#113).
-    showScanPhase("sidecars");
+    // The stored stacks first: a read of a few ms. The folder's .xmp sidecars are seeded after they are on screen
+    // (the slow part of a first open on a big folder, #256), not before.
     const opened = await invoke("library_open", { path: c.path });
     // Moved on before the scan started: start nothing more for this visit.
     // The stacks are stored; the scan and the chores after it run, in order,
@@ -1392,9 +1391,19 @@ async function enterCollection(c, focusFrame) {
     if (opened && opened.length) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
-      renderCollection();
+      // A drawer already open on this collection is not rebuilt under the user's hands (#259); the same hold the
+      // scan's result takes.
+      if (document.querySelector(".stack-loupe")) pendingRegroup = true;
+      else renderCollection();
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
+    } else {
+      showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
+    }
+    await invoke("library_seed_sidecars", { path: c.path });
+    if (!here()) {
+      if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
+      return;
     }
   } catch (e) {
     slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
@@ -1489,7 +1498,7 @@ listen("library://scan-phase", (ev) => {
 });
 
 /// Name the phase on the big progress bar, if it is showing: "sidecars" while
-/// `library_open` seeds from .xmp files (set by enterCollection), anything else
+/// `library_seed_sidecars` reads the .xmp files (set by enterCollection), anything else
 /// restores the determinate "Grouping N / M" bar.
 function showScanPhase(phase) {
   const label = $("scan-label");

@@ -2516,6 +2516,7 @@ fn main() {
             library_cmds::library_scan,
             library_cmds::library_scan_progress,
             library_cmds::library_open,
+            library_cmds::library_seed_sidecars,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_dims,

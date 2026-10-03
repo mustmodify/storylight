@@ -4645,6 +4645,52 @@
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- opening a collection paints its stored stacks before the sidecar seed (#256, #259) ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, html: document.getElementById("library-body").innerHTML };
+      const g = { key: "k-open", uuid: "u-open", count: 2, seed: 1, name: "S", frames: [{ filename: "a.cr3", path: "E:/Photography/OpenSeed/a.cr3" }, { filename: "b.cr3", path: "E:/Photography/OpenSeed/b.cr3" }] };
+      const calls = (cmd, n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === cmd).length;
+      try {
+        window.__SL_CANNED.library_open = [g];
+        window.__SL_CANNED.library_scan_progress = [g];
+        let seeded;
+        window.__SL_CANNED.library_seed_sidecars = new Promise((r) => (seeded = r));
+        const n0 = window.__SL_CALLS.length;
+        const visit = enterCollection({ path: "E:/Photography/OpenSeed", name: "OpenSeed", count: 2 });
+        await wait(60);
+        ok("the stored stacks are on screen while the sidecar seed is still running", groupings.length === 1 && groupings[0].key === "k-open" && !!document.querySelector(".grouping"),
+          `groupings=${groupings.length}`);
+        ok("...and the seed was asked for once, after them", calls("library_seed_sidecars", n0) === 1 && calls("library_open", n0) === 1);
+        ok("the grouping scan waits for the seed", calls("library_scan_progress", n0) === 0);
+        seeded(null);
+        await visit;
+        ok("...and runs after it", calls("library_scan_progress", n0) === 1);
+
+        // A read after an undo, a stack fact or a recycle never seeds: it waits for no sidecar.
+        window.__SL_CANNED.library_seed_sidecars = null;
+        openCollection = { path: "E:/Photography/OpenSeed", name: "OpenSeed" };
+        scanActive = false;
+        lastStackFact = { by: null, path: null };
+        const n1 = window.__SL_CALLS.length;
+        await onStackFact({ path: "E:/Photography/OpenSeed", by: "other-seed-1", cause: "undo" });
+        await afterRecycle("E:/Photography/OpenSeed/zzz.cr3");
+        ok("the reloads after a stack fact and a recycle read the stacks", calls("library_open", n1) >= 2);
+        ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
+      } finally {
+        document.getElementById("library-body").innerHTML = saved.html;
+        for (const k of ["library_open", "library_scan_progress", "library_seed_sidecars"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        groupingsCache.delete("E:/Photography/OpenSeed");
+        inflightScans.delete("E:/Photography/OpenSeed");
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "open before seed (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge (WP4 4b): the button asks for hdr.merge.run, the screen follows the task ----
     // The backend answers { task } at once and the task's own facts (task/progress, task/done with
     // the new file's path, or task/error "cancelled") drive the screen; Cancel sends task.cancel.

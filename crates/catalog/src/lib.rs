@@ -1997,14 +1997,18 @@ impl Catalog {
     /// The UI marks these tiles rather than showing an empty placeholder.
     pub fn decode_errors_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
         let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else {
+            return Ok(BTreeMap::new());
+        };
         let conn = self.reader();
+        // A range on the UNIQUE(path) index, as `images_of` reads it, not a scan of every photo of the catalog.
         let mut st = conn.prepare(
             "SELECT path, decode_error FROM photos
-             WHERE decode_error IS NOT NULL AND decode_error != ''
-               AND substr(lower(path), 1, length(?1)) = ?1",
+             WHERE path >= ?1 AND path < ?2
+               AND decode_error IS NOT NULL AND decode_error != ''",
         )?;
         let rows = st
-            .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([prefix.as_str(), upper.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
     }
