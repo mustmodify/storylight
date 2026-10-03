@@ -63,9 +63,9 @@ pub fn png_from_rgb(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 pub fn set_clipboard(dib: &[u8], png: &[u8]) -> Result<(), String> {
     use windows::core::w;
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
     fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
         unsafe {
