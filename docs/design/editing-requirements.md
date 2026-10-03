@@ -88,7 +88,7 @@ in one direction (Capture One).
   have put it, Expert C by default.
 - **Training:** semantics-aware. Train on expert outputs, not Adobe's slider
   values.
-- **Still open there:** which sliders Auto touches; the teacher model and its
+- **Still open there:** the teacher model and its
   licence; FiveK's dataset terms.
 
 **What others do.**
@@ -277,8 +277,13 @@ talk about editing:
    **Answered 2026-09-20 (178):** "determine what works best I'm not qualified
    to answer". Tech Lead's decision: computed masks, as M7 says. masking.md
    rec 5 is rewritten to match, with the reasons and what would reverse it.
-4. Which Auto sliders you want (A6 settles it per user, or pick a default
-   set)?
+4. ~~Which Auto sliders you want (A6 settles it per user, or pick a default
+   set)?~~ **Answered 2026-09-26:** asked "should ours change colour too
+   (Vibrance and Saturation), like Lightroom's, or only brightness and
+   contrast?": "Yes! Works very well. I don't always stop at auto, but it's
+   typically a very helpful start." The default set is Lightroom's: the Light
+   sliders plus Vibrance and Saturation. White balance stays its own button
+   (A3). A6's per-user choice can still come later.
 5. ~~AI denoise (E3): wanted, and where in the order?~~ **Answered 2026-09-20 (176):**
    "i definitely end up taking high-iso shots see
    C:\Users\jw\storylight-wt\_pictures\lr-export\_T1A7296*.jpg so good noise
