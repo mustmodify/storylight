@@ -673,6 +673,14 @@ async function showLibrary() {
   else await renderLibraryRoot();
 }
 
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
+function libraryRootHeadHtml() {
+  return (
+    `<div class="screen-head"><h2 class="screen-name">Library</h2>` +
+    `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button></div></div>`
+  );
+}
+
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
@@ -683,18 +691,19 @@ async function renderLibraryRoot() {
   rememberLocation();
   undecodable = {};
   verifyFailed = {};
-  $("library-crumbs").innerHTML =
-    `<span>Library</span><span style="flex:1"></span>` +
-    `<button class="btn" id="add-collection">+ Add collection</button>`;
+  // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
+  $("library-crumbs").innerHTML = "";
+  const rootHead = libraryRootHeadHtml();
+  $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireAddCollection();
-  $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
   let listed;
   try {
     listed = await invoke("library_collections");
   } catch (e) {
     slog(`library_collections failed: ${e}`, "error");
     if (!openCollection) {
-      $("library-body").innerHTML = `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+      $("library-body").innerHTML = rootHead + `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+      wireAddCollection();
     }
     return;
   }
@@ -703,10 +712,12 @@ async function renderLibraryRoot() {
   collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
-      '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
+      rootHead + '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
+    wireAddCollection();
     return;
   }
   $("library-body").innerHTML =
+    rootHead +
     '<div class="collections">' +
     collections
       .map(
@@ -722,6 +733,7 @@ async function renderLibraryRoot() {
       )
       .join("") +
     "</div>";
+  wireAddCollection();
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = () => {
       const c = collections[Number(el.dataset.i)];
@@ -2266,21 +2278,27 @@ function renderCollection(keepLoupe = false) {
         <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
-      <div class="actions">
-        ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
-        ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
-        ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
-        ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
-          distance: groupingParams.max_distance,
-          word: similarityWord(groupingParams.max_distance),
-          total: groupings.length,
-          drafts: groupings.filter((g) => !g.is_stack).length,
-          kept: groupings.filter((g) => g.is_stack).length,
-        }), "frame-only")}
-        ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
-        <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
-                title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
-        <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+      <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the
+           right-most stack tile's edge (alignCollectionChrome). -->
+      <div class="actions actions-split">
+        <div class="actions-main">
+          ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
+          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
+          ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
+          ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
+            distance: groupingParams.max_distance,
+            word: similarityWord(groupingParams.max_distance),
+            total: groupings.length,
+            drafts: groupings.filter((g) => !g.is_stack).length,
+            kept: groupings.filter((g) => g.is_stack).length,
+          }), "frame-only")}
+        </div>
+        <div class="actions-more">
+          ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
+          <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
+                  title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
+          <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+        </div>
       </div>
     </div>`;
 
@@ -2366,6 +2384,7 @@ function renderCollection(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
+  alignCollectionChrome();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -3161,6 +3180,29 @@ function paintFullButton(loupe) {
     : full ? "Restore the stack height" : "Make the stack full height";
 }
 
+/// How far the right edge of `els` (the photos or tiles of a screen) ends from the right edge of `box`: where the
+/// screen's right-aligned chrome ends (STYLE.md "Screen layout": lined up with the right-most photo, not the panel's
+/// edge; #672, #673). Never so far in that the row cannot hold `keep` pixels of its own (a narrow panel whose widest
+/// row is narrower than the panel), and `fallback` when nothing is laid out yet.
+function rightmostInset(box, els, keep = 0, fallback = 20) {
+  let right = 0;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0) right = Math.max(right, r.right);
+  }
+  if (right <= 0) return fallback;
+  const room = keep ? Math.max(fallback, Math.round(box.width - keep)) : Infinity;
+  return Math.min(Math.max(0, Math.round(box.right - right)), room);
+}
+
+/// Line the collection header's secondary actions up with its right-most stack tile (#673).
+function alignCollectionChrome() {
+  const head = document.querySelector("#library-body .collection-head");
+  if (!head) return;
+  const tiles = document.querySelectorAll("#library-body .groupings .grouping");
+  head.style.setProperty("--chrome-inset", `${rightmostInset(head.getBoundingClientRect(), tiles, 0, 0)}px`);
+}
+
 /// Line the drawer's chrome up with its photos (STYLE.md, #672): the close and size buttons on the name row, and
 /// Winnow's pages below, end where the right-most photo ends, not at the drawer's edge. Runs after every layout, so
 /// S/M/L, a resize, a dock switch, a Winnow page and a stack switch all re-align it.
@@ -3169,17 +3211,9 @@ function alignDrawerChrome() {
   const grid = loupe && loupe.querySelector(".frame-grid");
   if (!loupe || !grid) return;
   paintFullButton(loupe);
-  let right = 0;
-  for (const el of grid.children) {
-    if (el.tagName !== "FIGURE" || el.classList.contains("filtered-out") || el.classList.contains("winnow-off")) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width > 0) right = Math.max(right, r.right);
-  }
-  const box = loupe.getBoundingClientRect();
-  // no photos laid out yet: the grid's own padding edge. Never so far in that the name row cannot hold its title
-  // and buttons (a narrow side drawer whose widest row is narrower than the drawer).
-  const inset = right > 0 ? Math.min(Math.max(0, Math.round(box.right - right)), Math.max(20, Math.round(box.width - 200))) : 20;
-  loupe.style.setProperty("--chrome-inset", `${inset}px`);
+  const photos = [...grid.children].filter((el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out") && !el.classList.contains("winnow-off"));
+  // the name row must keep room for its title and buttons (a narrow side drawer whose widest row is narrower than it)
+  loupe.style.setProperty("--chrome-inset", `${rightmostInset(loupe.getBoundingClientRect(), photos, 200)}px`);
 }
 
 function layoutDrawer() {
@@ -3274,6 +3308,7 @@ function fitDrawerTiles(grid) {
 
 window.addEventListener("resize", () => {
   if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
+  alignCollectionChrome();
 });
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can

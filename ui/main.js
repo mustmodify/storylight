@@ -869,9 +869,9 @@ function groupHtml(g) {
       <div class="event-title ${g.name ? "named" : ""}" data-act="rename"
            title="Click to name this event">${esc(title)}</div>
       ${meta}
+      <div class="actions">${actions}</div>
       ${thumbs}
       ${splitHint}
-      <div class="actions">${actions}</div>
       <div class="progress-block" style="display:none">
         <div class="bar-label">Copying</div>
         <div class="progress" data-bar="copy"><div></div></div>

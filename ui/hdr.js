@@ -920,7 +920,9 @@ function hdrOpen(bracketId) {
     hdrState.watching = true;
     new ResizeObserver(() => hdrFit()).observe($("hdr-work"));
   }
-  setWindowTitle(HDR_WORDS.title(sources.find((s) => s.base)?.filename || sources[0].filename));
+  const heading = HDR_WORDS.title(sources.find((s) => s.base)?.filename || sources[0].filename);
+  setWindowTitle(heading);
+  $("hdr-name").textContent = heading;
   return true;
 }
 
