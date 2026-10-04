@@ -1027,6 +1027,28 @@
       flushRenderReady();
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
 
+      // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
+      const savedPv = previewView;
+      const pvEl = previewViewEl();
+      const pvPic = pvEl.querySelector(".pv-pic");
+      previewView = { g, path: "E:/x/rf-c.cr3" };
+      pvPic.setAttribute("src", "http://rendered.localhost/?path=E%3A%2Fx%2Frf-c.cr3&px=2560");
+      pvPic.classList.add("shown");
+      scheduleRenderRefresh("E:/x/rf-c.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-c.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-c.cr3"));
+      paintStale();
+      ok("a stale tile whose photo preview-view shows borrows that picture", fig("c").querySelector("img.thumb").getAttribute("src") === pvPic.getAttribute("src") && !!fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      ok("...and another stale tile with nothing larger loaded keeps its own picture", !fig("a").querySelector("img.thumb").dataset.reuse);
+      renderStale.set(renderTickKey("E:/x/rf-c.cr3"), true);
+      onRenderedReady(["E:/x/rf-c.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      pvPic.classList.remove("shown");
+      pvPic.removeAttribute("src");
+      previewView = savedPv;
+
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
       card.className = "grouping";

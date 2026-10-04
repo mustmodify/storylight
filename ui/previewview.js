@@ -98,7 +98,10 @@ function previewViewEl() {
   el.querySelector(".pv-flip").addEventListener("click", () => previewViewFlip());
   el.querySelector(".pv-close").addEventListener("click", () => previewViewClose());
   const pic = el.querySelector(".pv-pic");
-  pic.addEventListener("load", () => pic.classList.add("shown"));
+  pic.addEventListener("load", () => {
+    pic.classList.add("shown");
+    paintStale(); // a stale tile of this photo can borrow this picture (#699)
+  });
   pic.addEventListener("error", () => pic.classList.remove("shown"));
   return el;
 }

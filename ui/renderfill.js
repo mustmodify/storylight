@@ -71,6 +71,13 @@ function flushRenderReady() {
   const repainted = new Map();
   document.querySelectorAll("img.thumb").forEach((img) => {
     const src = img.getAttribute("src");
+    if (img.dataset.reuse === "1" && img.dataset.path && ready.has(renderTickKey(img.dataset.path))) {
+      // the borrowed picture goes: the real thumbnail, under its new address
+      delete img.dataset.reuse;
+      img.src = thumbSrc(img.dataset.path, tileDefaultPx());
+      repainted.set(renderTickKey(img.dataset.path), (repainted.get(renderTickKey(img.dataset.path)) || 0) + 1);
+      return;
+    }
     if (!src || !src.startsWith("http://thumb.localhost/")) return;
     const k = renderAddressKey(src);
     if (!k || !ready.has(k)) return;
@@ -124,8 +131,24 @@ function setTileSpin(host, on) {
   } else if (!on && spin) spin.remove();
 }
 
+/// A stale tile borrows a larger picture of its photo that is already in the page (#699): the preview-view's, which
+/// shows the edit. The tile points at the same address and the browser scales it down, so no render and no wait; the
+/// real thumbnail replaces it when the render lands (`flushRenderReady`).
+function borrowLargerPicture() {
+  const pic = typeof previewView !== "undefined" && previewView ? document.querySelector("#preview-view .pv-pic") : null;
+  if (!pic || !pic.classList.contains("shown") || !pic.getAttribute("src")) return;
+  const key = renderTickKey(previewView.path);
+  if (!renderStale.has(key)) return;
+  document.querySelectorAll("img.thumb[data-path]").forEach((img) => {
+    if (renderTickKey(img.dataset.path) !== key || img.dataset.reuse === "1") return;
+    img.dataset.reuse = "1";
+    img.src = pic.getAttribute("src");
+  });
+}
+
 /// Show the spinner on every tile of a stale photo: the drawer's frames, and a stack's cover (its top sheet).
 function paintStale(root = document) {
+  borrowLargerPicture();
   root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path))));
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
