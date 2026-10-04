@@ -10496,6 +10496,20 @@
       results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- preview-view names the photo as its file is named, not as the canonical key is spelled (#699) ---
+    try {
+      const frame = { filename: "_T1A4272.CR3", path: "E:/x/_T1A4272.CR3" };
+      groupings[0].frames.push(frame);
+      try {
+        ok("preview caption: the name is the file's own, from a lowercase key", frameNameOf("e:/x/_t1a4272.cr3") === "_T1A4272.CR3", frameNameOf("e:/x/_t1a4272.cr3"));
+      } finally {
+        groupings[0].frames.pop();
+      }
+      ok("preview caption: a photo no frame knows falls back to the path's last part", frameNameOf("E:/nowhere/Odd.CR3") === "Odd.CR3");
+    } catch (e) {
+      results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
     try {
       const r = paletteRig();
