@@ -36,9 +36,31 @@ fn patches(path: &str) -> String {
         }
         sum / n.max(1.0)
     };
+    // the diagonal from each corner toward the centre, 3x3 means at 1, 3, 6, 10, 15, 25 and 40% of the way in
+    let diag = |cx: f64, cy: f64| -> String {
+        [0.01, 0.03, 0.06, 0.10, 0.15, 0.25, 0.40]
+            .iter()
+            .map(|t| {
+                let (x, y) = (cx + (w / 2.0 - cx) * t * 2.0, cy + (h / 2.0 - cy) * t * 2.0);
+                let (mut sum, mut n) = (0f64, 0f64);
+                for yy in (y as i64 - 1)..=(y as i64 + 1) {
+                    for xx in (x as i64 - 1)..=(x as i64 + 1) {
+                        if xx >= 0 && yy >= 0 && (xx as u32) < rgb.width() && (yy as u32) < rgb.height() {
+                            let p = rgb.get_pixel(xx as u32, yy as u32).0;
+                            sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                            n += 1.0;
+                        }
+                    }
+                }
+                format!("{:.0}", sum / n.max(1.0))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let diags = format!("TL[{}] TR[{}]", diag(0.0, 0.0), diag(w - 1.0, 0.0));
     let (mx, my) = ((w - pw) / 2.0, (h - ph) / 2.0);
     format!(
-        "corners {:.0} {:.0} {:.0} {:.0} edges {:.0} {:.0} {:.0} {:.0} ({}x{})",
+        "{diags} corners {:.0} {:.0} {:.0} {:.0} edges {:.0} {:.0} {:.0} {:.0} ({}x{})",
         mean(0.0, 0.0), mean(w - pw, 0.0), mean(0.0, h - ph), mean(w - pw, h - ph),
         mean(mx, 0.0), mean(mx, h - ph), mean(0.0, my), mean(w - pw, my), rgb.width(), rgb.height()
     )
