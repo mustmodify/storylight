@@ -647,6 +647,18 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
+**Hand corrections** (#691, `photo.tag.set`, `crates/catalog` `tag_edits`, schema v23): no tag is stored, so a
+correction is a short stored list per photo, `add` or `remove` per tag, applied on top of the derivation inside
+`FrameTags::stored` (`FrameTags::corrected`), which is why search, the listings and the Tags card all follow it and why
+re-measuring (stats, detector) never loses it. A word goes to the kind that owns it (a problem word to Problems, `person`
+to People, a look or camera word to its kind), else to Objects; an animal class brings `animal` as the detector does, and
+the last one leaving takes a derived `animal` with it. Removing a tag the analysis gave keeps it on the card, faded and
+struck through (click to restore); a hand-added tag has a pencil. A tag the photo already has is not stored as an addition.
+One request on any number of photos is one undo step (`Op::SetTag`, field `tags` in `last_change`). The Tags card has a
+cross on each chip and a "+" chip; the palette has `/tag` and `/untag` (several words separated by commas); Claude has
+`photo_tag_set` with `dry_run`, and `frame_list` marks `bird (yours)` and `removed: bear`. Corrections live in the
+catalog only: nothing goes to the XMP sidecar (keywords wait for SPEC L-5.3). Not built: searching tags from the palette.
+
 **Light** (it was Light and Tone until JW's "yes merge", 2026-10-03, #679; JW, 2026-08-30: he wants to see the tone measurements, and "yes
 consistent please": one brightness and contrast measurement, shown once):
 the one tone measurement, `tone::measure` on the frame's 320 px thumbnail (the

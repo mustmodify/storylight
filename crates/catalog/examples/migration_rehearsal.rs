@@ -32,6 +32,7 @@ fn census(conn: &Connection) -> Result<BTreeMap<String, i64>> {
 const PATH_COLUMNS: &[(&str, &str)] = &[
     ("photos", "path"),
     ("develop_edits", "path"),
+    ("tag_edits", "path"),
     ("recents", "path"),
     ("collections", "path"),
     ("collections", "cover_path"),

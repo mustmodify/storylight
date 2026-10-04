@@ -28,6 +28,7 @@ pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
 pub const CAPTION: &str = "caption";
+pub const TAGS: &str = "tags";
 pub const LABEL: &str = "label";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
@@ -64,6 +65,32 @@ pub struct StackName {
     pub name: Option<String>,
 }
 
+/// A hand correction of one tag on one photo (#691): the user added a tag the analysis does not give, or removed one
+/// it does. No correction is `None` in [`Op::SetTag`]: the analysis's own word stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TagEdit {
+    Add,
+    Remove,
+}
+
+impl TagEdit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TagEdit::Add => "add",
+            TagEdit::Remove => "remove",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TagEdit> {
+        match s {
+            "add" => Some(TagEdit::Add),
+            "remove" => Some(TagEdit::Remove),
+            _ => None,
+        }
+    }
+}
+
 /// One change to the catalog. See the module docs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -74,6 +101,8 @@ pub enum Op {
     SetLabel { path: String, slot: Option<u8> },
     /// A photo's caption (#529); `None` clears it.
     SetCaption { path: String, caption: Option<String> },
+    /// One hand correction of one tag on a photo (#691); `None` clears it, back to the analysis's word.
+    SetTag { path: String, tag: String, edit: Option<TagEdit> },
     /// A grouping's stored name, and the name of the stack it sits in.
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's pinned cover frame.
@@ -168,6 +197,8 @@ pub enum Fact {
     Caption { path: String, caption: Option<String> },
     /// This photo's colour label, now `slot` (None: no label).
     Label { path: String, slot: Option<u8> },
+    /// This photo's correction of `tag`, now `edit` (None: no correction).
+    Tag { path: String, tag: String, edit: Option<TagEdit> },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -242,6 +273,14 @@ impl Op {
                 }
                 tx.set_caption(path, caption.as_deref())?;
                 Ok(Op::SetCaption { path: path.clone(), caption: before })
+            }
+            Op::SetTag { path, tag, edit } => {
+                let before = tx.tag_edit_of(path, tag)?;
+                if before == *edit {
+                    return Ok(Op::none());
+                }
+                tx.set_tag_edit(path, tag, *edit)?;
+                Ok(Op::SetTag { path: path.clone(), tag: tag.clone(), edit: before })
             }
             Op::SetName { scope, key, name, stack } => {
                 let before = tx.name_of(scope, key)?;
@@ -390,6 +429,7 @@ impl Op {
             match op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
                 Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
+                Op::SetTag { path, .. } => add((path.clone(), TAGS)),
                 Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
@@ -415,7 +455,7 @@ impl Op {
         self.flat()
             .into_iter()
             .filter_map(|op| match op {
-                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } => Some(path.as_str()),
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } => Some(path.as_str()),
                 _ => None,
             })
             .collect()
@@ -436,7 +476,8 @@ impl Op {
     }
 
     fn sort_key(&self) -> String {
-        self.targets().first().map(|(k, f)| format!("{f}\u{0}{k}")).unwrap_or_default()
+        let tag = if let Op::SetTag { tag, .. } = self { tag.as_str() } else { "" };
+        self.targets().first().map(|(k, f)| format!("{f}\u{0}{k}\u{0}{tag}")).unwrap_or_default()
     }
 
     fn same_leaf(&self, other: &Op) -> bool {
@@ -448,6 +489,9 @@ impl Op {
             // separate state check (a regroup replaces the stack, not the name).
             (Op::SetCaption { path: p, caption: c }, Op::SetCaption { path: q, caption: d }) => {
                 pathkey::canon(p) == pathkey::canon(q) && c == d
+            }
+            (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
+                pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
             }
             (Op::SetLabel { path: p, slot: a }, Op::SetLabel { path: q, slot: b }) => {
                 pathkey::canon(p) == pathkey::canon(q) && a == b
@@ -542,6 +586,7 @@ impl Op {
                 Op::SetHdrRegions { merge, .. } => out.push(Fact::HdrRegions { merge: merge.clone() }),
                 Op::SetCaption { path, caption } => out.push(Fact::Caption { path: pathkey::canon(path), caption: caption.clone() }),
                 Op::SetLabel { path, slot } => out.push(Fact::Label { path: pathkey::canon(path), slot: *slot }),
+                Op::SetTag { path, tag, edit } => out.push(Fact::Tag { path: pathkey::canon(path), tag: tag.clone(), edit: *edit }),
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
@@ -643,6 +688,7 @@ mod tests {
                 positions: vec![(Element::Stack("p1".into()), Some(5000))],
             },
             Op::SetDevelop { path: A.into(), keys: develop },
+            Op::SetTag { path: A.into(), tag: "bird".into(), edit: Some(TagEdit::Add) },
         ]
     }
 
@@ -715,6 +761,37 @@ mod tests {
         assert_eq!(set(Some("x")).photos(), vec![A], "it must not create a phantom frame");
         assert!(set(Some("x")).same_effect(&set(Some("x"))) && !set(Some("x")).same_effect(&set(Some("y"))));
         assert_eq!(set(None).targets(), vec![(A.to_string(), CAPTION)]);
+    }
+
+    /// #691: a tag correction goes on, round-trips through its inverse, is a no-op when unchanged, needs its photo,
+    /// and each tag of a photo is its own state (two corrections on one photo are two Ops that compare apart).
+    #[test]
+    fn a_tag_correction_round_trips_and_needs_its_photo() {
+        let c = with_stacks("tag-edit");
+        let set = |tag: &str, edit: Option<TagEdit>| Op::SetTag { path: A.into(), tag: tag.into(), edit };
+        c.transaction(|tx| {
+            assert_eq!(tx.tag_edit_of(A, "bird")?, None);
+            let inv = set("bird", Some(TagEdit::Add)).apply(tx, &by())?;
+            assert_eq!(tx.tag_edit_of(A, "bird")?, Some(TagEdit::Add));
+            assert_eq!(inv, set("bird", None), "the inverse is the correction it replaced");
+            assert!(set("bird", Some(TagEdit::Add)).apply(tx, &by())?.is_empty(), "the same correction is no change");
+            let flip = set("bird", Some(TagEdit::Remove)).apply(tx, &by())?;
+            assert_eq!(flip, set("bird", Some(TagEdit::Add)), "a removal replaces an addition and remembers it");
+            assert_eq!(tx.tag_edit_of(A, "bear")?, None, "other tags are their own state");
+            let facts = set("bird", Some(TagEdit::Remove)).facts(&flip, tx)?;
+            assert_eq!(facts, vec![Fact::Tag { path: A.into(), tag: "bird".into(), edit: Some(TagEdit::Remove) }]);
+            flip.apply(tx, &by())?;
+            inv.apply(tx, &by())?;
+            assert_eq!(tx.tag_edit_of(A, "bird")?, None, "undone");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(set("x", Some(TagEdit::Add)).photos(), vec![A], "it must not create a phantom frame");
+        assert!(!set("x", Some(TagEdit::Add)).same_effect(&set("x", Some(TagEdit::Remove))));
+        let two = Op::batch(vec![set("a", Some(TagEdit::Add)), set("b", Some(TagEdit::Add))]);
+        let two_rev = Op::batch(vec![set("b", Some(TagEdit::Add)), set("a", Some(TagEdit::Add))]);
+        assert!(two.same_effect(&two_rev), "two tags on one photo compare whatever the order");
+        assert_eq!(two.targets(), vec![(A.to_string(), TAGS)], "one last_change field per photo: tags");
     }
 
     #[test]

@@ -248,6 +248,14 @@
     .an-chip-detected { --chip-c: var(--chip-detected); --chip-bg: var(--chip-detected-bg); }
     .an-chip-look { --chip-c: var(--chip-look); --chip-bg: var(--chip-look-bg); }
     .an-chip-camera { --chip-c: var(--chip-camera); --chip-bg: var(--chip-camera-bg); }
+    .an-chip { position: relative; }
+    .an-chip-x { display: none; margin-left: 5px; cursor: pointer; opacity: .7; }
+    .an-chip:hover .an-chip-x { display: inline; }
+    .an-chip-x:hover { opacity: 1; }
+    .an-chip-pencil { margin-right: 4px; font-size: .9em; opacity: .8; }
+    .an-chip-removed { opacity: .45; text-decoration: line-through; cursor: pointer; }
+    .an-chips .an-chip-add { color: var(--dim); background: transparent; border: 1px dashed var(--dim); cursor: pointer; }
+    .an-chip-input { width: 110px; font: inherit; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--dim); background: transparent; color: inherit; }
     .an-chip-btn { cursor: pointer; }
     .an-chip-btn:hover { filter: brightness(1.2); }
     .an-chip-btn.on { background: var(--chip-c) !important; color: #111 !important; }

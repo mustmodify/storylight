@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 22;
+pub const CURRENT_VERSION: i64 = 23;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -123,6 +123,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         20 => v20_verify_failed(tx),
         21 => v21_color_labels(tx),
         22 => v22_missing_since(tx),
+        23 => v23_tag_edits(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1043,6 +1044,22 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
 /// of the photo, so it does not bump `edited_at` or make its sidecar stale.
 fn v20_verify_failed(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_failed TEXT;")?;
+    Ok(())
+}
+
+/// v23 — hand-corrected tags (#691): `tag_edits`, one row per photo and tag the user added (`'add'`) or removed
+/// (`'remove'`) against what the analysis says. Tags themselves are never stored (they are read from the analysis); this
+/// is the small list applied on top, and re-measuring never touches it. Keyed by path like `develop_edits`.
+fn v23_tag_edits(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE tag_edits (
+             path TEXT NOT NULL COLLATE NOCASE,
+             tag  TEXT NOT NULL,
+             edit TEXT NOT NULL CHECK (edit IN ('add','remove')),
+             at   REAL NOT NULL DEFAULT (unixepoch('subsec')),
+             PRIMARY KEY (path, tag)
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 

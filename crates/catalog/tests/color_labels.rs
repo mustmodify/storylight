@@ -131,6 +131,7 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              UPDATE labels SET name='Special' WHERE slot=5;
              ALTER TABLE photos DROP COLUMN label_clear;
              ALTER TABLE collections DROP COLUMN missing_since;
+             DROP TABLE tag_edits;
              UPDATE meta SET value='20' WHERE key='schema_version';",
         )
         .unwrap();

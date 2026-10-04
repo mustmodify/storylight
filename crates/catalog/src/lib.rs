@@ -25,7 +25,7 @@ pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -545,6 +545,29 @@ impl CatalogTx<'_> {
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
+        Ok(())
+    }
+
+    /// The hand correction of `tag` on one photo (#691), if there is one.
+    pub fn tag_edit_of(&self, path: &str, tag: &str) -> Result<Option<TagEdit>> {
+        Ok(self
+            .tx
+            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|e| TagEdit::parse(&e)))
+    }
+
+    /// Set (or, with None, clear) a photo's correction of `tag` (#691). The photo must exist (the Op checks it): a
+    /// correction never makes a row. It touches nothing else, the sidecar included: corrections live in the catalog only.
+    pub fn set_tag_edit(&self, path: &str, tag: &str, edit: Option<TagEdit>) -> Result<()> {
+        match edit {
+            Some(e) => self.tx.execute(
+                "INSERT INTO tag_edits(path, tag, edit) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path, tag) DO UPDATE SET edit=excluded.edit, at=unixepoch('subsec')",
+                params![pathkey::canon(path), tag, e.as_str()],
+            )?,
+            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag])?,
+        };
         Ok(())
     }
 
@@ -1860,7 +1883,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path")]
         {
             tx.execute(
                 &format!(
@@ -1933,7 +1956,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2154,6 +2177,40 @@ impl Catalog {
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
             out.insert(p, c);
+        }
+        Ok(out)
+    }
+
+    /// One photo's hand corrections of its tags (#691), by tag.
+    pub fn tag_edits_of(&self, path: &str) -> Result<BTreeMap<String, TagEdit>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT tag, edit FROM tag_edits WHERE path=?1")?;
+        let mut out = BTreeMap::new();
+        for row in st.query_map([pathkey::canon(path)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.insert(t, e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The hand corrections of the tags of the photos under `dir` (the whole catalog when `dir` is empty), by
+    /// canonical path, then tag (#691).
+    pub fn tag_edits_under(&self, dir: &str) -> Result<BTreeMap<String, BTreeMap<String, TagEdit>>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut out: BTreeMap<String, BTreeMap<String, TagEdit>> = BTreeMap::new();
+        let mut st = conn.prepare("SELECT path, tag, edit FROM tag_edits WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (p, t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.entry(p).or_default().insert(t, e);
+            }
         }
         Ok(out)
     }
@@ -3214,6 +3271,7 @@ impl Catalog {
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.

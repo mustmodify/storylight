@@ -2540,7 +2540,26 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
         exif: rec.exif_json.and_then(|j| serde_json::from_str(&j).ok()),
         stats: rec.stats_json.and_then(|j| serde_json::from_str(&j).ok()),
         decode_error: rec.decode_error,
+        tag_corrections: tag_corrections_of(cat, path),
     }
+}
+
+/// One photo's hand corrections of its tags (#691), in the shape [`lib::tags::FrameTags::corrected`] takes. A catalog read
+/// that fails is no corrections (the tags are then the analysis's own).
+pub(crate) fn tag_corrections_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::tags::TagCorrections {
+    corrections_from(cat.tag_edits_of(path).unwrap_or_default())
+}
+
+/// The corrections among a photo's stored edits.
+pub(crate) fn corrections_from(edits: std::collections::BTreeMap<String, storylight_catalog::TagEdit>) -> lib::tags::TagCorrections {
+    let mut c = lib::tags::TagCorrections::default();
+    for (tag, edit) in edits {
+        match edit {
+            storylight_catalog::TagEdit::Add => c.add.push(tag),
+            storylight_catalog::TagEdit::Remove => c.remove.push(tag),
+        }
+    }
+    c
 }
 
 /// Everything measured or derived about one frame, grouped into sections (the

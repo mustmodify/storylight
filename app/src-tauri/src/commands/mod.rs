@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync, tag};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -147,6 +147,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::HdrRegions { merge } => hdr_region::publish_changed(merge),
             Fact::Caption { path, caption } => caption::publish_changed(path, caption.as_deref()),
             Fact::Label { path, slot } => label::publish_changed(path, *slot),
+            Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
         }
     }
 }
@@ -308,6 +309,11 @@ const CAPTION_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
 };
 
+const TAG_AGENT: Agent = Agent {
+    about: "Correct the tags of photos by hand: `add` gives photos a tag the analysis did not (bird, spoon: a word the detectors do not know is fine), `remove` takes away one it gave (a wrong dark-corners or person), `clear` puts a tag back to what the analysis says. Tags are lower case with hyphens (Sports Ball is sports-ball). Corrections live in the catalog (not the Lightroom sidecar), survive re-measuring, and show in photo_search, frame_list (a hand-added tag reads `bird (yours)`, a removed one `removed: bear`) and the Analysis Tags card. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to correct tags.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const LABEL_AGENT: Agent = Agent {
     about: "Set, or clear, the color label of photos: one of red, yellow, green, blue or purple, the labels Lightroom has (keys 6 to 9 on red to blue), kept in the catalog and written to the photo's Lightroom sidecar as its label. Pass `label` (a color word; null clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for labels.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."}},"required":["collection_id","filenames","label"],"additionalProperties":false}"#,
@@ -355,6 +361,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
+    },
+    CommandSpec {
+        id: "photo.tag.set",
+        label: "Set tags",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| tag::run(c),
+        mcp: Some(TAG_AGENT),
     },
     CommandSpec {
         id: "stack.set",
@@ -1160,6 +1176,65 @@ mod tests {
         assert_eq!(send(Value::Null).unwrap()["count"], 2, "null clears");
         assert_eq!(caption(a), None);
         assert!(send(json!(7)).is_err(), "a caption that is not text is refused, not taken as a clear");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #691: a tag correction on several photos is one step; a tag the photo already has records nothing; a removed tag
+    /// stays gone when the stats are measured again; undo and redo put it back; an empty tag is an error.
+    #[test]
+    fn a_tag_correction_is_one_undo_step_and_survives_a_remeasure() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
+        for p in [a, b] {
+            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+        }
+        let measure = || {
+            let dark = storylight_library::ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
+            cat.set_stats_rows(&[storylight_catalog::StatsRow { path: a.into(), stats_json: serde_json::to_string(&dark).unwrap() }]).unwrap();
+        };
+        measure();
+        let tags_of = |p: &str| {
+            let stats = cat.photo_record(p).unwrap().and_then(|r| r.stats_json);
+            let c = crate::library_cmds::tag_corrections_of(&cat, p);
+            storylight_library::tags::FrameTags::stored(p, None, stats.as_deref(), &c)
+        };
+        assert!(tags_of(a).problems.contains(&"underexposed".to_string()), "the analysis gives a underexposed");
+        let send = |v: Value| {
+            let mut payload = v;
+            payload["paths"] = json!([a, b]);
+            execute(find("photo.tag.set").unwrap(), &cat, storylight_bus::bus(), &Message::backend("photo.tag.set", payload))
+        };
+        let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
+        let before = steps(&cat);
+        assert_eq!(send(json!({"add": ["Bird"]})).unwrap()["count"], 2);
+        assert_eq!(steps(&cat), before + 1, "two photos, one step");
+        assert_eq!(tags_of(b).objects, ["animal", "bird"], "a hand-added animal class brings animal");
+        assert_eq!(tags_of(b).added, ["bird"]);
+        assert_eq!(send(json!({"add": ["bird"]})).unwrap()["count"], 0, "the same tag again changes nothing");
+        assert_eq!(send(json!({"add": ["underexposed"]})).unwrap()["count"], 1, "b lacks it, a has it: only b changes");
+        assert_eq!(steps(&cat), before + 2, "adding what a photo already has records nothing for that photo");
+        assert_eq!(cat.tag_edits_of(a).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
+
+        assert_eq!(send(json!({"remove": ["underexposed"]})).unwrap()["count"], 2);
+        assert_eq!(tags_of(a).removed, ["underexposed"]);
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()));
+        measure();
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()), "a removed tag stays gone after the stats are measured again");
+
+        let undo = Message::backend("history.undo", json!({"scope": "library"}));
+        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        assert!(tags_of(a).all().contains(&"underexposed".to_string()), "undo gives the analysis's tag back");
+        let redo = Message::backend("history.redo", json!({"scope": "library"}));
+        execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()), "redo removes it again");
+
+        assert_eq!(send(json!({"remove": ["bird"]})).unwrap()["count"], 2, "removing a hand-added tag drops the addition");
+        assert_eq!(tags_of(b).objects, Vec::<String>::new(), "and the animal it brought");
+        assert!(send(json!({"add": ["  "]})).is_err(), "an empty tag is refused");
+        assert!(send(json!({})).is_err(), "no tag named");
         let _ = std::fs::remove_dir_all(&d);
     }
 
