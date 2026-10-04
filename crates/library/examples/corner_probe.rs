@@ -64,7 +64,7 @@ fn main() {
         measured += 1;
         bands[((s.corner_dark * 10.0) as usize).min(9)] += 1;
         if s.corner_dark >= show {
-            println!("{:.2}\t{path}", s.corner_dark);
+            println!("{:.2}\t{}\t{path}", s.corner_dark, patches(&path));
         }
     }
     println!("{measured} frames measured; corner_dark by tenth:");
