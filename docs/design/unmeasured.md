@@ -67,6 +67,51 @@ for the histogram every 3rd frame during a drag (or after each frame, with the 1
 trailing update); `develop.js` `scheduleHistogram`. The 500 ms retry (up to 20 s) is for a shader still
 compiling and was not touched.
 
+**#3 Machine-health knees (partly).** The logs hold no raw CPU, memory or GPU numbers, only the bus topics,
+so the knees themselves are not measured. What the logs do show is what the red band costs: across
+2026-09-20 to 10-04 queued jobs logged `job.throttle.waiting` (always band red) **924 times**, waiting a
+total of **1.8 h**: p50 3.0 s, p90 16.5 s, p99 52 s, max 237 s. Nothing says whether the machine was really
+struggling during those waits. Proposal: log the raw numbers and the arrow latency beside each wait (a
+`health/sample` payload line in the app log), then place the knees where latency rises; no number change
+until that run.
+
+**#4 The orange and red sleeps.** The 200 ms and 500 ms sleeps are not in these logs (only the red waits
+above), and the synthetic-load throughput run (0, 50, 200, 500 ms) needs a build and a load generator:
+not done.
+
+**#6 The raw check's wait.** Eight completed `raw check DONE` passes with raws to read, 2026-09-20 to
+10-04: they all finished; none was starved. But they are slow per raw: Witchy 131 raws in 482 s (3.7 s
+each), Sunrise 52 in 392 s (7.5 s), Elk Falls 9 in 73 s (8.1 s), 1-4 raws in 3-6 s each, against a raw
+decode of well under 1 s. Most of each raw's time is the wait, not the work. Proposal: shorten the wait
+once the quality pass ends and only keep the hold while the user is in Develop or the health is not green;
+measure the per-raw split (wait vs decode) with one logged line per frame first.
+
+**#7 The 2560 px render (monitor part).** JW's primary screen is **3840x2160 at 175%** (AppliedDPI 168;
+the window sees 2194x1234 CSS px); the second is 1920x1080. A full-view or preview-view of a photo that
+fills the primary screen is 3840 physical px across: the 2560 px render is stretched **1.5x** there.
+Whether it is visible is JW's blind A/B at 2560 and 3840 (and the render cost at 3840, about 2.25x the
+pixels, is not yet measured). Proposal: ask for the viewport's physical size, up to the photo's own size,
+after that A/B.
+
+**#9 Decode-ahead order.** JW's 2026-09-20 log, 2,068 opens, consecutive opens within 30 s of each other and one
+frame apart: **1,443 forward and 237 back** (86% of one-frame steps are forward), plus 316 jumps (2+
+frames). The time to the picture, p50 / p90: forward 132 / 206 ms, back 187 / 217 ms, jumps 192 / 574 ms.
+Over 500 ms: forward 58 of 1,443, back **2 of 237**, jumps 51 of 316. So "I'm much more likely to go
+forward" holds, and stepping back is only 55 ms slower at the median, not 0.5 s; the misses are the jumps.
+Proposal: no change to the order; look at the jumps (the stack drawer and grid clicks) instead.
+
+**#10 HDR bracket window.** JW's catalog copy, the 5,906 frames that have capture time and exposure
+(about half of the 11,633; the rest still wait for the camera-info pass), grouped by camera serial and
+time gap: sets of 3-9 frames with at least 1 EV span and three distinct exposures, **131 at the 2 s window and
+131 at 6 s**. The sets that appear only at 6 s (4) are irregular auto-exposure drift (for example -3.65,
+-4.29, -4.29, -4.65), not clean steps. At 2 s there are 10 more small chains of 0.67-1.0 EV, again irregular.
+So in this catalog the 2 s window and the 1 EV minimum lose no real bracket. Caveat: it is a rough Python
+chain, not `brackets::detect`, and the Estatoe set JW named is not in the catalog copy. Proposal: keep 2 s
+and 1 EV; if long brackets matter, allow the gap to be 2 s plus the previous frame's shutter.
+
+**#11 Eye cap (6 faces).** Not measured: it needs a build and the group_blinks run on Gertrude and Beer
+Choir with the cap at 20.
+
 ## The twelve I'd measure first
 
 These are the ones JW feels most often, and they are cheap. The order is mine.
