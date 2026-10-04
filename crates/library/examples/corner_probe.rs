@@ -19,6 +19,31 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The four corner patches then the four edge middles (top, bottom, left, right), mean luma of 12% patches, as text.
+fn patches(path: &str) -> String {
+    let Some(img) = storylight_ingest::thumbnail_jpeg(path, 320).ok().and_then(|t| image::load_from_memory(&t).ok()) else { return String::new() };
+    let rgb = img.to_rgb8();
+    let (w, h) = (rgb.width() as f64, rgb.height() as f64);
+    let (pw, ph) = ((w * 0.12).round(), (h * 0.12).round());
+    let mean = |x0: f64, y0: f64| {
+        let (mut sum, mut n) = (0f64, 0f64);
+        for y in (y0 as u32)..((y0 + ph) as u32).min(rgb.height()) {
+            for x in (x0 as u32)..((x0 + pw) as u32).min(rgb.width()) {
+                let p = rgb.get_pixel(x, y).0;
+                sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                n += 1.0;
+            }
+        }
+        sum / n.max(1.0)
+    };
+    let (mx, my) = ((w - pw) / 2.0, (h - ph) / 2.0);
+    format!(
+        "corners {:.0} {:.0} {:.0} {:.0} edges {:.0} {:.0} {:.0} {:.0} ({}x{})",
+        mean(0.0, 0.0), mean(w - pw, 0.0), mean(0.0, h - ph), mean(w - pw, h - ph),
+        mean(mx, 0.0), mean(mx, h - ph), mean(0.0, my), mean(w - pw, my), rgb.width(), rgb.height()
+    )
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let stride: usize = args.next().and_then(|s| s.parse().ok()).expect("usage: corner_probe <stride> <show> <dir>...");
