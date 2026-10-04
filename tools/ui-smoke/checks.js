@@ -3538,7 +3538,7 @@
       flagMap["e:/x/_t1a9001.cr3"] = -1;
       flagFilter = "keep";
       r.open("s 9001");
-      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
       r.type("s 9001");
       ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
@@ -10438,6 +10438,89 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
+    try {
+      const r = paletteRig();
+      let underClicks = 0;
+      let underKeys = 0;
+      const onClick = () => underClicks++;
+      const onKey = (e) => { if (e.key === "Escape") underKeys++; };
+      document.body.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey);
+      try {
+        r.open("pick xyz");
+        const outside = document.getElementById("library-view") || document.body;
+        outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        ok("palette: a press outside closes it with a query typed in", !r.isOpen());
+        ok("palette: ...and the click does not reach what is under it", underClicks === 0, String(underClicks));
+        r.open("pick xyz");
+        document.getElementById("palette-input").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        ok("palette: a press inside it leaves it open", r.isOpen());
+        r.key("Escape");
+        ok("palette: Esc from the input closes it in one go, query and all", !r.isOpen() && underKeys === 0, String(underKeys));
+        r.open("pick xyz");
+        document.getElementById("palette-input").blur();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("palette: Esc with focus elsewhere closes it, and the screen behind does not also hear it", !r.isOpen() && underKeys === 0, String(underKeys));
+      } finally {
+        document.body.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey);
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWide = palette.searchWideAfterMs;
+      const realImplicit = palette.searchImplicitAfterMs;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 120;
+        palette.searchImplicitAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
+          hit("collection", "Sunrise Safari", "E:/other/sunrise"),
+          hit("collection", "Sunset Beach", "E:/other/sunset"),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/sunrise", name: "Sunrise Safari", present: true };
+        r.open("sun");
+        await wait(200);
+        const labels = () => r.rows().map((n) => n.textContent);
+        ok("implicit search: /sun lists the collections whose name holds it, collections first", /^Sunrise Safari \(collection\)/.test(labels()[0] || "") && labels().some((t) => t === "Sunset Beach (collection)"), labels().join(" / "));
+        ok("implicit search: ...and the first row is the highlighted one", r.rows()[0].classList.contains("sel"), r.rows().map((n) => n.className).join(" / "));
+        r.key("Enter");
+        await wait(50);
+        ok("implicit search: Enter opens the first collection", entered.length === 1 && entered[0][0] === "E:/other/sunrise", JSON.stringify(entered));
+        r.open("pick");
+        await wait(100);
+        ok("implicit search: a word that is a command still offers it first (/pick)", r.rows()[0].classList.contains("command") && /Pick/.test(r.rows()[0].textContent) && !labels().some((t) => /\(collection\)/.test(t)), labels().join(" / "));
+        r.type("search zzqq");
+        ok("search pending: before the library answers the line says it is searching, not that nothing matches (#696)", /searching the rest of your library/.test(labels().join(" / ")) && !/no photo here matches/.test(labels().join(" / ")), labels().join(" / "));
+        window.__SL_CANNED.library_search = [hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        await wait(250);
+        ok("search pending: once library results show, no 'nothing here' line remains", !/no photo here|Nothing in this collection|searching the rest/.test(labels().join(" / ")) && labels().some((t) => /Sunrise Safari/.test(t)), labels().join(" / "));
+        window.__SL_CANNED.library_search = [];
+        r.type("search yyxx");
+        await wait(250);
+        ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWide;
+        palette.searchImplicitAfterMs = realImplicit;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette implicit search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
     try {
       const r = paletteRig();
@@ -10448,6 +10531,10 @@
         const n = r.rows().length;
         ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
         const perRow = cols();
+        const first = r.rows().find((x) => x.querySelector(".palette-hint"));
+        const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
+        ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
+        ok("grid: the blocks are wider (at least 260 px; they were 200)", first && first.getBoundingClientRect().width >= 260, first ? String(first.getBoundingClientRect().width) : "");
         const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
         ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
         r.key("ArrowRight");
