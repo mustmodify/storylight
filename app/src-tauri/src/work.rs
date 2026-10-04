@@ -1053,7 +1053,7 @@ mod tests {
     }
 
     use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::time::Duration;
 
     /// A throwaway folder of empty media files: the pass lists them, a stub measures them.
@@ -1523,11 +1523,23 @@ mod tests {
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
         let mut env = stub_env(&published, &measured);
         // A fingerprint takes a moment, and the later frames are the quicker ones, so a
-        // pool that took them all at once would finish them out of order.
-        env.fingerprint = Box::new(|p| {
-            let i: u64 = p.file_stem().unwrap().to_string_lossy()[1..].parse().unwrap();
-            std::thread::sleep(Duration::from_millis(40 - i.min(11) * 3));
-            frame_of(p)
+        // pool that took them all at once would finish them out of order. The frames past
+        // the seventh wait (bounded) until the test has read its partial, so a stall of
+        // the test thread under load cannot let the whole shoot into the buffer first (#690).
+        let partial_read = Arc::new(AtomicBool::new(false));
+        env.fingerprint = Box::new({
+            let partial_read = partial_read.clone();
+            move |p| {
+                let i: u64 = p.file_stem().unwrap().to_string_lossy()[1..].parse().unwrap();
+                std::thread::sleep(Duration::from_millis(40 - i.min(11) * 3));
+                if i >= 7 {
+                    let t = Instant::now();
+                    while !partial_read.load(SeqCst) && t.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                frame_of(p)
+            }
         });
         let (q, env) = (WorkQueue::new(), Arc::new(env));
         let buf = Arc::new(lib::ScanBuffer::default());
@@ -1541,8 +1553,10 @@ mod tests {
             move |j| step(&j, &env)
         });
         eventually("four fingerprints", || buf.len() >= 4);
+        std::thread::sleep(Duration::from_millis(300)); // the test thread stalls, as it does on a loaded machine
         let first: Vec<String> = buf.cluster(&dir, &lib::GroupingParams::default()).into_iter().flat_map(|g| g.frames).map(|f| f.filename).collect();
         assert!(first.len() >= 4, "{first:?}");
+        partial_read.store(true, SeqCst);
         assert!(first.iter().all(|n| names[..7].contains(n)), "the first partial holds the first frames of the shoot: {first:?}");
         rx.blocking_recv().unwrap();
         workers.stop();
