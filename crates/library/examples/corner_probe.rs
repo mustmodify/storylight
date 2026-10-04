@@ -1,0 +1,49 @@
+//! How dark the corners of each frame are (`ImageStats::corner_dark`, #689), over the CR3s found under the folders
+//! given, every `stride`th one by path order. Prints one line per frame at or over the `show` level, then how many frames
+//! fall in each band, so a threshold for the `dark-corners` tag can be picked from a real catalog. Reads the files
+//! only; no cache is written.
+//!
+//! Usage: `cargo run -p storylight-library --example corner_probe -- <stride> <show> <dir>...`
+
+use std::path::{Path, PathBuf};
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cr3")) {
+            out.push(p);
+        }
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let stride: usize = args.next().and_then(|s| s.parse().ok()).expect("usage: corner_probe <stride> <show> <dir>...");
+    let show: f64 = args.next().and_then(|s| s.parse().ok()).expect("usage: corner_probe <stride> <show> <dir>...");
+    let mut files = Vec::new();
+    for d in args {
+        walk(Path::new(&d), &mut files);
+    }
+    files.sort();
+    let mut bands = [0usize; 10];
+    let mut measured = 0;
+    for p in files.iter().step_by(stride.max(1)) {
+        let path = p.to_string_lossy();
+        let Some(s) = storylight_ingest::thumbnail_jpeg(&path, 320).ok().and_then(|t| storylight_library::tone::measure(&t)) else {
+            println!("SKIP {path}");
+            continue;
+        };
+        measured += 1;
+        bands[((s.corner_dark * 10.0) as usize).min(9)] += 1;
+        if s.corner_dark >= show {
+            println!("{:.2}\t{path}", s.corner_dark);
+        }
+    }
+    println!("{measured} frames measured; corner_dark by tenth:");
+    for (i, n) in bands.iter().enumerate() {
+        println!("  {:.1}-{:.1}: {n}", i as f64 / 10.0, (i + 1) as f64 / 10.0);
+    }
+}
