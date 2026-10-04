@@ -7,7 +7,7 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 |---|---|---|---|
 | A | #543 slider calibration, Blacks | 6 | yes |
 | A+ | #543, the other five Light sliders | 30 | if you have time |
-| B | #604 lens corrections, one photo per lens | 4 (6) | yes |
+| B | #604 lens corrections, one photo per lens | 6 (8) | yes |
 | C | #71 Auto, Lightroom's Auto on 28 photos | 28 | yes |
 | D | #78 sharpening and noise reduction | 11 | yes |
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
@@ -15,7 +15,7 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | G | #544 baseline exposure at four ISOs | 4 | yes |
 | H | #543 the slider ends, -100 and +100 | 28 | yes (small, quick) |
 
-85 exports are needed, 115 with A+. Nothing here is urgent: the builds that use
+87 exports are needed, 117 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
@@ -114,12 +114,13 @@ Thirty files. Skipping them costs a later session, nothing else.
 ## B. Lens corrections (#604)
 
 JW's own 2026 shots use two lenses (the safari rentals are already processed
-and Biltmore is not in the catalog), so two photos, plus an optional third for
+and Biltmore is not in the catalog), so three photos, plus an optional fourth for
 vignetting:
 
 | Lens | Raw |
 |---|---|
 | RF15-35mm F2.8 L IS USM, at 15 mm | `E:\Photography6\Clover Fair 26\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
+| RF15-35mm F2.8 L IS USM, at 35 mm | `E:\Photography6\Clover Fair 26\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
 | Canon EF 70-200mm f/4L, at 70 mm | `E:\Photography6\Pisgah Walk, Oct 11, 2026\_T1A1176.CR3` (tree trunks at the right edge) |
 | optional: RF15-35 at 15 mm, f/16 | `E:\Photography6\Juniper Picnic 91, 2026\_T1A5907.CR3` (even sky, for vignetting) |
 
@@ -135,7 +136,7 @@ Two exports each, from zeroed. Folder `B-lens`:
 | Profile Corrections **on** and Remove Chromatic Aberration **on** (the profile Lightroom picks) | `<raw> lens on.jpg` |
 | Both off | `<raw> lens off.jpg` |
 
-Four files, six with the optional photo.
+Six files, eight with the optional photo.
 
 ## C. Lightroom's Auto (#71)
 
