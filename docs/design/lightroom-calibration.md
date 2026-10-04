@@ -45,6 +45,9 @@ See the session doc for each batch. What it depends on:
   "lens off") are true zero. This did not move the #543 fits (section 6).
 - Export preset "SL calibration": JPEG quality 100, sRGB, full size, no output
   sharpening, **All Metadata** (this embeds the slider values), no watermark.
+- Batch C (Auto) is the exception: Profile Corrections and Remove CA **on**
+  (lens correction is Storylight's default, #688), and each export is scored by
+  its own `LensProfileEnable`.
 - Auto: **Auto WB first, then Auto.** The order matters: Auto then Auto WB gives a
   different result, because the white balance changes the pixels Auto optimises on.
   Storylight's Auto-tone (#71) runs on white-balanced pixels in the same order.
