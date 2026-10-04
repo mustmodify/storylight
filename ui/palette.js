@@ -397,6 +397,29 @@ function paletteStageB(entry, rest, p, spaced = false) {
       } else if (!hit) plan = need(`no preset called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
       else plan = { topic: "develop.preset.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the preset ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
     }
+  } else if (entry.command === "photo.tag.set") {
+    // /tag <photo | .> <word>, /untag <photo | .> <word>: a hand correction of the tags (#691), one undo step. Several
+    // words may be given, separated by commas.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const words = (value || "").split(",").map((w) => w.trim()).filter(Boolean);
+      const adding = entry.mode !== "remove";
+      if (!words.length) plan = need(`${word} what? ${word} ${dot ? "." : targetTok} bird`);
+      else {
+        const n = paths.length;
+        plan = {
+          topic: "photo.tag.set",
+          payload: { paths, [adding ? "add" : "remove"]: words, actor: "user" },
+          what: `${adding ? "Tagged" : "Untagged"} ${n} photo${n === 1 ? "" : "s"} ${words.join(", ")}`,
+          word,
+        };
+      }
+    }
   } else if (entry.command === "stack.name.set") {
     const stacks = paletteStacks();
     if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);

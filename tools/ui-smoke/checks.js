@@ -10164,6 +10164,30 @@
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
       ok("a frame with no tags shows a dash on the line", document.querySelector('#analysis-panel [data-section="tags"] .an-dash') && !document.querySelector('#analysis-panel [data-section="tags"] .an-chip'));
+      // --- hand corrections of the tags (#691): a cross on each chip, a pencil on a hand-added one, a removed one struck
+      // through and restorable, and a + chip that adds ---
+      CANNED.photo_analysis = Object.assign({}, plain, { overlay: null, sections: plain.sections.map((s) => (s.chips ? { ...s, rows: [{ ...s.rows[0], value: [
+        { tag: "bird", group: "detected", tip: "Added by you", boxes: null, edit: "add" },
+        { tag: "dark-corners", group: "problems", tip: "x", boxes: null, edit: "remove" },
+        { tag: "muted", group: "look", tip: "m", boxes: null, edit: null },
+      ] }] } : s)) });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      const tagMark = window.__SL_CALLS.length;
+      const tagSent = () => window.__SL_CALLS.slice(tagMark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.tag.set").map((c) => c.args.payload);
+      const card = document.querySelector('#analysis-panel [data-section="tags"]');
+      ok("a hand-added tag has a pencil and the tooltip 'Added by you'", !!card.querySelector(".an-chip-hand .an-chip-pencil") && card.querySelector(".an-chip-hand").title === "Added by you");
+      ok("a removed tag stays on the line, struck through, after the others", card.querySelector(".an-chip-removed") && card.querySelector(".an-chip-removed").textContent === "dark-corners" && !card.querySelector(".an-chip-removed .an-chip-x"));
+      ok("every other chip has a cross, and there is a + chip", card.querySelectorAll(".an-chip:not(.an-chip-removed) .an-chip-x").length === 2 && !!card.querySelector(".an-addchip"));
+      card.querySelector('[data-tag-remove="muted"]').click();
+      ok("the cross removes that tag, as one request for this photo", tagSent().length === 1 && JSON.stringify(tagSent()[0].remove) === '["muted"]' && tagSent()[0].paths.length === 1, JSON.stringify(tagSent()));
+      card.querySelector(".an-chip-removed").click();
+      ok("clicking a removed tag restores it (clear)", tagSent().length === 2 && JSON.stringify(tagSent()[1].clear) === '["dark-corners"]', JSON.stringify(tagSent()));
+      card.querySelector(".an-addchip").click();
+      const field = card.querySelector(".an-chip-input");
+      field.value = "Sports Ball";
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ok("the + chip takes a word and adds it", tagSent().length === 3 && JSON.stringify(tagSent()[2].add) === '["Sports Ball"]', JSON.stringify(tagSent()));
       CANNED.photo_analysis = plain;
       try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
@@ -10436,6 +10460,23 @@
       }
     } catch (e) {
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a press on the Develop photo (a native window) closes the palette and goes no further (#698) ---
+    try {
+      const r = paletteRig();
+      const ptr = (kind) => window.__SL_EMIT("viewport://pointer", { kind, x: 700, y: 500, w: 1500, h: 1000, buttons: 0 });
+      try {
+        r.open("pick xyz");
+        ptr("down");
+        ok("palette: a press on the Develop photo closes it, with a query typed", !r.isOpen());
+        ptr("up");
+        ok("palette: ...and its release is dropped, so the next press acts again", paletteClickAway === false);
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette viewport click (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---

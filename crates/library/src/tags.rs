@@ -12,6 +12,9 @@
 //! - objects and animals: [`crate::subjects::object_tags_of`] on the same
 //!   record.
 //!
+//! The user's hand corrections (#691) are stored, as a short list of adds and removes per photo, and applied on top of
+//! the derived tags by [`FrameTags::corrected`]; they survive any re-measuring because the measuring never touches them.
+//!
 //! [`FrameTags::of`] is the one place they are put together. Search
 //! (`photo_search` and the frame listings in the app's MCP server) reaches it
 //! through [`FrameTags::stored`], and the Analysis report's Tags section
@@ -78,6 +81,74 @@ pub struct FrameTags {
     pub look: Vec<String>,
     pub people: Vec<String>,
     pub objects: Vec<String>,
+    /// The tags in the lists above that the user added by hand (#691), including one the analysis also found.
+    pub added: Vec<String>,
+    /// The tags the analysis found and the user removed: gone from the lists above, kept here so the card can show them
+    /// struck through and offer to restore them.
+    pub removed: Vec<String>,
+}
+
+/// The user's hand corrections of one photo's tags (#691): the tags added, and the tags removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagCorrections {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+impl TagCorrections {
+    pub fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+}
+
+/// The longest tag kept, in characters.
+pub const MAX_TAG_CHARS: usize = 40;
+
+/// A word as a tag: lower case, its words joined by hyphens ("Sports Ball" is `sports-ball`). An empty or over-long one
+/// is an error, never a silent no-op.
+pub fn normalise_tag(word: &str) -> Result<String, String> {
+    let tag = word.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    if tag.is_empty() {
+        return Err(format!("\"{word}\" is not a tag: use letters or digits"));
+    }
+    if tag.chars().count() > MAX_TAG_CHARS {
+        return Err(format!("the tag is {} characters; at most {MAX_TAG_CHARS}", tag.chars().count()));
+    }
+    Ok(tag)
+}
+
+/// The kinds' own words, for putting a hand-added tag where its kind already owns the word.
+const PEOPLE_WORDS: [&str; 4] = ["person", "people", "face", "no-people"];
+const LOOK_WORDS: [&str; 8] = ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast"];
+const CAMERA_WORDS: [&str; 9] = ["wide", "tall", "wide-angle", "telephoto", "low-light", "long-exposure", "action", "daylight", "night"];
+
+/// The kind that owns `tag`: a word a kind knows, else Objects (what a hand-added word mostly is).
+pub fn kind_of(tag: &str) -> &'static TagKind {
+    if PROBLEM_TAGS.contains(&tag) {
+        &PROBLEMS
+    } else if PEOPLE_WORDS.contains(&tag) {
+        &PEOPLE
+    } else if LOOK_WORDS.contains(&tag) {
+        &LOOK
+    } else if CAMERA_WORDS.contains(&tag) {
+        &CAMERA
+    } else {
+        &OBJECTS
+    }
+}
+
+/// Every word the Tags card can suggest for a hand-added tag: each kind's vocabulary and the detector's classes.
+pub fn vocabulary() -> Vec<String> {
+    let mut v: Vec<String> = PROBLEM_TAGS.iter().chain(&PEOPLE_WORDS).chain(&LOOK_WORDS).chain(&CAMERA_WORDS).map(|s| s.to_string()).collect();
+    v.push("animal".into());
+    v.extend(storylight_vision::rtdetr::OBJECT_CLASSES.iter().map(|c| c.1.to_string()));
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn is_animal_class(tag: &str) -> bool {
+    storylight_vision::rtdetr::OBJECT_CLASSES.iter().any(|c| c.1 == tag && c.2)
 }
 
 impl FrameTags {
@@ -91,17 +162,68 @@ impl FrameTags {
             look,
             people: subjects.map(crate::subjects::tags_of).unwrap_or_default(),
             objects: subjects.map(crate::subjects::object_tags_of).unwrap_or_default(),
+            ..Default::default()
         }
     }
 
     /// The tags of the frame at `path` from what is stored about it: the
-    /// catalog's EXIF and stats blobs (as JSON, as the catalog holds them) and
-    /// the frame's analysis record. Reads, never decodes. What search uses.
-    pub fn stored(path: &str, exif_json: Option<&str>, stats_json: Option<&str>) -> FrameTags {
+    /// catalog's EXIF and stats blobs (as JSON, as the catalog holds them), the
+    /// frame's analysis record, and the user's hand corrections of this photo's
+    /// tags. Reads, never decodes. What search uses.
+    pub fn stored(path: &str, exif_json: Option<&str>, stats_json: Option<&str>, corrections: &TagCorrections) -> FrameTags {
         let exif = exif_json.and_then(|j| serde_json::from_str::<ExifFacts>(j).ok());
         let stats = stats_json.and_then(|j| serde_json::from_str::<ImageStats>(j).ok());
         let subjects = crate::analysis::stored(Path::new(path)).and_then(|m| m.subjects);
-        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref())
+        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref()).corrected(corrections)
+    }
+
+    fn list_mut(&mut self, kind: &TagKind) -> &mut Vec<String> {
+        match kind.id {
+            "camera" => &mut self.camera,
+            "problems" => &mut self.problems,
+            "look" => &mut self.look,
+            "objects" => &mut self.objects,
+            _ => &mut self.people,
+        }
+    }
+
+    /// These tags with the user's corrections on top (#691): each removal drops the tag (and is kept in `removed` when the
+    /// analysis had it), each addition puts a tag the analysis did not give in the kind that owns its word (and marks
+    /// it `added`, also when the analysis found it too). An animal class brings `animal`, as the detector does, and the
+    /// last animal class leaving takes a derived `animal` with it.
+    pub fn corrected(mut self, c: &TagCorrections) -> FrameTags {
+        for tag in &c.remove {
+            let mut found = false;
+            for kind in KINDS {
+                let list = self.list_mut(kind);
+                if let Some(i) = list.iter().position(|t| t == tag) {
+                    list.remove(i);
+                    found = true;
+                }
+            }
+            if found && !self.removed.contains(tag) {
+                self.removed.push(tag.clone());
+            }
+        }
+        for tag in &c.add {
+            if c.remove.contains(tag) {
+                continue;
+            }
+            let list = self.list_mut(kind_of(tag));
+            if !list.contains(tag) {
+                list.push(tag.clone());
+            }
+            self.added.push(tag.clone());
+        }
+        let has_class = self.objects.iter().any(|t| is_animal_class(t));
+        let hand_animal = c.add.iter().any(|t| t == "animal");
+        if has_class && !self.objects.iter().any(|t| t == "animal") && !c.remove.iter().any(|t| t == "animal") {
+            let at = self.objects.iter().position(|t| is_animal_class(t)).unwrap_or(0);
+            self.objects.insert(at, "animal".into());
+        } else if !has_class && !hand_animal {
+            self.objects.retain(|t| t != "animal");
+        }
+        self
     }
 
     /// The tags of one kind.
@@ -164,6 +286,73 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tags(problems: &[&str], objects: &[&str]) -> FrameTags {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        FrameTags { problems: v(problems), objects: v(objects), ..Default::default() }
+    }
+
+    fn fix(add: &[&str], remove: &[&str]) -> TagCorrections {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        TagCorrections { add: v(add), remove: v(remove) }
+    }
+
+    /// #691: a removed tag is gone from its list and kept in `removed`; the correction is applied to whatever the
+    /// analysis gives, so a re-measure that finds the tag again does not bring it back.
+    #[test]
+    fn a_removed_tag_stays_gone_however_often_it_is_derived_again() {
+        let c = fix(&[], &["dark-corners"]);
+        for _ in 0..2 {
+            let t = tags(&["dark-corners", "underexposed"], &[]).corrected(&c);
+            assert_eq!(t.problems, ["underexposed"]);
+            assert_eq!(t.removed, ["dark-corners"]);
+            assert!(!t.all().contains(&"dark-corners".to_string()));
+        }
+        let t = tags(&["underexposed"], &[]).corrected(&c);
+        assert!(t.removed.is_empty(), "a tag the analysis no longer gives is nothing to show struck through: {t:?}");
+    }
+
+    /// #691: an added tag goes to the kind that owns its word, else Objects, and is marked as the user's.
+    #[test]
+    fn an_added_tag_goes_to_the_kind_that_owns_its_word_and_is_marked_yours() {
+        let t = tags(&[], &[]).corrected(&fix(&["dark-corners", "person", "vivid", "night", "spoon"], &[]));
+        assert_eq!(t.problems, ["dark-corners"]);
+        assert_eq!(t.people, ["person"]);
+        assert_eq!(t.look, ["vivid"]);
+        assert_eq!(t.camera, ["night"]);
+        assert_eq!(t.objects, ["spoon"], "a word no kind knows is an object");
+        assert_eq!(t.added.len(), 5);
+        let both = tags(&[], &["spoon"]).corrected(&fix(&["spoon"], &[]));
+        assert_eq!((both.objects, both.added), (vec!["spoon".to_string()], vec!["spoon".to_string()]), "found too: once in the line, still yours");
+    }
+
+    /// #691: an animal class brings `animal`, as the detector does; the last animal class leaving takes a derived
+    /// `animal` with it, but a hand-added `animal` stays.
+    #[test]
+    fn an_animal_class_brings_animal_and_the_last_one_leaving_takes_it() {
+        let t = tags(&[], &[]).corrected(&fix(&["bird"], &[]));
+        assert_eq!(t.objects, ["animal", "bird"]);
+        assert_eq!(t.added, ["bird"], "animal is derived, not the user's");
+        let t = tags(&[], &["animal", "bird"]).corrected(&fix(&[], &["bird"]));
+        assert!(t.objects.is_empty() && t.removed == ["bird"], "{t:?}");
+        let t = tags(&[], &["animal", "bird", "bear"]).corrected(&fix(&[], &["bird"]));
+        assert_eq!(t.objects, ["animal", "bear"], "another animal is left");
+        let t = tags(&[], &["animal", "bird"]).corrected(&fix(&["animal"], &["bird"]));
+        assert_eq!(t.objects, ["animal"], "animal added by hand stays");
+        let t = tags(&[], &["animal", "bird"]).corrected(&fix(&[], &["animal"]));
+        assert_eq!(t.objects, ["bird"], "and animal can be removed by hand while its class stays");
+    }
+
+    /// #691: "Sports Ball" is `sports-ball`; an empty or over-long tag is an error, not a silent no-op.
+    #[test]
+    fn a_hand_typed_tag_is_normalised_and_an_empty_one_is_an_error() {
+        assert_eq!(normalise_tag("Sports Ball").unwrap(), "sports-ball");
+        assert_eq!(normalise_tag("  wine_glass ").unwrap(), "wine-glass");
+        assert!(normalise_tag("   ").is_err() && normalise_tag("--").is_err());
+        assert!(normalise_tag(&"a".repeat(MAX_TAG_CHARS + 1)).is_err());
+        assert!(normalise_tag(&"a".repeat(MAX_TAG_CHARS)).is_ok());
+        assert!(vocabulary().contains(&"bird".to_string()) && vocabulary().contains(&"dark-corners".to_string()));
+    }
 
     /// #677: the Tags card's order is problems, people and faces, objects, look, camera facts; blown-highlights is a
     /// problem and muted a look; search tags are the same words as before.

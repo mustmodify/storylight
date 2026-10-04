@@ -796,6 +796,12 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Opt
     stored_edit(&cat.0, &path)
 }
 
+/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
+#[tauri::command(async)]
+fn tag_vocabulary() -> Vec<String> {
+    storylight_library::tags::vocabulary()
+}
+
 /// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
 #[tauri::command(async)]
 fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
@@ -2498,6 +2504,7 @@ fn main() {
             winnow_release,
             fullview_release,
             photo_caption_get,
+            tag_vocabulary,
             wb_sample,
             winnow_points,
             develop_peek,

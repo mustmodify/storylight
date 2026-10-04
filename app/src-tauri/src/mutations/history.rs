@@ -137,6 +137,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["label"] = crate::mutations::label::word_of_slot(*slot);
                     }
+                    Fact::Tag { path, .. } => reply["path"] = json!(path),
                 }
             }
             Ok(reply)

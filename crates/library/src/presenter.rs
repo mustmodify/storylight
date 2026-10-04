@@ -164,6 +164,9 @@ pub struct Chip {
     /// The boxes it toggles on the photo: `person`, `face`, `animal` or an object's class; `None` for a chip with no
     /// boxes (not clickable).
     pub boxes: Option<String>,
+    /// The user's hand correction of this tag (#691): `add` (a pencil mark), or `remove` (faded and struck through, click
+    /// to restore); `None` for a tag as the analysis gave it.
+    pub edit: Option<String>,
 }
 
 /// One frame's facts, gathered once and read by every section.
@@ -203,6 +206,8 @@ pub struct Stored {
     pub stats: Option<crate::ImageStats>,
     /// Why the decoder refused the file, when it did.
     pub decode_error: Option<String>,
+    /// The user's hand corrections of this photo's tags (#691).
+    pub tag_corrections: crate::tags::TagCorrections,
 }
 
 impl FrameFacts {
@@ -210,7 +215,7 @@ impl FrameFacts {
         let any = m.sharp.is_some() || m.tone_scores().is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
-            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()),
+            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()).corrected(&stored.tag_corrections),
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
@@ -1172,10 +1177,21 @@ impl SectionPresenter for Tags {
             .map(|(k, group, t)| Chip {
                 tag: t.clone(),
                 group: group.into(),
-                tip: crate::tags::tip_of(k, t),
+                tip: if f.tags.added.contains(t) { "Added by you".to_string() } else { crate::tags::tip_of(k, t) },
                 boxes: if matches!(k.id, "people" | "objects") { boxes(t) } else { None },
+                edit: f.tags.added.contains(t).then(|| "add".to_string()),
             })
             .collect();
+        // What the user removed stays at the end of the line, so what they overrode is always in sight.
+        let mut chips = chips;
+        chips.extend(f.tags.removed.iter().map(|t| {
+            let k = crate::tags::kind_of(t);
+            let group = match k.id {
+                "people" | "objects" => "detected",
+                other => other,
+            };
+            Chip { tag: t.clone(), group: group.into(), tip: "Removed by you; the analysis found it. Click to restore".into(), boxes: None, edit: Some("remove".into()) }
+        }));
         let row = Row {
             id: "tags".into(),
             name: "Tags".into(),
