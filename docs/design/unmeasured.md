@@ -36,6 +36,37 @@ wrong · how to measure it. Every measurement is hours of builder time, not days
 Several rows share one measurement (noted as "same run as ..."). Rows marked
 **JW** need his eyes or his labels: everything else a builder measures alone.
 
+## Measured (Dev-3, 2026-10-04)
+
+**#1 The splash's 5 s minimum.** JW's own logs, process start to the first Home view, 13 launches
+(2026-09-20 to 10-04): median **1.6 s**, range 0.7-6.6 s, **12 of 13 under 5 s**. So the hold is pure
+wait on almost every launch: about 3.4 s lost at the median (ui/loading.js `MIN_MS`). The one slow launch
+(6.6 s) was already past it. Proposal: drop the minimum to about 1.5 s (enough for the words to be read once);
+keep `MAX_MS`. Caveat: the log's Home view is just before `SLLoading.finish()`, within a few ms.
+
+**#2 preview-view's 260 ms per click.** The OS double-click time on JW's machine is **500 ms**
+(`GetDoubleClickTime`, registry `DoubleClickSpeed` 500). The hold is about half of it, so a double click
+slower than 260 ms opens preview-view first and then lands a second click on the moved drawer; every
+single click opens 260 ms late. Real click gaps are not logged, so the gap distribution is not measured.
+Proposal: read the OS value for the wait (500 ms, 240 ms slower for every open), or open at once and let
+the double click close it again. That is JW's call: the first is correct and slower, the second is fast
+and needs a first-click open that a double click undoes without a visible jump.
+
+**#8 The histogram's 150 ms wait.** `crates/pipeline/examples/histogram_every_frame.rs`, RTX 2060, a
+45 MP frame, the heavy-slider drag of thread_probe, 900 frames per row, window thread:
+
+| | frame p50 | p95 | p99 | max | frames over 16.7 ms |
+|---|---|---|---|---|---|
+| render only (today) | 0.72 ms | 1.10 | 2.97 | 8.4 | 0 of 900 |
+| render + readback every frame | 4.65 ms | 5.49 | 5.82 | 6.3 | 0 of 900 |
+| render + readback every 3rd frame | 0.75 ms | 5.45 | 6.81 | 9.7 | 0 of 900 |
+
+The readback alone is 4.2 ms (p95 5.0). The old "too costly" reason is stale, as the doc said: even a
+readback after every frame keeps the whole frame under 6.3 ms, a third of a 60 Hz frame. Proposal: ask
+for the histogram every 3rd frame during a drag (or after each frame, with the 150 ms wait as the
+trailing update); `develop.js` `scheduleHistogram`. The 500 ms retry (up to 20 s) is for a shader still
+compiling and was not touched.
+
 ## The twelve I'd measure first
 
 These are the ones JW feels most often, and they are cheap. The order is mine.
