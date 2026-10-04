@@ -122,6 +122,7 @@ const CANNED = {
     export_folder: "",
     lensfun_folder: "",
     show_flag_in_preview: true,
+    advance_on_flag: false,
   },
   library_collections: [],
   library_flags: {},

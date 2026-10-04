@@ -80,10 +80,15 @@ function flushRenderReady() {
     img.src = thumbSrc(decodeURIComponent(/[?&]path=([^&]*)/.exec(src)[1]), px);
     repainted.set(k, (repainted.get(k) || 0) + 1);
   });
-  // An edited photo's render landing is the case that has gone unseen (#699): the log says how many tiles took it.
+  // An edited photo's render landing is the case that was slow to show (#699): the spinner goes, the log says how many
+  // tiles took it.
   for (const k of ready) {
-    if (editedPhotos.delete(k)) slog(`render ready after an edit: ${repainted.get(k) || 0} tile(s) repainted for ${k.split("/").pop()}`, "info");
+    if (renderStale.get(k) === true) {
+      renderStale.delete(k);
+      slog(`render ready after an edit: ${repainted.get(k) || 0} tile(s) repainted for ${k.split("/").pop()}`, "info");
+    }
   }
+  paintStale();
   paintStandins();
 }
 
@@ -103,17 +108,43 @@ async function startRenderFill(collectionPath) {
 }
 
 const renderRefreshTimers = new Map();
-const editedPhotos = new Set(); // renderTickKey of the photos edited since their last render landed
+/// The photos whose tile is out of date (#699): renderTickKey -> whether the backend has been asked to draw them again.
+/// An edit adds a key; the render landing (`rendered/ready`, after the ask) removes it. Every tile reads this to show a
+/// small spinner, so a tile that is waiting for its new picture says so. An edit after the ask puts it back to unasked,
+/// so an older render that lands first does not clear the spinner.
+const renderStale = new Map();
+
+function setTileSpin(host, on) {
+  let spin = host.querySelector(":scope > .tile-spin");
+  if (on && !spin) {
+    spin = document.createElement("span");
+    spin.className = "tile-spin";
+    spin.setAttribute("aria-hidden", "true");
+    host.appendChild(spin);
+  } else if (!on && spin) spin.remove();
+}
+
+/// Show the spinner on every tile of a stale photo: the drawer's frames, and a stack's cover (its top sheet).
+function paintStale(root = document) {
+  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path))));
+  root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
+    const imgs = stack.querySelectorAll("img.thumb[data-path]");
+    const top = imgs[imgs.length - 1];
+    if (top) setTileSpin(stack, renderStale.has(renderTickKey(top.dataset.path)));
+  });
+}
 
 /// An edit settled on `path`: draw it again once it has rested (not on every slider frame).
 function scheduleRenderRefresh(path) {
   const k = renderTickKey(path);
-  editedPhotos.add(k);
+  renderStale.set(k, false);
+  paintStale();
   clearTimeout(renderRefreshTimers.get(k));
   renderRefreshTimers.set(
     k,
     setTimeout(() => {
       renderRefreshTimers.delete(k);
+      if (renderStale.has(k)) renderStale.set(k, true);
       invoke("rendered_refresh", { paths: [path] }).catch(() => {});
     }, RENDER_REFRESH_MS)
   );

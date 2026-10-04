@@ -402,14 +402,14 @@
 
   // --- pick and next, reject and next (#643) ----------------------------------------------
   section("pick and reject, and on to the next photo", () => {
-    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: autoAdvance };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: !!(settings && settings.advance_on_flag) };
     const mark = window.__SL_CALLS.length;
     const lib = views.library, wasLib = lib.classList.contains("active");
     try {
       lib.classList.add("active"); // the drawer's keys belong to the Library
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
-      autoAdvance = false; // these keys go on whatever the toggle says
+      settings = { ...(settings || {}), advance_on_flag: false }; // these keys go on whatever the setting says
       const frames = ["a", "b", "c", "d"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/pn-${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "pn", uuid: "u-pn", is_stack: true, count: 4, start: 0, end: 0, frames, name: "PN" };
       expandStack(g, null);
@@ -424,7 +424,14 @@
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
-      ok("P alone still flags and stays (Auto-advance is off)", flag("c") === 1 && focusFile === "c.cr3");
+      ok("P alone still flags and stays (the setting is off)", flag("c") === 1 && focusFile === "c.cr3");
+      // #701: the toolbar button is gone; "Advance when pressing P and X" is a setting, off by default
+      ok("no Auto-advance button in the toolbar", !document.getElementById("auto-advance"));
+      settings = { ...settings, advance_on_flag: true };
+      at("a");
+      press("p");
+      ok("with 'Advance when pressing P and X' on, P moves to the next photo", flag("a") === 1 && focusFile === "b.cr3", focusFile);
+      settings = { ...settings, advance_on_flag: false };
       at("d");
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
@@ -460,7 +467,7 @@
     } finally {
       lib.classList.toggle("active", wasLib);
       window.__SL_CALLS.splice(mark);
-      autoAdvance = saved.auto;
+      settings = { ...(settings || {}), advance_on_flag: saved.auto };
       if (fullView) fullViewClose(false);
       previewViewClose();
       removeLoupe();
@@ -1002,6 +1009,23 @@
       ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
       ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
       ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb-generated" && thumbKind("E:/x/rf-c.cr3") === "thumb-embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb-generated");
+
+      // An edited photo's tile shows a spinner until its new render lands (#699).
+      const spin = (n) => !!fig(n).querySelector(":scope > .tile-spin");
+      ok("a tile with no pending edit has no spinner", !spin("a") && !spin("b"));
+      scheduleRenderRefresh("E:/x/rf-a.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
+      ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("a render that lands before the new picture was asked for does not clear it", spin("a"));
+      renderStale.set(renderTickKey("E:/x/rf-a.cr3"), true); // the backend has been asked
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
@@ -4444,7 +4468,7 @@
       // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
-        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "hdr-confirm-undo": "develop",
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
         "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
@@ -4452,6 +4476,8 @@
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
       const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
       ok("...with JW's line under Culling's", /These settings also available under keyboard/.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
       // one keymap, two editors
@@ -4809,7 +4835,7 @@
       renderCollection();
       const text = $("library-body").textContent;
       ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
-      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement, $("auto-advance")].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
       childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
       renderCollection();
       ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));

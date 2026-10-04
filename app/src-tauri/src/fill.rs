@@ -25,6 +25,8 @@ struct Item {
     order: u64,
     /// An edit just settled on it: draw it before anything else.
     urgent: bool,
+    /// When it was queued, so the log can say how long an edit's picture took (#699).
+    queued: Instant,
 }
 
 #[derive(Default)]
@@ -76,7 +78,7 @@ pub fn start(cat: &Arc<Catalog>, collection: &str, paths: &[String]) -> usize {
             if waiting.contains(p) {
                 continue;
             }
-            s.todo.push(Item { photo: p.clone(), collection: collection.to_string(), order: order as u64, urgent: false });
+            s.todo.push(Item { photo: p.clone(), collection: collection.to_string(), order: order as u64, urgent: false, queued: Instant::now() });
             added += 1;
         }
         if added > 0 {
@@ -107,9 +109,12 @@ pub fn refresh(cat: &Arc<Catalog>, paths: &[String]) {
         let mut s = lock();
         for p in paths {
             match s.todo.iter_mut().find(|i| i.photo == *p) {
-                Some(it) => it.urgent = true,
+                Some(it) => {
+                    it.urgent = true;
+                    it.queued = Instant::now();
+                }
                 None => {
-                    s.todo.push(Item { photo: p.clone(), collection: String::new(), order: 0, urgent: true });
+                    s.todo.push(Item { photo: p.clone(), collection: String::new(), order: 0, urgent: true, queued: Instant::now() });
                     s.total += 1;
                 }
             }
@@ -158,8 +163,11 @@ fn worker(cat: Arc<Catalog>) {
                     continue;
                 }
                 // At red the machine has no room for a chore, and in Develop the decoder and the
-                // GPU are the photo being edited's: wait, and look again.
-                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red || work::user_in_develop() {
+                // GPU are the photo being edited's: wait, and look again. A photo whose edit just settled is
+                // the exception (#699): its tile is stale while the user is looking at the edit, so it is
+                // drawn now, at the fill's low thread priority, not parked until Develop closes.
+                let edited = s.todo.iter().any(|i| i.urgent);
+                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red || (work::user_in_develop() && !edited) {
                     s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
@@ -172,8 +180,14 @@ fn worker(cat: Arc<Catalog>) {
         if !item.urgent {
             tasks::trickle_for_item(tasks::Resource::GpuDecode);
         }
+        let drawing = Instant::now();
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rendered::render(&cat, &item.photo, rendered::LONG_EDGE)));
         drop(permit);
+        if item.urgent {
+            // How long an edited photo's tile waited, and for what (#699): the log is where this gets measured.
+            let (total, drew) = (item.queued.elapsed().as_millis(), drawing.elapsed().as_millis());
+            crate::applog::proc(&format!("render-fill: edited {} drawn {total} ms after it settled ({} ms waiting for Develop or the GPU, {drew} ms drawing)", crate::applog::base(&item.photo), total.saturating_sub(drew)));
+        }
         let ok = matches!(made, Ok(Ok(_)));
         if !ok {
             if let Ok(Err(why)) = &made {
@@ -218,7 +232,7 @@ mod tests {
     use super::*;
 
     fn item(photo: &str, order: u64) -> Item {
-        Item { photo: photo.into(), collection: "c".into(), order, urgent: false }
+        Item { photo: photo.into(), collection: "c".into(), order, urgent: false, queued: Instant::now() }
     }
 
     #[test]

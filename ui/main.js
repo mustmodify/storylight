@@ -1470,6 +1470,8 @@ function fillSettingsForm() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
+  $("advance-on-flag").checked = settings.advance_on_flag === true;
+  $("advance-on-flag-help").textContent = advanceHelpText();
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
@@ -1693,6 +1695,7 @@ function settingsFromForm() {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
+    advance_on_flag: $("advance-on-flag").checked,
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
   };
