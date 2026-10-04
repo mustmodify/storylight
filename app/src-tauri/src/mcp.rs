@@ -2500,6 +2500,41 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 _ => String::new(),
             }))
         }
+        "develop.auto.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            if args.and_then(|a| a.get("pooled")).and_then(Value::as_bool).unwrap_or(false) {
+                payload["pooled"] = json!(true);
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::auto::RUN, payload)?;
+            if let Some(task) = reply.get("task").and_then(Value::as_u64) {
+                return Ok(text_reply(format!(
+                    "Started Auto on {} photos (task {task}, shown in the Tasks panel, cancellable). When it finishes it is ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then.",
+                    reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
+                )));
+            }
+            let body = serde_json::to_string_pretty(reply.get("results").unwrap_or(&Value::Null)).map_err(|e| e.to_string())?;
+            let head = if dry_run {
+                format!("Dry run of Auto (nothing was written), {} photo(s). Per photo: the reading (mean log2 of luminance over mid-grey) and the settings it would put:", names.len())
+            } else {
+                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change. Per photo: the reading and the settings put:", names.len())
+            };
+            Ok(text_reply(format!("{head}
+{body}")))
+        }
         "develop.preset.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let name = text("name").ok_or("name is required: the preset (see develop_preset_list).")?;

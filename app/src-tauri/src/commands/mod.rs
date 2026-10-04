@@ -240,6 +240,10 @@ const PRESET_APPLY_AGENT: Agent = Agent {
     about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A preset that matches a look solves each photo's Light and Colour sliders to reach it (about a second a photo) and answers per photo with the values, the residual and whether it matched; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
 };
+const AUTO_AGENT: Agent = Agent {
+    about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to run Auto on."},"pooled":{"type":"boolean","description":"Give every photo the same values (the middle photo's), for a stack or burst."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
 const PRESET_REMOVE_AGENT: Agent = Agent {
     about: "Delete a saved Develop preset by name (see develop_preset_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
     params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["name"],"additionalProperties":false}"#,
@@ -427,10 +431,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Auto",
         menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: auto::run,
-        mcp: None,
+        mcp: Some(AUTO_AGENT),
     },
     CommandSpec {
         id: "models.list",

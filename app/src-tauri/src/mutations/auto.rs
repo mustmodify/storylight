@@ -1,6 +1,6 @@
 //! Auto (#71): put Lightroom-like Light and Colour sliders on photos, as ONE change in the library history.
 //!
-//! `develop.auto.run { paths, pooled?, actor? }`. Each photo is read once (`export::auto_reading`: its developed
+//! `develop.auto.run { paths, pooled?, dry_run?, actor? }` (`dry_run` answers with the values per photo and writes nothing). Each photo is read once (`export::auto_reading`: its developed
 //! picture with the lens correction and the white balance it has, the sliders Auto sets at zero) and
 //! `pipeline::auto::values` turns the reading into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance
 //! and Saturation. White balance is never touched (its own button). With `pooled` (a stack) every photo gets the
@@ -84,6 +84,10 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
     }
+    let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    if dry && distinct > SYNC_MAX {
+        return Err(format!("A dry run covers at most {SYNC_MAX} photos; run it on fewer, or apply for real, which runs as a task."));
+    }
     if distinct > SYNC_MAX {
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
         let spec = crate::tasks::Spec {
@@ -109,6 +113,9 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let readings = read_all(c.cat, &list, &CancelFlag::default(), &mut |_| {})?;
     let (payload, results) = plan(&list, &readings, pooled, p.get("actor"), p.get("seq"));
+    if dry {
+        return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
+    }
     match develop::many(&payload)? {
         Run::Ops(mut change) => {
             let inner = change.reply;

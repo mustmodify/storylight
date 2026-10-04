@@ -106,4 +106,38 @@ mod tests {
         }
         assert!(!keys.contains(&"temp") && !keys.contains(&"tint"));
     }
+
+    /// A flat grey picture read by Auto the way the app reads a photo: `lens` and `temp` first, then `log_mean`.
+    fn reading(lens: bool, temp: f32) -> Option<f32> {
+        let (w, h) = (192u32, 144u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [110u8, 110, 110, 255]).collect();
+        let image = crate::DecodedImage { samples: crate::Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        let mut vp = crate::Viewport::new_offscreen(w, h, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        vp.load_decoded_image(&image).expect("load");
+        if lens {
+            let vignetting = crate::lensfun::Vignetting { focal: 24.0, aperture: 2.8, distance: 1000.0, k: [-0.6, 0.0, 0.0] };
+            // lensfun's gain is 1 + k1 r^2: the lens darkens the corners, the correction divides it out (lifts them)
+            let profile = crate::lensfun::LensProfile { correction: crate::lensfun::Correction { vignetting: Some(vignetting), ..Default::default() }, lens_crop: 1.0, camera_crop: 1.0 };
+            vp.set_lens_profile(Some(profile));
+        }
+        let mut p = crate::PipelineParams::default();
+        p.temp = temp;
+        vp.params = p;
+        let img = vp.export_fit_rgb8(192).ok()?;
+        log_mean(&img.rgb)
+    }
+
+    /// #71 ORDER: Auto reads the photo after its lens correction and its white balance, so the same raw gives a
+    /// different Exposure with the correction off, and with another white balance.
+    #[test]
+    fn auto_reads_the_photo_after_the_lens_correction_and_the_white_balance() {
+        let (Some(off), Some(on)) = (reading(false, 0.0), reading(true, 0.0)) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert!(on != off, "the lens correction must change the reading ({on} vs {off})");
+        assert!(exposure(on) != exposure(off), "...and so Auto's Exposure");
+        let warm = reading(false, 0.5).unwrap();
+        assert!((warm - off).abs() > 0.01, "a warmer white balance changes the reading ({warm} vs {off})");
+    }
 }
