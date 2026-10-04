@@ -10443,6 +10443,34 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      try {
+        palette.searchWideAfterMs = 40;
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        window.__SL_CANNED.library_search = [
+          hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
+          hit("collection", "Sunrse Beach", "E:/exact/beach", false),
+          hit("photo", "_T1A0001.CR3", "E:/exact/beach", false),
+        ];
+        r.open("search sunrse");
+        await wait(200);
+        const rest = r.rows().map((n) => n.textContent);
+        const at = (re) => rest.findIndex((t) => re.test(t));
+        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise with Lisbon/) >= 0, rest.join(" / "));
+        ok("...and an exact hit does not", at(/^Sunrse Beach/) >= 0 && at(/^~ Sunrse Beach/) < 0, rest.join(" / "));
+        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise with Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
+      } finally {
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette loose hits (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- top or bottom: one element, moved to the edge (#528) ---
     try {
       const r = paletteRig();

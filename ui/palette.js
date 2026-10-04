@@ -48,7 +48,7 @@ const palette = {
   // `hits` belong to the text `q`; `timer` is the pause that fetches them.
   // The tags of the photos in view, asked for once per set of photos (#691): `key` says which set, `map` is path key -> tags.
   tags: { key: null, map: new Map() },
-  searchWideAfterMs: paletteSetting("searchWideAfterMs", 1000),
+  searchWideAfterMs: paletteSetting("searchWideAfterMs", 150), // the index answers in milliseconds (#697)
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
@@ -195,13 +195,15 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
-  const hits = palette.else.hits.slice().sort((a, b) => (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
+  // exact hits before loose (typo) ones, then collections, stacks, photos
+  const hits = palette.else.hits.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
   for (const h of hits) {
     if (!groups.has(h.collection)) groups.set(h.collection, []);
     groups.get(h.collection).push(h);
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
-  const label = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
     for (const h of hits.slice(0, 3)) shown.push({ kind: "else", hit: h, label: label(h) });
