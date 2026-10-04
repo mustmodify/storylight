@@ -622,8 +622,9 @@ and the catalog's flag, label, EXIF facts and decode error through
 `Catalog::photo_record`), and each `SectionPresenter` (`id`, `title`,
 `applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
 report without knowing any section, so a new section or row is a change to
-`presenter.rs` only. Sections today: Tags, Light (overall light, blown out,
-crushed and dark), Tone, Detail, Colour, People and faces, Person and Face
+`presenter.rs` only. Sections today: Tags, Light (the exposure score,
+brightness, highlights blown, shadows clipped, contrast; a collapsed Details),
+Detail, Colour, People and faces, Person and Face
 (only when one was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
 `frame_analysis_get`. A value nothing grades, or that could not be measured,
@@ -646,7 +647,7 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
-**Tone** (JW, 2026-08-30: he wants to see the tone measurements, and "yes
+**Light** (it was Light and Tone until JW's "yes merge", 2026-10-03, #679; JW, 2026-08-30: he wants to see the tone measurements, and "yes
 consistent please": one brightness and contrast measurement, shown once):
 the one tone measurement, `tone::measure` on the frame's 320 px thumbnail (the
 grid's), which the develop-state tags, the rank's exposure, contrast and colour
@@ -660,13 +661,14 @@ together for; brightness spread (95th minus 5th percentile, of 255) shows the
 contrast grade; brightness deviation (standard deviation, ungraded: `flat`
 below 40, `high-contrast` above 75) is the other contrast measure; bright and
 dark area (`high-key`, `low-key` above 60%); colourfulness (Hasler-Susstrunk
-index) the colour grade. Colour shows the rest of the same measurement
+index) the colour grade, now shown in Colour. Colour shows the rest of the same measurement
 (saturation, mean red, green and blue, the cast). Each value is shown once: the
 rank's contrast and colour sub-scores are those grades over four, so they have
-no rows of their own. Light shows the rank's exposure ("Exposure score
-(rank)": the Tone exposure grade capped by blown area and the light on the
-person) and the blown area. A record measured the old way (the 512 px stats
-image) shows dashes in Tone and Colour until a pass measures it again from the
+no rows of their own. Light's main rows are the rank's exposure ("Exposure
+score (rank)": the exposure grade capped by blown area and the light on the
+person), Brightness, Highlights blown, Largest blown region, Shadows clipped
+and Contrast; Details (collapsed) holds the rest. A record measured the old way
+(the 512 px stats image) shows dashes in Light's thumbnail rows and Colour until a pass measures it again from the
 thumbnail (opening Analysis on the frame does).
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus

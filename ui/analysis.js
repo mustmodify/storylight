@@ -129,11 +129,17 @@ function analysisRowsHtml(rows) {
   return (rows.some((r) => r.graded) ? `<div class="an-gradehead"><span>Grade</span></div>` : "") + rows.map(analysisRowHtml).join("");
 }
 
+/// The collapsible subsections the user has opened this session (a subsection the report marks `collapsed` starts
+/// shut, #679).
+const analysisSubsOpen = new Set();
+
 function analysisSubHtml(s) {
+  const inner = analysisRowsHtml(s.rows) + (s.subsections || []).map(analysisSubHtml).join("");
+  if (!s.collapsed) return `<div class="an-sub" data-sub="${esc(s.id)}">${esc(s.title)}</div>` + inner;
   return (
-    `<div class="an-sub" data-sub="${esc(s.id)}">${esc(s.title)}</div>` +
-    analysisRowsHtml(s.rows) +
-    (s.subsections || []).map(analysisSubHtml).join("")
+    `<div class="an-subbox${analysisSubsOpen.has(s.id) ? "" : " collapsed"}">` +
+    `<div class="an-sub an-sub-toggle" data-sub="${esc(s.id)}" data-an-sub-toggle="${esc(s.id)}"><span>${esc(s.title)}</span><span class="chev">\u25be</span></div>` +
+    `<div class="an-subbody">${inner}</div></div>`
   );
 }
 
@@ -198,6 +204,13 @@ function paintAnalysis(report) {
     };
   });
   drawAnalysisBoxes();
+  panel.querySelectorAll("[data-an-sub-toggle]").forEach((head) => {
+    head.onclick = () => {
+      const open = !head.parentElement.classList.toggle("collapsed");
+      if (open) analysisSubsOpen.add(head.dataset.anSubToggle);
+      else analysisSubsOpen.delete(head.dataset.anSubToggle);
+    };
+  });
   panel.querySelectorAll("[data-an-toggle]").forEach((head) => {
     head.onclick = () => {
       const sec = head.parentElement;
