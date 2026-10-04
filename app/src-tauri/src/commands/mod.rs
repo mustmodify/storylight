@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack};
+use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -207,6 +207,10 @@ const MODELS_LIST_AGENT: Agent = Agent {
 const MODELS_DOWNLOAD_AGENT: Agent = Agent {
     about: "Download one AI model that is not installed (see models_list for the ids, sizes and what is missing). It runs as a task (progress in the Tasks panel, cancellable) and each file is kept only if its size and sha256 are exactly the expected ones. Refused when it would leave the drive under 20 GB free, for an unknown id, and for a model that ships with the app. A download is a large network transfer on the user's connection: do it only when the user asked for it, and tell them the size first.",
     params: r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"],"additionalProperties":false}"#,
+};
+const SYNC_AGENT: Agent = Agent {
+    about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
 };
 const MODELS_DOWNLOAD_PARAMS: &str = r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"]}"#;
 
@@ -589,6 +593,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(REDO_AGENT),
     },
     CommandSpec {
+        id: "library.sync.run",
+        label: "Synchronize",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: sync::enabled,
+        run: sync::run,
+        mcp: Some(SYNC_AGENT),
+    },
+    CommandSpec {
         id: "hdr.merge.run",
         label: "HDR merge",
         menu: &[],
@@ -741,6 +755,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
     ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
     hdr::init(cat.clone());
+    sync::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),

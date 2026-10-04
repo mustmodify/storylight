@@ -4673,6 +4673,44 @@
       ok("...and of several, 'photos'", /3 photos/.test(cards[2].textContent));
       ok("a card with no cover does not shimmer for ever", !cards[0].querySelector("img").classList.contains("ph"), cards[0].querySelector("img").className);
       ok("...a card with a cover waits for its picture", cards[1].querySelector("img").classList.contains("ph"));
+      ok("a collection whose folder is gone is drawn dimmed and says 'Not found on disk' (#686)", cards[0].classList.contains("missing") && /Not found on disk/.test(cards[0].textContent) && !cards[1].classList.contains("missing"), cards[0].textContent.replace(/\s+/g, " "));
+
+      // Synchronize (#686): the button asks library.sync.run, shows the folder it is on, doubles as Cancel, and says what was new
+      {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+        const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+        const savedReply = window.__SL_BUS_REPLY;
+        const savedTasks = tasksList;
+        try {
+          window.__SL_BUS_REPLY = { "library.sync.run": { task: 51, by: "req-51" }, "task.cancel": { cancelled: true } };
+          const b = document.getElementById("sync-library");
+          ok("the Library has a visible Synchronize button", !!b && b.textContent === "Synchronize", b && b.textContent);
+          b.click();
+          await sleep(30);
+          ok("it sends library.sync.run, and the button turns into Cancel", requests("library.sync.run").length === 1 && /^Cancel/.test(b.textContent), b.textContent);
+          tasksList = [{ id: 51, kind: "sync", label: "Synchronize", state: "running", done: 2, total: 5 }];
+          paintSyncButton();
+          ok("...with the folder it is on", /folder 3 of 5/.test(b.textContent), b.textContent);
+          b.click();
+          await sleep(30);
+          ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 51 }]), JSON.stringify(requests("task.cancel")));
+          fact("task/done", { id: 52, label: "x", detail: "another task" });
+          ok("another task ending is not Synchronize's", syncTask === 51);
+          fact("task/done", { id: 51, label: "Synchronize", detail: "41 new folders, 12,804 new photos" });
+          await sleep(30);
+          const hint = (document.querySelector(".key-hint") || {}).textContent || "";
+          ok("when it ends the toast says what was new", hint === "Synchronize: 41 new folders, 12,804 new photos", hint);
+          ok("...and the button is Synchronize again", syncTask === null && document.getElementById("sync-library").textContent === "Synchronize");
+          ok("the palette has the word synchronize for the command", PALETTE_WORDS.some((w) => w.words.includes("synchronize") && w.command === "library.sync.run"));
+        } finally {
+          window.__SL_BUS_REPLY = savedReply;
+          tasksList = savedTasks;
+          syncTask = null;
+          document.querySelectorAll(".key-hint").forEach((x) => x.remove());
+          window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
+        }
+      }
       CANNED.library_collections = saved.was;
       collections = saved.collections;
       openCollection = saved.openCollection;

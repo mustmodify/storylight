@@ -19,6 +19,7 @@ pub mod cover;
 pub mod develop;
 pub mod flag;
 pub mod hdr;
+pub mod sync;
 pub mod hdr_mosaic;
 pub mod hdr_region;
 pub mod history;
