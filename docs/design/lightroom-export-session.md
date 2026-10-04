@@ -147,10 +147,12 @@ concerts and ceremonies, portraits, prom, waterfalls, snow, birds, flowers,
 sunset. All are from folders that are in your Lightroom catalog (the lent
 Safari lenses are left out).
 
-For each one: start from zeroed **with Profile Corrections OFF** (and Remove
-Chromatic Aberration off): Storylight's comparison is uncorrected, and you
-turned them off for zeroed. Then press **Auto** in the Basic panel once.
-Nothing else. Export as `<raw> auto.jpg` to `C-auto`.
+For each one: start from zeroed **with Profile Corrections ON** (and Remove
+Chromatic Aberration on), the opposite of the other batches. Lens correction is
+Storylight's default (JW's ruling #688), Storylight's Auto runs after it, and
+the #71 plan scores each export by its own `crs:LensProfileEnable`. Then press
+**Auto** in the Basic panel once. Nothing else. Export as `<raw> auto.jpg` to
+the one export folder (no subfolder).
 
 If it's easy, also export a second copy, **in this order: Auto White Balance
 first, then Auto**, as `<raw> auto wb auto.jpg` (data for the separate Auto WB
