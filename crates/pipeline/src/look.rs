@@ -25,6 +25,9 @@ pub const MEASURE_VERSION: u32 = 1;
 /// The percentiles of L* that are kept, in order.
 pub const L_PERCENTILES: [f32; 9] = [1.0, 5.0, 10.0, 25.0, 50.0, 75.0, 90.0, 95.0, 99.0];
 
+use crate::PipelineParams;
+use anyhow::Result;
+
 /// A pixel counts as clipped white from this channel value (of 255).
 const CLIP_FROM: u8 = 254;
 /// Pixels below this L* are too dark for their colour to mean anything.
@@ -170,6 +173,243 @@ pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -
     }
 }
 
+// ---- The solve ---------------------------------------------------------------------------------------------------
+
+/// The sliders the solve moves. Everything else in the params is the caller's and is left alone.
+type Field = fn(&mut PipelineParams) -> &mut f32;
+const EV_RANGE: f32 = 4.0;
+
+fn temp(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.temp
+}
+fn tint(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.tint
+}
+fn exposure(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.exposure_ev
+}
+fn contrast(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.contrast
+}
+fn highlights(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.highlights
+}
+fn shadows(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.shadows
+}
+fn whites(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.whites
+}
+fn blacks(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.blacks
+}
+fn saturation(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.saturation
+}
+fn vibrance(p: &mut PipelineParams) -> &mut f32 {
+    &mut p.vibrance
+}
+
+/// The groups a look matches, set to neutral: the photo's own Light and Colour values must not leak into the solve.
+pub fn reset_matched(p: &mut PipelineParams) {
+    for f in [temp, tint, exposure, contrast, highlights, shadows, whites, blacks, saturation, vibrance] {
+        *f(p) = 0.0;
+    }
+}
+
+/// What a solve found.
+#[derive(Clone, Copy, Debug)]
+pub struct Solved {
+    /// The caller's params with the matched sliders set.
+    pub params: PipelineParams,
+    /// How far the result still is from the targets: the mean ΔE76 over a patch set (the nine L* percentiles at the
+    /// cast, and the two chroma targets). Under about 3 the look is matched; a night shot given a noon look stays large.
+    pub residual: f32,
+    /// Renders it took.
+    pub renders: u32,
+}
+
+/// A rendered small picture: sRGB8, `w` x `h`.
+pub type Picture = (Vec<u8>, u32, u32);
+
+struct Search<'a> {
+    render: &'a mut dyn FnMut(&PipelineParams) -> Result<Picture>,
+    face: Option<(f32, f32, f32, f32)>,
+    renders: u32,
+}
+
+impl Search<'_> {
+    fn look(&mut self, p: &PipelineParams) -> Result<LookTargets> {
+        self.renders += 1;
+        let (rgb, w, h) = (self.render)(p)?;
+        Ok(measure(&rgb, w, h, self.face))
+    }
+
+    /// Move one slider to where `energy` (smaller is better) is least, by a parabola through three points `delta`
+    /// apart; it moves only when the energy gets lower, and by at most `2 * delta`.
+    fn descend(&mut self, p: &mut PipelineParams, field: Field, delta: f32, range: f32, energy: &dyn Fn(&LookTargets) -> f32) -> Result<()> {
+        let x0 = *field(p);
+        let (xm, xp) = ((x0 - delta).clamp(-range, range), (x0 + delta).clamp(-range, range));
+        let mut at = |s: &mut Self, x: f32| -> Result<f32> {
+            let mut q = *p;
+            *field(&mut q) = x;
+            Ok(energy(&s.look(&q)?))
+        };
+        let (e0, em, ep) = (at(self, x0)?, at(self, xm)?, at(self, xp)?);
+        let mut best = if xm < x0 && xp > x0 && ep + em - 2.0 * e0 > 1e-6 {
+            vertex(xm, em, x0, e0, xp, ep)
+        } else if em < e0 && em <= ep {
+            xm
+        } else if ep < e0 {
+            xp
+        } else {
+            x0
+        };
+        best = best.clamp(x0 - 2.0 * delta, x0 + 2.0 * delta).clamp(-range, range);
+        if (best - x0).abs() > 1e-4 && at(self, best)? < e0 {
+            *field(p) = best;
+        }
+        Ok(())
+    }
+}
+
+/// The x of the least point of the parabola through three (x, y) points; the middle x if they are not a valley.
+fn vertex(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let d = (x0 - x1) * (x0 - x2) * (x1 - x2);
+    if d.abs() < 1e-12 {
+        return x1;
+    }
+    let a = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / d;
+    let b = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / d;
+    if a <= 1e-9 { x1 } else { -b / (2.0 * a) }
+}
+
+/// The squared L* error over the percentiles (the median is the face's mean L* when both pictures have a face), and
+/// the clipped-white share counted in percent.
+fn light_energy(m: &LookTargets, t: &LookTargets, by_face: bool) -> f32 {
+    let mut e = 0.0;
+    for i in 0..9 {
+        let (mut a, mut b) = (m.light.lstar_p[i], t.light.lstar_p[i]);
+        if by_face && i == 4 {
+            (a, b) = (m.light.face_lstar.unwrap_or(a), t.light.face_lstar.unwrap_or(b));
+        }
+        e += (a - b) * (a - b);
+    }
+    let c = (m.light.clip_white - t.light.clip_white) * 100.0;
+    e + 0.1 * c * c
+}
+
+fn colour_energy(m: &LookTargets, t: &LookTargets) -> f32 {
+    let (a, b) = (m.colour.chroma_mean - t.colour.chroma_mean, m.colour.chroma_p90 - t.colour.chroma_p90);
+    a * a + b * b
+}
+
+fn delta_e(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The mean ΔE76 over the patch set (see [`Solved::residual`]).
+pub fn residual(m: &LookTargets, t: &LookTargets) -> f32 {
+    let mut sum = 0.0;
+    for i in 0..9 {
+        sum += delta_e([m.light.lstar_p[i], m.colour.cast_a, m.colour.cast_b], [t.light.lstar_p[i], t.colour.cast_a, t.colour.cast_b]);
+    }
+    sum += delta_e([55.0, m.colour.chroma_mean, 0.0], [55.0, t.colour.chroma_mean, 0.0]);
+    sum += delta_e([55.0, m.colour.chroma_p90, 0.0], [55.0, t.colour.chroma_p90, 0.0]);
+    sum / 11.0
+}
+
+/// Find the Temp, Tint, Exposure, the five other Light sliders, Saturation and Vibrance that make the picture
+/// `render` draws measure like `targets`. `render` draws the photo at a small size with the params it is given;
+/// `start` supplies everything the solve does not move (the matched groups in it are reset first). `face` is the
+/// judged face in this photo, if any; it replaces the median as the brightness target when the targets have a face too.
+pub fn solve(
+    render: &mut dyn FnMut(&PipelineParams) -> Result<Picture>,
+    start: &PipelineParams,
+    targets: &LookTargets,
+    face: Option<(f32, f32, f32, f32)>,
+) -> Result<Solved> {
+    let mut s = Search { render, face, renders: 0 };
+    let mut p = *start;
+    reset_matched(&mut p);
+    let by_face = face.is_some() && targets.light.face_lstar.is_some();
+    let t = *targets;
+
+    // Two rounds: the second corrects the white balance for what the Light and Colour steps did to it.
+    for round in 0..2 {
+    // 1. White balance: Newton on the cast, the Jacobian from finite differences.
+    for _ in 0..3 {
+        let m = s.look(&p)?;
+        let err = [m.colour.cast_a - t.colour.cast_a, m.colour.cast_b - t.colour.cast_b];
+        if err[0].abs() < 0.3 && err[1].abs() < 0.3 {
+            break;
+        }
+        let h = 0.1;
+        let (mut pt, mut pn) = (p, p);
+        pt.temp = (p.temp + h).clamp(-1.0, 1.0);
+        pn.tint = (p.tint + h).clamp(-1.0, 1.0);
+        let (mt, mn) = (s.look(&pt)?, s.look(&pn)?);
+        let (dt, dn) = ((pt.temp - p.temp).max(1e-3), (pn.tint - p.tint).max(1e-3));
+        // rows: a, b; columns: temp, tint
+        let j = [
+            [(mt.colour.cast_a - m.colour.cast_a) / dt, (mn.colour.cast_a - m.colour.cast_a) / dn],
+            [(mt.colour.cast_b - m.colour.cast_b) / dt, (mn.colour.cast_b - m.colour.cast_b) / dn],
+        ];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if det.abs() < 1e-3 {
+            break;
+        }
+        let step = [(j[1][1] * err[0] - j[0][1] * err[1]) / det, (-j[1][0] * err[0] + j[0][0] * err[1]) / det];
+        p.temp = (p.temp - step[0]).clamp(-1.0, 1.0);
+        p.tint = (p.tint - step[1]).clamp(-1.0, 1.0);
+    }
+
+    // 2. Exposure: secant on the brightness target (the median, or the face).
+    if round == 0 {
+    let bright = |m: &LookTargets| {
+        if by_face { m.light.face_lstar.unwrap_or(m.light.lstar_p[4]) - t.light.face_lstar.unwrap_or(0.0) } else { m.light.lstar_p[4] - t.light.lstar_p[4] }
+    };
+    let (mut x0, mut f0) = (p.exposure_ev, bright(&s.look(&p)?));
+    let mut x1 = x0 - f0.signum() * 0.5;
+    for _ in 0..4 {
+        if f0.abs() < 0.3 {
+            break;
+        }
+        let mut q = p;
+        q.exposure_ev = x1.clamp(-EV_RANGE, EV_RANGE);
+        let f1 = bright(&s.look(&q)?);
+        p.exposure_ev = q.exposure_ev;
+        let slope = (f1 - f0) / (q.exposure_ev - x0);
+        let next = if slope.abs() > 1e-3 { q.exposure_ev - f1 / slope } else { q.exposure_ev };
+        (x0, f0) = (q.exposure_ev, f1);
+        x1 = next.clamp(q.exposure_ev - 2.0, q.exposure_ev + 2.0);
+        if f1.abs() < 0.3 {
+            break;
+        }
+    }
+    }
+
+    // 3. The Light sliders, coordinate descent on the percentile error; Exposure goes round again with them.
+    let light = |m: &LookTargets| light_energy(m, &t, by_face);
+    for _ in 0..2 {
+        for (field, range) in [(exposure as Field, EV_RANGE), (whites, 1.0), (blacks, 1.0), (highlights, 1.0), (shadows, 1.0), (contrast, 1.0)] {
+            s.descend(&mut p, field, 0.25, range, &light)?;
+        }
+    }
+
+    // 4. Colour strength: Saturation moves the mean, Vibrance the low end, so the p90 tells which is which.
+    let colour = |m: &LookTargets| colour_energy(m, &t);
+    for _ in 0..2 {
+        for field in [saturation as Field, vibrance] {
+            s.descend(&mut p, field, 0.25, 1.0, &colour)?;
+        }
+    }
+    }
+
+    let last = s.look(&p)?;
+    Ok(Solved { params: p, residual: residual(&last, &t), renders: s.renders })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +540,104 @@ mod tests {
         let a = measure(&flat(8, 8, [150, 120, 100]), 8, 8, None);
         let b = measure(&flat(64, 40, [150, 120, 100]), 64, 40, None);
         assert_eq!(a, b);
+    }
+
+    /// A picture with a spread of tones and some colour: neutral ramps above and below, coloured bands between.
+    fn scene() -> crate::DecodedImage {
+        let (w, h) = (192u32, 144u32);
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let t = x as f32 / (w - 1) as f32;
+                let g = 25.0 + 200.0 * t;
+                let rgb = match y * 6 / h {
+                    0 | 5 => [g, g, g],
+                    1 => [g * 1.0, g * 0.55, g * 0.45],
+                    2 => [g * 0.5, g * 0.9, g * 0.5],
+                    3 => [g * 0.5, g * 0.6, g * 1.0],
+                    _ => [g * 0.9, g * 0.8, g * 0.3],
+                };
+                px.extend_from_slice(&[rgb[0].min(255.0) as u8, rgb[1].min(255.0) as u8, rgb[2].min(255.0) as u8, 255]);
+            }
+        }
+        crate::DecodedImage { samples: crate::Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }
+    }
+
+    /// The scene drawn with `p` at 192 px, or None with no GPU adapter.
+    fn renderer() -> Option<impl FnMut(&PipelineParams) -> Result<Picture>> {
+        let mut vp = crate::Viewport::new_offscreen(192, 144, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        vp.load_decoded_image(&scene()).expect("load");
+        Some(move |p: &PipelineParams| {
+            vp.params = *p;
+            let img = vp.export_fit_rgb8(192)?;
+            Ok((img.rgb, img.w, img.h))
+        })
+    }
+
+    fn targets_of(render: &mut impl FnMut(&PipelineParams) -> Result<Picture>, p: &PipelineParams) -> LookTargets {
+        let (rgb, w, h) = render(p).unwrap();
+        measure(&rgb, w, h, None)
+    }
+
+    /// A look made by settings is found again from its numbers: starting from neutral, the solve lands within a
+    /// small colour difference of the picture those settings made, and not by spending hundreds of renders (about 140; trimming it is a tuning job).
+    #[test]
+    fn a_look_made_by_settings_is_matched_from_its_numbers() {
+        let Some(mut render) = renderer() else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let mut made = PipelineParams::default();
+        made.exposure_ev = 0.5;
+        made.temp = 0.25;
+        made.contrast = 0.3;
+        made.saturation = 0.3;
+        let t = targets_of(&mut render, &made);
+        let neutral = PipelineParams::default();
+        let before = residual(&targets_of(&mut render, &neutral), &t);
+        let solved = solve(&mut render, &neutral, &t, None).expect("solve");
+        eprintln!("residual {before:.2} -> {:.2} in {} renders: {:?}", solved.residual, solved.renders, solved.params);
+        assert!(before > 5.0, "the target is a real change from neutral: {before}");
+        assert!(solved.residual < 3.0 && solved.residual < before / 2.0, "residual {} (neutral {before})", solved.residual);
+        assert!(solved.renders < 160, "{} renders", solved.renders);
+    }
+
+    /// A photo half a stop darker than its target comes back half a stop up: the solve reads brightness as brightness.
+    #[test]
+    fn half_a_stop_of_brightness_is_found_as_half_a_stop() {
+        let Some(mut render) = renderer() else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let mut made = PipelineParams::default();
+        made.exposure_ev = 0.5;
+        let t = targets_of(&mut render, &made);
+        let solved = solve(&mut render, &PipelineParams::default(), &t, None).expect("solve");
+        eprintln!("{:?} residual {:.2}", solved.params, solved.residual);
+        assert!((solved.params.exposure_ev - 0.5).abs() < 0.2, "exposure {}", solved.params.exposure_ev);
+        assert!(solved.residual < 2.0, "residual {}", solved.residual);
+    }
+
+    /// The photo's own Light and Colour values do not leak in: a solve from a photo with a heavy edit ends where a
+    /// solve from neutral does, and the groups the solve does not match stay as they were.
+    #[test]
+    fn the_photos_own_matched_values_are_reset_and_the_rest_kept() {
+        let Some(mut render) = renderer() else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let mut made = PipelineParams::default();
+        made.exposure_ev = -0.4;
+        made.temp = -0.2;
+        let t = targets_of(&mut render, &made);
+        let mut busy = PipelineParams::default();
+        busy.exposure_ev = 2.0;
+        busy.contrast = -0.8;
+        busy.vibrance = 0.9;
+        busy.sharpen_amount = 0.6;
+        busy.vignette_amount = -0.3;
+        let solved = solve(&mut render, &busy, &t, None).expect("solve");
+        assert_eq!((solved.params.sharpen_amount, solved.params.vignette_amount), (0.6, -0.3));
+        assert!(solved.residual < 3.0, "residual {}", solved.residual);
     }
 }
