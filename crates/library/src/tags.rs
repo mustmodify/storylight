@@ -40,12 +40,12 @@ pub const CAMERA: TagKind = TagKind {
 };
 
 /// The develop-state tags that are problems: the rest of that vocabulary describes a look, often on purpose (#677).
-pub const PROBLEM_TAGS: [&str; 4] = ["underexposed", "overexposed", "blown-highlights", "crushed-blacks"];
+pub const PROBLEM_TAGS: [&str; 5] = ["underexposed", "overexposed", "blown-highlights", "crushed-blacks", "dark-corners"];
 
 pub const PROBLEMS: TagKind = TagKind {
     id: "problems",
     title: "Problems",
-    note: "From the image-stats pass's measures of the camera's embedded preview, as stored in the catalog (not of the edit): underexposed (mean brightness below 60 of 255) or overexposed (above 195), blown-highlights (5% of the frame at pure white) and crushed-blacks (5% at pure black).",
+    note: "From the image-stats pass's measures of the camera's embedded preview, as stored in the catalog (not of the edit): underexposed (mean brightness below 60 of 255) or overexposed (above 195), blown-highlights (5% of the frame at pure white), crushed-blacks (5% at pure black) and dark-corners (both corners of a side more than 75% darker than the picture just inside them: a filter, hood or holder in the way).",
 };
 
 pub const LOOK: TagKind = TagKind {
@@ -130,6 +130,7 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "overexposed" => Some(format!("Overexposed: mean brightness above 195 of 255, {preview}.")),
         "blown-highlights" => Some(format!("Blown highlights: 5% or more of the frame is pure white, {preview}.")),
         "crushed-blacks" => Some(format!("Crushed blacks: 5% or more of the frame is pure black, {preview}.")),
+        "dark-corners" => Some(format!("Corners much darker than the lens explains: a filter, hood or holder in the way, {preview}.")),
         "flat" => Some(format!("Flat: little contrast (brightness spread below 40), {preview}.")),
         "high-contrast" => Some(format!("High contrast: brightness spread above 75, {preview}.")),
         "low-key" => Some(format!("Low-key: more than 60% of the frame is dark, {preview}.")),
@@ -183,6 +184,17 @@ mod tests {
         }
         assert!(tip_of(&LOOK, "muted").contains("below 10%") && tip_of(&LOOK, "muted").contains("preview"));
         assert!(tip_of(&OBJECTS, "dog").contains("dog"), "a detector class gets words of its own");
+    }
+
+    /// #689: the red `dark-corners` problem tag: from the corner reading, in the problems group, with its tooltip.
+    #[test]
+    fn dark_corners_is_a_red_problem_tag_from_the_corner_reading() {
+        let at = |c: f64| crate::tags_from_stats(&ImageStats { luma_mean: 90.0, luma_std: 50.0, chroma_mean: 0.2, r_mean: 100.0, b_mean: 100.0, corner_dark: c, ..Default::default() });
+        assert!(at(0.80).contains(&"dark-corners".to_string()), "{:?}", at(0.80));
+        assert!(!at(0.50).contains(&"dark-corners".to_string()) && !at(0.0).contains(&"dark-corners".to_string()));
+        assert!(PROBLEM_TAGS.contains(&"dark-corners"));
+        let tip = tip_of(&PROBLEMS, "dark-corners");
+        assert!(tip.contains("Corners") && tip.contains("filter"), "{tip}");
     }
 
     #[test]

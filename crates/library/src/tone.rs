@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// at all: 0) is measured again, from the cached thumbnail, by the next pass
 /// that wants it. Bump when [`measure_rgb`], the image it reads, or a field's
 /// definition changes.
-pub const STATS_VERSION: u32 = 1;
+pub const STATS_VERSION: u32 = 2;
 
 /// A frame's tone, measured once from its 320 px thumbnail. The analysis
 /// record (`analysis::Measured::stats`) and the catalog (`stats_json`) store
@@ -56,6 +56,15 @@ pub struct ImageStats {
     pub r_mean: f64,
     pub g_mean: f64,
     pub b_mean: f64,
+    /// How dark the corners are against the picture just inside them, 0 (no darker) to 1 (black): each corner's
+    /// brightness 2% of the way to the centre over its brightness 30% of the way in, and this is 1 minus the higher
+    /// of the two corners of the best side (the top, the bottom, the left or the right), so both must be dark: a dark
+    /// tree in one corner, or in two opposite ones, is not it. A corner is judged only where the inner point is
+    /// bright enough to say (50 of 255); 0 when no side has both judged. An ND filter, hood or
+    /// holder in the way of a 15 mm lens leaves a corner at a few percent of the picture inside it (#689; 5811-5813 on
+    /// Juniper Picnic 91); a lens's own vignetting stays near 70%.
+    #[serde(default)]
+    pub corner_dark: f64,
 }
 
 impl ImageStats {
@@ -143,7 +152,45 @@ pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ImageStats> {
         r_mean: sr / n,
         g_mean: sg / n,
         b_mean: sb / n,
+        corner_dark: corner_dark(rgb),
     })
+}
+
+/// How far toward the centre the corner sample and the reference sample are, as a share of the way.
+const CORNER_AT: f64 = 0.02;
+const REFERENCE_AT: f64 = 0.30;
+/// An inner point darker than this (of 255) says too little to judge a corner against: a night sky, a dark scene.
+const CORNER_REFERENCE_MIN: f64 = 50.0;
+
+/// [`ImageStats::corner_dark`].
+fn corner_dark(rgb: &image::RgbImage) -> f64 {
+    let (w, h) = (rgb.width() as f64, rgb.height() as f64);
+    // 3x3 mean luma around the point `t` of the way from (cx, cy) to the centre
+    let at = |cx: f64, cy: f64, t: f64| -> f64 {
+        let (x, y) = (cx + (w / 2.0 - cx) * t, cy + (h / 2.0 - cy) * t);
+        let (mut sum, mut n) = (0f64, 0f64);
+        for yy in (y.round() as i64 - 1)..=(y.round() as i64 + 1) {
+            for xx in (x.round() as i64 - 1)..=(x.round() as i64 + 1) {
+                if xx >= 0 && yy >= 0 && (xx as u32) < rgb.width() && (yy as u32) < rgb.height() {
+                    let p = rgb.get_pixel(xx as u32, yy as u32).0;
+                    sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                    n += 1.0;
+                }
+            }
+        }
+        sum / n.max(1.0)
+    };
+    // TL, TR, BL, BR: the ratio where the inner point is bright enough to judge
+    let ratio = |cx: f64, cy: f64| -> Option<f64> {
+        let reference = at(cx, cy, REFERENCE_AT);
+        (reference >= CORNER_REFERENCE_MIN).then(|| (at(cx, cy, CORNER_AT) / reference).clamp(0.0, 1.0))
+    };
+    let (tl, tr, bl, br) = (ratio(0.0, 0.0), ratio(w - 1.0, 0.0), ratio(0.0, h - 1.0), ratio(w - 1.0, h - 1.0));
+    // an obstruction darkens the two corners of a side together; the worse (higher) ratio of a pair is what both reach
+    [(tl, tr), (bl, br), (tl, bl), (tr, br)]
+        .iter()
+        .filter_map(|&(a, b)| Some(1.0 - a?.max(b?)))
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -180,6 +227,49 @@ mod tests {
         let rb = measure_rgb(&img(64, 48, |x, _| if x % 2 == 0 { [255, 0, 0] } else { [0, 0, 255] })).unwrap();
         assert_eq!((rb.clip_high, rb.chroma_mean), (0.0, 1.0));
         assert!(rb.colourfulness > 100.0, "{rb:?}");
+    }
+
+    /// A frame of `edge` brightness with a quarter-disc of `corner` brightness (radius an eighth of the width) cut
+    /// from the corners listed (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
+    fn with_corners(edge: u8, corner: u8, which: &[u32]) -> image::RgbImage {
+        let (w, h) = (200u32, 150u32);
+        let r = (w / 8) as f64;
+        img(w, h, |x, y| {
+            let hit = which.iter().any(|c| {
+                let (cx, cy) = (if c % 2 == 0 { 0.0 } else { w as f64 }, if *c < 2 { 0.0 } else { h as f64 });
+                ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt() < r
+            });
+            let v = if hit { corner } else { edge };
+            [v, v, v]
+        })
+    }
+
+    /// #689: corners at 10% of the picture inside them are an obstruction and read as dark corners; a lens's own vignetting (70% of
+    /// the edge) is far from it, and a frame whose edges are too dark to judge (a night sky) says nothing.
+    #[test]
+    fn dark_corners_read_a_blocked_corner_and_not_vignetting_or_a_night_sky() {
+        assert_eq!(STATS_VERSION, 2, "corner_dark changes what is measured: bump the version so a catalog measures again");
+        let dark = |e, c, which: &[u32]| measure_rgb(&with_corners(e, c, which)).unwrap().corner_dark;
+        let all = [0, 1, 2, 3];
+        assert!(dark(160, 16, &all) > 0.85, "10% corners: {}", dark(160, 16, &all));
+        let two = dark(160, 10, &[0, 1]);
+        assert!(two > 0.85, "two blocked corners (Juniper Picnic 91's top pair): {two}");
+        assert_eq!(dark(160, 10, &[0]), 0.0, "one dark corner is a tree or a shadow, not an obstruction");
+        assert_eq!(dark(160, 10, &[0, 3]), 0.0, "two opposite corners are a scene, not an obstruction");
+        let vignette = dark(160, 112, &all);
+        assert!((vignette - 0.30).abs() < 0.05 && vignette < 0.70, "70% of the edge is a lens vignette: {vignette}");
+        assert_eq!(dark(160, 160, &all), 0.0, "no dark corner");
+        assert_eq!(dark(20, 0, &all), 0.0, "a night sky's edges are too dark to judge a corner against");
+        assert_eq!(dark(160, 220, &all), 0.0, "a brighter corner is not dark");
+    }
+
+    /// The old stored measurement has no corner reading: it reads as 0 and, for being an old version, is measured again.
+    #[test]
+    fn an_old_stored_measurement_has_no_corner_reading() {
+        let old = r#"{"v":1,"luma_mean":120.5,"luma_std":50.0,"clip_low":0.0,"clip_high":0.01,"dark_frac":0.1,"bright_frac":0.2,"chroma_mean":0.2,"r_mean":130.0,"g_mean":120.0,"b_mean":110.0}"#;
+        let s: ImageStats = serde_json::from_str(old).unwrap();
+        assert_eq!(s.corner_dark, 0.0);
+        assert!(!stats_json_is_current(old), "version 1 is measured again");
     }
 
     /// The white line is the blown-area measure's (251), on the exact luma,
@@ -236,6 +326,7 @@ mod tests {
                 r_mean: next() * 255.0,
                 g_mean: next() * 255.0,
                 b_mean: next() * 255.0,
+                corner_dark: next(),
             };
             let back: ImageStats = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
             assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&s).unwrap());
