@@ -10462,6 +10462,23 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a press on the Develop photo (a native window) closes the palette and goes no further (#698) ---
+    try {
+      const r = paletteRig();
+      const ptr = (kind) => window.__SL_EMIT("viewport://pointer", { kind, x: 700, y: 500, w: 1500, h: 1000, buttons: 0 });
+      try {
+        r.open("pick xyz");
+        ptr("down");
+        ok("palette: a press on the Develop photo closes it, with a query typed", !r.isOpen());
+        ptr("up");
+        ok("palette: ...and its release is dropped, so the next press acts again", paletteClickAway === false);
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette viewport click (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
     try {
       const r = paletteRig();
