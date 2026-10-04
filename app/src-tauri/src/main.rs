@@ -27,6 +27,7 @@ mod landing;
 mod lens;
 mod library_cmds;
 mod render;
+mod tag_index;
 mod tasks;
 mod timing;
 mod ui_writes;

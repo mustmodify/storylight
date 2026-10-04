@@ -204,6 +204,111 @@ impl Catalog {
     }
 }
 
+/// The tags column and the photo queries over the index (#697): what Claude's `photo_search` stands on.
+impl Catalog {
+    /// Store each photo's tags line (its tags, space-separated; empty for a photo with none) in `photos.tags`, where the
+    /// index picks it up by trigger. Only a row whose line differs is written. Returns how many were. Paths are canonicalised.
+    pub fn set_photo_tags(&self, rows: &[(String, String)]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        self.transaction(|tx| {
+            let mut st = tx.tx.prepare_cached("UPDATE photos SET tags = ?2 WHERE path = ?1 AND tags IS NOT ?2")?;
+            let mut changed = 0;
+            for (path, line) in rows {
+                changed += st.execute(params![pathkey::canon(path), line])?;
+            }
+            Ok(changed)
+        })
+    }
+
+    /// Collections with a photo that has facts (EXIF or stats) and no tags line yet: what the background refill works through.
+    pub fn collections_with_untagged(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT DISTINCT c.path FROM photos ph JOIN collections c ON c.id = ph.collection_id \
+             WHERE ph.tags IS NULL AND (ph.exif IS NOT NULL OR ph.stats IS NOT NULL) ORDER BY c.path",
+        )?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Photos under `dir` (the whole catalog when blank) that carry `tag`: path and its tags. Whole words of the tags line,
+    /// so "bird" is not "birdie". Newest first.
+    pub fn photos_with_tag(&self, dir: &str, tag: &str) -> Result<Vec<(String, Vec<String>)>> {
+        let tag = tag.trim().to_lowercase();
+        if tag.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self.photo_rows_matching(dir, &tag, Some("tags"), usize::MAX / 2)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(path, _, tags)| {
+                let tags: Vec<String> = tags.unwrap_or_default().split(' ').filter(|t| !t.is_empty()).map(String::from).collect();
+                tags.contains(&tag).then_some((path, tags))
+            })
+            .collect())
+    }
+
+    /// Photos under `dir` (the whole catalog when blank) whose `column` ("caption", "tags", "filename"; `None` for all three)
+    /// has every word of `text`, in any order, a word part of a longer one. Path and caption, newest first, at most `limit`.
+    pub fn photos_matching(&self, dir: &str, text: &str, column: Option<&str>, limit: usize) -> Result<Vec<(String, Option<String>)>> {
+        Ok(self.photo_rows_matching(dir, text, column, limit)?.into_iter().map(|(p, c, _)| (p, c)).collect())
+    }
+
+    fn photo_rows_matching(&self, dir: &str, text: &str, column: Option<&str>, limit: usize) -> Result<Vec<(String, Option<String>, Option<String>)>> {
+        let terms = Terms::of(text);
+        if terms.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (fts_column, text_expr) = match column {
+            Some("caption") => (Some("caption"), "lower(ifnull(ph.caption, ''))"),
+            Some("tags") => (Some("tags"), "lower(ifnull(ph.tags, ''))"),
+            Some("filename") => (Some("filename"), "lower(ph.filename)"),
+            None => (None, "lower(ph.filename || ' ' || ifnull(ph.caption, '') || ' ' || ifnull(ph.tags, ''))"),
+            Some(other) => anyhow::bail!("no such column to search: {other}"),
+        };
+        let mut wheres: Vec<String> = Vec::new();
+        let mut args: Vec<String> = Vec::new();
+        if !dir.trim().is_empty() {
+            let prefix = pathkey::dir_prefix(dir);
+            if let Some(upper) = prefix_upper(&prefix) {
+                wheres.push(format!("ph.path >= ?{} AND ph.path < ?{}", args.len() + 1, args.len() + 2));
+                args.push(prefix.as_str().to_string());
+                args.push(upper);
+            }
+        }
+        if !terms.long.is_empty() {
+            let expr = terms
+                .long
+                .iter()
+                .map(|t| match fts_column {
+                    Some(c) => format!("{c}:\"{t}\""),
+                    None => format!("\"{t}\""),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            wheres.push(format!("ph.id IN (SELECT rowid FROM photos_fts WHERE photos_fts MATCH ?{})", args.len() + 1));
+            args.push(expr);
+        }
+        for t in &terms.short {
+            wheres.push(format!("instr({text_expr}, ?{}) > 0", args.len() + 1));
+            args.push(t.clone());
+        }
+        let sql = format!(
+            "SELECT ph.path, ph.caption, ph.tags FROM photos ph WHERE {} ORDER BY ph.id DESC LIMIT {}",
+            if wheres.is_empty() { "1".to_string() } else { wheres.join(" AND ") },
+            limit.min(i64::MAX as usize / 2)
+        );
+        let conn = self.reader();
+        let mut st = conn.prepare_cached(&sql)?;
+        let rows = st
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
 /// How many loose (typo) searches one search may run.
 const MAX_LOOSE_QUERIES: usize = 8;
 /// A vocabulary this old is built again, so a caption or tag written since is in it.
