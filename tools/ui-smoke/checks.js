@@ -833,9 +833,33 @@
       applyPreset("Warm", []);
       ok("...and nothing to apply it to sends nothing", sentTo("develop.preset.run").length === a0 + 1);
       ok("/preset is a palette word", PALETTE_WORDS.some((w) => w.words.includes("preset") && w.command === "develop.preset.run"));
+
+      // a preset that matches a look (#685): Strength and "same values for all photos" ride on the apply request
+      ok("by default an apply carries no strength and no pooled flag", ap[0].args.payload.strength === undefined && ap[0].args.payload.pooled === undefined);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
+      openPresetCard("apply");
+      const rows = document.querySelectorAll("#preset-list .preset-row");
+      ok("a preset that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".preset-tag") && !rows[1].querySelector(".preset-tag"));
+      const strength = document.getElementById("preset-strength");
+      strength.value = "40";
+      strength.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the Strength slider shows its value", document.getElementById("preset-strength-val").textContent === "40%");
+      const s0 = sentTo("develop.preset.run").length;
+      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      const sp = sentTo("develop.preset.run").slice(s0)[0];
+      ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
+      const pooled = document.getElementById("preset-pooled");
+      pooled.checked = true;
+      pooled.dispatchEvent(new Event("change", { bubbles: true }));
+      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      applyPreset("Warm", ["E:/x/a.cr3"]);
+      const pp = sentTo("develop.preset.run").slice(s0 + 1);
+      ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
     } finally {
       window.__SL_CALLS.splice(mark);
       closePresetCard();
+      presetStrength = 100;
+      presetPooled = false;
       presetList = savedList;
       Object.assign(developState, savedState);
     }

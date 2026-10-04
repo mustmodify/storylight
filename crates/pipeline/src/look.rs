@@ -381,16 +381,34 @@ pub fn solve(
     targets: &LookTargets,
     face: Option<(f32, f32, f32, f32)>,
 ) -> Result<Solved> {
+    solve_opts(render, start, targets, face, true)
+}
+
+/// [`solve`] with a choice: `white_balance` false leaves Temp and Tint as `start` has them (Auto tone sets the Light
+/// sliders, Vibrance and Saturation and never the white balance).
+pub fn solve_opts(
+    render: &mut dyn FnMut(&PipelineParams) -> Result<Picture>,
+    start: &PipelineParams,
+    targets: &LookTargets,
+    face: Option<(f32, f32, f32, f32)>,
+    white_balance: bool,
+) -> Result<Solved> {
     let mut s = Search { render, face, renders: 0 };
     let mut p = *start;
+    let (keep_temp, keep_tint) = (p.temp, p.tint);
     reset_matched(&mut p);
+    if !white_balance {
+        p.temp = keep_temp;
+        p.tint = keep_tint;
+    }
     let by_face = face.is_some() && targets.light.face_lstar.is_some();
     let t = *targets;
 
     // Two rounds: the second corrects the white balance for what the Light and Colour steps did to it.
     for round in 0..2 {
     // 1. White balance: Newton on the cast, the Jacobian from finite differences.
-    for _ in 0..3 {
+    let wb_steps = if white_balance { 3 } else { 0 };
+    for _ in 0..wb_steps {
         let m = s.look(&p)?;
         let err = [m.colour.cast_a - t.colour.cast_a, m.colour.cast_b - t.colour.cast_b];
         if err[0].abs() < 0.3 && err[1].abs() < 0.3 {
