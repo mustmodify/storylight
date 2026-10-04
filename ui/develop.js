@@ -1176,7 +1176,22 @@ function onZoomPointer(e) {
   }
 }
 
+// A press on the photo while the command palette is open closes the palette and does nothing else (#698): the photo is
+// a native window above the page, so the page's own press-away listener never hears it. The rest of that press (its
+// moves and its release) is dropped too.
+let paletteClickAway = false;
+
 listen("viewport://pointer", (ev) => {
+  const kind = ev.payload && ev.payload.kind;
+  if (paletteClickAway) {
+    if (kind === "up" || kind === "cancel") paletteClickAway = false;
+    return;
+  }
+  if ((kind === "down" || kind === "dblclick") && typeof palette !== "undefined" && palette.open) {
+    paletteClickAway = true;
+    paletteClose();
+    return;
+  }
   if (wbEyedropperOn) {
     onWbPointer(ev.payload);
     return;

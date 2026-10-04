@@ -132,6 +132,11 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              ALTER TABLE photos DROP COLUMN label_clear;
              ALTER TABLE collections DROP COLUMN missing_since;
              DROP TABLE tag_edits;
+             DROP TRIGGER collections_fts_ai; DROP TRIGGER collections_fts_ad; DROP TRIGGER collections_fts_au;
+             DROP TRIGGER stacks_fts_ai; DROP TRIGGER stacks_fts_ad; DROP TRIGGER stacks_fts_au;
+             DROP TRIGGER photos_fts_ai; DROP TRIGGER photos_fts_ad; DROP TRIGGER photos_fts_au;
+             DROP TABLE collections_fts; DROP TABLE stacks_fts; DROP TABLE photos_fts; DROP TABLE search_gen;
+             ALTER TABLE photos DROP COLUMN tags;
              UPDATE meta SET value='20' WHERE key='schema_version';",
         )
         .unwrap();

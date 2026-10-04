@@ -137,8 +137,8 @@ thumbnails; in Library the matching tiles get the border as you type. Enter
 scrolls to the photo and selects it (`/s 5811` ⏎ `/pick .` ⏎ is a flow);
 Shift+Enter keeps the list.
 
-**Elsewhere** — after **5 s** with no keystroke (JW; a Settings value,
-`palette.searchWideAfterMs`, default 1000, JW 2026-10-03: "yes shorten"), the rest of the library, listed
+**Elsewhere** — after **150 ms** with no keystroke (was 5 s, then 1 s; the full-text index answers in milliseconds,
+#697; a Settings value, `palette.searchWideAfterMs`), the rest of the library, listed
 *below a divider* so the local rows never move. No key widens it early (JW:
 skip for now). Each row says where it is: `_T1A0234.CR3 · Juniper Picnic 91`,
 `Sunset probly dup (collection)`, `golden hour (stack · Pisgah Walk)`.
@@ -163,15 +163,17 @@ collection names, stack captions (the names table), and photo captions once
 #529 adds them (a Storylight feature: `photo.caption.set`, a catalog
 column, mirrored to the sidecar; JW: "captions … should be in our catalog
 and should be easy to search"). **Not the
-auto-tags** (review): they live in the per-photo analysis records on disk,
-not in the catalog, and `search_by_tag` over 50k frames measured 5–12 s warm
-(audit QLT-15 / MCP-6), slower on an HDD. Tags join the elsewhere tier when
-a tag index exists in the catalog, written when a record is stored — filed
-as #530, not a palette prerequisite. One read-only query,
-`library_search {text, limit}`, an async Tauri command whose body runs in
-`tasks::run_job` (never a sync command, CONTRIBUTING §6b): `LIKE` over
-`photos.filename`, `collections.name`, `stacks.name`, the caption columns;
-indexed, a few milliseconds; debounced to the pause.
+auto-tags** (review): they lived only in the per-photo analysis records on disk, and
+`search_by_tag` over 50k frames measured 5–12 s warm (audit QLT-15 / MCP-6). Since #697 each photo's tags are a
+line in `photos.tags`, kept by the camera-info pass, the measuring passes and hand corrections, and searched with
+the rest (#530). One read-only query, `library_search {text, limit}`, an async Tauri command whose body runs in
+`tasks::run_job` (never a sync command, CONTRIBUTING §6b), now over the trigram full-text index (schema v24:
+`collections_fts`, `stacks_fts`, `photos_fts` over filename, caption and tags, kept by triggers): every word of the
+text must match, in any order, a word may be part of a longer one ("lis" finds "Sunrise with Lisbon"); one- and
+two-character words filter with `instr`; a word of 4+ letters that is not a word of the library is also tried as
+the words one or two slips away (typos), and those rows come last, marked `~`. Collections, then stacks, then
+photos; a word start before a mid-word match. Under a millisecond warm, 14 ms the first query (JW's catalog);
+debounced to the pause.
 
 **Scrolling the elsewhere rows**: ↑/↓ cross the divider; the strip never
 grows past its 8 rows, it scrolls.
@@ -349,7 +351,7 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    `/back` (#613) is a view word: it calls `goBack()`, what Esc and the side button do.
 9. **Elsewhere is built** (tests 14, 15). `Catalog::search` / `library_search {text, limit}` return collections,
    then stacks, then photos (a stack hit carries `member`, the filename of its first frame, so Enter can open
-   it). The UI asks once `palette.searchWideAfterMs` (1000) passes with no keystroke, and drops the rows at the
+   it). The UI asks once `palette.searchWideAfterMs` (150; the index replaced `LIKE`, #697) passes with no keystroke, and drops the rows at the
    next keystroke. Rows: a divider, then hits grouped by collection (3 each, "+N more in <collection>"), 8 rows
    in all; the list scrolls past that. Enter: a photo or a stack opens its collection at that frame
    (`enterCollection(c, filename)`); a collection opens with `nameFilter` set, shown as a "matches ..." chip

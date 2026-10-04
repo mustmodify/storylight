@@ -725,30 +725,45 @@ fn photo_search(
     collection_id: Option<&str>,
     tag: Option<&str>,
     caption: Option<&str>,
+    text: Option<&str>,
     limit: usize,
 ) -> Result<Value, String> {
     let scope = match collection_id {
         Some(id) => collection_dir(cat, id)?,
         None => String::new(), // whole catalog
     };
-    // A caption search reads the catalog only (#529): the photos whose caption contains the text.
-    let by_caption: Option<std::collections::BTreeMap<String, String>> = match caption.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(text) => {
-            let needle = text.to_lowercase();
-            Some(
-                cat.captions_under(&scope)
+    // Caption and text searches read the catalog's full-text index (#529, #697): every word, any order, a word may be part of
+    // a longer one. `caption` looks in captions only; `text` in filenames, captions and tags.
+    let by_column = |text: Option<&str>, column: Option<&str>| -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
+        match text.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(t) => Ok(Some(
+                cat.photos_matching(&scope, t, column, usize::MAX / 2)
                     .map_err(|e| e.to_string())?
                     .into_iter()
-                    .filter(|(_, c)| c.to_lowercase().contains(&needle))
+                    .map(|(p, c)| (p, c.unwrap_or_default()))
                     .collect(),
-            )
+            )),
+            None => Ok(None),
         }
-        None => None,
+    };
+    let by_caption = by_column(caption, Some("caption"))?;
+    let by_text = by_column(text, None)?;
+    // With both, a photo must be in both.
+    let by_caption = match (by_caption, by_text) {
+        (Some(a), Some(b)) => Some(a.into_iter().filter(|(p, _)| b.contains_key(p)).collect()),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let described = match (caption.map(str::trim).filter(|c| !c.is_empty()), text.map(str::trim).filter(|c| !c.is_empty())) {
+        (Some(c), _) => ("whose caption contains", c),
+        (None, Some(t)) => ("matching", t),
+        _ => ("", ""),
     };
     let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
-        let found = by_caption.ok_or("tag or caption is required.")?;
+        let found = by_caption.ok_or("tag, caption or text is required.")?;
         let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
-        let mut out = format!("{} photo(s) in {where_} whose caption contains '{}'.\n", found.len(), caption.unwrap_or("").trim());
+        let mut out = format!("{} photo(s) in {where_} {} '{}'.\n", found.len(), described.0, described.1);
         if !found.is_empty() {
             out.push_str("\nphoto | caption\n");
             for (p, c) in found.iter().take(limit) {
@@ -761,24 +776,24 @@ fn photo_search(
         return Ok(text_reply(out));
     };
     let want = tag.to_ascii_lowercase();
-    let rows = cat.analysis_under(&scope).map_err(|e| e.to_string())?;
-    if rows.is_empty() {
-        return Ok(text_reply(
-            "Nothing analysed to search yet — open the collection in Storylight once so the \
-             background camera-info and image-analysis passes can read it, then try again."
-                .into(),
-        ));
-    }
-    let edits = cat.tag_edits_under(&scope).unwrap_or_default();
-    let mut matches: Vec<(String, Vec<String>)> = rows
+    // The tags are read from the index's tags line (#697), not from every photo's analysis record.
+    let mut matches: Vec<(String, Vec<String>)> = cat
+        .photos_with_tag(&scope, &want)
+        .map_err(|e| e.to_string())?
         .into_iter()
-        .filter_map(|(p, exif, stats)| {
-            let tags = tags_for(&p, exif.as_deref(), stats.as_deref(), &edits);
-            // With a caption too, both must hold.
-            let captioned = by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(&p)));
-            (captioned && tags.iter().any(|t| *t == want)).then_some((p, tags))
-        })
+        // With a caption or text too, both must hold.
+        .filter(|(p, _)| by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(p))))
         .collect();
+    if matches.is_empty() {
+        let indexing = cat.collections_with_untagged().map(|c| !c.is_empty()).unwrap_or(false);
+        if indexing || cat.analysis_under(&scope).map(|r| r.is_empty()).unwrap_or(false) {
+            return Ok(text_reply(
+                "Nothing tagged yet — open the collection in Storylight once so the background camera-info and \
+                 image-analysis passes can read it (tags are indexed in the background right after), then try again."
+                    .into(),
+            ));
+        }
+    }
     matches.sort();
     let where_ = collection_id
         .map(|_| pathkey::display(&scope))
@@ -2914,15 +2929,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     })
                 }
-                Some("photo_search") => match (text("tag"), text("caption")) {
-                    (tag, caption) if tag.is_some() || caption.is_some() => photo_search(
+                Some("photo_search") => match (text("tag"), text("caption"), text("text")) {
+                    (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search(
                         &ctx.catalog,
                         text("collection_id"),
                         tag,
                         caption,
+                        words,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    _ => Err("tag or caption is required. caption: text a photo's caption contains. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
+                    _ => Err("tag, caption or text is required. caption: words a photo's caption has (any order, part of a word is enough). text: words in a photo's filename, caption or tags. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
@@ -3628,7 +3644,7 @@ mod tests {
         let (t, _) = call(&ctx, "photo_search", json!({"collection_id": cid, "caption": "nothing like it"}));
         assert!(t.starts_with("0 photo(s)"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({}));
-        assert!(e && t.contains("tag or caption is required"), "{t}");
+        assert!(e && t.contains("tag, caption or text is required"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4452,6 +4468,8 @@ mod tests {
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
         assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref(), &edits), "the report and search's tags_for agree");
+        // search reads the index's tags line (#697), which the passes and a correction keep; here the test does it
+        crate::tag_index::refresh_under(cat, &coll.to_string_lossy());
         for tag in &shown {
             let (t, e) = call(ctx, "photo_search", json!({"collection_id": cid, "tag": tag}));
             assert!(!e && t.starts_with("1 photo(s)") && t.contains("a.png"), "search by {tag}: {t}");

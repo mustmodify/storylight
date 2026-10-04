@@ -1647,6 +1647,8 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
                 Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
                 Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
             }
+            // the camera facts are tags too: put them in the search index's tags line (#697)
+            crate::tag_index::refresh_under(&catalog, &dir);
             Ok((n, complete))
         },
         |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },

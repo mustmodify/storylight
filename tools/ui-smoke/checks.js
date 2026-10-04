@@ -10443,6 +10443,34 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      try {
+        palette.searchWideAfterMs = 40;
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        window.__SL_CANNED.library_search = [
+          hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
+          hit("collection", "Sunrse Beach", "E:/exact/beach", false),
+          hit("photo", "_T1A0001.CR3", "E:/exact/beach", false),
+        ];
+        r.open("search sunrse");
+        await wait(200);
+        const rest = r.rows().map((n) => n.textContent);
+        const at = (re) => rest.findIndex((t) => re.test(t));
+        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise with Lisbon/) >= 0, rest.join(" / "));
+        ok("...and an exact hit does not", at(/^Sunrse Beach/) >= 0 && at(/^~ Sunrse Beach/) < 0, rest.join(" / "));
+        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise with Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
+      } finally {
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette loose hits (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- top or bottom: one element, moved to the edge (#528) ---
     try {
       const r = paletteRig();
@@ -10508,6 +10536,23 @@
       }
     } catch (e) {
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a press on the Develop photo (a native window) closes the palette and goes no further (#698) ---
+    try {
+      const r = paletteRig();
+      const ptr = (kind) => window.__SL_EMIT("viewport://pointer", { kind, x: 700, y: 500, w: 1500, h: 1000, buttons: 0 });
+      try {
+        r.open("pick xyz");
+        ptr("down");
+        ok("palette: a press on the Develop photo closes it, with a query typed", !r.isOpen());
+        ptr("up");
+        ok("palette: ...and its release is dropped, so the next press acts again", paletteClickAway === false);
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette viewport click (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
