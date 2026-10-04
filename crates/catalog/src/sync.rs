@@ -1,0 +1,184 @@
+//! Synchronize (#686): bring the catalog up to what the library root holds on disk.
+//!
+//! Every folder under the root that directly holds media becomes a collection and each of its files a photo row, with no
+//! decode and no header read (EXIF, thumbnails and grouping come from the passes that run when a collection is opened).
+//! Running it again adds only what is new and never touches a row that exists. What has gone from the disk is noted, not
+//! deleted: a collection whose folder is gone gets `missing_since`, a photo row whose file is gone is counted. One
+//! transaction per folder, so a cancel leaves whole folders.
+
+use super::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How deep below the root the walk goes: a loop guard, not a limit anyone meets.
+const MAX_DEPTH: usize = 16;
+
+/// What one Synchronize did.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+pub struct SyncReport {
+    /// Folders holding media that were found (new or known).
+    pub folders: u32,
+    pub new_folders: u32,
+    pub new_photos: u32,
+    /// Collections under the root whose folder is not on the disk.
+    pub missing_folders: u32,
+    /// Photo rows under the root whose file is not on the disk.
+    pub missing_photos: u32,
+    /// Stopped by the cancel before the end; the missing counts are then not worked out.
+    pub cancelled: bool,
+}
+
+/// A folder holding media, and the names of those files.
+struct Folder {
+    dir: PathBuf,
+    files: Vec<String>,
+}
+
+/// Is `p` a junction or symlink (anything the walk must not follow)?
+fn is_reparse_point(p: &Path) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return true };
+    if m.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Every folder under `root` (not `root` itself) that directly holds media, in path order. Reparse points are not
+/// followed, excluded folders ([`Catalog::is_excluded_dir`]) are not entered, and the walk stops at [`MAX_DEPTH`].
+fn media_folders(root: &Path, cancel: &AtomicBool) -> Vec<Folder> {
+    let mut found = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut files = Vec::new();
+        for e in rd.filter_map(|e| e.ok()) {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                let skip = p.file_name().map(|n| Catalog::is_excluded_dir(&n.to_string_lossy())).unwrap_or(true);
+                if !skip && depth < MAX_DEPTH && !is_reparse_point(&p) {
+                    stack.push((p, depth + 1));
+                }
+            } else if ft.is_file() && ing::is_media_path(&p) {
+                files.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        if depth > 0 && !files.is_empty() {
+            files.sort();
+            found.push(Folder { dir, files });
+        }
+    }
+    found.sort_by(|a, b| a.dir.cmp(&b.dir));
+    found
+}
+
+impl Catalog {
+    /// Collections whose folder was not on the disk at the last Synchronize (`missing_since` is set).
+    pub fn collections_missing(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM collections WHERE missing_since IS NOT NULL ORDER BY id")?;
+        let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    /// Synchronize the catalog with the folders under `root`. `progress(done, total)` is called before the first folder
+    /// (0 of M) and after each. An error when `root` is not a folder: an unplugged drive must not read as every
+    /// collection gone.
+    pub fn sync_library(&self, root: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<SyncReport> {
+        let root_dir = PathBuf::from(root.trim());
+        anyhow::ensure!(root_dir.is_dir(), "the library folder {} is not there", root_dir.display());
+        let folders = media_folders(&root_dir, cancel);
+        let mut report = SyncReport { folders: folders.len() as u32, ..Default::default() };
+        progress(0, folders.len());
+        for (i, f) in folders.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                report.cancelled = true;
+                return Ok(report);
+            }
+            let (new_folder, new_photos) = self.sync_folder(f)?;
+            report.new_folders += new_folder as u32;
+            report.new_photos += new_photos;
+            progress(i + 1, folders.len());
+        }
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            return Ok(report);
+        }
+        self.note_missing(&root_dir, &folders, &mut report)?;
+        Ok(report)
+    }
+
+    /// One folder in one transaction: its collection, then a row for each file that has none.
+    fn sync_folder(&self, f: &Folder) -> Result<(bool, u32)> {
+        let path = pathkey::canon_keep_case(&pathkey::from_path(&f.dir));
+        let name = f.dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.transaction(|tx| {
+            let tx = &tx.tx;
+            let added = tx.execute(
+                "INSERT INTO collections(path,name,source) VALUES(?1,?2,'registered') ON CONFLICT(path) DO NOTHING",
+                params![path, name],
+            )?;
+            let coll: i64 = tx.query_row("SELECT id FROM collections WHERE path=?1", [&path], |r| r.get(0))?;
+            tx.execute("UPDATE collections SET missing_since=NULL WHERE id=?1 AND missing_since IS NOT NULL", [coll])?;
+            let mut new = 0u32;
+            let mut insert = tx.prepare("INSERT OR IGNORE INTO photos(path, collection_id, filename, edited_at) VALUES(?1, ?2, ?3, 0)")?;
+            let mut adopt = tx.prepare("UPDATE photos SET collection_id=?2 WHERE path=?1 AND collection_id IS NULL")?;
+            for file in &f.files {
+                let key = pathkey::canon(&pathkey::join(&path, file));
+                let n = insert.execute(params![key, coll, file])?;
+                if n == 0 {
+                    adopt.execute(params![key, coll])?;
+                }
+                new += n as u32;
+            }
+            Ok((added > 0, new))
+        })
+    }
+
+    /// After a full walk: set or clear `missing_since` on the collections under the root, and count the rows whose
+    /// file is not on the disk. Nothing is deleted.
+    fn note_missing(&self, root: &Path, walked: &[Folder], report: &mut SyncReport) -> Result<()> {
+        let under = format!("{}/", pathkey::canon(&pathkey::from_path(root)).trim_end_matches('/'));
+        let listed: HashMap<String, std::collections::HashSet<String>> = walked
+            .iter()
+            .map(|f| (pathkey::canon(&pathkey::from_path(&f.dir)), f.files.iter().map(|n| n.to_lowercase()).collect()))
+            .collect();
+        self.transaction(|tx| {
+            let tx = &tx.tx;
+            let colls: Vec<(i64, String)> = {
+                let mut st = tx.prepare("SELECT id, path FROM collections")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            for (id, path) in colls {
+                if !pathkey::canon(&path).starts_with(&under) {
+                    continue;
+                }
+                if Path::new(&path).is_dir() {
+                    tx.execute("UPDATE collections SET missing_since=NULL WHERE id=?1 AND missing_since IS NOT NULL", [id])?;
+                    if let Some(files) = listed.get(&pathkey::canon(&path)) {
+                        let mut st = tx.prepare("SELECT filename FROM photos WHERE collection_id=?1")?;
+                        let names = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                        report.missing_photos += names.iter().filter(|n| !files.contains(&n.to_lowercase())).count() as u32;
+                    }
+                } else {
+                    tx.execute("UPDATE collections SET missing_since=unixepoch() WHERE id=?1 AND missing_since IS NULL", [id])?;
+                    report.missing_folders += 1;
+                    let n: i64 = tx.query_row("SELECT count(*) FROM photos WHERE collection_id=?1", [id], |r| r.get(0))?;
+                    report.missing_photos += n as u32;
+                }
+            }
+            Ok(())
+        })
+    }
+}
