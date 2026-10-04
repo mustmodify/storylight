@@ -41,7 +41,8 @@ const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SidecarState {
     pub flag: i8,
-    /// The label's NAME (the meaning, not the swatch color).
+    /// The label's NAME (the meaning, not the swatch color). Three states: None leaves the sidecar's `xmp:Label`
+    /// as it is, `Some("")` removes it (the label was cleared here), `Some(name)` writes it.
     pub label: Option<String>,
     /// Full develop-edit JSON (UI units), verbatim.
     pub params_json: Option<String>,
@@ -112,8 +113,12 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
     // `our_props` entirely means `merge_into_existing`'s `is_ours` check
     // never targets it, and a foreign label survives every sidecar write we
     // make for flags/edits instead of being destroyed on the first touch.
-    if let Some(label) = &s.label {
-        out.push(("xmp", "Label", Some(label.clone())));
+    // Three states, as the caption has: None claims nothing (a Lightroom label survives), `Some("")` is a label
+    // cleared here (the property goes), `Some(name)` is one set here.
+    match s.label.as_deref() {
+        Some("") => out.push(("xmp", "Label", None)),
+        Some(label) => out.push(("xmp", "Label", Some(label.to_string()))),
+        None => {}
     }
 
     // crs interop, only when an edit exists.

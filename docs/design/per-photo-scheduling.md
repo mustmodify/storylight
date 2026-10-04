@@ -359,6 +359,10 @@ jobs replace `scan_collection_into`'s `par_iter`; the ticker clusters the
 **Phase D — the three post-import passes become one (1 day). This is #559 I2 (import-flow.md §6); build it under #559 once Phase B exists.** Import pushes
 each committed file at `Background` with the full `Want` (signature included),
 so the first open is cache hits (#186 IMP-7).
+*Built 2026-09-26 (#226):* `work::begin_landing_analysis` is registered when the copy starts; each 250 ms batch
+of committed rows queues its photos at `Background`, at most two at a time while the copy goes on (the copy is
+what the person waits on), the rest when it ends; a listing at the end queues what never came through a batch.
+The 2 s rescan stays: grouping is a `Collection`-lane job and goes ahead of the analysis anyway.
 
 Not in this plan: AIMD on the worker count (#46; the queue depth is the
 endogenous signal task-system §7 asked for, so AIMD becomes possible later),

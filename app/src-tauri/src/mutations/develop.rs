@@ -142,7 +142,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 /// one of them. Geometry (the crop and the turns) is not on unless asked for: the same crop on another photo is rarely wanted.
 pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("light", "Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"]),
-    ("colour", "Colour", &["temp", "tint", "vibrance", "saturation", "profile"]),
+    ("colour", "Color", &["temp", "tint", "vibrance", "saturation", "profile"]),
     ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"]),
@@ -219,6 +219,8 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 }
 
 /// Several photos, one change. `preset` (a name, set by `develop.preset.run`) only labels the history entry.
+/// `per_photo` (`{ path: { key: value } }`, set by a preset that matches a look, #685) puts values on single photos
+/// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
     let paths: Vec<String> = payload
         .get("paths")
@@ -239,13 +241,25 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         if payload.get("groups").is_some() {
             return Err("groups goes with from (a photo to copy the settings of).".into());
         }
-        payload
-            .get("settings")
-            .and_then(Value::as_object)
-            .filter(|m| !m.is_empty())
-            .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?
-            .clone()
+        let given = payload.get("settings").and_then(Value::as_object);
+        if payload.get("per_photo").is_some() {
+            given.cloned().unwrap_or_default()
+        } else {
+            given.filter(|m| !m.is_empty()).ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?.clone()
+        }
     };
+    // Values for single photos, by canonical path.
+    let mut per: std::collections::HashMap<String, Map<String, Value>> = std::collections::HashMap::new();
+    if let Some(each) = payload.get("per_photo") {
+        if from.is_some() {
+            return Err("per_photo goes with settings, not with from.".into());
+        }
+        for (path, vals) in each.as_object().ok_or("per_photo is an object of path: settings.")? {
+            let vals = vals.as_object().ok_or("per_photo: each photo's settings are an object.")?;
+            check_settings(vals)?;
+            per.insert(pathkey::canon(path), vals.clone());
+        }
+    }
     let add = match payload.get("mode").and_then(Value::as_str) {
         None | Some("set") => false,
         Some("add") if from.is_none() => true,
@@ -268,7 +282,14 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     let actor = super::actor_of(payload);
     let seq = SeqId::or_new(payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
     let n = paths.len();
-    let names: Vec<String> = settings.keys().cloned().collect();
+    let mut names: Vec<String> = settings.keys().cloned().collect();
+    for vals in per.values() {
+        for k in vals.keys() {
+            if !names.contains(k) {
+                names.push(k.clone());
+            }
+        }
+    }
     let label_names = names.clone();
     let group_labels: Vec<&'static str> = if from.is_some() {
         let chosen: Vec<&str> = if groups.is_empty() { DEFAULT_GROUPS.to_vec() } else { groups.iter().map(String::as_str).collect() };
@@ -278,6 +299,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     };
     let from_reply = from.clone();
     let preset = payload.get("preset").and_then(Value::as_str).map(str::to_string);
+    let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
             // the values to put: as given, or the source's as Develop shows them now
@@ -305,7 +327,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 let stored = tx.develop_params(path)?.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
                 let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
                 let mut keys = Map::new();
-                for (k, v) in &settings {
+                let own = per.get(&key);
+                let shared = settings.iter().filter(|(k, _)| own.map_or(true, |o| !o.contains_key(*k)));
+                for (k, v) in shared.chain(own.into_iter().flatten()) {
                     let given = if add {
                         let (lo, hi) = range_of(k).expect("checked above");
                         json!((current_number(&stored, k, is_raw) + v.as_f64().unwrap_or(0.0)).clamp(lo, hi))
@@ -324,7 +348,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         seq,
         cause: "update",
         label: Box::new(move |d| {
-            if let Some(name) = &preset {
+            if auto {
+                label_auto(d.facts.len(), actor)
+            } else if let Some(name) = &preset {
                 label_preset(name, d.facts.len(), actor)
             } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
@@ -336,6 +362,15 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     }))
 }
 
+/// "Auto on 8 photos".
+fn label_auto(n: usize, actor: Actor) -> String {
+    let what = format!("Auto on {n} photo{}", if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
+    }
+}
+
 /// "Preset Moody on 8 photos".
 fn label_preset(name: &str, n: usize, actor: Actor) -> String {
     let what = format!("Preset {name} on {n} photo{}", if n == 1 { "" } else { "s" });
@@ -345,7 +380,7 @@ fn label_preset(name: &str, n: usize, actor: Actor) -> String {
     }
 }
 
-/// "Paste Light, Colour on 8 photos".
+/// "Paste Light, Color on 8 photos".
 fn label_paste(groups: &[&str], n: usize, actor: Actor) -> String {
     let what = format!("Paste {} on {} photo{}", groups.join(", "), n, if n == 1 { "" } else { "s" });
     match actor {
@@ -555,6 +590,33 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "range_of and develop.js's sliders disagree:\n{}", wrong.join("\n"));
+    }
+
+    /// #102: ui/paste.js keeps its own list of the setting groups (the card Copy opens); it must say what `GROUPS` says,
+    /// and tick by default the groups `DEFAULT_GROUPS` names.
+    #[test]
+    fn paste_js_setting_groups_match_the_rust_groups() {
+        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/paste.js")).unwrap();
+        let start = ui.find("const SETTINGS_GROUPS = [").expect("paste.js declares SETTINGS_GROUPS");
+        let block = &ui[start..][..ui[start..].find("
+];").expect("the list ends")];
+        let quoted = |s: &str| -> Vec<String> { s.split('"').skip(1).step_by(2).map(str::to_string).collect() };
+        let mut js: Vec<(String, String, bool, Vec<String>)> = Vec::new();
+        for line in block.lines().filter(|l| l.trim_start().starts_with("{ id: ")) {
+            let after = |label: &str| &line[line.find(label).unwrap_or_else(|| panic!("{line}: no {label}")) + label.len()..];
+            let id = quoted(after("id: ")).remove(0);
+            let name = quoted(after("name: ")).remove(0);
+            let on = after("on: ").starts_with("true");
+            let keys = quoted(&line[line.find("keys: [").expect("keys") + 6..]);
+            js.push((id, name, on, keys));
+        }
+        assert_eq!(js.len(), GROUPS.len(), "paste.js lists {} groups, GROUPS {}", js.len(), GROUPS.len());
+        for ((id, name, on, keys), (rid, rname, rkeys)) in js.iter().zip(GROUPS) {
+            assert_eq!(id, rid, "group ids, in order");
+            assert_eq!(name, rname, "{id}: label");
+            assert_eq!(*on, DEFAULT_GROUPS.contains(&rid), "{id}: ticked by default");
+            assert_eq!(keys.iter().map(String::as_str).collect::<Vec<_>>(), rkeys.to_vec(), "{id}: settings");
+        }
     }
 
     /// A stored edit counts as an edit only when it changes the picture from

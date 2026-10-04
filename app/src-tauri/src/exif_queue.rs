@@ -1,0 +1,269 @@
+//! Which collection's camera-info (EXIF) pass runs now (#692).
+//!
+//! Opening a collection starts its EXIF pass (`library_exif`). JW clicked through three first-opened folders in a row and the
+//! three passes, each reading cold raw headers, held the index pool for 16-42 s while the folder on screen counted nothing.
+//!
+//! So: opening a collection stops the passes of the others between files. A stopped pass loses nothing (what it read is stored,
+//! and the next pass skips those files), and it is not forgotten: its collection goes on a list of paused passes, newest left
+//! first. When the collection on screen has finished its own EXIF pass and its grouping scan, or nothing is open, the list is
+//! run one pass at a time. Opening another collection stops the resumed pass again and puts it back on the list. Background
+//! work still always finishes (docs/async.md); it only gives way to what the user is looking at.
+//!
+//! [`Queue`] is the state and its rules, pure and tested alone; the functions below it hold one in a lock and start the
+//! resumed passes.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use storylight_catalog::Catalog;
+
+fn key(path: &str) -> String {
+    storylight_ingest::pathkey::canon(path)
+}
+
+/// A pass that is running: its collection's key and path, and the flag that stops it.
+struct Pass {
+    key: String,
+    path: String,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Queue {
+    /// The key of the collection on screen, if one is.
+    open: Option<String>,
+    open_exif_done: bool,
+    open_scan_done: bool,
+    running: Vec<Pass>,
+    /// Paths of collections whose pass was stopped, the one left last first.
+    paused: Vec<String>,
+    /// The key of the paused pass now being resumed (one at a time).
+    resuming: Option<String>,
+}
+
+impl Queue {
+    /// `path` is now the collection on screen and is about to run its own pass: stop every other running pass and put its
+    /// collection on the paused list, newest first. Returns the flag that stops this pass.
+    pub fn opened(&mut self, path: &str) -> Arc<AtomicBool> {
+        let k = key(path);
+        let left: Vec<(String, String)> = self.running.iter().filter(|p| p.key != k).map(|p| (p.key.clone(), p.path.clone())).collect();
+        for p in self.running.iter().filter(|p| p.key != k) {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+        for (lk, lp) in left {
+            self.paused.retain(|x| key(x) != lk);
+            self.paused.insert(0, lp);
+        }
+        self.paused.retain(|x| key(x) != k);
+        if self.resuming.as_deref() == Some(k.as_str()) {
+            self.resuming = None;
+        }
+        self.open = Some(k.clone());
+        self.open_exif_done = false;
+        self.open_scan_done = false;
+        self.start(k, path)
+    }
+
+    fn start(&mut self, k: String, path: &str) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.push(Pass { key: k, path: path.to_string(), stop: stop.clone() });
+        stop
+    }
+
+    /// A pass ended. `complete`: it read every file it had; if not, it was stopped, and its collection stays (or goes back)
+    /// on the paused list unless it is the one on screen.
+    pub fn finished(&mut self, path: &str, stop: &Arc<AtomicBool>, complete: bool) {
+        let k = key(path);
+        self.running.retain(|p| !Arc::ptr_eq(&p.stop, stop));
+        if self.resuming.as_deref() == Some(k.as_str()) {
+            self.resuming = None;
+        }
+        if complete {
+            self.paused.retain(|x| key(x) != k);
+            if self.open.as_deref() == Some(k.as_str()) {
+                self.open_exif_done = true;
+            }
+        } else if self.open.as_deref() != Some(k.as_str()) && !self.paused.iter().any(|x| key(x) == k) {
+            self.paused.insert(0, path.to_string());
+        }
+    }
+
+    /// The grouping scan of `path` ended (or had nothing to do).
+    pub fn scan_done(&mut self, path: &str) {
+        if self.open.as_deref() == Some(key(path).as_str()) {
+            self.open_scan_done = true;
+        }
+    }
+
+    /// No collection is on screen (Home, Develop, Settings).
+    pub fn idle(&mut self) {
+        self.open = None;
+    }
+
+    /// The next paused pass to run, if now is the time: the collection on screen has finished its pass and its scan (or none
+    /// is open), no other pass is still running or finishing its last file, and no paused pass is already being resumed.
+    pub fn next_resume(&mut self) -> Option<(String, Arc<AtomicBool>)> {
+        let ready = match &self.open {
+            None => true,
+            Some(_) => self.open_exif_done && self.open_scan_done,
+        };
+        if !ready || self.resuming.is_some() || self.paused.is_empty() || !self.running.is_empty() {
+            return None;
+        }
+        let path = self.paused.remove(0);
+        let k = key(&path);
+        self.resuming = Some(k.clone());
+        let stop = self.start(k, &path);
+        Some((path, stop))
+    }
+
+    pub fn paused(&self) -> Vec<String> {
+        self.paused.clone()
+    }
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    open: None,
+    open_exif_done: false,
+    open_scan_done: false,
+    running: Vec::new(),
+    paused: Vec::new(),
+    resuming: None,
+});
+static CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
+
+pub fn init(cat: Arc<Catalog>) {
+    let _ = CATALOG.set(cat);
+}
+
+fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut q)
+}
+
+/// The collection at `path` is on screen and starts its pass.
+pub fn opened(path: &str) -> Arc<AtomicBool> {
+    with(|q| q.opened(path))
+}
+
+/// A pass ended; start the next paused one if it is time.
+pub fn finished(path: &str, stop: &Arc<AtomicBool>, complete: bool) {
+    with(|q| q.finished(path, stop, complete));
+    resume_next();
+}
+
+/// The grouping scan of `path` ended.
+pub fn scan_done(path: &str) {
+    with(|q| q.scan_done(path));
+    resume_next();
+}
+
+/// Nothing is on screen any more.
+pub fn idle() {
+    with(|q| q.idle());
+    resume_next();
+}
+
+/// Run the next paused pass, if it is time. Each resumed pass asks again when it ends, so they run one at a time.
+fn resume_next() {
+    let Some((path, stop)) = with(|q| q.next_resume()) else { return };
+    let Some(cat) = CATALOG.get().cloned() else {
+        with(|q| q.finished(&path, &stop, true));
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        crate::applog::proc(&format!("exif pass RESUMED: {}", crate::applog::base(&path)));
+        let complete = match crate::library_cmds::exif_pass(cat, path.clone(), stop.clone()).await {
+            Ok((_, complete)) => complete,
+            Err(e) => {
+                crate::applog::warn("proc", &format!("resumed exif pass failed for {path}: {e}"));
+                true // do not loop on a failing pass
+            }
+        };
+        finished(&path, &stop, complete);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stopped(f: &Arc<AtomicBool>) -> bool {
+        f.load(Ordering::Relaxed)
+    }
+
+    /// Opening a collection stops the other passes and lists their collections, the one left last first, once each.
+    #[test]
+    fn opening_a_collection_stops_the_other_passes_and_lists_them_newest_first() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/Photography/2025/A");
+        let b = q.opened("E:/Photography/2025/B");
+        assert!(stopped(&a), "A was left for B");
+        assert!(!stopped(&b));
+        let c = q.opened("E:/Photography/2025/C");
+        assert!(stopped(&b) && !stopped(&c));
+        assert_eq!(q.paused(), vec!["E:/Photography/2025/B", "E:/Photography/2025/A"], "newest left first");
+        // A comes back while it is still stopped-but-listed: it is the open one now and leaves the list
+        let a2 = q.opened("e:/photography/2025/a");
+        assert!(stopped(&c) && !stopped(&a2));
+        assert_eq!(q.paused(), vec!["E:/Photography/2025/C", "E:/Photography/2025/B"], "no duplicates, A is off the list");
+    }
+
+    /// The paused passes wait for the open collection's own pass and scan, then run one at a time, newest first.
+    #[test]
+    fn paused_passes_resume_after_the_open_collections_pass_and_scan_one_at_a_time() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/x/A");
+        let b = q.opened("E:/x/B");
+        let c = q.opened("E:/x/C");
+        q.finished("E:/x/A", &a, false);
+        q.finished("E:/x/B", &b, false);
+        assert!(q.next_resume().is_none(), "C is still reading");
+        q.finished("E:/x/C", &c, true);
+        assert!(q.next_resume().is_none(), "C's scan is not done");
+        q.scan_done("E:/x/C");
+        let (p, fb) = q.next_resume().expect("now");
+        assert_eq!(p, "E:/x/B", "the one left last goes first");
+        assert!(q.next_resume().is_none(), "one at a time");
+        q.finished(&p, &fb, true);
+        let (p2, fa) = q.next_resume().expect("then A");
+        assert_eq!(p2, "E:/x/A");
+        q.finished(&p2, &fa, true);
+        assert!(q.next_resume().is_none() && q.paused().is_empty());
+    }
+
+    /// A resumed pass is stopped again by the next open and goes back on the list; its collection is not lost.
+    #[test]
+    fn a_resumed_pass_is_stopped_by_the_next_open_and_goes_back_on_the_list() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/x/A");
+        let b = q.opened("E:/x/B");
+        q.finished("E:/x/A", &a, false);
+        q.finished("E:/x/B", &b, true);
+        q.scan_done("E:/x/B");
+        let (p, fa) = q.next_resume().expect("A resumes");
+        assert_eq!(p, "E:/x/A");
+        let d = q.opened("E:/x/D");
+        assert!(stopped(&fa), "D stops the resumed pass");
+        assert_eq!(q.paused(), vec!["E:/x/A"]);
+        q.finished("E:/x/A", &fa, false);
+        assert_eq!(q.paused(), vec!["E:/x/A"], "still once");
+        q.finished("E:/x/D", &d, true);
+        q.scan_done("E:/x/D");
+        assert_eq!(q.next_resume().map(|r| r.0), Some("E:/x/A".to_string()), "and it resumes again after D");
+    }
+
+    /// With nothing open (Home, Develop) the paused passes run at once; a pass still finishing its last file is waited for.
+    #[test]
+    fn with_nothing_open_the_list_runs_but_not_while_another_pass_is_finishing() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/x/A");
+        let b = q.opened("E:/x/B");
+        q.idle();
+        assert!(q.next_resume().is_none(), "A is still finishing its last file, and B is running");
+        q.finished("E:/x/A", &a, false);
+        assert!(q.next_resume().is_none(), "B is running");
+        q.finished("E:/x/B", &b, true);
+        assert_eq!(q.next_resume().map(|r| r.0), Some("E:/x/A".to_string()));
+    }
+}

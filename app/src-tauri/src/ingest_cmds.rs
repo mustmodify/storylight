@@ -220,6 +220,17 @@ impl Drop for ImportingKey {
     }
 }
 
+/// The events whose copy is running now (#252): a page that was reloaded mid-import asks, instead of finding
+/// out by clicking Finish import and matching the refusal's text.
+fn importing_keys() -> Vec<String> {
+    IMPORTING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[tauri::command(async)]
+pub fn ingest_importing() -> Vec<String> {
+    importing_keys()
+}
+
 /// The record a finished (non-extra) import leaves: what was copied or already
 /// there, `verified` as the outcome says. A fresh copy is not verified until
 /// its verify job has run ([`finish_verify`]).
@@ -428,6 +439,9 @@ async fn run_import(
     } else {
         format!("Import {}", name.trim())
     };
+    // The analysis of the new photos starts as they land (#226), and ends with the copy.
+    let landing = (!extra_copy).then(|| crate::work::begin_landing_analysis(&dest.to_string_lossy()));
+    let landing_in = landing.clone();
     let outcome = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "import",
@@ -443,9 +457,9 @@ async fn run_import(
             // the copies is a job of its own, after the record is written (below).
             // Landed files go to the catalog and the bus in batches; an extra copy
             // is in no collection, so announces nothing.
-            let batcher = (!extra_copy).then(|| {
+            let batcher = landing_in.map(|landing| {
                 std::cell::RefCell::new(crate::landing::Batcher::new(
-                    crate::landing::CatalogSink(cat2),
+                    crate::landing::AndThen(crate::landing::CatalogSink(cat2), move |paths: &[String]| landing.add(paths)),
                     &dest2.to_string_lossy(),
                     crate::landing::BATCH_EVERY,
                     std::time::Instant::now(),
@@ -483,7 +497,9 @@ async fn run_import(
             outcome
         },
     )
-    .await?;
+    .await;
+    // A failed import closes the pass on this drop, without a listing.
+    let outcome = outcome?;
 
     let (record, verify_job) = finish_import(
         &cat,
@@ -498,17 +514,15 @@ async fn run_import(
         // Sidecars that rode along with the files (an LR-managed folder, or a
         // re-import) seed flags/edits for photos we know nothing about yet.
         crate::library_cmds::seed_sidecars(&cat, &record.destination);
-        // While the copied bytes are still in the OS file cache, measure the
-        // new frames once each (thumbnail, sharpness, stats; #165), so the
-        // first open of this collection reads instead of decoding. A chore,
-        // not part of the import: the import is done when this starts.
-        // Queued on the work queue at the Background lane (#45 Phase B, B3a;
-        // #576): the folder is listed and one job per frame queued, then this
-        // returns. #559's per-file announce replaces this call later.
-        let dir = record.destination.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::work::start_analysis(&dir);
-        });
+        // The new frames are measured once each (thumbnail, sharpness, stats; #165) so the
+        // first open of this collection reads instead of decoding. Each batch of landed
+        // photos was queued at the Background lane as its rows were committed, while the
+        // copied bytes were in the OS file cache (#226); the folder is listed once more
+        // here for what never came through a batch, and the pass ends when the last is
+        // measured. A chore, not part of the import.
+        if let Some(landing) = landing {
+            tauri::async_runtime::spawn_blocking(move || landing.end(true));
+        }
     }
     // Last, once the record is written and the rest is set going. The job runs
     // on its own task and takes no lock the next import needs: it does not hold
@@ -1385,6 +1399,18 @@ mod prepare_tests {
         assert_eq!(cat.import_get("k2").unwrap().unwrap().destination, before, "the earlier record is as it was");
         assert_eq!(collection_names(&cat), vec!["Zoo"]);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #252: the keys of the copies running now are listed, and gone when the import ends.
+    #[test]
+    fn a_running_import_is_listed_until_it_ends() {
+        let key = "listed|IMG_0001.CR3|1";
+        assert!(!importing_keys().iter().any(|k| k == key));
+        let running = ImportingKey::take(key).expect("not running yet");
+        assert!(importing_keys().iter().any(|k| k == key), "listed while it runs");
+        assert!(ImportingKey::take(key).is_none(), "and a second one is refused");
+        drop(running);
+        assert!(!importing_keys().iter().any(|k| k == key), "gone when it ends");
     }
 
     /// #293: the import's files are the task's progress in the Tasks panel.

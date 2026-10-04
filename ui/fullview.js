@@ -133,6 +133,8 @@ function fullViewEl() {
   el = document.createElement("div");
   el.id = "fullview";
   el.className = "fullview";
+  // STYLE.md "Screen layout" exception (#673): full-view is the bare photo; its bar is an overlay on the picture (name,
+  // place in the stack, flag), not a header with rows, and Esc leaves it.
   el.innerHTML =
     `<div class="fv-glow"></div>` +
     `<div class="fv-stage">` +
@@ -426,12 +428,28 @@ window.addEventListener("resize", () => fullViewApply(false));
 
 function fullViewPaintFlag() {
   if (!fullView) return;
+  fullViewPaintLabel();
   const el = document.querySelector("#fullview .fv-flag");
   if (!el) return;
   const word = flagWord(fullView.frames[fullView.index].path);
   el.textContent = word === "none" ? "" : word;
   el.dataset.flag = word;
   flagGlowPaint(document.getElementById("fullview"), fullView.frames[fullView.index].path);
+}
+
+/// The colour label on the photo shown, as an edge of the full-view (#111).
+function fullViewPaintLabel() {
+  const el = document.getElementById("fullview");
+  if (!el || !fullView) return;
+  const w = labelOf(fullView.frames[fullView.index].path);
+  if (w) el.dataset.label = w;
+  else delete el.dataset.label;
+}
+
+function fullViewLabel(word) {
+  if (!fullView) return;
+  const path = fullView.frames[fullView.index].path;
+  sendLabel([path], word === undefined ? null : labelToggled([path], word), "label set in full-view");
 }
 
 function fullViewStep(delta) {
@@ -528,6 +546,8 @@ window.addEventListener(
     else if (act === "unflag") fullViewFlag(0);
     else if (act === "pickNext") { fullViewFlag(1); fullViewStep(1); }
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
+    else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));
+    else if (act === "unlabel") fullViewLabel();
     else if (act === "edit") fullViewEdit();
     else if (act === "back") fullViewBack();
     else if (act === "stack") fullViewClose();

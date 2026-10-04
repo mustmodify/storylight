@@ -1176,7 +1176,22 @@ function onZoomPointer(e) {
   }
 }
 
+// A press on the photo while the command palette is open closes the palette and does nothing else (#698): the photo is
+// a native window above the page, so the page's own press-away listener never hears it. The rest of that press (its
+// moves and its release) is dropped too.
+let paletteClickAway = false;
+
 listen("viewport://pointer", (ev) => {
+  const kind = ev.payload && ev.payload.kind;
+  if (paletteClickAway) {
+    if (kind === "up" || kind === "cancel") paletteClickAway = false;
+    return;
+  }
+  if ((kind === "down" || kind === "dblclick") && typeof palette !== "undefined" && palette.open) {
+    paletteClickAway = true;
+    paletteClose();
+    return;
+  }
   if (wbEyedropperOn) {
     onWbPointer(ev.payload);
     return;
@@ -1291,6 +1306,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      ${row("Color label", `<span id="info-label">${esc(labelOf(frame.path) || "none")}</span>`)}
       ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
       ${row("File", `<button class="info-link" id="info-export" title="Save this photo with its edits as a full-size JPEG">Export...</button> <button class="info-link" id="info-export-folder" title="Choose the folder exports go to, then export this photo there">Change folder...</button>`)}
@@ -1583,7 +1599,7 @@ function toggleBypass() {
   const b = $("group-bypass");
   if (b) {
     b.classList.toggle("on", !!bypassTab);
-    b.textContent = bypassTab ? "After" : "Before";
+    b.innerHTML = `${HEADER_ICONS[bypassTab ? "eyeOff" : "eye"]}<span>${bypassTab ? "After" : "Before"}</span>`;
   }
   pushDevelop();
 }
@@ -1639,7 +1655,10 @@ function renderDevelopTabs() {
   renderGroupActions();
 }
 
-/// The two buttons under the nav, acting on whichever group is shown.
+/// The row under the nav, acting on whichever group is shown (#681): a Utilities menu (Reset, Copy settings, Paste
+/// settings, Save as preset, Apply preset) and the Before / After button. Per STYLE.md's screen layout this is the
+/// actions row. The menu's card is an overlay over Develop, so while it is open the photo's native window is held
+/// out of the way (`develop-utilities`), like the Tasks panel.
 ///
 /// **"Before"** rather than JW's working name "Applied": the button says what
 /// you will SEE when you press it, which is how every other toggle in a photo
@@ -1652,19 +1671,68 @@ function renderDevelopTabs() {
 function renderGroupActions() {
   const host = $("group-actions");
   if (!host) return;
-  if (developTab === "info") {
-    host.hidden = true;
-    host.innerHTML = "";
-    return;
-  }
   host.hidden = false;
-  host.innerHTML =
-    `<button type="button" class="btn-secondary" id="group-reset"
-             title="Put every control in this group back to its default">Reset</button>` +
-    `<button type="button" class="btn-secondary${bypassTab ? " on" : ""}" id="group-bypass"
-             title="Hold this group back from the picture, so you can see what it was doing">${bypassTab ? "After" : "Before"}</button>`;
-  $("group-reset").onclick = resetGroup;
-  $("group-bypass").onclick = toggleBypass;
+  // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the presets work from it).
+  host.innerHTML = headerMenuHtml("develop-utilities", "Utilities", "utilities", developUtilitiesCardHtml()) + (developTab === "info" ? "" : bypassButtonHtml());
+  wireHeaderMenus(host);
+  const menu = host.querySelector(".hmenu");
+  const card = menu.querySelector(".hcard");
+  // The rows read the clipboard and the presets as they are now, each time the menu opens.
+  menu.querySelector(".hbtn").addEventListener("click", () => {
+    card.innerHTML = developUtilitiesCardHtml();
+    wireDevelopUtilities(card);
+  }, true);
+  wireDevelopUtilities(card);
+  new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities")).observe(card, { attributes: true, attributeFilter: ["hidden"] });
+  if ($("group-bypass")) $("group-bypass").onclick = toggleBypass;
+}
+
+/// The Before / After button: an eye while the group shows, a struck-through eye while it is held back.
+function bypassButtonHtml() {
+  return `<button type="button" class="btn-secondary${bypassTab ? " on" : ""}" id="group-bypass"
+             title="Hold this group back from the picture, so you can see what it was doing">${HEADER_ICONS[bypassTab ? "eyeOff" : "eye"]}<span>${bypassTab ? "After" : "Before"}</span></button>`;
+}
+
+/// The Utilities card's rows. Reset names the group it resets, and is off on Info; Paste is off until something is
+/// copied; Apply preset is off with no presets saved.
+function developUtilitiesCardHtml() {
+  const tab = DEVELOP_TABS.find((t) => t.id === developTab) || DEVELOP_TABS[0];
+  const key = (name) => {
+    try {
+      return keyLabel((KEYMAP[name] || [""])[0]);
+    } catch {
+      return "";
+    }
+  };
+  const row = (id, icon, label, { off = false, title = "", kbd = "" } = {}) =>
+    `<button type="button" class="hrow hrow-act" id="${id}"${off ? " disabled" : ""} title="${esc(title)}">${HEADER_ICONS[icon]}<span>${esc(label)}</span>${kbd ? `<kbd>${esc(kbd)}</kbd>` : ""}</button>`;
+  const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
+  const anyPreset = typeof presetList !== "undefined" && presetList.length > 0;
+  return (
+    row("util-auto", "wand", "Auto", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
+    row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
+    row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
+    row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
+    row("util-save-preset", "bookmarkPlus", "Save as preset\u2026", { title: "Keep this photo's settings under a name" }) +
+    row("util-apply-preset", "bookmark", "Apply preset\u2026", { off: !anyPreset, title: anyPreset ? "Apply a saved preset to this photo" : "No presets saved yet" })
+  );
+}
+
+/// The card's acts. Each closes the menu first, so a card it opens is the only thing over the photo.
+function wireDevelopUtilities(card) {
+  const on = (id, fn) => {
+    const b = card.querySelector(`#${id}`);
+    if (b) b.onclick = () => {
+      closeHeaderMenus();
+      fn();
+    };
+  };
+  on("util-auto", autoTone);
+  on("util-reset", resetGroup);
+  on("settings-copy", () => openCopyCard());
+  on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));
+  on("util-save-preset", () => openPresetCard("save"));
+  on("util-apply-preset", () => openPresetCard("apply"));
 }
 
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The

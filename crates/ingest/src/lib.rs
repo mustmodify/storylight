@@ -2071,6 +2071,10 @@ pub struct Settings {
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
     pub show_flag_in_preview: bool,
+    /// Move to the next photo after P or X (Settings > Culling, #701; it was the Auto-advance toolbar button, #83). Off
+    /// unless turned on: a cursor that moves unasked is worse than one that stays. N and K always advance.
+    #[serde(default)]
+    pub advance_on_flag: bool,
     /// Where Export writes its JPEGs (docs/design/export.md section 3.4; a working name).
     /// Empty until the first export asks for it; the Export control and the Settings screen
     /// both set this one value.
@@ -2098,6 +2102,7 @@ impl Default for Settings {
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
             show_flag_in_preview: true,
+            advance_on_flag: false,
             export_folder: String::new(),
             lensfun_folder: String::new(),
         }
@@ -2347,9 +2352,11 @@ mod settings_tests {
 
     #[test]
     fn the_flag_glow_setting_is_on_by_default_and_survives_a_round_trip() {
+        assert!(!Settings::default().advance_on_flag, "advancing after P and X is off unless turned on (#701)");
         assert!(Settings::default().show_flag_in_preview, "on unless turned off");
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
+        assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");

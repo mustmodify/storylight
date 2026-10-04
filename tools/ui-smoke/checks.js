@@ -69,9 +69,9 @@
     ok("Shape's section is NOT collapsed (it is the only one)", !document.querySelector("#develop-controls .dev-section.collapsed"));
     setDevelopTab("info");
     ok("Info shows the card, not sliders", document.getElementById("develop-controls").innerHTML === "");
-    ok("Info hides the group actions", document.getElementById("group-actions").hidden);
+    ok("Info keeps the Utilities menu, with Reset off, and hides Before / After (#681)", !document.getElementById("group-actions").hidden && !!document.querySelector("#group-actions .hmenu") && document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     setDevelopTab("light");
-    ok("leaving Info shows the actions again", !document.getElementById("group-actions").hidden);
+    ok("leaving Info shows Reset and Before / After again", !document.getElementById("util-reset").disabled && !!document.getElementById("group-bypass"));
   });
 
   // --- switching groups must not forget the photo (#206) ------------------
@@ -204,6 +204,120 @@
     }
   });
 
+  // --- the Tasks panel offers Cancel on a task that can be stopped (#588 4b) ------------------
+  section("tasks cancel", () => {
+    const saved = { list: tasksList, open: !$("tasks-panel").hidden, calls: window.__SL_CALLS.length };
+    try {
+      const row = (id, extra) => ({ id, kind: "mcp", label: `Claude: t${id}`, state: "running", waiting: false, cancellable: false, done: 1, total: 4, started_ms: Date.now(), finished_ms: null, detail: "", ...extra });
+      tasksList = [row(1, { cancellable: true }), row(2, {}), row(3, { cancellable: true, state: "done", finished_ms: Date.now() })];
+      renderTasksPanel();
+      const buttons = [...$("tasks-panel").querySelectorAll(".task-cancel")];
+      ok("a running task that can be stopped has a Cancel button", buttons.length === 1 && buttons[0].dataset.task === "1" && buttons[0].textContent === "Cancel", String(buttons.length));
+      ok("...and a task that cannot be stopped, or has ended, has none", !$("tasks-panel").textContent.includes("t2 Cancel") && buttons.length === 1);
+      buttons[0].click();
+      const sent = window.__SL_CALLS.slice(saved.calls).filter((c) => c.cmd === "bus_request" && c.args.topic === "task.cancel");
+      ok("pressing it sends task.cancel for that task", sent.length === 1 && sent[0].args.payload.task === 1, JSON.stringify(sent.map((c) => c.args)));
+      const after = $("tasks-panel").querySelector(".task-cancel");
+      ok("...and the button says it is cancelling, and cannot be pressed twice", after.disabled && after.textContent === "Cancelling...");
+    } finally {
+      tasksCancelling.clear();
+      tasksList = saved.list;
+      renderTasksPanel();
+      window.__SL_CALLS.length = saved.calls;
+    }
+  });
+
+  // --- a frame that could not be measured never wins (#373) --------------------------------
+  section("unmeasured frames", () => {
+    const saved = qualityScores;
+    try {
+      const q = (rank, kind) => ({ score: kind ? 0 : 2, rank_score: rank, issues: kind ? [{ kind, score: 0, detail: "x" }] : [] });
+      qualityScores = { "soft1.cr3": q(1.2), "soft2.cr3": q(1.6), "soft3.cr3": q(0.9), "broken.cr3": q(0, "unmeasured") };
+      const frames = Object.keys(qualityScores).map((filename) => ({ filename }));
+      const r = rankFrames(frames);
+      ok("an unmeasured frame is ranked last", r.frames[r.frames.length - 1].filename === "broken.cr3", r.frames.map((f) => f.filename).join(","));
+      ok("...and the best measured frame wins", r.winner === "soft2.cr3", String(r.winner));
+      const holder = document.createElement("div");
+      holder.innerHTML = '<div class="frame-grid">' + frames.map((f) => `<figure data-file="${f.filename}"></figure>`).join("") + "</div>";
+      paintTrophy(holder);
+      ok("the trophy goes to a measured frame", holder.querySelector("figure.trophy")?.dataset.file === "soft2.cr3");
+      qualityScores = { "broken.cr3": q(0, "unmeasured"), "also.cr3": q(0, "unmeasured") };
+      const all = rankFrames([{ filename: "broken.cr3" }, { filename: "also.cr3" }]);
+      ok("a stack of only unmeasured frames has no winner", all.winner === null);
+      holder.innerHTML = '<div class="frame-grid"><figure data-file="broken.cr3"></figure><figure data-file="also.cr3"></figure></div>';
+      paintTrophy(holder);
+      ok("...and no trophy", !holder.querySelector("figure.trophy"));
+    } finally {
+      qualityScores = saved;
+    }
+  });
+
+  // --- color labels (#111) ---------------------------------------------------------------
+  section("color labels", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "lb", uuid: "u-lb", is_stack: true, count: 3, start: 0, end: 0, frames, name: "LB" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.label.set").map((c) => c.args.payload);
+      openInDevelop = () => {};
+      libraryWas = views.library.classList.contains("active");
+      views.library.classList.add("active"); // the drawer's keys belong to the Library
+      focusFile = "a.cr3";
+      frameSelection.clear();
+
+      ok("the keymap has Lightroom's keys, 6 to 9 on red to blue, and purple on none", KEYMAP.red[0] === "6" && KEYMAP.yellow[0] === "7" && KEYMAP.green[0] === "8" && KEYMAP.blue[0] === "9" && KEYMAP.purple.length === 0);
+      const at = focusFile;
+      press("7");
+      ok("7 labels the focused frame yellow", labelMap[`e:/x/${at}`] === "yellow", JSON.stringify(labelMap));
+      ok("...the frame wears the colour", fig(at.replace(".cr3", "")).dataset.label === "yellow");
+      ok("...as the undoable photo.label.set request, for that one photo", sent().length === 1 && sent()[0].label === "yellow" && sent()[0].paths.length === 1, JSON.stringify(sent()));
+      press("7");
+      ok("7 again clears it", labelMap[`e:/x/${at}`] === undefined && fig(at.replace(".cr3", "")).dataset.label === undefined && sent()[1].label === null, JSON.stringify(sent()));
+      press("6");
+      press("8");
+      ok("another colour replaces the label", labelMap[`e:/x/${at}`] === "green" && sent().slice(-1)[0].label === "green");
+      frameSelection.clear();
+      frameSelection.add("a.cr3");
+      frameSelection.add("b.cr3");
+      press("9");
+      ok("with two frames selected the key labels both, in one request", labelMap["e:/x/a.cr3"] === "blue" && labelMap["e:/x/b.cr3"] === "blue" && sent().slice(-1)[0].paths.length === 2, JSON.stringify(sent().slice(-1)));
+      ok("...and a mixed selection is set, not cleared", (() => { labelMap["e:/x/a.cr3"] = "red"; press("9"); return labelMap["e:/x/a.cr3"] === "blue" && labelMap["e:/x/b.cr3"] === "blue"; })());
+
+      // A label put on a photo by anything else (Claude, an undo) arrives as a fact and shows at once.
+      window.__SL_EMIT("bus://message", { topic: "photo.label.changed", payload: { path: "e:/x/c.cr3", label: "purple" }, origin: "backend" });
+      ok("a photo.label.changed fact paints the frame", labelMap["e:/x/c.cr3"] === "purple" && fig("c").dataset.label === "purple");
+
+      // Full-view: the keys act on the photo shown.
+      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      const el = document.getElementById("fullview");
+      press("8");
+      ok("in full-view 8 labels the photo shown green, and the sheet wears it", labelMap["e:/x/b.cr3"] === "green" && el.dataset.label === "green", JSON.stringify(labelMap));
+      press("8");
+      ok("...and again clears it", labelMap["e:/x/b.cr3"] === undefined && el.dataset.label === undefined);
+      press("Escape");
+    } finally {
+      if (fullViewIsOpen()) fullViewClose();
+      goBack();
+      views.library.classList.toggle("active", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      Object.assign(labelMap, saved.labels);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- full-view: one photo of the open stack at the whole window (#605) ----------------
   section("full-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
@@ -288,14 +402,14 @@
 
   // --- pick and next, reject and next (#643) ----------------------------------------------
   section("pick and reject, and on to the next photo", () => {
-    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: autoAdvance };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: !!(settings && settings.advance_on_flag) };
     const mark = window.__SL_CALLS.length;
     const lib = views.library, wasLib = lib.classList.contains("active");
     try {
       lib.classList.add("active"); // the drawer's keys belong to the Library
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
-      autoAdvance = false; // these keys go on whatever the toggle says
+      settings = { ...(settings || {}), advance_on_flag: false }; // these keys go on whatever the setting says
       const frames = ["a", "b", "c", "d"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/pn-${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "pn", uuid: "u-pn", is_stack: true, count: 4, start: 0, end: 0, frames, name: "PN" };
       expandStack(g, null);
@@ -310,7 +424,14 @@
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
-      ok("P alone still flags and stays (Auto-advance is off)", flag("c") === 1 && focusFile === "c.cr3");
+      ok("P alone still flags and stays (the setting is off)", flag("c") === 1 && focusFile === "c.cr3");
+      // #701: the toolbar button is gone; "Advance when pressing P and X" is a setting, off by default
+      ok("no Auto-advance button in the toolbar", !document.getElementById("auto-advance"));
+      settings = { ...settings, advance_on_flag: true };
+      at("a");
+      press("p");
+      ok("with 'Advance when pressing P and X' on, P moves to the next photo", flag("a") === 1 && focusFile === "b.cr3", focusFile);
+      settings = { ...settings, advance_on_flag: false };
       at("d");
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
@@ -346,7 +467,7 @@
     } finally {
       lib.classList.toggle("active", wasLib);
       window.__SL_CALLS.splice(mark);
-      autoAdvance = saved.auto;
+      settings = { ...(settings || {}), advance_on_flag: saved.auto };
       if (fullView) fullViewClose(false);
       previewViewClose();
       removeLoupe();
@@ -692,8 +813,10 @@
     const mark = window.__SL_CALLS.length;
     const savedList = presetList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
+    const autoWasDevelop = views.develop.classList.contains("active");
+    const autoSavedPath = currentDevelopPath;
     try {
-      ok("the Presets button sits beside Copy and Paste settings in Develop", !!document.getElementById("settings-presets") && document.getElementById("settings-presets").parentElement === document.getElementById("settings-row"));
+      ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
       presetList = [];
       openPresetCard();
       ok("with none saved the card says so and offers the groups to keep", /No presets yet/.test(document.getElementById("preset-list").textContent) && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
@@ -719,11 +842,132 @@
       applyPreset("Warm", []);
       ok("...and nothing to apply it to sends nothing", sentTo("develop.preset.run").length === a0 + 1);
       ok("/preset is a palette word", PALETTE_WORDS.some((w) => w.words.includes("preset") && w.command === "develop.preset.run"));
+
+      // a preset that matches a look (#685): Strength and "same values for all photos" ride on the apply request
+      ok("by default an apply carries no strength and no pooled flag", ap[0].args.payload.strength === undefined && ap[0].args.payload.pooled === undefined);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
+      openPresetCard("apply");
+      const rows = document.querySelectorAll("#preset-list .preset-row");
+      ok("a preset that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".preset-tag") && !rows[1].querySelector(".preset-tag"));
+      const strength = document.getElementById("preset-strength");
+      strength.value = "40";
+      strength.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the Strength slider shows its value", document.getElementById("preset-strength-val").textContent === "40%");
+      const s0 = sentTo("develop.preset.run").length;
+      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      const sp = sentTo("develop.preset.run").slice(s0)[0];
+      ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
+      const pooled = document.getElementById("preset-pooled");
+      pooled.checked = true;
+      pooled.dispatchEvent(new Event("change", { bubbles: true }));
+      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      applyPreset("Warm", ["E:/x/a.cr3"]);
+      const pp = sentTo("develop.preset.run").slice(s0 + 1);
+      ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
+
+      // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
+      ok("Auto is a row of Develop's Utilities menu", !!document.getElementById("util-auto"));
+      views.develop.classList.add("active");
+      currentDevelopPath = "E:/x/a.cr3";
+      const u0 = sentTo("develop.auto.run").length;
+      autoTone();
+      const au = sentTo("develop.auto.run").slice(u0);
+      ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
     } finally {
       window.__SL_CALLS.splice(mark);
+      views.develop.classList.toggle("active", autoWasDevelop);
+      currentDevelopPath = autoSavedPath;
       closePresetCard();
+      presetStrength = 100;
+      presetPooled = false;
       presetList = savedList;
       Object.assign(developState, savedState);
+    }
+  });
+
+  // --- Develop's Utilities menu and Before / After (#681) ------------------------------------
+  section("develop utilities menu", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    const savedState = { exposure: developState.exposure, saturation: developState.saturation };
+    const savedClip = settingsClipboard;
+    const savedList = presetList.slice();
+    const savedPath = currentDevelopPath;
+    const savedTab = developTab;
+    const mark = window.__SL_CALLS.length;
+    const requestsOf = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const openMenu = () => document.querySelector("#group-actions .hmenu .hbtn").click();
+    try {
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      setDevelopTab("light");
+      const ids = ["util-reset", "settings-copy", "settings-paste", "util-save-preset", "util-apply-preset"];
+      ok("Develop has one Utilities menu with Reset, Copy settings, Paste settings, Save as preset and Apply preset", document.querySelectorAll("#group-actions .hmenu").length === 1 && /Utilities/.test(document.querySelector("#group-actions .hbtn").textContent) && ids.every((i) => !!document.getElementById(i)));
+      ok("...each row with an icon", ids.every((i) => !!document.querySelector(`#${i} svg.hicon`)));
+      ok("...and the old Reset button and settings row are gone", !document.getElementById("group-reset") && !document.getElementById("settings-row") && !document.getElementById("settings-presets"));
+      ok("Reset names the group it resets", document.getElementById("util-reset").textContent.trim() === "Reset Light", document.getElementById("util-reset").textContent);
+      setDevelopTab("color");
+      ok("...on Color too", document.getElementById("util-reset").textContent.trim() === "Reset Color");
+      ok("the key hints show on Copy and Paste", !!document.querySelector("#settings-copy kbd") && !!document.querySelector("#settings-paste kbd"));
+
+      // Reset resets the shown group only
+      setDevelopTab("light");
+      developState.exposure = 1;
+      developState.saturation = 40;
+      document.getElementById("util-reset").click();
+      ok("Utilities > Reset on Light puts Light's sliders back and leaves Color alone", developState.exposure === 0 && developState.saturation === 40, JSON.stringify({ e: developState.exposure, s: developState.saturation }));
+
+      // Paste is off until something is copied
+      settingsClipboard = null;
+      renderGroupActions();
+      openMenu();
+      ok("Paste settings is off before anything is copied", document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+      developState.exposure = 0.5;
+      copySettings(["light"]);
+      openMenu();
+      ok("...and on after a copy", !document.getElementById("settings-paste").disabled);
+      closeHeaderMenus();
+
+      // Apply preset is off with none saved; the two preset rows open the card in its two shapes
+      presetList = [];
+      renderGroupActions();
+      ok("Apply preset is off with no presets saved", document.getElementById("util-apply-preset").disabled);
+      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      renderGroupActions();
+      ok("...and on with one", !document.getElementById("util-apply-preset").disabled);
+      document.getElementById("util-save-preset").click();
+      ok("Save as preset opens the name field and the groups, with no list", !!document.getElementById("preset-name") && !document.getElementById("preset-list") && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
+      closePresetCard();
+      document.getElementById("util-apply-preset").click();
+      ok("Apply preset opens the short list, with no form", !!document.getElementById("preset-list") && !document.getElementById("preset-name") && /Warm/.test(document.getElementById("preset-list").textContent));
+      closePresetCard();
+      ok("the card's group list says Color", SETTINGS_GROUPS.some((g) => g.id === "colour" && g.name === "Color") && !SETTINGS_GROUPS.some((g) => g.name === "Colour"));
+
+      // Before / After
+      setDevelopTab("light");
+      const eye = () => document.querySelector("#group-bypass svg.hicon").innerHTML;
+      const before = eye();
+      ok("Before / After shows an eye and reads Before", !!document.querySelector("#group-bypass svg.hicon") && /Before/.test(document.getElementById("group-bypass").textContent));
+      document.getElementById("group-bypass").click();
+      ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
+      document.getElementById("group-bypass").click();
+      ok("pressing again brings it back", bypassTab === null && eye() === before);
+      setDevelopTab("info");
+      ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
+    } finally {
+      closeHeaderMenus();
+      closePresetCard();
+      closeCopyCard();
+      settingsClipboard = savedClip;
+      presetList = savedList;
+      Object.assign(developState, savedState);
+      bypassTab = null;
+      currentDevelopPath = savedPath;
+      setDevelopTab(savedTab);
+      window.__SL_CALLS.splice(mark);
+      if (prev && prev !== "develop") showView(prev);
+      if (!wasDevelop) views.develop.classList.remove("active");
     }
   });
 
@@ -765,6 +1009,45 @@
       ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
       ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
       ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb-generated" && thumbKind("E:/x/rf-c.cr3") === "thumb-embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb-generated");
+
+      // An edited photo's tile shows a spinner until its new render lands (#699).
+      const spin = (n) => !!fig(n).querySelector(":scope > .tile-spin");
+      ok("a tile with no pending edit has no spinner", !spin("a") && !spin("b"));
+      scheduleRenderRefresh("E:/x/rf-a.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
+      ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("a render that lands before the new picture was asked for does not clear it", spin("a"));
+      renderStale.set(renderTickKey("E:/x/rf-a.cr3"), true); // the backend has been asked
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
+
+      // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
+      const savedPv = previewView;
+      const pvEl = previewViewEl();
+      const pvPic = pvEl.querySelector(".pv-pic");
+      previewView = { g, path: "E:/x/rf-c.cr3" };
+      pvPic.setAttribute("src", "http://rendered.localhost/?path=E%3A%2Fx%2Frf-c.cr3&px=2560");
+      pvPic.classList.add("shown");
+      scheduleRenderRefresh("E:/x/rf-c.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-c.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-c.cr3"));
+      paintStale();
+      ok("a stale tile whose photo preview-view shows borrows that picture", fig("c").querySelector("img.thumb").getAttribute("src") === pvPic.getAttribute("src") && !!fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      ok("...and another stale tile with nothing larger loaded keeps its own picture", !fig("a").querySelector("img.thumb").dataset.reuse);
+      renderStale.set(renderTickKey("E:/x/rf-c.cr3"), true);
+      onRenderedReady(["E:/x/rf-c.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      pvPic.classList.remove("shown");
+      pvPic.removeAttribute("src");
+      previewView = savedPv;
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
@@ -1047,6 +1330,95 @@
     }
   });
 
+  // --- the preview-view panel (#670, #671) and the current frame's border (#669) ------------
+  section("preview-view panel and current frame", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, lib: views.library.classList.contains("active") };
+    const mark = window.__SL_CALLS.length;
+    try {
+      views.library.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pp", uuid: "u-pp", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PP" };
+      expandStack(g, null);
+      flagMap["e:/x/a.cr3"] = 1;
+      flagMap["e:/x/b.cr3"] = -1;
+      const el = () => document.getElementById("preview-view");
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+      // #670: grey behind every photo, the name and the icon in one line under the image
+      previewViewOpen("E:/x/a.cr3", g);
+      const grey = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return !!m && Math.abs(m[1] - m[2]) < 8 && Math.abs(m[2] - m[3]) < 8 && +m[1] > 0x20 && +m[1] < 0xa0; };
+      ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
+      const foot = () => el().querySelector(".pv-foot");
+      const pic = () => el().querySelector(".pv-pic");
+      ok("the filename is in the line under the image, not in the bar at the top", foot().contains(el().querySelector(".pv-name")) && !el().querySelector(".pv-bar").contains(el().querySelector(".pv-name")) && el().querySelector(".pv-name").textContent === "a.cr3");
+      ok("...below the picture", foot().getBoundingClientRect().top >= pic().getBoundingClientRect().bottom - 1, `${foot().getBoundingClientRect().top} vs ${pic().getBoundingClientRect().bottom}`);
+      const icon = () => el().querySelector(".pv-flag");
+      const vis = (n) => getComputedStyle(n).display !== "none";
+      ok("a picked photo has a 16 x 16 pick icon", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 16 && icon().getBoundingClientRect().height === 16, JSON.stringify(icon().getBoundingClientRect()));
+      previewViewShow("E:/x/b.cr3");
+      ok("...a rejected one a 16 x 16 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 16);
+      previewViewShow("E:/x/c.cr3");
+      ok("...an unflagged one none, and still its name", !vis(icon()) && el().querySelector(".pv-name").textContent === "c.cr3");
+      focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      press("p");
+      ok("pressing P shows the icon at once", vis(icon()) && icon().dataset.flag === "pick", `${icon().dataset.flag} ${previewView && previewView.path} focus=${focusFile} sel=${[...frameSelection]} map=${JSON.stringify(flagMap)}`);
+      window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: "E:/x/c.cr3", before: 1, after: -1 }] }, origin: "backend" });
+      ok("...and a flag changed from elsewhere (an undo, Claude) repaints it", icon().dataset.flag === "reject");
+
+      // #671: the swap icon at 16 x 16 and an X of the same size beside it
+      const flip = el().querySelector(".pv-flip svg"), close = el().querySelector(".pv-close svg");
+      ok("the swap icon is 16 x 16", !!flip && flip.getBoundingClientRect().width === 16 && flip.getBoundingClientRect().height === 16, flip && JSON.stringify(flip.getBoundingClientRect()));
+      ok("the X is 16 x 16 too, to the right of it", !!close && close.getBoundingClientRect().width === 16 && close.getBoundingClientRect().height === 16 && close.getBoundingClientRect().left > flip.getBoundingClientRect().right);
+      ok("both have a tooltip", !!el().querySelector(".pv-flip").title && !!el().querySelector(".pv-close").title);
+      el().querySelector(".pv-close").click();
+      ok("the X closes preview-view and leaves the drawer open, docked", !previewViewIsOpen() && !!document.querySelector(".stack-loupe"));
+      previewViewOpen("E:/x/a.cr3", g);
+      const layout = previewView.layout;
+      el().querySelector(".pv-flip").click();
+      ok("the swap icon swaps the layout", previewView.layout !== layout);
+      ok("swap and close are palette words too", PALETTE_WORDS.some((w) => w.view === "previewFlip") && PALETTE_WORDS.some((w) => w.view === "previewClose"));
+      previewViewClose();
+
+      // #669: the current frame's border
+      const fig = (n) => document.querySelector(`.stack-loupe .frame-grid figure[data-file="${n}.cr3"]`);
+      const ring = (f) => {
+        const a = getComputedStyle(f, "::after");
+        const gold = getComputedStyle(f).boxShadow;
+        return { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor, shadow: gold };
+      };
+      focusFile = "c.cr3";
+      delete flagMap["e:/x/c.cr3"];
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const gold = ring(fig("c"));
+      ok("the current frame is gold when unflagged", fig("c").classList.contains("focus") && /217, 164, 65/.test(gold.shadow), gold.shadow);
+      flagMap["e:/x/c.cr3"] = -1;
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const red = ring(fig("c"));
+      ok("...red and thicker when rejected", red.w > 3 && /205, 90, 85/.test(red.c), JSON.stringify(red));
+      flagMap["e:/x/c.cr3"] = 1;
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      const green = ring(fig("c"));
+      ok("...green and much thicker when picked", green.w >= red.w + 2 && /111, 174, 122/.test(green.c), JSON.stringify(green));
+      focusFile = "b.cr3";
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      ok("a flagged frame that is not the current one keeps its thin flag border; the new current one has the thick one", ring(fig("c")).w <= 2 && ring(fig("b")).w > 3, JSON.stringify([ring(fig("c")), ring(fig("b"))]));
+      delete flagMap["e:/x/b.cr3"];
+      paintFrameSelection(document.querySelector(".stack-loupe"));
+      ok("...and the border follows the focus and the flag: unflagged again, gold", /217, 164, 65/.test(ring(fig("b")).shadow) && ring(fig("b")).w === 0);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      previewViewClose();
+      removeLoupe();
+      views.library.classList.toggle("active", saved.lib);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, saved.flags);
+    }
+  });
+
   // --- the flag glow on the big photo (#614) ---------------------------------------------
   section("flag glow", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, settings, lib: views.library.classList.contains("active") };
@@ -1083,22 +1455,22 @@
       fullViewClose(false);
 
       previewViewOpen("E:/x/a.cr3", g);
-      ok("preview-view shows it the same way: a pick", /drop-shadow/.test(glow("preview-view", "pv-pic")) && glow("preview-view", "pv-pic") === pick, glow("preview-view", "pv-pic"));
+      ok("preview-view has no glow, for a pick", glow("preview-view", "pv-pic") === "none" && !document.getElementById("preview-view").classList.contains("flag-glow"), glow("preview-view", "pv-pic"));
       previewViewShow("E:/x/b.cr3");
-      ok("...a reject", glow("preview-view", "pv-pic") === rej, glow("preview-view", "pv-pic"));
+      ok("...a reject", glow("preview-view", "pv-pic") === "none");
+      previewViewShow("E:/x/c.cr3");
+      ok("...or an unflagged photo (#670: the icon under the photo says it instead)", glow("preview-view", "pv-pic") === "none");
       settings = { ...settings, show_flag_in_preview: false };
-      previewViewShow("E:/x/a.cr3");
-      ok("...and nothing when the setting is off", glow("preview-view", "pv-pic") === "none");
       ok("Develop never shows it", !document.querySelector("#view-develop .flag-glow") && !document.querySelector("#view-develop [data-flag]"));
 
       settings = { ...settings, show_flag_in_preview: false };
       openSettings();
-      ok("the Settings dialog shows the option, and it is off when saved off", !!$("show-flag-in-preview") && $("show-flag-in-preview").checked === false);
-      $("settings").close(); suspendViewportForOverlay(false, "settings"); // its close event comes later
+      ok("the Settings tab shows the option, and it is off when saved off", !!$("show-flag-in-preview") && $("show-flag-in-preview").checked === false);
       settings = { ...settings, show_flag_in_preview: undefined };
       openSettings();
       ok("...and on when the saved settings never heard of it", $("show-flag-in-preview").checked === true);
-      $("settings").close(); suspendViewportForOverlay(false, "settings");
+      views.settings.classList.remove("active");
+      tabs.settings.classList.remove("active");
     } finally {
       window.__SL_CALLS.splice(mark);
       previewViewClose();
@@ -1537,8 +1909,8 @@
       };
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
-      // Opening may log the view change, move the window title and park the Develop viewport, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
+      // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -2038,6 +2410,26 @@
     const n = rects().length;
     closeHealthDropdown(); // already closed: Esc fires this every time
     ok("Esc with nothing open does not touch the photo", rects().length === n);
+    // The Copy settings and Presets cards float over the photo too (#681): each suspends it while open, whatever closes it.
+    const has = (who) => viewportOverlays.has(who);
+    for (const [who, id, open, close] of [["copy-card", "copy-card", openCopyCard, closeCopyCard], ["preset-card", "preset-card", openPresetCard, closePresetCard]]) {
+      open();
+      ok(`${id}: opening it in Develop moves the photo out of its way`, has(who) && hidden(), JSON.stringify([...viewportOverlays]));
+      close();
+      ok(`${id}: closing it brings the photo back`, !has(who) && !hidden() && !document.getElementById(id), JSON.stringify(last()));
+      open();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      ok(`${id}: Esc closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click away closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
+      open();
+      document.querySelector(`#${id}`).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      ok(`${id}: a click inside it leaves it open`, !!document.getElementById(id) && has(who));
+      showView("library");
+      ok(`${id}: leaving Develop closes it, so it never shows over another screen`, !document.getElementById(id) && !has(who), JSON.stringify([...viewportOverlays]));
+      showView("develop");
+    }
     // (Settings over Develop is checked in the async section: a dialog's
     // `close` event is dispatched asynchronously.)
     if (prev && prev !== "develop") showView(prev);
@@ -2348,6 +2740,71 @@
       body.innerHTML = saved.html;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, savedFlags);
+    }
+  });
+
+  // --- STYLE.md's screen order on the other screens (#673) -------------------------------------
+  section("screen order", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, crumbs: $("library-crumbs").innerHTML, coll: openCollection, groupings, scan: scanActive, children: childCollections, filter: flagFilter, key: sortKeys.collection, active: views.library.classList.contains("active"), imp: views.import.classList.contains("active"), groupsHtml: $("groups").innerHTML };
+    const R = (sel, root = document) => root.querySelector(sel)?.getBoundingClientRect();
+    const above = (a, b) => !!a && !!b && a.bottom <= b.top + 1;
+    const near = (a, b) => Math.abs(a - b) <= 2;
+    try {
+      views.library.classList.add("active");
+      // the Library list: the name row, then the actions row
+      $("library-crumbs").innerHTML = "";
+      body.innerHTML = libraryRootHeadHtml() + '<div class="collections"><div class="coll-card">x</div></div>';
+      ok("the Library list has a name row, then an actions row with Add collection, then the cards",
+        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")) && !!R("#add-collection", body.querySelector(".actions")), "");
+      ok("...and no breadcrumbs above it", $("library-crumbs").textContent === "");
+
+      // a collection: breadcrumbs, name, metadata, actions, content
+      const mk = (n, key, at) => ({ key, uuid: `u-${key}`, count: n, seed: 1, start: at, end: at, is_stack: false, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/o/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })) });
+      openCollection = { path: "E:/o", name: "o", count: 7, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+      groupings = [mk(3, "a", "10:00"), mk(2, "b", "10:10"), mk(2, "c", "10:20")];
+      scanActive = false; childCollections = []; flagFilter = "all"; sortKeys.collection = "time";
+      libraryCrumbs(openCollection);
+      renderCollection();
+      const crumbs = R("#library-crumbs"), name = R(".collection-head h2"), meta = R(".collection-head .event-meta"), actions = R(".collection-head .actions"), tiles = R("#library-body .groupings");
+      ok("a collection's rows are in order: breadcrumbs, name, metadata, actions, content",
+        above(crumbs, name) && above(name, meta) && above(meta, actions) && above(actions, tiles), JSON.stringify([crumbs, name, meta, actions, tiles].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+      const main = R(".collection-head .actions-main"), more = R(".collection-head .actions-more");
+      ok("the actions are Filter, Sort and Stack, and the secondary ones (Utilities and the rest) follow to their right", !!main && !!more && main.right <= more.left + 1 && !!R("#menu-sort", $("library-body").querySelector(".actions-main")) && !!R("#menu-utilities", $("library-body").querySelector(".actions-more")));
+      const rightmost = Math.max(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().right));
+      ok("the secondary group ends at the right-most stack tile's right edge", near(more.right, rightmost), `${more.right} vs ${rightmost}`);
+    } finally {
+      body.innerHTML = saved.html;
+      $("library-crumbs").innerHTML = saved.crumbs;
+      openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.children; flagFilter = saved.filter; sortKeys.collection = saved.key;
+      views.library.classList.toggle("active", saved.active);
+    }
+
+    // HDR merge: the name row (Back right-aligned and outermost), then the actions row (the tabs), then the work area
+    try {
+      views.hdr.classList.add("active");
+      $("hdr-name").textContent = "HDR merge: IMG_1.CR3";
+      $("hdr-tabs").innerHTML = '<button type="button" class="hdr-tab active">Automatic</button>';
+      const nameRow = R(".hdr-namerow"), tabs = R("#hdr-tabs"), work = R("#hdr-work"), back = R("#hdr-back"), nm = R("#hdr-name");
+      ok("HDR: the name row is above the tabs, and the tabs above the work area", above(nameRow, tabs) && above(tabs, work), JSON.stringify([nameRow, tabs, work].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+      ok("...Back shares the name row's band and is its right-most control, right-aligned", back.top >= nameRow.top - 1 && back.bottom <= nameRow.bottom + 1 && back.left >= nm.right && near(back.right, nameRow.right), `${back.right} vs ${nameRow.right}`);
+    } finally {
+      views.hdr.classList.remove("active");
+    }
+
+    // an Import card: name, metadata, actions, then the photos
+    try {
+      views.import.classList.add("active");
+      const shot = (n) => ({ path: `D:/DCIM/IMG_${n}.CR3`, filename: `IMG_${n}.CR3`, captured: "2026-10-29 10:00:00", epoch: 1000 + n, size: 10, is_raw: true });
+      const g = { key: "vol|IMG_1.CR3|1000", name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 3, total_bytes: 30, shots: [1, 2, 3].map(shot), imported: null, changed_since_import: false };
+      $("groups").innerHTML = groupHtml(g);
+      const ev = $("groups").querySelector(".event");
+      const title = R(".event-title", ev), meta = R(".event-meta", ev), actions = R(".actions", ev), thumbs = R(".thumbs", ev);
+      ok("an Import card's rows are in order: name, metadata, actions, then the photos",
+        above(title, meta) && above(meta, actions) && above(actions, thumbs), JSON.stringify([title, meta, actions, thumbs].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
+    } finally {
+      $("groups").innerHTML = saved.groupsHtml;
+      views.import.classList.toggle("active", saved.imp);
     }
   });
 
@@ -3127,7 +3584,7 @@
       flagMap["e:/x/_t1a9001.cr3"] = -1;
       flagFilter = "keep";
       r.open("s 9001");
-      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
       r.type("s 9001");
       ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
@@ -3248,6 +3705,110 @@
     const g6 = winnowGrid(portrait, 1400, 700);
     const area = portrait.reduce((s2, a2) => { const fw = Math.min(g6.cellW, g6.cellH * a2); return s2 + fw * (fw / a2); }, 0);
     ok("portrait frames: no other column count covers more", Math.abs(area - best(portrait, 1400, 700)) < 1, `${area} vs ${best(portrait, 1400, 700)}`);
+  });
+
+  // --- the stack drawer's chrome: STYLE.md's rows, Utilities, pages below, buttons over the right-most photo (#672) ---
+  section("drawer chrome", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const R = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const near = (a, b) => Math.abs(a - b) <= 2;
+    const photos = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off") && f.getBoundingClientRect().width > 0);
+    // the right edge of the right-most photo that is laid out
+    const rightmost = () => Math.max(...photos().map((f) => f.getBoundingClientRect().right));
+    try {
+      views.library.classList.add("active");
+      const names = "abcdefghij".split("");
+      const mk = (key, list, uuid) => ({ key, uuid, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p", "q"], null)];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-k1"); } catch (e) {}
+
+      expandStack(groupings[0], null);
+      const loupe = document.querySelector(".stack-loupe");
+      loupe.classList.remove("entering", "pv-side"); // docked at the bottom first (a window this size would put it at the side)
+      layoutDrawer();
+      const name = R(".loupe-namerow"), meta = R(".loupe-meta"), actions = R(".loupe-actions"), scroll = R(".loupe-scroll");
+      ok("the header's rows are in STYLE.md's order: name, metadata, actions, then the photos",
+        name.bottom <= meta.top + 1 && meta.bottom <= actions.top + 1 && actions.bottom <= scroll.top + 1, JSON.stringify([name.bottom, meta.top, meta.bottom, actions.top, actions.bottom, scroll.top]));
+      const full = R('[data-act="full"]'), close = R('[data-act="back"]');
+      ok("the size and close buttons are on the name row, close outermost",
+        full.top >= name.top - 1 && close.bottom <= name.bottom + 1 && close.left > full.left, JSON.stringify([full.left, close.left]));
+      ok("the close button's right edge is the right-most photo's right edge", near(close.right, rightmost()), `${close.right} vs ${rightmost()}`);
+      ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
+      const card = loupe.querySelector("#card-stack-utilities");
+      ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
+      ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
+      removeLoupe();
+      expandStack(groupings[1], null);
+      ok("a stack with no uuid has no Dissolve stack", !document.querySelector('.stack-loupe [data-act="dissolve"]'));
+      removeLoupe();
+      expandStack(groupings[0], null);
+      document.querySelector(".stack-loupe").classList.remove("entering", "pv-side");
+      layoutDrawer();
+
+      // the close button stays over the right-most photo after a size change and a resize
+      for (const size of ["l", "s"]) {
+        loupeSize = size;
+        layoutDrawer();
+        ok(`...after S/M/L (${size})`, near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      }
+      const lp = document.querySelector(".stack-loupe");
+      const h0 = lp.style.height;
+      lp.style.height = "300px";
+      layoutDrawer();
+      ok("...and after the drawer is resized", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
+      lp.style.height = h0;
+      layoutDrawer();
+
+      // Utilities > Winnow is the W key (in a drawer tall enough for a page and its footer)
+      lp.style.height = "420px";
+      layoutDrawer();
+      const row = document.querySelector('.stack-loupe [data-util="winnow"]');
+      row.checked = true;
+      row.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("Utilities > Winnow turns Winnow on, like W", winnowOn(), String(winnowOn()));
+      ok("...the row reads as on, and so does the Utilities button", row.checked && document.querySelector("#menu-stack-utilities").classList.contains("on"));
+      const foot = R(".loupe-foot"), nav = R(".loupe-foot .winnow-nav");
+      const lastPhoto = Math.max(...photos().map((f) => f.getBoundingClientRect().bottom));
+      ok("the pages are below the last row of photos", !!nav && nav.top >= lastPhoto - 1, `${nav && nav.top} vs ${lastPhoto}`);
+      ok("...with its right edge at the right-most photo's right edge", !!nav && near(nav.right, rightmost()), `${nav && nav.right} vs ${rightmost()}`);
+      ok("...and no photo overlaps the footer", !!foot && photos().every((f) => f.getBoundingClientRect().bottom <= foot.top + 1));
+      ok("the close button is still over the right-most photo in Winnow", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      press("w");
+      ok("with Winnow off there is no footer", document.querySelector(".loupe-foot").hidden && !winnowOn());
+
+      // docked at the bottom the size button is full height; at the side it is full width
+      const fullBtn = () => document.querySelector('.stack-loupe [data-act="full"]');
+      ok("docked at the bottom the size button says full height", /full height/.test(fullBtn().title), fullBtn().title);
+      lp.classList.add("pv-side");
+      lp.style.width = "560px"; // a side drawer wide enough for its name row
+      layoutDrawer();
+      ok("docked at the side it says full width", /full width/.test(fullBtn().title) && fullBtn().textContent === "→", `${fullBtn().title} ${fullBtn().textContent}`);
+      ok("...and the close button is still over the right-most photo", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      lp.style.width = ""; // the stylesheet's side width; the button widens it
+      fullBtn().click();
+      const view = views.library.getBoundingClientRect();
+      ok("pressing it makes the drawer as wide as the Library view", Math.abs(lp.getBoundingClientRect().width - view.width) <= 2 && /Restore the stack width/.test(fullBtn().title), `${lp.getBoundingClientRect().width} vs ${view.width}`);
+      fullBtn().click();
+      lp.style.width = "";
+      lp.classList.remove("pv-side");
+      layoutDrawer();
+      ok("back at the bottom the size button says full height again", /full height/.test(fullBtn().title), fullBtn().title);
+    } finally {
+      removeLoupe();
+      try { if (winnowOn()) winnowToggle(false); } catch (e) {}
+      loupeSize = saved.size;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; qualityScores = saved.qualityScores;
+      views.library.classList.toggle("active", saved.wasActive);
+    }
   });
 
   section("winnow in the open stack", () => {
@@ -3389,9 +3950,8 @@
       if (!settings) settings = { library_root: "", folder_template: "", gap_secs: 60, verify_after_copy: false, store_lightroom_sidecars: true };
       openSettings();
       ok("Settings says so while it is open", last() === "Storylight \u2014 Settings", last());
-      $("settings").close();
-      $("settings").dispatchEvent(new Event("close")); // the real event is queued; the handler is what is checked
-      ok("...and the page's title comes back when it closes", last() === "Storylight", last());
+      showView("home");
+      ok("...and the page's title comes back when it is left", last() === "Storylight", last());
       settings = savedSettings;
     } finally {
       devModeOn = savedDev;
@@ -3862,52 +4422,112 @@
   });
 
   section("keys with Settings open (#408, #410)", () => {
-    const dlg = $("settings");
     const savedKeys = JSON.stringify(KEYMAP);
     const savedOverrides = JSON.stringify(keymapOverrides);
     const calls = window.__SL_CALLS.length;
-    const spy = [];
-    const onKey = (e) => spy.push(e.key);
+    const startView = activeViewName();
     try {
-      // #410: a global shortcut handler sits on the window; a key pressed on a Settings control must not reach it
-      window.addEventListener("keydown", onKey);
-      dlg.showModal();
-      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true }));
-      $("settings-save").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      ok("a key pressed on a Settings control does not reach the shortcuts behind the dialog", spy.length === 0, JSON.stringify(spy));
-      dlg.close();
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }));
-      ok("...and with the dialog shut, keys reach them again", spy.join() === "q", JSON.stringify(spy));
-      window.removeEventListener("keydown", onKey);
+      openSettings();
+      showSettingsSection("keyboard");
+      // #410: a key pressed on a Settings control must not act on the library behind it
+      const flags = () => window.__SL_CALLS.slice(calls).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set").length;
+      for (const key of ["p", "x", "Enter"]) {
+        $("settings-nav").querySelector("button").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      }
+      ok("a key pressed on a Settings control does not reach the library's shortcuts", flags() === 0, String(flags()));
 
-      // #408: a capture armed in Settings dies with the dialog
-      dlg.showModal();
+      // #408: a capture armed in Settings dies when the tab is left
       renderKeymapEditor();
-      const btn = document.querySelector('#keymap-editor [data-bind="pick"]');
+      const btn = document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]');
       btn.click();
       ok("clicking a binding arms the capture", keymapCapture === "pick");
-      dlg.close();
-      dlg.dispatchEvent(new Event("close")); // the browser queues its own close event; deliver it now
-      ok("closing Settings disarms it", keymapCapture === null, String(keymapCapture));
+      showView("home");
+      ok("leaving Settings disarms it", keymapCapture === null, String(keymapCapture));
       const stray = new KeyboardEvent("keydown", { key: "d", bubbles: true, cancelable: true });
       document.body.dispatchEvent(stray);
       ok("...so the next key is the app's, not swallowed or bound", !stray.defaultPrevented && JSON.stringify(KEYMAP) === savedKeys);
-      // armed and the dialog open: Tab is for moving between controls, not a binding
-      dlg.showModal();
-      renderKeymapEditor();
-      document.querySelector('#keymap-editor [data-bind="pick"]').click();
+      // armed and the tab open: Tab is for moving between controls, not a binding
+      openSettings();
+      showSettingsSection("keyboard");
+      document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').click();
       const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-      document.querySelector('#keymap-editor [data-bind="pick"]').dispatchEvent(tab);
+      document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').dispatchEvent(tab);
       ok("Tab is not taken as a binding", JSON.stringify(KEYMAP) === savedKeys && keymapCapture === null, JSON.stringify(KEYMAP.pick));
     } finally {
-      window.removeEventListener("keydown", onKey);
-      if (dlg.open) dlg.close();
+      if (startView && startView !== "settings") showView(startView);
       keymapCapture = null;
       for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
       Object.assign(KEYMAP, JSON.parse(savedKeys));
       for (const k of Object.keys(keymapOverrides)) delete keymapOverrides[k];
       Object.assign(keymapOverrides, JSON.parse(savedOverrides));
       window.__SL_CALLS.splice(calls).filter((c) => c.cmd === "set_params").forEach((c) => window.__SL_CALLS.push(c));
+    }
+  });
+
+  // --- Settings is a tab (#674) -----------------------------------------------------------------
+  section("settings tab", () => {
+    const savedSettings = settings, calls0 = window.__SL_CALLS.length, savedSection = settingsSection, startView = activeViewName();
+    try {
+      if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+      const nav = [...document.querySelectorAll("header nav > button")].map((b) => b.id);
+      const at = (id) => nav.indexOf(id);
+      ok("the nav shows Settings after Analysis and before <dev>", at("tab-settings") === at("tab-analysis") + 1 && at("tab-dev") === at("tab-settings") + 1, nav.join());
+      ok("there is no cog button and no Settings dialog", !document.getElementById("open-settings") && !document.getElementById("settings"));
+      tabs.settings.click();
+      ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && views.settings.classList.contains("active"));
+      const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
+      ok("it has the eight sections, in order", order.join() === "import,organize,culling,develop,export,keyboard,integrations,advanced", order.join());
+      const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
+      try { localStorage.removeItem("settingsSection"); } catch (e) {}
+      showSettingsSection("import");
+      ok("one section is shown at a time, Import to start with", shown().join() === "import", shown().join());
+      document.querySelector('#settings-nav [data-section="export"]').click();
+      ok("a section is chosen from the list on the left", shown().join() === "export" && document.querySelector('#settings-nav [data-section="export"]').classList.contains("active"), shown().join());
+      let remembered = null;
+      try { remembered = localStorage.getItem("settingsSection"); } catch (e) {}
+      ok("...and remembered for next time", remembered === "export", String(remembered));
+
+      // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
+      const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
+      const homes = {
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
+        "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
+        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
+      };
+      const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
+      ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
+      const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
+      ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
+      ok("...with JW's line under Culling's", /These settings also available under keyboard/.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
+
+      // one keymap, two editors
+      renderKeymapEditor();
+      const cull = () => document.querySelector('[data-keymap-editor="culling"] [data-bind="pick"]');
+      const all = () => document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]');
+      const keyWas = JSON.stringify(KEYMAP.pick);
+      KEYMAP.pick = ["z"];
+      renderKeymapEditor();
+      ok("rebinding a culling key changes it in Keyboard at once", cull().textContent === all().textContent && /Z/.test(all().textContent), `${cull().textContent} / ${all().textContent}`);
+      KEYMAP.pick = JSON.parse(keyWas);
+      renderKeymapEditor();
+
+      ok("there is no Save button", !document.getElementById("settings-save") && !document.getElementById("settings-cancel"));
+      // Ctrl+, opens the tab
+      showView("home");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true, cancelable: true }));
+      ok("Ctrl+, opens the Settings tab", activeViewName() === "settings", String(activeViewName()));
+      ok("...and the command is in the keymap, rebindable", KEYMAP.openSettings && KEYMAP.openSettings[0] === "ctrl+,");
+      // the request fact opens it at the section named
+      showView("home");
+      window.__SL_EMIT("bus://message", { topic: "settings.requested", payload: { section: "keyboard" }, origin: "backend" });
+      ok("the settings.requested fact opens it at that section", activeViewName() === "settings" && shown().join() === "keyboard", `${activeViewName()} ${shown().join()}`);
+      showSettingsSection(savedSection);
+    } finally {
+      if (startView && startView !== "settings") showView(startView);
+      settings = savedSettings;
+      window.__SL_CALLS.length = calls0;
     }
   });
 
@@ -4111,7 +4731,7 @@
     try {
       ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
       ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
-      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+      ok("...nor Ctrl+X for reject, and Ctrl+C is the photo copy (#682), not the cover key", keyAction({ key: "c", ctrlKey: true }) === "photoCopy" && keyAction({ key: "x", ctrlKey: true }) === null);
     } catch (e) {
       results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -4138,6 +4758,44 @@
       ok("...and of several, 'photos'", /3 photos/.test(cards[2].textContent));
       ok("a card with no cover does not shimmer for ever", !cards[0].querySelector("img").classList.contains("ph"), cards[0].querySelector("img").className);
       ok("...a card with a cover waits for its picture", cards[1].querySelector("img").classList.contains("ph"));
+      ok("a collection whose folder is gone is drawn dimmed and says 'Not found on disk' (#686)", cards[0].classList.contains("missing") && /Not found on disk/.test(cards[0].textContent) && !cards[1].classList.contains("missing"), cards[0].textContent.replace(/\s+/g, " "));
+
+      // Synchronize (#686): the button asks library.sync.run, shows the folder it is on, doubles as Cancel, and says what was new
+      {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+        const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+        const savedReply = window.__SL_BUS_REPLY;
+        const savedTasks = tasksList;
+        try {
+          window.__SL_BUS_REPLY = { "library.sync.run": { task: 51, by: "req-51" }, "task.cancel": { cancelled: true } };
+          const b = document.getElementById("sync-library");
+          ok("the Library has a visible Synchronize button", !!b && b.textContent === "Synchronize", b && b.textContent);
+          b.click();
+          await sleep(30);
+          ok("it sends library.sync.run, and the button turns into Cancel", requests("library.sync.run").length === 1 && /^Cancel/.test(b.textContent), b.textContent);
+          tasksList = [{ id: 51, kind: "sync", label: "Synchronize", state: "running", done: 2, total: 5 }];
+          paintSyncButton();
+          ok("...with the folder it is on", /folder 3 of 5/.test(b.textContent), b.textContent);
+          b.click();
+          await sleep(30);
+          ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 51 }]), JSON.stringify(requests("task.cancel")));
+          fact("task/done", { id: 52, label: "x", detail: "another task" });
+          ok("another task ending is not Synchronize's", syncTask === 51);
+          fact("task/done", { id: 51, label: "Synchronize", detail: "41 new folders, 12,804 new photos" });
+          await sleep(30);
+          const hint = (document.querySelector(".key-hint") || {}).textContent || "";
+          ok("when it ends the toast says what was new", hint === "Synchronize: 41 new folders, 12,804 new photos", hint);
+          ok("...and the button is Synchronize again", syncTask === null && document.getElementById("sync-library").textContent === "Synchronize");
+          ok("the palette has the word synchronize for the command", PALETTE_WORDS.some((w) => w.words.includes("synchronize") && w.command === "library.sync.run"));
+        } finally {
+          window.__SL_BUS_REPLY = savedReply;
+          tasksList = savedTasks;
+          syncTask = null;
+          document.querySelectorAll(".key-hint").forEach((x) => x.remove());
+          window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
+        }
+      }
       CANNED.library_collections = saved.was;
       collections = saved.collections;
       openCollection = saved.openCollection;
@@ -4199,7 +4857,7 @@
       renderCollection();
       const text = $("library-body").textContent;
       ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
-      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement, $("auto-advance")].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
       childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
       renderCollection();
       ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
@@ -4280,7 +4938,7 @@
     }
 
     // --- Settings over Develop ----------------------------------------------
-    // A <dialog>'s top layer beats every DOM element but not the native photo.
+    // Settings is a tab now (#674): leaving Develop for it hides the native photo like any tab switch.
     try {
       const prev = activeViewName();
       showView("develop");
@@ -4289,30 +4947,8 @@
       const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
       const zero = () => { const r = rects().pop(); return !!r && r.w === 0 && r.h === 0; };
       openSettings();
-      ok("opening Settings in Develop moves the photo out of its way", zero() && viewportOverlays.has("settings"));
-      const n = rects().length;
-      const dialog = document.getElementById("settings");
-      let closeSeen = false;
-      dialog.addEventListener("close", () => { closeSeen = true; }, { once: true });
-      dialog.close();
-      // The close event is queued, not synchronous, and how long it waits varies (a fixed 30 ms
-      // was flaky). Wait for it, up to half a second.
-      for (let i = 0; i < 50 && !closeSeen; i++) await wait(10);
-      // Whether the browser delivers that event at all is not the app's doing: a page that is not in front
-      // may never get it (seen 2026-08-23, and again in headless runs, where one run in several had it and the
-      // rest did not, so the check came out PASS one time and SKIP the next and the total moved by one: #596).
-      // What the app owns is what it does WHEN the dialog closes, so if the browser has not delivered the
-      // event, deliver it: the same Event the browser would send, to the same listeners. The check then
-      // always runs, and PASSes or FAILs on the app's handler, never on the browser's scheduling.
-      const delivered = closeSeen;
-      if (!closeSeen) dialog.dispatchEvent(new Event("close"));
-      // The restored rect may itself be 0x0 here (the harness's Develop view has no laid-out size), so
-      // check the state that decides it and that a restore was actually sent.
-      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
-        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, eventFrom: delivered ? "the browser" : "the harness" }));
-      // Leave nothing behind for later checks either way.
-      suspendViewportForOverlay(false, "settings");
-      if (prev && prev !== "develop") showView(prev);
+      ok("opening Settings from Develop leaves no native photo drawn over it", zero() && activeViewName() === "settings");
+      if (prev && prev !== "settings") showView(prev);
     } catch (e) {
       results.push({ name: "Settings over Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -4322,7 +4958,8 @@
       if (settings == null) settings = { library_root: "", folder_template: "", gap_secs: 3600 };
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const asked = calls("dev_settings_get").length;
-      openSettings();
+      const viewBefore = activeViewName();
+      openSettings("advanced");
       await wait(0);
       ok("Settings reads the developer settings when it opens", calls("dev_settings_get").length === asked + 1);
       ok("developer mode shows off by default", document.getElementById("dev-mode").checked === false);
@@ -4357,14 +4994,12 @@
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
       const saved = calls("dev_settings_save").length;
-      document.getElementById("settings-save").click();
+      document.getElementById("dev-max-builds").dispatchEvent(new Event("change", { bubbles: true }));
       for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
       const sent = calls("dev_settings_save").slice(-1)[0];
-      ok("Save sends developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
-      ok("Save caps builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
-      const dialog = document.getElementById("settings");
-      if (dialog.open) dialog.close();
-      suspendViewportForOverlay(false, "settings");
+      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
+      ok("...capping builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      if (viewBefore && viewBefore !== "settings") showView(viewBefore);
     } catch (e) {
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -4643,6 +5278,272 @@
     }
   } catch (e) {
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
+    try {
+      {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const body = document.getElementById("library-body");
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, focus: focusFile, sel: new Set(selectedGroupings), fsel: new Set(frameSelection), dev: currentDevelopPath, ctx: typeof developContext === "undefined" ? undefined : developContext, view: activeViewName(), lib: views.library.classList.contains("active"), dvw: views.develop.classList.contains("active"), anv: views.analysis.classList.contains("active") };
+        const mark = window.__SL_CALLS.length;
+        const copies = (n = mark) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "photo_clipboard_set").map((c) => c.args.path);
+        const press = (init = {}, target = document.body) => {
+          const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true, ...init });
+          target.dispatchEvent(ev);
+          return ev;
+        };
+        const hint = () => (document.querySelector(".key-hint") || {}).textContent || "";
+        const setViews = (name) => { for (const k of ["library", "develop", "analysis"]) views[k].classList.toggle("active", k === name); };
+        try {
+          setViews("library");
+          openCollection = openCollection || { name: "c", path: "E:/x" };
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+          const stack = { key: "cp", uuid: "u-cp", is_stack: true, count: 3, start: 0, end: 0, frames, name: "CP", seed: 3 };
+          const single = { key: "cp1", uuid: "u-cp1", is_stack: false, count: 1, start: 1, end: 1, frames: [{ filename: "z.cr3", path: "E:/x/z.cr3", captured: "11:00" }], seed: 5 };
+          const other = { key: "cp2", uuid: "u-cp2", is_stack: true, count: 2, start: 2, end: 2, frames: [{ filename: "y1.cr3", path: "E:/x/y1.cr3" }, { filename: "y2.cr3", path: "E:/x/y2.cr3" }], seed: 7 };
+          groupings = [stack, single, other];
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          selectedGroupings.clear();
+          frameSelection.clear();
+          ok("the keymap has Copy photo to clipboard on Ctrl+C, with a name", KEYMAP.photoCopy.includes("ctrl+c") && /clipboard/i.test(KEYMAP_LABELS.photoCopy));
+          ok("Ctrl+Shift+C is still Copy settings", keyAction(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true })) === "copySettings");
+
+          // the collection grid
+          press();
+          ok("with nothing selected in the collection Ctrl+C copies nothing", copies().length === 0);
+          selectedGroupings.add("cp1");
+          let n = window.__SL_CALLS.length;
+          const ev = press();
+          await wait(20);
+          ok("one selected single photo is copied", copies(n).join() === "E:/x/z.cr3" && ev.defaultPrevented, copies(n).join());
+          selectedGroupings.clear();
+          selectedGroupings.add("cp");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          const topSheet = document.querySelector('.grouping[data-key="cp"] .sheet:last-child img').dataset.path;
+          ok("one selected stack copies its cover, the picture on its tile", copies(n).length === 1 && copies(n)[0] === topSheet, `${copies(n)} vs ${topSheet}`);
+          selectedGroupings.add("cp2");
+          n = window.__SL_CALLS.length;
+          const many = press();
+          await wait(20);
+          ok("two selected: nothing is copied, and the hint says why", copies(n).length === 0 && /Select one photo/.test(hint()) && many.defaultPrevented, hint());
+          selectedGroupings.clear();
+
+          // a text field and a text selection keep the browser's copy
+          const input = document.createElement("input");
+          document.body.appendChild(input);
+          selectedGroupings.add("cp1");
+          n = window.__SL_CALLS.length;
+          const inField = press({}, input);
+          await wait(20);
+          ok("focus in a text field leaves Ctrl+C to the browser", copies(n).length === 0 && !inField.defaultPrevented);
+          input.remove();
+          const para = document.createElement("p");
+          para.id = "cp-sel";
+          para.style.userSelect = "text"; // the page itself does not let text be selected
+          para.textContent = "some words";
+          document.body.appendChild(para);
+          const range = document.createRange();
+          range.selectNodeContents(para);
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+          n = window.__SL_CALLS.length;
+          const withText = press();
+          await wait(20);
+          ok("selected text on the page keeps Ctrl+C for the text", copies(n).length === 0 && !withText.defaultPrevented);
+          window.getSelection().removeAllRanges();
+          para.remove();
+          selectedGroupings.clear();
+
+          // the drawer
+          expandStack(stack, null);
+          focusFile = "b.cr3";
+          frameSelection.clear();
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("in the drawer with nothing selected the cursor's frame is copied", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          frameSelection.add("c.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with one frame selected, that frame", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          frameSelection.add("a.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with two selected, nothing and the hint", copies(n).length === 0 && /Select one photo/.test(hint()));
+          frameSelection.clear();
+
+          // preview-view and full-view show a photo of their own
+          previewViewOpen("E:/x/a.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("preview-view copies the photo it shows", copies(n).join() === "E:/x/a.cr3", copies(n).join());
+          previewViewClose();
+          fullViewOpen("E:/x/b.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("full-view copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          fullViewClose(false);
+          removeLoupe();
+
+          // Develop and Analysis
+          setViews("develop");
+          currentDevelopPath = "E:/x/c.cr3";
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("Develop copies the open photo", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          ok("...and says it is copying, then that it copied", /Copied to the clipboard \(2560 px, with edits\)/.test(hint()), hint());
+          setViews("analysis");
+          developContext = { collection: openCollection, frames, index: 1, g: stack };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("Analysis copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+
+          // a failure says so in plain words
+          window.__SL_INVOKE_FAIL = { photo_clipboard_set: "another program is using the clipboard" };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("a failed copy says why", /Couldn't copy: another program is using the clipboard/.test(hint()), hint());
+          delete window.__SL_INVOKE_FAIL;
+
+          // other screens: the key is the page's
+          setViews("none");
+          n = window.__SL_CALLS.length;
+          const elsewhere = press();
+          await wait(20);
+          ok("on a screen with no photo Ctrl+C is left alone", copies(n).length === 0 && !elsewhere.defaultPrevented);
+        } finally {
+          delete window.__SL_INVOKE_FAIL;
+          window.getSelection().removeAllRanges();
+          removeLoupe();
+          previewViewClose();
+          document.querySelectorAll(".key-hint").forEach((x) => x.remove());
+          body.innerHTML = saved.html;
+          openCollection = saved.coll;
+          groupings = saved.groupings;
+          focusFile = saved.focus;
+          selectedGroupings.clear();
+          saved.sel.forEach((k) => selectedGroupings.add(k));
+          frameSelection.clear();
+          saved.fsel.forEach((k) => frameSelection.add(k));
+          currentDevelopPath = saved.dev;
+          if (saved.ctx !== undefined) developContext = saved.ctx;
+          views.library.classList.toggle("active", saved.lib);
+          views.develop.classList.toggle("active", saved.dvw);
+          views.analysis.classList.toggle("active", saved.anv);
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, saved.flags);
+          window.__SL_CALLS.splice(mark);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "copy the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- naming a draft is ONE held request, filed under the collection it was typed in (#321) ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, reply: window.__SL_BUS_REPLY };
+      const A = { path: "E:/Photography/NameKeepA", name: "A" };
+      const fr = (n) => ({ filename: `${n}.cr3`, path: `${A.path}/${n}.cr3` });
+      const draft = { key: `${A.path}|a.cr3`, uuid: "u-nk", is_stack: false, count: 2, seed: 1, frames: [fr("a"), fr("b")] };
+      const kept = { ...draft, is_stack: true, name: "Sunset" };
+      try {
+        openCollection = A;
+        scanActive = false;
+        groupings = [draft];
+        window.__SL_BUS_REPLY = { "stack.set": { uuid: "u-nk", groupings: [kept] } };
+        const sent = (topic, n) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+        const n0 = window.__SL_CALLS.length;
+        await keepDraftNamed(draft, "Sunset");
+        const sets = sent("stack.set", n0);
+        ok("naming a draft is one stack.set that carries the name", sets.length === 1 && sets[0].name === "Sunset" && sets[0].key === draft.key && sets[0].uuid === "u-nk", JSON.stringify(sets));
+        ok("...and no separate stack.name.set", sent("stack.name.set", n0).length === 0);
+        const pauses = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_pause_background").map((c) => c.args.paused);
+        ok("the scan stands aside for it and carries on after", pauses[0] === true && pauses[pauses.length - 1] === false, JSON.stringify(pauses));
+        ok("the new state is the screen's", groupings.length === 1 && groupings[0].name === "Sunset");
+
+        // The collection changes while the request is out: A's stacks are A's, not B's.
+        const B = { path: "E:/Photography/NameKeepB", name: "B" };
+        const gB = { key: `${B.path}|z.cr3`, uuid: "u-b", is_stack: true, count: 1, seed: 1, frames: [{ filename: "z.cr3", path: `${B.path}/z.cr3` }] };
+        groupings = [draft];
+        groupingsCache.delete(A.path);
+        const pending = keepDraftNamed(draft, "Sunset");
+        openCollection = B;
+        groupings = [gB];
+        await pending;
+        ok("a reply for A does not replace B's stacks", groupings.length === 1 && groupings[0].key === gB.key, JSON.stringify(groupings.map((g) => g.key)));
+        ok("...it is kept for A", groupingsCache.get(A.path)?.[0]?.name === "Sunset");
+      } finally {
+        window.__SL_BUS_REPLY === undefined || (saved.reply === undefined ? delete window.__SL_BUS_REPLY : (window.__SL_BUS_REPLY = saved.reply));
+        groupingsCache.delete("E:/Photography/NameKeepA");
+        groupingsCache.delete("E:/Photography/NameKeepB");
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "naming a draft (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- opening a collection paints its stored stacks before the sidecar seed (#256, #259) ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, html: document.getElementById("library-body").innerHTML };
+      const g = { key: "k-open", uuid: "u-open", count: 2, seed: 1, name: "S", frames: [{ filename: "a.cr3", path: "E:/Photography/OpenSeed/a.cr3" }, { filename: "b.cr3", path: "E:/Photography/OpenSeed/b.cr3" }] };
+      const calls = (cmd, n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === cmd).length;
+      try {
+        window.__SL_CANNED.library_open = [g];
+        window.__SL_CANNED.library_scan_progress = [g];
+        let seeded;
+        window.__SL_CANNED.library_seed_sidecars = new Promise((r) => (seeded = r));
+        const n0 = window.__SL_CALLS.length;
+        const visit = enterCollection({ path: "E:/Photography/OpenSeed", name: "OpenSeed", count: 2 });
+        await wait(60);
+        ok("the stored stacks are on screen while the sidecar seed is still running", groupings.length === 1 && groupings[0].key === "k-open" && !!document.querySelector(".grouping"),
+          `groupings=${groupings.length}`);
+        ok("...and the seed was asked for once, after them", calls("library_seed_sidecars", n0) === 1 && calls("library_open", n0) === 1);
+        ok("the grouping scan waits for the seed", calls("library_scan_progress", n0) === 0);
+        seeded(null);
+        await visit;
+        ok("...and runs after it", calls("library_scan_progress", n0) === 1);
+        // What the seed brought in (a Lightroom pick or colour label) is read after it, so the grid shows it
+        const order = (cmd) => window.__SL_CALLS.slice(n0).findIndex((c) => c.cmd === cmd);
+        ok("the flags and the colour labels are read after the seed", order("library_seed_sidecars") >= 0 && order("library_flags") > order("library_seed_sidecars") && order("library_labels") > order("library_seed_sidecars"),
+          `seed=${order("library_seed_sidecars")} flags=${order("library_flags")} labels=${order("library_labels")}`);
+
+        // A read after an undo, a stack fact or a recycle never seeds: it waits for no sidecar.
+        window.__SL_CANNED.library_seed_sidecars = null;
+        openCollection = { path: "E:/Photography/OpenSeed", name: "OpenSeed" };
+        scanActive = false;
+        lastStackFact = { by: null, path: null };
+        const n1 = window.__SL_CALLS.length;
+        await onStackFact({ path: "E:/Photography/OpenSeed", by: "other-seed-1", cause: "undo" });
+        await afterRecycle("E:/Photography/OpenSeed/zzz.cr3");
+        ok("the reloads after a stack fact and a recycle read the stacks", calls("library_open", n1) >= 2);
+        ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
+      } finally {
+        document.getElementById("library-body").innerHTML = saved.html;
+        for (const k of ["library_open", "library_scan_progress", "library_seed_sidecars"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        groupingsCache.delete("E:/Photography/OpenSeed");
+        inflightScans.delete("E:/Photography/OpenSeed");
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "open before seed (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- HDR merge (WP4 4b): the button asks for hdr.merge.run, the screen follows the task ----
@@ -5106,8 +6007,28 @@
         const to2 = [t3b.left + t3b.width / 2, t3b.top + t3b.height / 2];
         await drag(g2, to2);
         ok("with a stack open, a drag from empty space in the grid closes it", !document.querySelector(".stack-loupe:not(.leaving)") && !document.body.classList.contains("loupe-open"));
-        ok("...and still selects what the rectangle crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2, to2)), `${keys()} against ${crossed(g2, to2)}`);
-        end(to2);
+        // The drawer's close finishes after the press (a busy machine takes longer), and the tiles move as it goes. Once
+        // the layout has settled the pointer moves again, so the selection is read from the layout the rectangle is
+        // judged against, not from one mid-close (#663's neighbour: the same check failed under load).
+        // ...and the cards slide to their places as it goes (#668): the same wait, for those animations too.
+        const sliding = () => document.getAnimations().some((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        for (let i = 0; i < 100 && (document.querySelector(".stack-loupe") || sliding()); i++) await wait(20);
+        const t3c = tiles()[3].getBoundingClientRect();
+        const to2b = [t3c.left + t3c.width / 2, t3c.top + t3c.height / 2];
+        ptr("pointermove", document.body, to2b[0] + 1, to2b[1]);
+        ptr("pointermove", document.body, to2b[0], to2b[1]);
+        await wait(40);
+        // The grid is given its room back as the drawer goes (and may scroll with it, #668), so the rectangle that began
+        // in the old layout is only checked for selecting something; one drawn in the settled layout is checked exactly.
+        ok("...and the rectangle that began with the press still selects", keys().length >= 1, keys().join());
+        end(to2b);
+        selectedGroupings.clear();
+        const g2c = gapPoint();
+        const t3d = tiles()[3].getBoundingClientRect();
+        const to2c = [t3d.left + t3d.width / 2, t3d.top + t3d.height / 2];
+        await drag(g2c, to2c);
+        ok("...and a rectangle drawn once the drawer has gone selects what it crosses", keys().length >= 2 && JSON.stringify(keys()) === JSON.stringify(crossed(g2c, to2c)), `${keys()} against ${crossed(g2c, to2c)}`);
+        end(to2c);
         // a drag past the bottom edge scrolls the grid and goes on selecting what comes into view
         // (what scrolls is whichever ancestor the layout makes scroll, or the page)
         const scrollers = () => { const out = [document.scrollingElement || document.documentElement]; for (let el = body.querySelector(".groupings"); el; el = el.parentElement) out.push(el); return out; };
@@ -5169,7 +6090,7 @@
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
-        ok("...and says what it copied from where", /Copied Light, Colour, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and says what it copied from where", /Copied Light, Color, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         openCopyCard();
         document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
         document.querySelector('#copy-card input[data-group="light"]').checked = false;
@@ -5177,7 +6098,7 @@
         ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
         try { localStorage.removeItem("sl.copyGroups"); } catch {}
         openCopyCard();
-        document.getElementById("copy-do").click(); // the defaults again: Light, Colour, Detail, Effects
+        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Detail, Effects
         const values = { ...settingsClipboard.values };
 
         // onto the selected stacks
@@ -5202,7 +6123,7 @@
         const sent = requests("develop.set").slice(before);
         ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
         ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
-        ok("...and the screen says it pasted", /Pasted Light, Colour, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and the screen says it pasted", /Pasted Light, Color, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
 
         // onto the selected photos of the open stack
         selectedGroupings.clear();
@@ -5272,7 +6193,7 @@
         ok("the palette has the words copy and paste, for the two commands", PALETTE_WORDS.some((w) => w.words.includes("copy") && w.command === "develop.copy.open") && PALETTE_WORDS.some((w) => w.words.includes("paste") && w.command === "develop.paste.run"));
         ok("they have names in the keymap editor", KEYMAP_LABELS.copySettings === "Copy settings" && KEYMAP_LABELS.pasteSettings === "Paste settings");
         ok("Ctrl+Shift+C reads as the copy action, Ctrl+Shift+V as paste", keyAction(ev("C", { ctrlKey: true, shiftKey: true })) === "copySettings" && keyAction(ev("v", { ctrlKey: true, shiftKey: true })) === "pasteSettings");
-        ok("Ctrl+C alone is nobody's, and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === null && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
+        ok("Ctrl+C alone is the photo copy (#682), and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === "photoCopy" && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
         ok("a combo reads on screen as words", keyLabel("ctrl+shift+c") === "Ctrl+Shift+C" && keyLabel("p") === "P");
         // rebinding: the old combo goes, the new one works
         setKeyBinding("copySettings", ["ctrl+alt+k"]);
@@ -5462,25 +6383,36 @@
         const rememberedB = ls(`${LOUPE_H_KEY}:${idB}`);
         const lastBefore = ls(`${LOUPE_H_KEY}:last`);
         const heightBefore = drawer().getBoundingClientRect().height;
+        // Where the drawer sits is read against the grid it is in, not the window: a banner appearing or going above
+        // them (a busy machine raises one) moves both, and is not the drawer sliding (#663).
+        const gridTop = () => body.querySelector(".groupings").getBoundingClientRect().top;
+        const topBefore = drawer().getBoundingClientRect().top - gridTop();
 
         // click B: sample the drawer all the way through
         const samples = [];
         const sampler = setInterval(() => {
           const d = drawer();
           const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
-          samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
+          samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top - gridTop() : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
         }, 8);
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        for (let i = 0; i < 150 && !(drawer() && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
-        const fadeIn = samples.find((x) => x.anim);
+        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
+        let seen = null;
+        for (let i = 0; i < 150 && !seen; i++) {
+          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+          else await wait(10);
+        }
+        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
         ok("a click on another stack switches the drawer to it", openGrouping === "s1" && titleOf() === "Stack s1", `${openGrouping} ${titleOf()}`);
         ok("...with no close in between (a drawer at every sample)", samples.length > 10 && samples.every((x) => x.open), `${samples.filter((x) => !x.open).length} of ${samples.length} samples without a drawer`);
         ok("...at the same height all the way through (the other stack's remembered 300 px is not applied)", samples.every((x) => Math.abs(x.h - heightBefore) <= 1), `before ${Math.round(heightBefore)}, samples ${[...new Set(samples.map((x) => Math.round(x.h)))]}`);
-        ok("...and the drawer does not slide (its top stays put)", samples.every((x) => Math.abs(x.top - samples[0].top) <= 2), `${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
+        const topAfter = drawer().getBoundingClientRect().top - gridTop();
+        ok("...and the drawer does not slide (its top, against the grid, stays put)", samples.every((x) => Math.abs(x.top - topBefore) <= 2) && Math.abs(topAfter - topBefore) <= 2, `before ${Math.round(topBefore)}, after ${Math.round(topAfter)}, samples ${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
         ok("...the remembered heights are untouched (B's own, and the last one)", ls(`${LOUPE_H_KEY}:${idB}`) === rememberedB && ls(`${LOUPE_H_KEY}:last`) === lastBefore, `${ls(`${LOUPE_H_KEY}:${idB}`)} ${ls(`${LOUPE_H_KEY}:last`)}`);
         const low = Math.min(...samples.map((x) => x.op));
         ok("the photos fade out (opacity goes to nothing) and come back to full", low < 0.05 && samples[samples.length - 1].op > 0.99, `lowest ${low}, last ${samples[samples.length - 1].op}`);
@@ -5570,7 +6502,9 @@
         const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
         const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
         const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
-        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); };
+        const sliding = () => document.getAnimations().some((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        // the cards slide to their places when the drawer opens (#668): measure once they have
+        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); for (let i = 0; i < 100 && sliding(); i++) await wait(20); };
         const pre = document.getElementById("sl-smoke-out") || document.querySelector("pre");
         const preWas = pre ? pre.style.display : "";
         if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
@@ -5655,6 +6589,134 @@
       }
     } catch (e) {
       results.push({ name: "drawer docking (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the stack cards slide when the drawer opens and closes (#668) ----------------------------------
+    // FLIP: each card plays from where it was to where it is. The open stack keeps its row at the side and its column at
+    // the bottom. Closing slides back as opening slid out. Reduced motion: no animation. Nothing is left mid-transform.
+    // (The harness's clock is virtual, so an animation stays at its first frame until the check finishes it.)
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, y: window.scrollY };
+      const layoutKeys = [];
+      try {
+        views.library.classList.add("active");
+        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
+        openCollection = { path: "E:/x", name: "x" };
+        flagMap = {};
+        qualityScores = {};
+        groupings = Array.from({ length: 60 }, (_, i) => mk(`s${i}`, 3));
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g));
+        selectedGroupings.clear();
+        const noMotion = document.createElement("style");
+        noMotion.id = "slide-test-style";
+        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
+        document.head.appendChild(noMotion);
+        const cards = () => [...body.querySelectorAll(".grouping")];
+        const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
+        const slides = () => document.getAnimations().filter((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        const finishSlides = () => slides().forEach((a) => a.finish());
+        const rects = () => new Map(cards().map((c) => [c.dataset.key, c.getBoundingClientRect()]));
+        const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
+        const settle = async () => { finishSlides(); await wait(30); finishSlides(); };
+        const closeAndSettle = async () => { closeLoupe(); await wait(30); finishSlides(); await wait(480); finishSlides(); };
+
+        // the card to open is a few rows down, so the grid has room to scroll
+        const target = groupings[20];
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const before = rects();
+        const beforeTop = before.get(target.key).top, beforeLeft = before.get(target.key).left;
+
+        // --- reduced motion: nothing animates, the cards still end where they should
+        window.__SL_MOTION = false;
+        force(target, "side");
+        expandStack(target, card(target.key).querySelector(".stack"));
+        await wait(60);
+        ok("with reduced motion no card animates when the drawer opens", slides().length === 0, String(slides().length));
+        ok("...and the grid made room at the side", body.style.paddingLeft !== "");
+        await closeAndSettle();
+        ok("...closing gives the room back, without animation", body.style.paddingLeft === "" && slides().length === 0);
+
+        // --- opening at the side: the cards slide, from where they were, and the open stack keeps its row
+        window.__SL_MOTION = true;
+        const pre = rects();
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const preOpen = rects();
+        expandStack(target, card(target.key).querySelector(".stack"));
+        // read at once: the slide is started inside the open, and its 200 ms can run out before a wait (#687)
+        const anims = slides();
+        ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
+        const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
+        ok("...each card plays from where it was (its first frame is its old place)",
+          anims.length > 0 && anims.every((a) => {
+            const c = a.effect.target, was = preOpen.get(c.dataset.key), now = c.getBoundingClientRect();
+            return near(now.left, was.left, 2) && near(now.top, was.top, 2);
+          }), "");
+        ok("...for 200 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 200 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
+        await settle();
+        const open1 = card(target.key).getBoundingClientRect();
+        ok("the open stack stays in its row beside the side drawer (it slides right, not down)", near(open1.top, preOpen.get(target.key).top, 3) && open1.left >= preOpen.get(target.key).left - 1, `${open1.top} vs ${preOpen.get(target.key).top}; ${open1.left} vs ${preOpen.get(target.key).left}`);
+        ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform), String(slides().length));
+
+        // --- closing slides back, as opening slid out
+        closeLoupe();
+        const closing = slides();
+        ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
+        await settle();
+        await wait(480);
+        finishSlides();
+        const after = rects();
+        ok("...to exactly where they were before the drawer opened", cards().every((c) => { const a = preOpen.get(c.dataset.key), b = after.get(c.dataset.key); return near(a.left, b.left, 2) && near(a.top, b.top, 2); }));
+        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
+
+        // --- at the bottom the open stack keeps its column
+        force(target, "bottom");
+        card(target.key).scrollIntoView({ block: "center" });
+        await wait(30);
+        const preBottom = rects();
+        expandStack(target, card(target.key).querySelector(".stack"));
+        await wait(60);
+        await settle();
+        const open2 = card(target.key).getBoundingClientRect();
+        ok("beside a bottom drawer the open stack keeps its column", near(open2.left, preBottom.get(target.key).left, 1.5), `${open2.left} vs ${preBottom.get(target.key).left}`);
+        await closeAndSettle();
+
+        // --- a quick open and close leaves nothing mid-transform
+        force(target, "side");
+        expandStack(target, card(target.key).querySelector(".stack"));
+        closeLoupe();
+        await wait(30);
+        finishSlides();
+        await wait(480);
+        finishSlides();
+        ok("after a quick open and close no card is animating or left transformed", slides().length === 0 && cards().every((c) => !c.style.transform && getComputedStyle(c).transform === "none"), String(slides().length));
+        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
+      } finally {
+        window.__SL_MOTION = false;
+        document.getElementById("slide-test-style")?.remove();
+        closeLoupe();
+        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        Object.keys(dimsMap).forEach((k) => delete dimsMap[k]);
+        Object.assign(dimsMap, saved.dims);
+        body.innerHTML = saved.html;
+        body.style.paddingLeft = "";
+        body.style.paddingBottom = "";
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        flagMap = saved.flagMap;
+        qualityScores = saved.qualityScores;
+        window.scrollTo(0, saved.y);
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "stack cards slide (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Ctrl+Right / Ctrl+Left: the next and the previous stack (#657) --------------------------------
@@ -5815,6 +6877,67 @@
       results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Home says an import did not finish (#551) ---------------------------------------------------------
+    try {
+      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: views.home.classList.contains("active") };
+      try {
+        views.home.classList.add("active");
+        const base = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: true };
+        homeData = { ...base, unfinished_imports: 0 };
+        renderHome();
+        ok("with every import finished the Import tile says nothing extra", !!document.querySelector(".home-import") && !document.querySelector(".home-import .home-unfinished") && !document.querySelector(".home-import").title, document.querySelector(".home-import")?.innerHTML);
+        homeData = { ...base, unfinished_imports: 1 };
+        renderHome();
+        ok("with one cut-off import the Import tile says so", /1 import didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
+        homeData = { ...base, unfinished_imports: 3 };
+        renderHome();
+        ok("...with the count for several, and where to finish them", /3 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || "") && /open Import to finish them/.test(document.querySelector(".home-import").title), document.querySelector(".home-import")?.title);
+        ok("...and the tile is still the Import tile (data-t)", document.querySelector(".home-import").dataset.t === "import");
+      } finally {
+        homeData = saved.data;
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) views.home.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "home unfinished imports (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a pause of the scan is held while the request is out (#255) ---------------------------------------
+    // The backend lets a pause lapse after 10 s unless it is renewed, so a screen that goes away mid-request cannot
+    // leave the scan parked. While a stack edit is in flight the screen renews; the resume stops the renewing.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const was = PAUSE_RENEW_MS;
+      try {
+        PAUSE_RENEW_MS = 40;
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "library_pause_background").map((c) => c.args);
+        const before = calls().length;
+        const release = await holdBackground("E:/x/shoot");
+        ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
+        // renewals are timer-driven: wait for the fourth (bounded) instead of a fixed time a loaded machine can overrun (#693)
+        for (let i = 0; i < 150 && calls().slice(before).filter((a) => a.paused).length < 4; i++) await wait(20);
+        const during = calls().slice(before);
+        ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
+        await release();
+        const after = calls().slice(before);
+        ok("releasing sends the resume for the same collection", after[after.length - 1].paused === false && after[after.length - 1].path === "E:/x/shoot", JSON.stringify(after[after.length - 1]));
+        const n = calls().length;
+        await wait(200);
+        ok("...and the renewing stops", calls().length === n, `${calls().length - n} more`);
+        // a collection that was left (openCollection gone) is still resumed under its own path
+        const release2 = await holdBackground("E:/y/other");
+        const keep = openCollection;
+        openCollection = null;
+        await release2();
+        openCollection = keep;
+        ok("the resume goes to the collection that was paused even when none is open by then", calls().slice(-1)[0].path === "E:/y/other" && calls().slice(-1)[0].paused === false, JSON.stringify(calls().slice(-1)[0]));
+      } finally {
+        PAUSE_RENEW_MS = was;
+      }
+    } catch (e) {
+      results.push({ name: "the pause lease keepalive (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
     // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
@@ -5914,27 +7037,48 @@
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
       const prevSettings = settings, failWas = window.__SL_BUS_FAIL;
+      let viewBefore32 = null;
       try {
         if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
         const before = settings;
+        viewBefore32 = activeViewName();
         openSettings();
         $("lib-root").value = "E:/Changed";
-        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "disk full" };
-        $("settings-save").click();
+        window.__SL_BUS_FAIL = { ...(failWas || {}), "ingest.settings.set": "library_root: this folder does not exist" };
+        $("lib-root").dispatchEvent(new Event("change", { bubbles: true }));
         await wait(60);
-        ok("a refused save does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
-        ok("...says so in the dialog, which stays open", !$("settings-error").hidden && /not saved/i.test($("settings-error").textContent) && $("settings").open, `${$("settings-error").textContent} open=${$("settings").open}`);
+        const problem = document.querySelector('.field-error[data-error="library_root"]');
+        ok("a refused change does not change the app's settings", settings === before && settings.library_root === before.library_root, JSON.stringify(settings));
+        ok("...says so next to the field, which keeps what was typed", !problem.hidden && /does not exist/.test(problem.textContent) && $("lib-root").value === "E:/Changed", `${problem.textContent} ${$("lib-root").value}`);
         window.__SL_BUS_FAIL = failWas;
         ok("the lensfun folder starts empty, with its link to the database", $("lensfun-folder").value === "" && /github\.com\/lensfun\/lensfun/.test($("lensfun-hint").textContent));
         $("lensfun-folder").value = " E:/Lens/db ";
-        $("settings-save").click();
+        $("lensfun-folder").dispatchEvent(new Event("change", { bubbles: true }));
         await wait(60);
-        ok("a save that is accepted takes the new settings and closes the dialog", settings !== before && settings.library_root === "E:/Changed" && !$("settings").open && $("settings-error").hidden, JSON.stringify(settings));
+        ok("a change that is accepted takes the new settings and clears the message", settings !== before && settings.library_root === "E:/Changed" && problem.hidden, JSON.stringify(settings));
         ok("...including the lensfun folder, trimmed", settings.lensfun_folder === "E:/Lens/db", JSON.stringify(settings));
       } finally {
         window.__SL_BUS_FAIL = failWas;
-        if ($("settings").open) $("settings").close();
+        if (viewBefore32 && viewBefore32 !== "settings") showView(viewBefore32);
         settings = prevSettings;
+      }
+
+      // #674: a change saves at once, with no Save button.
+      const settingsWas = settings, viewWas674 = activeViewName();
+      try {
+        if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
+        openSettings("integrations");
+        const before2 = window.__SL_CALLS.length;
+        $("xmp-sidecars").checked = !$("xmp-sidecars").checked;
+        const want = $("xmp-sidecars").checked;
+        $("xmp-sidecars").dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(60);
+        const sent = window.__SL_CALLS.slice(before2).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set");
+        ok("changing a checkbox saves it at once", sent.length === 1 && sent[0].args.payload.settings.store_lightroom_sidecars === want, JSON.stringify(sent.map((c) => c.args.payload)));
+        ok("...and the app is running on it", settings.store_lightroom_sidecars === want);
+      } finally {
+        if (viewWas674 && viewWas674 !== "settings") showView(viewWas674);
+        settings = settingsWas;
       }
 
       // SHL-59: two quick rebinds both persist, written from memory with no read of the stored map.
@@ -6140,6 +7284,46 @@
       }
     } catch (e) {
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #692: opening a collection names it in the window title at once, before any stack is drawn ----
+    // JW opened a 2025 folder with no previews yet and the title still read the shoot he had open before.
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+      try {
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "library_scan_progress", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
+        await wait(40);
+        ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        enterCollection({ path: "E:/Title/New", name: "TitleNew", count: 115 });
+        await wait(40);
+        ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        // #692 part 2: a scan that has counted nothing for a while says it is waiting behind other work
+        const label = () => (document.getElementById("scan-label") || {}).textContent || "";
+        ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
+        await wait(1700);
+        ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
+        window.__SL_EMIT("library://scan-progress", [scanGen, 3, 115]);
+        await wait(30);
+        ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
+      } finally {
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        scanGen = saved.gen;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        inflightScans.delete("E:/Title/Old");
+        inflightScans.delete("E:/Title/New");
+        groupingsCache.delete("E:/Title/Old");
+        groupingsCache.delete("E:/Title/New");
+      }
+    } catch (e) {
+      results.push({ name: "title on open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #306: scan ids are never reused, and a visit registers before it awaits ----
@@ -7158,6 +8342,36 @@
       results.push({ name: "pathKey and the non-ASCII capital (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- after a reload mid-import the event shows it is importing, asked of the backend (#252) -----------
+    try {
+      const key = "vol|IMG_0001.CR3|5000";
+      const event = [{
+        key, name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 1, total_bytes: 10,
+        shots: [{ path: "D:/DCIM/IMG_0001.CR3", filename: "IMG_0001.CR3", captured: "2026-10-29 10:00:00", epoch: 5000, size: 10, is_raw: true }],
+        // The record a copy under way leaves: started, not finished.
+        imported: { destination: "E:/Photos/Concert", imported_at: "", file_count: 0, verified: false, content_hash: "h", copies: [] }, changed_since_import: false,
+      }];
+      const savedDevice = device, savedGroups = groups;
+      const savedScan = window.__SL_CANNED.ingest_scan, savedRunning = window.__SL_CANNED.ingest_importing;
+      device = { root: "D:\\", volume_id: "vol", label: "CARD" };
+      window.__SL_CANNED.ingest_scan = event;
+      window.__SL_CANNED.ingest_importing = [];
+      await scan();
+      const buttons = () => [...document.querySelectorAll(`.event[data-key="${key}"] button`)];
+      ok("a card with an unfinished record and no copy running offers Finish import", /Finish import/.test(document.querySelector(`.event[data-key="${key}"]`)?.textContent || "") && buttons().some((b) => !b.disabled));
+      window.__SL_CANNED.ingest_importing = [key]; // the page was reloaded while its copy runs
+      await scan();
+      ok("with its copy running, the event is busy: no live button", importing.has(key) && buttons().length > 0 && buttons().every((b) => b.disabled), `importing=${importing.has(key)} live=${buttons().filter((b) => !b.disabled).map((b) => b.textContent.trim())}`);
+      importing.delete(key);
+      window.__SL_CANNED.ingest_scan = savedScan;
+      window.__SL_CANNED.ingest_importing = savedRunning;
+      device = savedDevice;
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "importing after a reload (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a second card with the same file names shows its own pictures, not the first card's (#292) ------
     try {
       const path = "D:/DCIM/100CANON/IMG_0001.CR3";
@@ -7908,7 +9122,7 @@
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
-      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName() };
+      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName(), devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, device, devs: devices };
       const dest = "E:/Photography/2026/Zoo Visit";
       const shot = { path: "D:/DCIM/100CANON/_T1A0201.CR3", filename: "_T1A0201.CR3", captured: "2026-10-05 12:00:00", epoch: 1, size: 10, is_raw: true };
       const mkGroup = (key) => ({ key, name: "Zoo Visit", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false });
@@ -7936,8 +9150,12 @@
         ok("ingest://done ends the import and builds the done card", !importing.has(g.key) && doneCards.get(g.key)?.outcome.copied === 1 && groups[0].imported?.imported_at === "2026-10-26 09:00:00",
           `importing=${importing.has(g.key)} card=${!!doneCards.get(g.key)}`);
 
-        // An import that failed says so and gives the buttons back.
+        // An import that failed says so and gives the buttons back. (Coming back to Import looks for the card again, #675:
+        // the card is there, and reading it gives the same events.)
+        CANNED.ingest_devices = [{ volume_id: "v-smoke", label: "CARD", root: "D:/", file_count: 2, total_bytes: 20 }];
+        CANNED.ingest_scan = [{ ...g }, { ...g2 }];
         showView("import");
+        await wait(60);
         at(g2.key).querySelector('[data-act="import"]').click();
         await wait(60);
         ok("a second import is busy too", importing.has(g2.key));
@@ -7952,6 +9170,10 @@
         importing.delete(g.key);
         importing.delete(g2.key);
         doneCards.delete(g.key);
+        if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
+        if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
+        devices = saved.devs;
+        device = saved.device;
         groups = saved.groups;
         settings = saved.settings;
         window.render();
@@ -7959,6 +9181,75 @@
       }
     } catch (e) {
       results.push({ name: "import answers at once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the Import screen looks for cards each time it is shown; Rescan is in its Utilities menu (#675) ---
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, devs: devices, device, groups, view: activeViewName(), cardSkipped };
+      const card = { volume_id: "v-675", label: "EOS_DIGITAL", root: "F:/", file_count: 2, total_bytes: 20 };
+      const shot = { path: "F:/DCIM/100CANON/_T675.CR3", filename: "_T675.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
+      const ev = { key: "smoke|675|1", name: "Smoke 675", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false };
+      const asked = (n) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "ingest_devices").length;
+      try {
+        devices = [];
+        device = null;
+        groups = [];
+        CANNED.ingest_devices = [];
+        CANNED.ingest_scan = [];
+        showView("home");
+        let n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        ok("showing the Import screen looks for cards (ingest_devices), once", asked(n) === 1, String(asked(n)));
+        ok("...and with none the empty state says where Rescan went", /Utilities.*Rescan cards/.test($("groups").textContent) && !/press Rescan/.test($("groups").textContent), $("groups").textContent);
+
+        CANNED.ingest_devices = [card];
+        CANNED.ingest_scan = [ev];
+        showView("home");
+        n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        ok("a card inserted since is found on the next visit", asked(n) === 1 && devices.length === 1 && !!document.querySelector(`.device-chip[data-vol="v-675"]`) && !!document.querySelector(`.event[data-key="${ev.key}"]`));
+
+        // a revisit with the cards on screen does not blank them while it looks
+        const seen = [];
+        const mo = new MutationObserver(() => seen.push($("groups").textContent));
+        mo.observe($("groups"), { childList: true, subtree: true, characterData: true });
+        showView("home");
+        n = window.__SL_CALLS.length;
+        showView("import");
+        await wait(60);
+        mo.disconnect();
+        ok("a revisit with cards on screen looks again", asked(n) === 1);
+        ok("...without a 'Looking for cards' or 'Reading' flash over the list", !seen.some((t) => /Looking for cards|Reading /.test(t)), JSON.stringify(seen.slice(0, 3)));
+        ok("...and the chosen card stays chosen", device && device.volume_id === "v-675");
+
+        // the Utilities menu has Rescan cards, and the top bar's button is gone
+        ok("the top bar has no Rescan", !document.getElementById("rescan"));
+        const menu = document.querySelector("#import-actions .hmenu[data-menu='import-utilities']");
+        ok("the Import screen has a Utilities menu", !!menu && /Utilities/.test(menu.textContent));
+        menu.querySelector(".hbtn").click();
+        const row = document.getElementById("rescan-cards");
+        ok("...with a Rescan cards row", !!row && !row.closest(".hcard").hidden && /Rescan cards/.test(row.textContent));
+        n = window.__SL_CALLS.length;
+        row.click();
+        await wait(60);
+        ok("...which looks for cards again", asked(n) === 1);
+        ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
+      } finally {
+        closeHeaderMenus();
+        if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
+        if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
+        devices = saved.devs;
+        device = saved.device;
+        groups = saved.groups;
+        cardSkipped = saved.cardSkipped;
+        window.render();
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "Import looks for cards (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the Library while an import fills a collection (#559, lane B) -----------
@@ -7978,7 +9269,7 @@
       try {
         window.__SL_CANNED.library_open = [];
         window.__SL_CANNED.library_scan_progress = [];
-        ARRIVE_REGROUP_EVERY_MS = 200;
+        ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         await wait(40);
@@ -8018,7 +9309,7 @@
         landed(names(11, 2));
         await wait(60);
         ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
-        await wait(300);
+        await wait(1100);
         ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
@@ -8114,8 +9405,10 @@
       Object.defineProperty(CANNED, "ingest_import", {
         configurable: true,
         enumerable: true,
-        get: () => Promise.reject("This event is already importing."),
+        get: () => Promise.reject("any refusal at all: the backend is asked, the text is not read (#252)"),
       });
+      const savedRunning = CANNED.ingest_importing;
+      CANNED.ingest_importing = ["smoke|resumed|1"];
       const savedGroups = groups;
       const shot = { path: "D:/DCIM/100CANON/_T1A0009.CR3", filename: "_T1A0009.CR3", captured: "2026-10-05 11:00:00", epoch: 9, size: 10, is_raw: true };
       groups = [{ key: "smoke|resumed|1", name: "Resumed", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false }];
@@ -8128,6 +9421,7 @@
       window.render();
       ok("...through a re-render too", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
       Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: real });
+      CANNED.ingest_importing = savedRunning;
       groups = savedGroups;
       window.render();
     } catch (e) {
@@ -8675,17 +9969,19 @@
       const raf0 = window.__SL_RAF;
       const timed = Bus.request("test/echo", { x: 2 }, { initiated: Bus.timing.now() - 0.25 });
       await timed;
-      await new Promise((r) => setTimeout(r, 120));
+      // The report goes out two animation frames after the reply. How long that takes is the machine's business, so
+      // wait for it (bounded) instead of for a fixed time: a slow frame must not read as a failure (#680).
+      for (let i = 0; i < 100 && !window.__SL_CALLS.slice(tn1).some((c) => c.cmd === "timing_report"); i++) await new Promise((r) => setTimeout(r, 20));
       const mine = window.__SL_CALLS.slice(tn1);
       const treq = mine.find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
       ok("a timed request carries initiated and sent stamps in unix seconds",
         !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
       const rep = mine.find((c) => c.cmd === "timing_report");
       const evs = rep ? rep.args.report.log_events.map((e) => e.log_event) : [];
-      if (!rep && window.__SL_RAF === raf0) {
-        // Same rule as the splash check: no frame was drawn at all, so the page is
-        // not visible and "painted" cannot be observed.
-        skip("a flag press records ui_paint after ui_sync", "no frames drawn: the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload.");
+      if (!rep) {
+        // Same rule as the splash check: the frames the report waits for did not come in time (none at all, or too few),
+        // so "painted" cannot be observed. Timing alone is never a failure (#680).
+        skip("a flag press records ui_paint after ui_sync", `no timing report after ${window.__SL_RAF - raf0} frame(s) in 2 s: the page is probably not visible or the machine is busy (rAF is paused in a background tab).`);
       } else {
         ok("a flag press records ui_paint after ui_sync",
           JSON.stringify(evs) === JSON.stringify(["ui_received", "ui_synced", "ui_paint_started", "ui_painted"]) &&
@@ -8837,14 +10133,30 @@
       ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
       ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
-      ok("an ungraded value shows a dash for its grade", cell("near_white", ".an-grade") === "\u2014");
+      ok("a graded measure that could not be measured shows a dash for its grade", cell("blown_share", ".an-grade") === "\u2014");
+      ok("an ungraded row has no grade cell, in a mixed subsection too", !rowOf("bright_area").querySelector(".an-grade") && !!rowOf("blown_largest").querySelector(".an-grade"));
+      const box = document.querySelector('#analysis-panel [data-sub="light-details"]').parentElement;
+      ok("Light's Details starts collapsed, its rows hidden (#679)", box.classList.contains("collapsed") && getComputedStyle(box.querySelector(".an-subbody")).display === "none");
+      ok("...and there is one Highlights row, not two", [...document.querySelectorAll('#analysis-panel [data-section="light"] .an-name')].filter((n) => /^Highlights/.test(n.textContent)).length === 1);
+      box.querySelector("[data-an-sub-toggle]").click();
+      ok("clicking Details opens it and shows its rows", !box.classList.contains("collapsed") && getComputedStyle(box.querySelector(".an-subbody")).display !== "none" && !!box.querySelector('[data-row="near_white"]'));
+      box.querySelector("[data-an-sub-toggle]").click();
+      ok("...and again shuts it", box.classList.contains("collapsed"));
+      ok("a section with no graded row has no grade cells at all, nor a Grade header", !document.querySelector('#analysis-panel [data-section="library"] .an-grade, #analysis-panel [data-section="library"] .an-gradehead'));
+      ok("a block with graded rows has one Grade header over them, and the global column header is gone", document.querySelectorAll('#analysis-panel [data-section="light"] .an-gradehead').length === 1 && !document.querySelector("#analysis-panel .an-head"));
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
       ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
       ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
-      const chips = [...rowOf("tags_people").querySelectorAll(".an-val .an-chip")].map((c) => c.textContent);
-      ok("a tag list is drawn as one chip per tag, in order, escaped", chips.join("|") === "person|people|<b>" && !rowOf("tags_people").querySelector(".an-val b"), chips.join("|"));
-      ok("a kind with no tags still shows, with a dash", cell("tags_camera", ".an-name") === "Camera facts" && cell("tags_camera", ".an-val") === "—");
-      ok("a tag kind's note is its tooltip", rowOf("tags_people").title === "From the detectors");
+      const tagsCard = document.querySelector('#analysis-panel [data-section="tags"]');
+      const chipEls = () => [...tagsCard.querySelectorAll(".an-chip")];
+      ok("the Tags card is one line of chips in the report's order, escaped", chipEls().map((c) => c.textContent).join("|") === "underexposed|person|face|dog|<b>|muted|wide" && !tagsCard.querySelector("b"), chipEls().map((c) => c.textContent).join("|"));
+      ok("...with no name, value or grade cells, and no column header", !tagsCard.querySelector(".an-name, .an-grade, .an-row, .an-gradehead"));
+      const colour = (tag) => getComputedStyle(chipEls().find((c) => c.textContent === tag)).color;
+      const four = ["underexposed", "person", "muted", "wide"].map(colour);
+      ok("problem, detected, look and camera chips are four different colours", new Set(four).size === 4, four.join(" | "));
+      ok("...objects are the same blue as people and faces", colour("dog") === colour("person") && colour("face") === colour("person"));
+      ok("every chip carries its own tooltip", chipEls().every((c) => c.title.length > 5) && /preview/.test(chipEls().find((c) => c.textContent === "underexposed").title));
+      ok("only a chip with boxes is clickable", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join() === "person,face,dog", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join());
 
       document.querySelector('[data-an-toggle="light"]').click();
       ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));
@@ -8870,39 +10182,64 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("a late answer for the previous photo does not overwrite the panel", document.getElementById("analysis-panel").innerHTML === painted && !/STALE/.test(painted));
 
-      // "Show people and faces": the report's overlay drawn over the photo.
+      // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.
       const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
-      const tick = () => document.getElementById("analysis-boxes");
-      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
-      ok("with nothing detected there is no people-and-faces toggle", !tick() && boxes().length === 0);
-      const plain = CANNED.photo_analysis;
-      CANNED.photo_analysis = Object.assign({}, plain, {
-        overlay: {
-          persons: [{ x1: 0.2, y1: 0.1, x2: 0.6, y2: 0.95, score: 0.93, label: "Person 1", landmarks: [], tiled: false }],
-          faces: [{ x1: 0.35, y1: 0.15, x2: 0.45, y2: 0.3, score: 0.88, label: "Face 1", tiled: false,
-            landmarks: [[0.38, 0.2], [0.42, 0.2], [0.4, 0.23], [0.38, 0.26], [0.42, 0.26]] }],
-        },
-      });
+      const chip = (tag) => [...document.querySelectorAll('#analysis-panel [data-section="tags"] .an-chip')].find((c) => c.textContent === tag);
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("a frame with people offers the toggle, off at first", !!tick() && !tick().checked && boxes().length === 0);
-      tick().checked = true;
-      tick().dispatchEvent(new Event("change"));
-      ok("ticking it draws every person and face box over the photo", boxes().join() === "Person 1,Face 1", boxes().join());
-      ok("...with the face's five landmarks", document.querySelectorAll("#analysis-photo .an-boxes .an-mark").length === 5);
+      ok("with every chip off nothing is drawn and the old tick box is gone", boxes().length === 0 && !document.getElementById("analysis-boxes"));
+      chip("face").click();
+      ok("clicking the face chip draws the face box, with its landmarks", document.querySelectorAll("#analysis-photo .an-box-face").length === 1 && document.querySelectorAll("#analysis-photo .an-boxes .an-mark").length === 5 && chip("face").classList.contains("on"), boxes().join());
       const faceBox = document.querySelector('#analysis-photo .an-box[data-box="Face 1"]');
       ok("...placed by the overlay's fractions of the photo", faceBox && parseFloat(faceBox.style.left) === 35 && parseFloat(faceBox.style.width) === 10, faceBox && faceBox.style.cssText);
+      chip("dog").click();
+      ok("several chips can be on at once: the dog's box joins the face's", boxes().join() === "Face 1,dog" && chip("dog").classList.contains("on") && chip("face").classList.contains("on"), boxes().join());
+      ok("...an object's box is labelled with its class and score", document.querySelector('#analysis-photo .an-box-object span').textContent === "dog 0.87");
+      chip("wide").click();
+      ok("clicking a camera chip draws nothing", boxes().join() === "Face 1,dog");
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("the choice is remembered for the next report", !!tick() && tick().checked && boxes().length === 2);
-      tick().checked = false;
-      tick().dispatchEvent(new Event("change"));
-      ok("unticking it removes the boxes", boxes().length === 0);
+      ok("the chips that are on stay on for the next report", chip("face").classList.contains("on") && chip("dog").classList.contains("on") && boxes().join() === "Face 1,dog", boxes().join());
+      chip("face").click();
+      ok("clicking an on chip again removes its boxes", document.querySelectorAll("#analysis-photo .an-box-face").length === 0 && boxes().join() === "dog" && !chip("face").classList.contains("on"));
+      chip("dog").click();
+      chip("person").click();
+      ok("the person chip draws the person box", boxes().join() === "Person 1");
+      chip("person").click();
+      const plain = CANNED.photo_analysis;
+      CANNED.photo_analysis = Object.assign({}, plain, { overlay: null, sections: plain.sections.map((s) => (s.chips ? { ...s, rows: [{ ...s.rows[0], value: null }] } : s)) });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("a frame with no tags shows a dash on the line", document.querySelector('#analysis-panel [data-section="tags"] .an-dash') && !document.querySelector('#analysis-panel [data-section="tags"] .an-chip'));
+      // --- hand corrections of the tags (#691): a cross on each chip, a pencil on a hand-added one, a removed one struck
+      // through and restorable, and a + chip that adds ---
+      CANNED.photo_analysis = Object.assign({}, plain, { overlay: null, sections: plain.sections.map((s) => (s.chips ? { ...s, rows: [{ ...s.rows[0], value: [
+        { tag: "bird", group: "detected", tip: "Added by you", boxes: null, edit: "add" },
+        { tag: "dark-corners", group: "problems", tip: "x", boxes: null, edit: "remove" },
+        { tag: "muted", group: "look", tip: "m", boxes: null, edit: null },
+      ] }] } : s)) });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      const tagMark = window.__SL_CALLS.length;
+      const tagSent = () => window.__SL_CALLS.slice(tagMark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.tag.set").map((c) => c.args.payload);
+      const card = document.querySelector('#analysis-panel [data-section="tags"]');
+      ok("a hand-added tag has a pencil and the tooltip 'Added by you'", !!card.querySelector(".an-chip-hand .an-chip-pencil") && card.querySelector(".an-chip-hand").title === "Added by you");
+      ok("a removed tag stays on the line, struck through, after the others", card.querySelector(".an-chip-removed") && card.querySelector(".an-chip-removed").textContent === "dark-corners" && !card.querySelector(".an-chip-removed .an-chip-x"));
+      ok("every other chip has a cross, and there is a + chip", card.querySelectorAll(".an-chip:not(.an-chip-removed) .an-chip-x").length === 2 && !!card.querySelector(".an-addchip"));
+      card.querySelector('[data-tag-remove="muted"]').click();
+      ok("the cross removes that tag, as one request for this photo", tagSent().length === 1 && JSON.stringify(tagSent()[0].remove) === '["muted"]' && tagSent()[0].paths.length === 1, JSON.stringify(tagSent()));
+      card.querySelector(".an-chip-removed").click();
+      ok("clicking a removed tag restores it (clear)", tagSent().length === 2 && JSON.stringify(tagSent()[1].clear) === '["dark-corners"]', JSON.stringify(tagSent()));
+      card.querySelector(".an-addchip").click();
+      const field = card.querySelector(".an-chip-input");
+      field.value = "Sports Ball";
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ok("the + chip takes a word and adds it", tagSent().length === 3 && JSON.stringify(tagSent()[2].add) === '["Sports Ball"]', JSON.stringify(tagSent()));
       CANNED.photo_analysis = plain;
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
-      ok("a frame with nobody detected draws no boxes and no toggle", !tick() && boxes().length === 0);
-      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
 
       // Going back to Develop opens the photo the context now points at.
       developContext.index = 1;
@@ -9106,6 +10443,34 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      try {
+        palette.searchWideAfterMs = 40;
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        window.__SL_CANNED.library_search = [
+          hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
+          hit("collection", "Sunrse Beach", "E:/exact/beach", false),
+          hit("photo", "_T1A0001.CR3", "E:/exact/beach", false),
+        ];
+        r.open("search sunrse");
+        await wait(200);
+        const rest = r.rows().map((n) => n.textContent);
+        const at = (re) => rest.findIndex((t) => re.test(t));
+        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise with Lisbon/) >= 0, rest.join(" / "));
+        ok("...and an exact hit does not", at(/^Sunrse Beach/) >= 0 && at(/^~ Sunrse Beach/) < 0, rest.join(" / "));
+        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise with Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
+      } finally {
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette loose hits (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- top or bottom: one element, moved to the edge (#528) ---
     try {
       const r = paletteRig();
@@ -9132,7 +10497,235 @@
       results.push({ name: "palette edge (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
+    // --- the strip hovers over the page instead of pushing it down, top and bottom; Develop keeps the push (#683) ---
+    try {
+      const r = paletteRig();
+      const sel = document.getElementById("palette-edge");
+      const el = document.getElementById("palette");
+      const pageTop = () => document.getElementById("library-body").getBoundingClientRect().top;
+      try {
+        for (const edge of ["top", "bottom"]) {
+          sel.value = edge;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          const before = pageTop();
+          r.open("pick");
+          const cs = getComputedStyle(el);
+          ok(`hover (${edge}): opening the strip leaves the page where it was`, r.isOpen() && pageTop() === before, `${before} -> ${pageTop()}`);
+          ok(`hover (${edge}): the strip is fixed on the popover tier, above the stack drawer`, cs.position === "fixed" && Number(cs.zIndex) === 300, `${cs.position} ${cs.zIndex}`);
+          const box = el.getBoundingClientRect();
+          ok(`hover (${edge}): it is full width at the ${edge} edge`, box.left === 0 && Math.round(box.width) === document.documentElement.clientWidth && (edge === "top" ? box.top === 44 : Math.round(box.bottom) === window.innerHeight), JSON.stringify(box));
+          r.key("Escape");
+        }
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const before = pageTop();
+        views.library.classList.remove("active");
+        views.develop.classList.add("active");
+        r.open("pick");
+        ok("hover: in Develop the strip hovers too", getComputedStyle(el).position === "fixed", getComputedStyle(el).position);
+        r.key("Escape");
+        views.develop.classList.remove("active");
+        views.library.classList.add("active");
+        r.open("pick");
+        ok("hover: back in Library it hovers, and no hole is cut in the photo", getComputedStyle(el).position === "fixed" && pageTop() === before);
+        r.key("Escape");
+      } finally {
+        sel.value = "top";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a press on the Develop photo (a native window) closes the palette and goes no further (#698) ---
+    try {
+      const r = paletteRig();
+      const ptr = (kind) => window.__SL_EMIT("viewport://pointer", { kind, x: 700, y: 500, w: 1500, h: 1000, buttons: 0 });
+      try {
+        r.open("pick xyz");
+        ptr("down");
+        ok("palette: a press on the Develop photo closes it, with a query typed", !r.isOpen());
+        ptr("up");
+        ok("palette: ...and its release is dropped, so the next press acts again", paletteClickAway === false);
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette viewport click (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
+    try {
+      const r = paletteRig();
+      let underClicks = 0;
+      let underKeys = 0;
+      const onClick = () => underClicks++;
+      const onKey = (e) => { if (e.key === "Escape") underKeys++; };
+      document.body.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey);
+      try {
+        r.open("pick xyz");
+        const outside = document.getElementById("library-view") || document.body;
+        outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        ok("palette: a press outside closes it with a query typed in", !r.isOpen());
+        ok("palette: ...and the click does not reach what is under it", underClicks === 0, String(underClicks));
+        r.open("pick xyz");
+        document.getElementById("palette-input").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        ok("palette: a press inside it leaves it open", r.isOpen());
+        r.key("Escape");
+        ok("palette: Esc from the input closes it in one go, query and all", !r.isOpen() && underKeys === 0, String(underKeys));
+        r.open("pick xyz");
+        document.getElementById("palette-input").blur();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("palette: Esc with focus elsewhere closes it, and the screen behind does not also hear it", !r.isOpen() && underKeys === 0, String(underKeys));
+      } finally {
+        document.body.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey);
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- preview-view names the photo as its file is named, not as the canonical key is spelled (#699) ---
+    try {
+      const frame = { filename: "_T1A4272.CR3", path: "E:/x/_T1A4272.CR3" };
+      groupings[0].frames.push(frame);
+      try {
+        ok("preview caption: the name is the file's own, from a lowercase key", frameNameOf("e:/x/_t1a4272.cr3") === "_T1A4272.CR3", frameNameOf("e:/x/_t1a4272.cr3"));
+      } finally {
+        groupings[0].frames.pop();
+      }
+      ok("preview caption: a photo no frame knows falls back to the path's last part", frameNameOf("E:/nowhere/Odd.CR3") === "Odd.CR3");
+    } catch (e) {
+      results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
+    try {
+      const r = paletteRig();
+      try {
+        const frame = groupings[0].frames[0];
+        window.__SL_CANNED.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
+        palette.tags = { key: null, map: new Map() };
+        r.open("search zzzbird");
+        ok("tag search: a word that is in no filename and no tag finds no photo", !r.rows().some((x) => x.classList.contains("photo")));
+        r.type("search sports-ball");
+        await wait(60);
+        ok("tag search: a tag the photo has finds it, after the lookup answers", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)), r.rows().map((x) => x.textContent).join(" / "));
+        r.type("search bir");
+        ok("tag search: part of a tag finds it too", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)));
+      } finally {
+        window.__SL_CANNED.frames_tags = {};
+        palette.tags = { key: null, map: new Map() };
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette tag search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWide = palette.searchWideAfterMs;
+      const realImplicit = palette.searchImplicitAfterMs;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 120;
+        palette.searchImplicitAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
+          hit("collection", "Sunrise Safari", "E:/other/sunrise"),
+          hit("collection", "Sunset Beach", "E:/other/sunset"),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/sunrise", name: "Sunrise Safari", present: true };
+        r.open("sun");
+        await wait(200);
+        const labels = () => r.rows().map((n) => n.textContent);
+        ok("implicit search: /sun lists the collections whose name holds it, collections first", /^Sunrise Safari \(collection\)/.test(labels()[0] || "") && labels().some((t) => t === "Sunset Beach (collection)"), labels().join(" / "));
+        ok("implicit search: ...and the first row is the highlighted one", r.rows()[0].classList.contains("sel"), r.rows().map((n) => n.className).join(" / "));
+        r.key("Enter");
+        await wait(50);
+        ok("implicit search: Enter opens the first collection", entered.length === 1 && entered[0][0] === "E:/other/sunrise", JSON.stringify(entered));
+        r.open("pick");
+        await wait(100);
+        ok("implicit search: a word that is a command still offers it first (/pick)", r.rows()[0].classList.contains("command") && /Pick/.test(r.rows()[0].textContent) && !labels().some((t) => /\(collection\)/.test(t)), labels().join(" / "));
+        r.type("search zzqq");
+        ok("search pending: before the library answers the line says it is searching, not that nothing matches (#696)", /searching the rest of your library/.test(labels().join(" / ")) && !/no photo here matches/.test(labels().join(" / ")), labels().join(" / "));
+        window.__SL_CANNED.library_search = [hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        await wait(250);
+        ok("search pending: once library results show, no 'nothing here' line remains", !/no photo here|Nothing in this collection|searching the rest/.test(labels().join(" / ")) && labels().some((t) => /Sunrise Safari/.test(t)), labels().join(" / "));
+        window.__SL_CANNED.library_search = [];
+        r.type("search yyxx");
+        await wait(250);
+        ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWide;
+        palette.searchImplicitAfterMs = realImplicit;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette implicit search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
+    try {
+      const r = paletteRig();
+      const list = document.getElementById("palette-list");
+      const cols = () => new Set(r.rows().map((x) => x.offsetLeft)).size;
+      try {
+        r.open("");
+        const n = r.rows().length;
+        ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
+        const perRow = cols();
+        const first = r.rows().find((x) => x.querySelector(".palette-hint"));
+        const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
+        ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
+        ok("grid: the blocks are wider (at least 260 px; they were 200)", first && first.getBoundingClientRect().width >= 260, first ? String(first.getBoundingClientRect().width) : "");
+        const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
+        ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
+        r.key("ArrowRight");
+        ok("grid: Right moves one across", sel() === 1, String(sel()));
+        r.key("ArrowDown");
+        ok("grid: Down moves a whole row", sel() === 1 + perRow, `${sel()} with ${perRow} per row`);
+        r.key("ArrowLeft");
+        ok("grid: Left moves one back", sel() === perRow, String(sel()));
+        r.key("ArrowUp");
+        ok("grid: Up moves a whole row back", sel() === 0, String(sel()));
+        r.key("ArrowLeft");
+        ok("grid: Left at the first option stays put", sel() === 0);
+        const plan = paletteCompute("").plan; // what Enter acts on is the line and the highlight, not the layout
+        r.key("Enter");
+        ok("grid: Enter acts on the highlighted option as it does in the column (a refusal stays open and says why; a command runs and closes)", plan.error ? r.isOpen() && r.status() === plan.error : !r.isOpen(), `${JSON.stringify(plan.error)} open=${r.isOpen()} status=${r.status()}`);
+        if (!r.isOpen()) r.open("");
+        r.type("pi");
+        ok("grid: once a letter is typed the list is the column it was", getComputedStyle(list).display !== "grid" && cols() === 1, getComputedStyle(list).display);
+        r.type("");
+        ok("grid: clearing the line brings the grid back", getComputedStyle(list).display === "grid");
+        r.key("Escape");
+        const edgeSel = document.getElementById("palette-edge");
+        edgeSel.value = "bottom";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+        r.open("");
+        ok("grid: at the bottom edge too", getComputedStyle(list).display === "grid" && cols() >= 2, getComputedStyle(list).display);
+        r.key("Escape");
+        edgeSel.value = "top";
+        edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette grid (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- in Develop the strip hovers over the photo through a hole in its window, and a command means the open photo (#528 B, #683) ---
     try {
       const r = paletteRig();
       const savedPath = currentDevelopPath;
@@ -9143,13 +10736,21 @@
         viewportOverlays.clear(); // an earlier check's overlay would hold the photo hidden (all zeros)
         await wait(50);
         const h0 = viewportEl.getBoundingClientRect().height;
+        const cuts = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_cutout").map((c) => c.args);
+        const c0 = cuts().length;
         r.slash();
         await wait(100);
         const h1 = viewportEl.getBoundingClientRect().height;
-        ok("develop: opening the strip shrinks the viewport placeholder", r.isOpen() && h1 < h0, `${h0} -> ${h1}`);
-        // The native photo follows by main.js's own ResizeObserver on the placeholder (the plan asserts on the
-        // placeholder's rect, not the native window; the observer needs rendered frames, which a loaded
-        // machine does not always give a headless page).
+        ok("develop: opening the strip does not move or shrink the photo", r.isOpen() && h1 === h0, `${h0} -> ${h1}`);
+        // The native window cannot be painted over, so the strip's rectangle is cut out of it (#683).
+        const pr = document.getElementById("palette").getBoundingClientRect();
+        const last = cuts().slice(c0).pop();
+        ok("develop: the strip's rectangle is sent as the hole in the photo's window", !!last && last.x === pr.x && last.y === pr.y && last.w === pr.width && last.h === pr.height, JSON.stringify([last, pr]));
+        r.type("pick");
+        await wait(100);
+        const grown = document.getElementById("palette").getBoundingClientRect();
+        const last2 = cuts().slice(c0).pop();
+        ok("develop: the hole follows the list as it changes", grown.height !== pr.height && last2.h === grown.height, `${pr.height} -> ${grown.height} / ${last2 && last2.h}`);
         r.type("pick 5812");
         ok("develop: only the open photo can be named", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
         const n0 = sent("photo.flag.set").length;
@@ -9158,13 +10759,44 @@
         const s = sent("photo.flag.set").slice(n0);
         ok("develop: . is the open photo", s.length === 1 && JSON.stringify(s[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "reject" }), JSON.stringify(s.map((x) => x.args.payload)));
         await wait(100);
-        ok("develop: closing the strip gives the page back", !r.isOpen() && Math.abs(viewportEl.getBoundingClientRect().height - h0) < 1, `${viewportEl.getBoundingClientRect().height} vs ${h0}`);
+        const closed = cuts().slice(c0).pop();
+        ok("develop: closing the strip closes the hole", !r.isOpen() && !!closed && closed.x === null && closed.w === null, JSON.stringify(closed));
       } finally {
         currentDevelopPath = savedPath;
         r.done();
       }
     } catch (e) {
       results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- Develop's Utilities card is an overlay over the photo (#681) ---
+    try {
+      const savedPath = currentDevelopPath;
+      const wasDevelop = views.develop.classList.contains("active");
+      const prev = activeViewName();
+      showView("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      viewportOverlays.clear();
+      setDevelopTab("light");
+      try {
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        ok("opening the Utilities card holds the photo out of its way", viewportOverlays.has("develop-utilities"), JSON.stringify([...viewportOverlays]));
+        closeHeaderMenus();
+        await wait(20);
+        ok("closing it brings the photo back", !viewportOverlays.has("develop-utilities"));
+        document.querySelector("#group-actions .hmenu .hbtn").click();
+        await wait(20);
+        showView("library");
+        await wait(20);
+        ok("leaving Develop closes it, so the photo is not held away for nothing", !viewportOverlays.has("develop-utilities") && document.querySelector("#group-actions .hcard").hidden);
+      } finally {
+        closeHeaderMenus();
+        currentDevelopPath = savedPath;
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) views.develop.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;

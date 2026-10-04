@@ -13,11 +13,14 @@
 //! mutations refactor settled on (docs/design/mutations-refactor.md, "The
 //! directory system").
 
+pub mod auto;
 pub mod caption;
+pub mod label;
 pub mod cover;
 pub mod develop;
 pub mod flag;
 pub mod hdr;
+pub mod sync;
 pub mod hdr_mosaic;
 pub mod hdr_region;
 pub mod history;
@@ -27,6 +30,7 @@ pub mod name;
 pub mod order;
 pub mod preset;
 pub mod stack;
+pub mod tag;
 
 use serde_json::Value;
 use storylight_catalog::{Actor, Catalog};

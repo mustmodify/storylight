@@ -28,7 +28,15 @@ const TOPIC_PAUSE: &str = "control/pause";
 /// reaches nobody, which is the same no-op as before.
 #[tauri::command]
 pub fn library_pause_background(path: String, paused: bool) {
+    // A pause is a lease (#255): it lapses unless the screen renews it, so a screen that never says "carry on" cannot
+    // leave the scan, and every chore behind it, parked for good.
+    crate::pause::note(&path, paused);
     crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": paused }));
+}
+
+/// The resume for a pause that lapsed (the lease watchdog's).
+pub fn resume_background(path: &str) {
+    crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": false }));
 }
 
 /// The mailbox key for a collection: its canonical key, so the UI's path matches
@@ -587,8 +595,21 @@ pub fn library_open(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<Vec<lib::Grouping>, String> {
+    open_stacks(&cat.0, &path)
+}
+
+/// What `library_open` answers: the stored stacks, read as they are. It seeds nothing: a read after an undo, a
+/// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
+/// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
+pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    read_stacks(cat, path)
+}
+
+/// The first open's seed of flags, edits and captions from the folder's `.xmp` sidecars, run after the stacks
+/// are on screen. The flags it changed go out as a `photo.flag.changed` fact like any other.
+#[tauri::command(async)]
+pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) {
     seed_sidecars(&cat.0, &path);
-    read_stacks(&cat.0, &path)
 }
 
 // A stack-membership edit is a message now: the `stack.set` request, received
@@ -666,6 +687,15 @@ pub async fn library_scan_progress(
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     use std::sync::Arc;
     use tauri::Emitter;
+
+    // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
+    struct ScanDone(String);
+    impl Drop for ScanDone {
+        fn drop(&mut self) {
+            crate::exif_queue::scan_done(&self.0);
+        }
+    }
+    let _scan_done = ScanDone(path.clone());
 
     // Grouping is complete for this folder when every photo in it has an
     // entry (JW, 2026-08-29): reply with the stored stacks and run no scan.
@@ -986,6 +1016,16 @@ pub fn library_flags(
     cat.0.flags_under(&dir).map_err(err)
 }
 
+/// The colour labels of the photos under a collection folder, keyed like [`library_flags`], as the colour word
+/// (#111). Only photos that have one are in it.
+#[tauri::command(async)]
+pub fn library_labels(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    cat.0.labels_under(&dir).map_err(err)
+}
+
 /// Stored display-oriented dimensions for photos under a collection folder,
 /// keyed by canonical path, as `[width, height]` (#141). The UI loads this
 /// beside `library_flags` when a collection opens and uses it instead of
@@ -1207,6 +1247,8 @@ pub struct HomeData {
     pub random_stacks: Vec<StackCard>,
     pub recent_photos: Vec<PhotoCard>,
     pub has_any: bool,
+    /// Imports that never finished (the app closed or crashed mid-copy): the Import tile says so (#551).
+    pub unfinished_imports: usize,
 }
 
 /// Up to `k` media paths spread evenly across a folder, by sorted filename.
@@ -1341,7 +1383,8 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .collect();
 
     let has_any = !known.is_empty();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any }
+    let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -1548,12 +1591,21 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
 /// frames it read. Metadata only — no pixel decode.
 #[tauri::command(async)]
 pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
-    let catalog = cat.0.clone();
+    // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
+    let stop = crate::exif_queue::opened(&path);
+    let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
+    crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
+    r.map(|(n, _)| n)
+}
+
+/// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
+/// them all. What it read is stored either way; the next pass skips those files.
+pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(usize, bool), String> {
     let label = crate::applog::base(&path).to_string();
     crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_job_task(
+    let (n, complete) = crate::tasks::run_job_task_noting(
         crate::tasks::Spec {
             kind: "exif",
             label: format!("Reading camera info {label}"),
@@ -1567,7 +1619,8 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
             let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
-            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under_with(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n))
+            let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
+            let rows: Vec<storylight_catalog::ExifRow> = read
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {
                     model: f.model.clone(),
@@ -1594,15 +1647,25 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
                 Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
                 Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
             }
-            Ok(n)
+            // the camera facts are tags too: put them in the search index's tags line (#697)
+            crate::tag_index::refresh_under(&catalog, &dir);
+            Ok((n, complete))
         },
+        |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },
     )
     .await?;
     crate::applog::proc(&format!(
-        "exif pass DONE: {label} — {n} new in {:.0} ms",
+        "exif pass {}: {label} — {n} new in {:.0} ms",
+        if complete { "DONE" } else { "PAUSED" },
         t0.elapsed().as_secs_f64() * 1000.0
     ));
-    Ok(n)
+    Ok((n, complete))
+}
+
+/// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
+#[tauri::command(async)]
+pub fn library_exif_idle() {
+    crate::exif_queue::idle();
 }
 
 /// Image-stats pass (#120 develop-state tags): store each frame's tone
@@ -2506,7 +2569,26 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
         exif: rec.exif_json.and_then(|j| serde_json::from_str(&j).ok()),
         stats: rec.stats_json.and_then(|j| serde_json::from_str(&j).ok()),
         decode_error: rec.decode_error,
+        tag_corrections: tag_corrections_of(cat, path),
     }
+}
+
+/// One photo's hand corrections of its tags (#691), in the shape [`lib::tags::FrameTags::corrected`] takes. A catalog read
+/// that fails is no corrections (the tags are then the analysis's own).
+pub(crate) fn tag_corrections_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::tags::TagCorrections {
+    corrections_from(cat.tag_edits_of(path).unwrap_or_default())
+}
+
+/// The corrections among a photo's stored edits.
+pub(crate) fn corrections_from(edits: std::collections::BTreeMap<String, storylight_catalog::TagEdit>) -> lib::tags::TagCorrections {
+    let mut c = lib::tags::TagCorrections::default();
+    for (tag, edit) in edits {
+        match edit {
+            storylight_catalog::TagEdit::Add => c.add.push(tag),
+            storylight_catalog::TagEdit::Remove => c.remove.push(tag),
+        }
+    }
+    c
 }
 
 /// Everything measured or derived about one frame, grouped into sections (the
@@ -2841,6 +2923,64 @@ mod new_collection_tests {
 mod seed_fact_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// #256: the read behind `library_open` (the first paint, and every reload after an undo, a recycle or a stack
+    /// fact) never parses a sidecar; only the seed does.
+    #[test]
+    fn opening_the_stacks_reads_no_sidecar() {
+        let root = std::env::temp_dir().join(format!("sl-open-noseed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let media = shoot.join("IMG_000.CR3");
+        std::fs::write(&media, b"raw").unwrap();
+        storylight_catalog::xmp::write_sidecar(
+            &media,
+            &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+        )
+        .unwrap();
+        let dir = shoot.to_string_lossy().into_owned();
+        let flags = |c: &storylight_catalog::Catalog| c.flags_under(&dir).unwrap().values().copied().collect::<Vec<i8>>();
+
+        open_stacks(&cat, &dir).unwrap();
+        assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
+        seed_sidecars(&cat, &dir);
+        assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The seed now lands a moment AFTER the first paint: a flag the user presses in that moment is newer than the
+    /// sidecar on disk (it is written behind), and the seed must not take the sidecar's older word over it.
+    #[test]
+    fn a_flag_pressed_between_the_first_paint_and_the_seed_is_not_overwritten_by_it() {
+        let root = std::env::temp_dir().join(format!("sl-seed-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (a, b) = (shoot.join("IMG_000.CR3"), shoot.join("IMG_001.CR3"));
+        for m in [&a, &b] {
+            std::fs::write(m, b"raw").unwrap();
+            // Lightroom's pick, on disk before the window opened
+            storylight_catalog::xmp::write_sidecar(
+                m,
+                &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+            )
+            .unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // the sidecars are older than what follows
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap(); // the first paint
+        // the user rejects one photo before the seed has run
+        cat.set_flag(&a.to_string_lossy(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        seed_sidecars(&cat, &dir);
+        let flags = cat.flags_under(&dir).unwrap();
+        let flag_of = |p: &std::path::Path| flags.get(&storylight_catalog::canon(&p.to_string_lossy())).copied();
+        assert_eq!(flag_of(&a), Some(-1), "the reject pressed after the paint stands: {flags:?}");
+        assert_eq!(flag_of(&b), Some(1), "the photo nobody touched takes Lightroom's pick");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// XMP-22: the flags a sidecar seed changes are announced like any other flag change.
     #[test]

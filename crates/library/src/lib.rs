@@ -931,21 +931,48 @@ pub fn read_exif_under_with(
     total: &(dyn Fn(usize) + Sync),
     after: &(dyn Fn(usize) + Sync),
 ) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
+    read_exif_under_stoppable(dir, skip, total, after, &|| false).0
+}
+
+/// As [`read_exif_under_with`], and `stop` is asked before each file: once it says yes no further file is read and
+/// what was read so far comes back, with `false` for "not all of them" (#692). A stopped pass loses nothing: the caller
+/// stores what came back, and the next pass skips those files (they have dimensions by then) and reads the rest.
+pub fn read_exif_under_stoppable(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+    total: &(dyn Fn(usize) + Sync),
+    after: &(dyn Fn(usize) + Sync),
+    stop: &(dyn Fn() -> bool + Sync),
+) -> (Vec<(String, storylight_ingest::capture::ExifFacts)>, bool) {
     let todo = media_under(dir, skip);
     total(todo.len());
+    read_exif_paths(&todo, &|p: &Path| storylight_ingest::capture::read_exif(p), stop, after)
+}
+
+/// The reading loop of [`read_exif_under_stoppable`], with the reader passed in so a test can make it slow.
+fn read_exif_paths(
+    todo: &[PathBuf],
+    read: &(dyn Fn(&Path) -> Option<storylight_ingest::capture::ExifFacts> + Sync),
+    stop: &(dyn Fn() -> bool + Sync),
+    after: &(dyn Fn(usize) + Sync),
+) -> (Vec<(String, storylight_ingest::capture::ExifFacts)>, bool) {
     if todo.is_empty() {
-        return Vec::new();
+        return (Vec::new(), true);
     }
     let done = std::sync::atomic::AtomicUsize::new(0);
-    index_pool().install(|| {
+    let rows = index_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
-                let facts = storylight_ingest::capture::read_exif(p);
+                if stop() {
+                    return None;
+                }
+                let facts = read(p);
                 after(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                 Some((storylight_ingest::pathkey::key_from_path(p), facts?))
             })
             .collect()
-    })
+    });
+    (rows, done.load(std::sync::atomic::Ordering::Relaxed) == todo.len())
 }
 
 /// Fingerprint a single frame: identity from fs metadata, signature from the
@@ -1625,6 +1652,8 @@ pub fn analyze_image(path: &str) -> Option<ImageStats> {
 /// one names the *current look* so the answer to "which way, how much?" is a
 /// search, not a guess. Derived on read (no storage of the tags themselves).
 pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
+    /// A corner more than this much darker than its edges (#689): well beyond a lens's own vignetting (70% of the picture inside it, so 0.30).
+    const DARK_CORNERS: f64 = 0.75;
     let mut t: Vec<&'static str> = Vec::new();
     if s.luma_mean < 60.0 {
         t.push("underexposed");
@@ -1636,6 +1665,9 @@ pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
     }
     if s.clip_low > 0.05 {
         t.push("crushed-blacks");
+    }
+    if s.corner_dark > DARK_CORNERS {
+        t.push("dark-corners");
     }
     if s.luma_std < 40.0 {
         t.push("flat");
@@ -1839,6 +1871,10 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
 /// blink or a held pose.
 fn rank_parts_in(m: &analysis::Measured, burst: rubric::face::Burst) -> (f32, f32, f32, f32, f32) {
     use rubric::Rubric;
+    // Nothing measured: no neutral guesses to average into a middling rank (#373).
+    if m.is_unmeasured() {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
     let face = m.subjects.as_ref().and_then(rubric::face::judged);
     // With a judged face, the sharpness that ranks the frame is the face's
     // (`FaceSharpnessRank`): in a burst of a person, the frame to keep is the
@@ -1912,6 +1948,35 @@ mod rank_tests {
 
     fn frame(best_region: f64) -> analysis::Measured {
         analysis::Measured { sharp: Some(Sharpness { overall: best_region / 2.0, best_region }), tone: Some((0.8, 0.6, 0.5)), ..Default::default() }
+    }
+
+    /// #373: a frame that could not be measured (a truncated file from a failed card copy) is not a clean
+    /// 4.0 with a middling rank: it says so, scores nothing and ranks below every measured frame, so
+    /// in a burst of soft frames and one broken file the broken one never wins.
+    #[test]
+    fn an_unmeasured_frame_scores_zero_ranks_last_and_says_so() {
+        let measured: std::collections::BTreeMap<String, analysis::Measured> = [
+            ("soft1.cr3", frame(30.0)),
+            ("soft2.cr3", frame(35.0)),
+            ("soft3.cr3", frame(25.0)),
+            ("broken.cr3", analysis::Measured { undecodable: true, ..Default::default() }),
+            ("never.cr3", analysis::Measured::default()),
+        ]
+        .into_iter()
+        .map(|(n, m)| (n.to_string(), m))
+        .collect();
+        let q = quality_in_stacks(&measured, &[]);
+        let best_soft = ["soft1.cr3", "soft2.cr3", "soft3.cr3"].iter().map(|n| q[*n].rank_score).fold(f32::MIN, f32::max);
+        for n in ["broken.cr3", "never.cr3"] {
+            assert_eq!(q[n].score, 0.0, "{n}: not a clean 4.0");
+            assert!(q[n].issues.iter().any(|i| i.kind == "unmeasured"), "{n}: the issue is listed: {:?}", q[n].issues);
+            assert_eq!(q[n].rank_score, 0.0, "{n}");
+            assert!(q[n].rank_score < best_soft, "{n} must rank below even the softest measured frame ({best_soft})");
+        }
+        assert!(q["soft1.cr3"].issues.iter().all(|i| i.kind != "unmeasured"), "a measured frame is never called unmeasured");
+        // the same through the single-frame path the metrics tool uses
+        assert!(issues_of(&measured["broken.cr3"]).iter().any(|i| i.kind == "unmeasured"));
+        assert_eq!(rank_parts(&measured["broken.cr3"]).4, 0.0);
     }
 
     fn face(sharp: f64, eyes: Option<subjects::Eyes>) -> subjects::Face {
@@ -2195,6 +2260,14 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
 
 /// [`issues_of`] for a frame whose place in its burst is `burst`.
 fn issues_in(m: &analysis::Measured, burst: rubric::face::Burst) -> Vec<Issue> {
+    // A frame that could not be measured has no other issue to find, and is not clean (#373).
+    if m.is_unmeasured() {
+        return vec![Issue {
+            kind: "unmeasured".into(),
+            score: 0.0,
+            detail: if m.undecodable { "could not be read, so it was not measured".into() } else { "not measured yet".into() },
+        }];
+    }
     let mut issues = Vec::new();
     if let Some(s) = m.sharp {
         let score = sharpness_score(s.best_region);
@@ -3203,3 +3276,47 @@ mod shared_downscale_tests {
     }
 }
 
+
+#[cfg(test)]
+mod exif_stop_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    /// A stopped pass reads no further file, hands back what it read, and a second pass over the files that are left
+    /// reads each of them once: no file is read twice, none is lost (#692).
+    #[test]
+    fn a_stopped_exif_pass_keeps_what_it_read_and_the_next_one_reads_only_the_rest() {
+        let files: Vec<PathBuf> = (0..60).map(|i| PathBuf::from(format!("E:/stop/{i:02}.cr3"))).collect();
+        let reads = Mutex::new(Vec::<PathBuf>::new());
+        let slow = |p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            reads.lock().unwrap().push(p.to_path_buf());
+            Some(storylight_ingest::capture::ExifFacts::default())
+        };
+        let stop = AtomicBool::new(false);
+        // the open collection is switched to once five files have been read
+        let stop_after_five = || {
+            if reads.lock().unwrap().len() >= 5 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            stop.load(Ordering::Relaxed)
+        };
+        let (first, complete) = read_exif_paths(&files, &slow, &stop_after_five, &|_| {});
+        let read_first = reads.lock().unwrap().len();
+        assert!(!complete, "it stopped");
+        assert_eq!(first.len(), read_first, "everything read came back");
+        assert!(read_first >= 5 && read_first < 5 + 2 * index_pool().current_num_threads(), "it stopped within one file per worker: {read_first}");
+
+        let have: std::collections::HashSet<String> = first.iter().map(|(k, _)| k.clone()).collect();
+        let rest: Vec<PathBuf> = files.iter().filter(|p| !have.contains(&storylight_ingest::pathkey::key_from_path(p))).cloned().collect();
+        let (second, complete) = read_exif_paths(&rest, &slow, &|| false, &|_| {});
+        assert!(complete);
+        assert_eq!(first.len() + second.len(), files.len(), "every file has its facts");
+        let mut all: Vec<PathBuf> = reads.lock().unwrap().clone();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), files.len(), "and no file was read twice");
+        assert_eq!(reads.lock().unwrap().len(), files.len());
+    }
+}

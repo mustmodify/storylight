@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, mask, models, name, order, preset, stack};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync, tag};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -146,6 +146,8 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Cover { collection, cover } => cover::publish_changed(collection, cover.as_deref()),
             Fact::HdrRegions { merge } => hdr_region::publish_changed(merge),
             Fact::Caption { path, caption } => caption::publish_changed(path, caption.as_deref()),
+            Fact::Label { path, slot } => label::publish_changed(path, *slot),
+            Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
         }
     }
 }
@@ -192,7 +194,7 @@ const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type
 const STACK_RESET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"params":{"type":"object","description":"Grouping parameters."},"actor":{"type":"string"}},"required":["path"]}"#;
 const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string"},"cover":{"type":["string","null"],"description":"The frame path to pin; empty or null unpins."},"actor":{"type":"string"}},"required":["collection"]}"#;
 const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"One photo's gesture: its path, with before and after."},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"paths":{"type":"array","items":{"type":"string"},"description":"Several photos at once, with settings: one change, one undo step in the library history."},"settings":{"type":"object","description":"With paths: the Develop settings to put on each."},"mode":{"type":"string","enum":["set","add"],"description":"With paths: set (default) or add to each photo's own value."},"actor":{"type":"string"}}}"#;
-const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"}}}"#;
+const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"},"expected":{"type":"integer","description":"The history entry id the sender means: refused (status stale) unless it is the one on top."},"own_only":{"type":"boolean","description":"Refused (status not_yours) unless the step on top was made by the same actor."}}}"#;
 
 const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
 const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
@@ -206,6 +208,10 @@ const MODELS_LIST_AGENT: Agent = Agent {
 const MODELS_DOWNLOAD_AGENT: Agent = Agent {
     about: "Download one AI model that is not installed (see models_list for the ids, sizes and what is missing). It runs as a task (progress in the Tasks panel, cancellable) and each file is kept only if its size and sha256 are exactly the expected ones. Refused when it would leave the drive under 20 GB free, for an unknown id, and for a model that ships with the app. A download is a large network transfer on the user's connection: do it only when the user asked for it, and tell them the size first.",
     params: r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"],"additionalProperties":false}"#,
+};
+const SYNC_AGENT: Agent = Agent {
+    about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
 };
 const MODELS_DOWNLOAD_PARAMS: &str = r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"]}"#;
 
@@ -223,17 +229,21 @@ const MASK_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
 };
 
-const PRESET_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the preset (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
-const PRESET_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
+const PRESET_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the preset (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the preset matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
+const PRESET_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
 const PRESET_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."}},"required":["name"]}"#;
 
 const PRESET_SAVE_AGENT: Agent = Agent {
-    about: "Save a photo's Develop settings as a named preset, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's presets are listed in Develop and by develop_preset_list; apply one with develop_preset_run. This saves a look, it changes no photo.",
+    about: "Save a photo's Develop settings as a named preset, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's presets are listed in Develop and by develop_preset_list; apply one with develop_preset_run. A preset that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the preset."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
 };
 const PRESET_APPLY_AGENT: Agent = Agent {
-    about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+    about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A preset that matches a look solves each photo's Light and Colour sliders to reach it (about a second a photo) and answers per photo with the values, the residual and whether it matched; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+};
+const AUTO_AGENT: Agent = Agent {
+    about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to run Auto on."},"pooled":{"type":"boolean","description":"Give every photo the same values (the middle photo's), for a stack or burst."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 const PRESET_REMOVE_AGENT: Agent = Agent {
     about: "Delete a saved Develop preset by name (see develop_preset_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
@@ -255,13 +265,13 @@ const STACK_AGENT: Agent = Agent {
 };
 
 const UNDO_AGENT: Agent = Agent {
-    about: "Undo the newest applied change in the library history - whoever made it, you or the user - exactly as Ctrl+Z in the app does. Refuses (and drops that step) if anything it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library. Pass collection_id + filename to undo one photo's newest Develop edit instead.",
-    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
+    about: "Undo the newest applied change in the library history. By default it undoes only YOUR OWN newest step: if the user's step is on top (they pressed a key while you were thinking) nothing is changed and the reply says whose step is on top and what it was. To undo a step on purpose, pass `step`, the id of the history_list entry, which must be the newest. Refuses (and drops that step) if anything it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library. Pass collection_id + filename to undo one photo's newest Develop edit instead.",
+    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"step":{"type":"integer","description":"The id of the history_list entry you mean, which must be the newest. If another step is on top now (the user made one while you were thinking) nothing is changed and the reply says whose step is on top."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
 };
 
 const REDO_AGENT: Agent = Agent {
-    about: "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. Only possible until a new change is made. This changes the library. Pass collection_id + filename to redo on one photo's Develop history instead.",
-    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
+    about: "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. By default it redoes only YOUR OWN step; pass `step` (the history_list id) to redo a step on purpose, which must be the next one to redo. Only possible until a new change is made. This changes the library. Pass collection_id + filename to redo on one photo's Develop history instead.",
+    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"step":{"type":"integer","description":"The id of the history_list entry you mean, which must be the next to redo. If another step is next, nothing is changed and the reply says whose it is."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
 };
 
 const NAME_AGENT: Agent = Agent {
@@ -299,6 +309,16 @@ const CAPTION_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
 };
 
+const TAG_AGENT: Agent = Agent {
+    about: "Correct the tags of photos by hand: `add` gives photos a tag the analysis did not (bird, spoon: a word the detectors do not know is fine), `remove` takes away one it gave (a wrong dark-corners or person), `clear` puts a tag back to what the analysis says. Tags are lower case with hyphens (Sports Ball is sports-ball). Corrections live in the catalog (not the Lightroom sidecar), survive re-measuring, and show in photo_search, frame_list (a hand-added tag reads `bird (yours)`, a removed one `removed: bear`) and the Analysis Tags card. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to correct tags.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const LABEL_AGENT: Agent = Agent {
+    about: "Set, or clear, the color label of photos: one of red, yellow, green, blue or purple, the labels Lightroom has (keys 6 to 9 on red to blue), kept in the catalog and written to the photo's Lightroom sidecar as its label. Pass `label` (a color word; null clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for labels.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."}},"required":["collection_id","filenames","label"],"additionalProperties":false}"#,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -316,6 +336,23 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(FLAG_AGENT),
     },
     CommandSpec {
+        id: "photo.label.set",
+        label: "Set color label",
+        menu: &[],
+        bindings: &[
+            Binding { action: "red", label: "Red label", keys: &["6"], params: r#"{"label":"red"}"# },
+            Binding { action: "yellow", label: "Yellow label", keys: &["7"], params: r#"{"label":"yellow"}"# },
+            Binding { action: "green", label: "Green label", keys: &["8"], params: r#"{"label":"green"}"# },
+            Binding { action: "blue", label: "Blue label", keys: &["9"], params: r#"{"label":"blue"}"# },
+            Binding { action: "purple", label: "Purple label", keys: &[], params: r#"{"label":"purple"}"# },
+            Binding { action: "unlabel", label: "Clear color label", keys: &[], params: r#"{"label":null}"# },
+        ],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."},"actor":{"type":"string"}},"required":["paths","label"]}"#,
+        enabled: always,
+        run: |c| label::run(c.msg),
+        mcp: Some(LABEL_AGENT),
+    },
+    CommandSpec {
         id: "photo.caption.set",
         label: "Set caption",
         menu: &[],
@@ -324,6 +361,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
+    },
+    CommandSpec {
+        id: "photo.tag.set",
+        label: "Set tags",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| tag::run(c),
+        mcp: Some(TAG_AGENT),
     },
     CommandSpec {
         id: "stack.set",
@@ -361,7 +408,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         menu: &[],
         bindings: &[],
         params: STACK_RESET_PARAMS,
-        enabled: always,
+        enabled: stack::reset_enabled,
         run: |c| stack::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
         mcp: Some(RESET_AGENT),
     },
@@ -394,6 +441,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::wb_eyedropper_run,
         mcp: Some(WB_EYEDROPPER_AGENT),
+    },
+    CommandSpec {
+        id: "develop.auto.run",
+        label: "Auto",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        enabled: always,
+        run: auto::run,
+        mcp: Some(AUTO_AGENT),
     },
     CommandSpec {
         id: "models.list",
@@ -476,6 +533,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(PRESET_REMOVE_AGENT),
     },
     CommandSpec {
+        id: "settings.open",
+        label: "Open Settings",
+        menu: &[],
+        bindings: &[Binding { action: "openSettings", label: "Open Settings", keys: &["ctrl+,"], params: "{}" }],
+        params: r#"{"type":"object","properties":{"section":{"type":"string","description":"The section to show (import, organize, culling, develop, export, keyboard, integrations, advanced)."}}}"#,
+        enabled: always,
+        // the Settings tab is a screen: the command asks the screen to show it, at the section named if any
+        run: |c| {
+            crate::bus_bridge::publish("settings.requested", json!({ "section": c.msg.payload.get("section").cloned().unwrap_or(Value::Null) }));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
         id: "develop.copy.open",
         label: "Copy settings",
         menu: &[],
@@ -550,6 +621,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, true).map(Run::Done),
         mcp: Some(REDO_AGENT),
+    },
+    CommandSpec {
+        id: "library.sync.run",
+        label: "Synchronize",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: sync::enabled,
+        run: sync::run,
+        mcp: Some(SYNC_AGENT),
     },
     CommandSpec {
         id: "hdr.merge.run",
@@ -704,6 +785,9 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
     ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
     hdr::init(cat.clone());
+    sync::init(cat.clone());
+    crate::exif_queue::init(cat.clone());
+    crate::tag_index::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
@@ -899,7 +983,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 8, "pick, reject, unflag, cover, copy settings, paste settings, the crop tool and the eyedropper are the bound actions");
+        assert_eq!(seen, 15, "pick, reject, unflag, the six color label actions, cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
@@ -1094,6 +1178,102 @@ mod tests {
         assert_eq!(send(Value::Null).unwrap()["count"], 2, "null clears");
         assert_eq!(caption(a), None);
         assert!(send(json!(7)).is_err(), "a caption that is not text is refused, not taken as a clear");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #691: a tag correction on several photos is one step; a tag the photo already has records nothing; a removed tag
+    /// stays gone when the stats are measured again; undo and redo put it back; an empty tag is an error.
+    #[test]
+    fn a_tag_correction_is_one_undo_step_and_survives_a_remeasure() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
+        for p in [a, b] {
+            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+        }
+        let measure = || {
+            let dark = storylight_library::ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
+            cat.set_stats_rows(&[storylight_catalog::StatsRow { path: a.into(), stats_json: serde_json::to_string(&dark).unwrap() }]).unwrap();
+        };
+        measure();
+        let tags_of = |p: &str| {
+            let stats = cat.photo_record(p).unwrap().and_then(|r| r.stats_json);
+            let c = crate::library_cmds::tag_corrections_of(&cat, p);
+            storylight_library::tags::FrameTags::stored(p, None, stats.as_deref(), &c)
+        };
+        assert!(tags_of(a).problems.contains(&"underexposed".to_string()), "the analysis gives a underexposed");
+        let send = |v: Value| {
+            let mut payload = v;
+            payload["paths"] = json!([a, b]);
+            execute(find("photo.tag.set").unwrap(), &cat, storylight_bus::bus(), &Message::backend("photo.tag.set", payload))
+        };
+        let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
+        let before = steps(&cat);
+        assert_eq!(send(json!({"add": ["Bird"]})).unwrap()["count"], 2);
+        assert_eq!(steps(&cat), before + 1, "two photos, one step");
+        assert_eq!(tags_of(b).objects, ["animal", "bird"], "a hand-added animal class brings animal");
+        assert_eq!(tags_of(b).added, ["bird"]);
+        assert_eq!(send(json!({"add": ["bird"]})).unwrap()["count"], 0, "the same tag again changes nothing");
+        assert_eq!(send(json!({"add": ["underexposed"]})).unwrap()["count"], 1, "b lacks it, a has it: only b changes");
+        assert_eq!(steps(&cat), before + 2, "adding what a photo already has records nothing for that photo");
+        assert_eq!(cat.tag_edits_of(a).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
+
+        assert_eq!(send(json!({"remove": ["underexposed"]})).unwrap()["count"], 2);
+        assert_eq!(tags_of(a).removed, ["underexposed"]);
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()));
+        measure();
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()), "a removed tag stays gone after the stats are measured again");
+
+        let undo = Message::backend("history.undo", json!({"scope": "library"}));
+        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        assert!(tags_of(a).all().contains(&"underexposed".to_string()), "undo gives the analysis's tag back");
+        let redo = Message::backend("history.redo", json!({"scope": "library"}));
+        execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
+        assert!(!tags_of(a).all().contains(&"underexposed".to_string()), "redo removes it again");
+
+        assert_eq!(send(json!({"remove": ["bird"]})).unwrap()["count"], 2, "removing a hand-added tag drops the addition");
+        assert_eq!(tags_of(b).objects, Vec::<String>::new(), "and the animal it brought");
+        assert!(send(json!({"add": ["  "]})).is_err(), "an empty tag is refused");
+        assert!(send(json!({})).is_err(), "no tag named");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #111: a colour label on several photos is one step, a repeat records nothing, undo and redo put it back,
+    /// and a word that is not a colour is refused rather than read as a clear.
+    #[test]
+    fn a_color_label_is_one_undo_step_for_all_its_photos() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-label-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
+        for p in [a, b] {
+            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+        }
+        let spec = find("photo.label.set").unwrap();
+        let send = |label: Value| {
+            let m = Message::backend("photo.label.set", json!({"paths": [a, b], "label": label}));
+            execute(spec, &cat, storylight_bus::bus(), &m)
+        };
+        let label = |p: &str| cat.transaction(|tx| tx.label_of(p)).unwrap();
+        let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
+        let before = steps(&cat);
+        assert_eq!(send(json!("green")).unwrap()["count"], 2);
+        assert_eq!((label(a), label(b)), (Some(3), Some(3)));
+        assert_eq!(steps(&cat), before + 1, "two photos, one step");
+        assert_eq!(send(json!("green")).unwrap()["count"], 0, "the same label again changes nothing");
+        assert_eq!(steps(&cat), before + 1, "...and is not a step");
+        let undo = Message::backend("history.undo", json!({"scope": "library"}));
+        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        assert_eq!((label(a), label(b)), (None, None), "one undo takes both back");
+        let redo = Message::backend("history.redo", json!({"scope": "library"}));
+        execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
+        assert_eq!(label(b), Some(3));
+        assert_eq!(send(Value::Null).unwrap()["count"], 2, "null clears");
+        assert!(send(json!("pink")).is_err() && send(json!("Green")).is_err(), "not a colour word: refused, not a clear");
+        assert_eq!(label(a), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

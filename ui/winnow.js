@@ -173,11 +173,11 @@ function winnowRecalled(id) {
 /// Called as a drawer opens for `g`: the header button and the remembered mode.
 function winnowMount(loupe, g) {
   winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end) };
-  const btn = loupe.querySelector('[data-act="winnow"]');
-  if (btn) {
-    btn.textContent = WINNOW_WORDS.button;
-    btn.title = WINNOW_WORDS.buttonTitle;
-    btn.onclick = () => winnowToggle();
+  // The Utilities card's Winnow row (#672): the same act as the W key.
+  const row = loupe.querySelector('[data-util="winnow"]');
+  if (row) {
+    row.parentElement.title = WINNOW_WORDS.buttonTitle;
+    row.onchange = () => winnowToggle(row.checked);
   }
   if (winnowRecalled(winnowState.id)) winnowState.on = true;
   winnowPaintHeader();
@@ -241,11 +241,16 @@ function winnowPaintHeader() {
     const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
     setWindowTitle(openCollection.name, winnowState.title, winnowState.on ? WINNOW_WORDS.page(page, pages) : "");
   }
-  const btn = loupe.querySelector('[data-act="winnow"]');
-  if (btn) btn.classList.toggle("on", winnowState.on);
+  // The Winnow row of the Utilities card reads as on, and so does the Utilities button, so there is a way back
+  // besides Esc.
+  const row = loupe.querySelector('[data-util="winnow"]');
+  if (row) row.checked = winnowState.on;
+  loupe.querySelector('[data-menu="stack-utilities"] .hbtn')?.classList.toggle("on", winnowState.on);
   const nav = loupe.querySelector(".winnow-nav");
   if (!nav) return;
   nav.hidden = !winnowState.on;
+  const foot = loupe.querySelector(".loupe-foot");
+  if (foot) foot.hidden = !winnowState.on; // pages are below the photos, and only while Winnow is on
   if (!winnowState.on) return;
   const pages = winnowPages(winnowPassFigures()).length || 1;
   const page = Math.min(winnowState.page, pages - 1) + 1;

@@ -43,7 +43,9 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 
 - `settings` — key/value; the app settings as one JSON blob under `app`.
 - `collections` — path (UNIQUE NOCASE), display name, source (`import` or
-  `registered`).
+  `registered`), `missing_since` (v22, #686: the unix time a Synchronize first
+  found the folder gone from the disk, NULL while it is there; nothing is
+  deleted for it, and it clears when the folder returns).
 - `photos` — path (UNIQUE NOCASE, stored lowercased), flag (−1/0/1),
   `label_slot`, `xmp_dirty`, collection back-reference, plus per-photo analysis
   written by the background passes: `captured_at` (EXIF capture time, v8),

@@ -5,8 +5,9 @@
 //   /pick 5811                   a photo by filename   /name . golden hour
 //   /show pn                     view words: /search /s, /winnow, /show, /back
 //
-// The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
-// and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
+// The strip hovers over the page (fixed, popover tier), so the page under it stays put. In Develop
+// it floats the same way, over the photo's native window, which has a hole cut in it where the
+// strip is (paletteSyncCutout) because that window paints above every HTML element.
 // This file is the component. The word table and the matching are in ui/palette-words.js
 // (pure, tested on their own); what is open and selected is answered by hooks in
 // ui/library.js (paletteTargets, paletteSelection, paletteStacks, markTarget, paletteGoTo).
@@ -45,7 +46,11 @@ const palette = {
   registry: null, // command_list's reply by id, when it has arrived
   // The "elsewhere" tier (section 3a): the rest of the library, searched once you stop typing.
   // `hits` belong to the text `q`; `timer` is the pause that fetches them.
-  searchWideAfterMs: paletteSetting("searchWideAfterMs", 5000),
+  // The tags of the photos in view, asked for once per set of photos (#691): `key` says which set, `map` is path key -> tags.
+  tags: { key: null, map: new Map() },
+  searchWideAfterMs: paletteSetting("searchWideAfterMs", 150), // the index answers in milliseconds (#697)
+  // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
+  searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
 };
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
@@ -118,8 +123,30 @@ function paletteCompute(text) {
 
   if (!p.spaced) {
     palette.lock = null;
-    const rows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
-    if (cands.length > PALETTE_ROWS) rows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    // A word that matches no command well is a search (#695): the library's collections first, then stacks and photos,
+    // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
+    const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
+    const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
+    const cmdRows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    if (cands.length > PALETTE_ROWS) cmdRows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    if (q) {
+      const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
+      const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
+      const rows = [...wide, ...palettePhotoRows(here), ...cmdRows];
+      const at = rows[palette.sel];
+      const first = cands[0];
+      const plan = at && at.kind === "else"
+        ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word: "search" }
+        : at && at.kind === "photo"
+        ? { run: () => paletteGoTo(at.frame.path), what: "search", word: "search" }
+        : at && at.kind === "command"
+        ? paletteStageB(at.entry, "", p).plan
+        : first && !wide.length
+        ? paletteStageB(first, "", p).plan
+        : { error: `no command matches "${q}"` };
+      return { p, rows, plan, entry: at && at.kind === "command" ? at.entry : first, stage: "command", marks: here.map((f) => f.path), implicitQ: q };
+    }
+    const rows = cmdRows;
     if (!cands.length) rows.push({ kind: "note", label: `no command matches "${p.cmdTok}"` });
     const first = cands[Math.min(palette.sel, cands.length - 1)];
     const plan = first ? paletteStageB(first, "", p).plan : { error: `no command matches "${p.cmdTok}"` };
@@ -160,17 +187,23 @@ function palettePhotoRows(frames, max = PALETTE_ROWS) {
 
 /// The "elsewhere" rows for `q`, once its hits have arrived: a divider, then the hits grouped
 /// by collection (at most 3 each, then "+N more"), 8 rows in all. Nothing until the pause is over.
-function paletteElseRows(q) {
-  if (palette.else.q !== q) return [];
-  const rows = [{ kind: "divider", label: "elsewhere in the library" }];
-  if (!palette.else.hits.length) return [...rows, { kind: "note", label: "nothing elsewhere" }];
+function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
+  // Still waiting for the library: say so, instead of letting a quiet list read as "nothing found" (#696).
+  if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
+  const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
+  if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
   const groups = new Map();
-  for (const h of palette.else.hits) {
+  // collections first, then stacks, then photos
+  const order = { collection: 0, stack: 1, photo: 2 };
+  // exact hits before loose (typo) ones, then collections, stacks, photos
+  const hits = palette.else.hits.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
+  for (const h of hits) {
     if (!groups.has(h.collection)) groups.set(h.collection, []);
     groups.get(h.collection).push(h);
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
-  const label = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
     for (const h of hits.slice(0, 3)) shown.push({ kind: "else", hit: h, label: label(h) });
@@ -179,11 +212,41 @@ function paletteElseRows(q) {
   return [...rows, ...shown.slice(0, PALETTE_ROWS)];
 }
 
+/// The tags of a photo in view, lower case; none until the lookup has answered.
+function paletteTagsOf(f) {
+  return palette.tags.map.get(pathKey(f.path)) || [];
+}
+
+/// Ask for the tags of the photos in view when a search starts, once for the same set of photos (#691). The answer
+/// redraws the list, so a search for "bird" finds a photo tagged bird, by the analysis or by hand.
+function paletteEnsureTags() {
+  const paths = paletteTargets(true).map((f) => f.path);
+  const key = `${paths.length}|${paths[0] || ""}|${paths[paths.length - 1] || ""}`;
+  if (palette.tags.key === key || !paths.length) return;
+  palette.tags = { key, map: new Map() };
+  invoke("frames_tags", { paths })
+    .then((m) => {
+      if (palette.tags.key !== key) return;
+      palette.tags.map = new Map(Object.entries(m || {}).map(([p, t]) => [pathKey(p), t]));
+      if (palette.open) paletteDraw();
+    })
+    .catch(() => {});
+}
+
+if (window.Bus) {
+  // A correction (the card, /tag, Claude, an undo) changes what a photo is tagged: ask again next time.
+  window.Bus.on("photo.tag.changed", () => {
+    palette.tags = { key: null, map: new Map() };
+  });
+}
+
 /// Restart the pause when the search text changes; when it is over, ask the catalog. Called as
 /// you type, never on a redraw, so moving the highlight does not restart it.
 function paletteWatch() {
   const c = palette.view;
-  const q = c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
+  const q = c && c.implicitQ ? c.implicitQ : c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
+  const wait = c && c.implicitQ ? palette.searchImplicitAfterMs : palette.searchWideAfterMs;
+  if (q) paletteEnsureTags();
   if (palette.else.q === q || (palette.else.pending === q && q)) return;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
@@ -197,7 +260,7 @@ function paletteWatch() {
         paletteDraw();
       })
       .catch(() => {});
-  }, palette.searchWideAfterMs);
+  }, wait);
 }
 
 /// The second stage: a command is chosen and `rest` is the target and the value.
@@ -208,11 +271,11 @@ function paletteStageB(entry, rest, p, spaced = false) {
   // ---- view words: no target, the rest of the line is the value ----------
   if (entry.view === "search") {
     const q = rest.trim();
-    const hits = q ? paletteMatchPhotos(q, paletteTargets(true)) : [];
-    const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename" }];
-    if (q && !hits.length) rows.push({ kind: "note", label: `no photo here matches "${q}"` });
+    const hits = q ? paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf) : [];
+    const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename or a tag" }];
     const marks = hits.map((f) => f.path);
-    const wide = q ? paletteElseRows(q) : [];
+    // Nothing here: wait for the library before saying so (#696), and once its results show, the line is gone.
+    const wide = q ? paletteElseRows(q, { hereCount: hits.length }) : [];
     rows.push(...wide);
     const at = rows[palette.sel];
     const plan = at && at.kind === "else"
@@ -242,6 +305,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: ok ? "show the focused photo beside the stack" : "open a stack first" }],
       plan: ok ? { run: () => previewViewOpen(paletteFullTarget(g), g), what: "preview-view", word } : need("open a stack first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "previewFlip" || entry.view === "previewClose") {
+    const ok = views.library.classList.contains("active") && previewViewIsOpen();
+    const flip = entry.view === "previewFlip";
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? (flip ? "put the stack at the other side of the photo" : "close preview-view, the drawer stays") : "open preview-view first" }],
+      plan: ok ? { run: () => (flip ? previewViewFlip() : previewViewClose()), what: flip ? "swap" : "close preview-view", word } : need("open preview-view first"),
       entry,
       stage: "target",
       marks: [],
@@ -355,6 +430,29 @@ function paletteStageB(entry, rest, p, spaced = false) {
       } else if (!hit) plan = need(`no preset called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
       else plan = { topic: "develop.preset.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the preset ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
     }
+  } else if (entry.command === "photo.tag.set") {
+    // /tag <photo | .> <word>, /untag <photo | .> <word>: a hand correction of the tags (#691), one undo step. Several
+    // words may be given, separated by commas.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const words = (value || "").split(",").map((w) => w.trim()).filter(Boolean);
+      const adding = entry.mode !== "remove";
+      if (!words.length) plan = need(`${word} what? ${word} ${dot ? "." : targetTok} bird`);
+      else {
+        const n = paths.length;
+        plan = {
+          topic: "photo.tag.set",
+          payload: { paths, [adding ? "add" : "remove"]: words, actor: "user" },
+          what: `${adding ? "Tagged" : "Untagged"} ${n} photo${n === 1 ? "" : "s"} ${words.join(", ")}`,
+          word,
+        };
+      }
+    }
   } else if (entry.command === "stack.name.set") {
     const stacks = paletteStacks();
     if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);
@@ -384,6 +482,21 @@ function paletteStageB(entry, rest, p, spaced = false) {
 
 // ------------------------------------------------------------------ drawing
 
+/// The hole in Develop's photo window (#683): the native photo paints above every HTML element, so
+/// the strip's rectangle (the line, the status and the list, as they are now) is cut out of it and
+/// the page shows through. Sent only when it changed; nothing, or null, when the strip is closed or
+/// Develop is not showing.
+let paletteCut = "";
+function paletteSyncCutout() {
+  const el = $("palette");
+  const on = palette.open && views.develop.classList.contains("active") && !el.hidden;
+  const r = on ? el.getBoundingClientRect() : null;
+  const key = r ? `${r.x},${r.y},${r.width},${r.height}` : "";
+  if (key === paletteCut) return;
+  paletteCut = key;
+  invoke("set_viewport_cutout", r ? { x: r.x, y: r.y, w: r.width, h: r.height } : { x: null, y: null, w: null, h: null }).catch(() => {});
+}
+
 function paletteDraw() {
   const input = $("palette-input");
   let c = paletteCompute(input.value);
@@ -398,9 +511,10 @@ function paletteDraw() {
   }
   palette.view = c;
   const list = $("palette-list");
+  list.classList.toggle("grid", input.value === "");
   list.innerHTML = c.rows
     .map((r, i) => {
-      const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
+      const cls = `palette-row ${r.kind}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
       const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
@@ -410,12 +524,14 @@ function paletteDraw() {
   $("palette-status").classList.remove("error");
   list.querySelector(".palette-row.sel")?.scrollIntoView({ block: "nearest" });
   markTarget(c.marks);
+  paletteSyncCutout();
 }
 
 function paletteSay(text, isError = true) {
   const el = $("palette-status");
   el.textContent = text;
   el.classList.toggle("error", isError);
+  paletteSyncCutout();
 }
 
 // ------------------------------------------------------------------ doing
@@ -516,6 +632,7 @@ function paletteClose() {
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1 };
   $("palette").hidden = true;
+  paletteSyncCutout();
   markTarget([]);
   const back = palette.returnTo;
   palette.returnTo = null;
@@ -536,9 +653,44 @@ window.addEventListener("keydown", (e) => {
   paletteOpen();
 });
 
+// Esc closes the palette wherever focus is, text typed or not, and the screen behind it (Develop's Back, #613) does not
+// also hear it (#698). Capture phase, so nothing underneath sees the key first.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || !palette.open || e.isComposing) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    paletteClose();
+  },
+  true,
+);
+
+// A press anywhere outside the strip closes it without running anything, and the click that follows does not reach what
+// is under it (a tile select, a stack open): the other overlays do the same (#698).
+window.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!palette.open || (e.target.closest && e.target.closest("#palette"))) return;
+    paletteClose();
+    e.preventDefault();
+    e.stopPropagation();
+    const eat = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("click", eat, true);
+    };
+    window.addEventListener("click", eat, true);
+    setTimeout(() => window.removeEventListener("click", eat, true), 500);
+  },
+  true,
+);
+
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
   const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
+  const grid = $("palette-list").classList.contains("grid");
+  const across = grid ? getComputedStyle($("palette-list")).gridTemplateColumns.split(" ").length : 1;
   const move = (d) => {
     if (!pickable.length) return;
     const at = pickable.indexOf(palette.sel);
@@ -553,11 +705,17 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "ArrowDown":
       e.preventDefault();
       e.stopPropagation();
-      return move(1);
+      return move(across);
     case "ArrowUp":
       e.preventDefault();
       e.stopPropagation();
-      return move(-1);
+      return move(-across);
+    case "ArrowRight":
+    case "ArrowLeft":
+      if (!grid) return e.stopPropagation(); // in a line of text they move the caret
+      e.preventDefault();
+      e.stopPropagation();
+      return move(e.key === "ArrowRight" ? 1 : -1);
     case "Tab":
       e.preventDefault();
       e.stopPropagation();
@@ -590,6 +748,9 @@ $("palette-list").addEventListener("click", (e) => {
 });
 
 // The Settings choice (a select in the Settings dialog): applies at once, even while open.
+// The strip's size changes with fonts, wrapping and the window; the explicit syncs above cover the rest.
+if (typeof ResizeObserver === "function") new ResizeObserver(paletteSyncCutout).observe($("palette"));
+
 const paletteEdgeSelect = $("palette-edge");
 if (paletteEdgeSelect) {
   paletteEdgeSelect.value = paletteSetting("edge", "top");

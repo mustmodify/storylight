@@ -383,7 +383,9 @@ sends, so it is recorded in the library history and undoable — and it carries 
 lets an assistant reorganise stacks through the same `stack.set` and
 `stack.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
-as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
+as "assistant" there. The assistant's `history_undo` / `history_redo` act only on its own step (a user step
+that landed meanwhile is named in the reply and left alone, #379); `step`, the `history_list` id of the newest
+step, is the deliberate way to reverse any step. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
@@ -397,7 +399,7 @@ section 2; a waiting build lease whose agent goes an hour without a dev-tool cal
 naming it ends `timed_out`). The data is a separate SQLite file,
 `storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
 The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
-tab's read; saving Settings also writes the builds-at-once and worktree-folder
+tab's read; changing them in Settings also writes the builds-at-once and worktree-folder
 settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
@@ -620,8 +622,9 @@ and the catalog's flag, label, EXIF facts and decode error through
 `Catalog::photo_record`), and each `SectionPresenter` (`id`, `title`,
 `applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
 report without knowing any section, so a new section or row is a change to
-`presenter.rs` only. Sections today: Tags, Light (overall light, blown out,
-crushed and dark), Tone, Detail, Colour, People and faces, Person and Face
+`presenter.rs` only. Sections today: Tags, Light (the exposure score,
+brightness, highlights blown, shadows clipped, contrast; a collapsed Details),
+Detail, Colour, People and faces, Person and Face
 (only when one was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
 `frame_analysis_get`. A value nothing grades, or that could not be measured,
@@ -644,7 +647,19 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
-**Tone** (JW, 2026-08-30: he wants to see the tone measurements, and "yes
+**Hand corrections** (#691, `photo.tag.set`, `crates/catalog` `tag_edits`, schema v23): no tag is stored, so a
+correction is a short stored list per photo, `add` or `remove` per tag, applied on top of the derivation inside
+`FrameTags::stored` (`FrameTags::corrected`), which is why search, the listings and the Tags card all follow it and why
+re-measuring (stats, detector) never loses it. A word goes to the kind that owns it (a problem word to Problems, `person`
+to People, a look or camera word to its kind), else to Objects; an animal class brings `animal` as the detector does, and
+the last one leaving takes a derived `animal` with it. Removing a tag the analysis gave keeps it on the card, faded and
+struck through (click to restore); a hand-added tag has a pencil. A tag the photo already has is not stored as an addition.
+One request on any number of photos is one undo step (`Op::SetTag`, field `tags` in `last_change`). The Tags card has a
+cross on each chip and a "+" chip; the palette has `/tag` and `/untag` (several words separated by commas); Claude has
+`photo_tag_set` with `dry_run`, and `frame_list` marks `bird (yours)` and `removed: bear`. Corrections live in the
+catalog only: nothing goes to the XMP sidecar (keywords wait for SPEC L-5.3). Not built: searching tags from the palette.
+
+**Light** (it was Light and Tone until JW's "yes merge", 2026-10-03, #679; JW, 2026-08-30: he wants to see the tone measurements, and "yes
 consistent please": one brightness and contrast measurement, shown once):
 the one tone measurement, `tone::measure` on the frame's 320 px thumbnail (the
 grid's), which the develop-state tags, the rank's exposure, contrast and colour
@@ -658,13 +673,14 @@ together for; brightness spread (95th minus 5th percentile, of 255) shows the
 contrast grade; brightness deviation (standard deviation, ungraded: `flat`
 below 40, `high-contrast` above 75) is the other contrast measure; bright and
 dark area (`high-key`, `low-key` above 60%); colourfulness (Hasler-Susstrunk
-index) the colour grade. Colour shows the rest of the same measurement
+index) the colour grade, now shown in Colour. Colour shows the rest of the same measurement
 (saturation, mean red, green and blue, the cast). Each value is shown once: the
 rank's contrast and colour sub-scores are those grades over four, so they have
-no rows of their own. Light shows the rank's exposure ("Exposure score
-(rank)": the Tone exposure grade capped by blown area and the light on the
-person) and the blown area. A record measured the old way (the 512 px stats
-image) shows dashes in Tone and Colour until a pass measures it again from the
+no rows of their own. Light's main rows are the rank's exposure ("Exposure
+score (rank)": the exposure grade capped by blown area and the light on the
+person), Brightness, Highlights blown, Largest blown region, Shadows clipped
+and Contrast; Details (collapsed) holds the rest. A record measured the old way
+(the 512 px stats image) shows dashes in Light's thumbnail rows and Colour until a pass measures it again from the
 thumbnail (opening Analysis on the frame does).
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus

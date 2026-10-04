@@ -124,15 +124,19 @@ fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
 
 // Highlights / Shadows recover or open a weighted part of the range; Whites /
 // Blacks move the endpoints, which is why pulling Blacks down crushes.
-fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: f32) -> vec3<f32> {
+fn tone(c: vec3<f32>, highlights_in: f32, shadows_in: f32, whites_in: f32, blacks_in: f32) -> vec3<f32> {
     var col = c;
     let l = luma(col);
     // A raw's Highlights and Whites act after its default look, on what is
     // shown (see `top_tone`): before it, scene 0.3 to 1.0 is squeezed into the
     // top 20 display levels and the sliders moved a raw by a few levels.
     let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
+    // A raw's Blacks, Shadows, Highlights and Whites act after its look, as Lightroom's measured effect:
+    // `lr_lift` in display_encode (#543).
     let highlights = select(highlights_in, 0.0, raw_look);
     let whites = select(whites_in, 0.0, raw_look);
+    let blacks = select(blacks_in, 0.0, raw_look);
+    let shadows = select(shadows_in, 0.0, raw_look);
 
     let lb = l * G_RATIO; // the local brightness the weights read (#650)
     let hw = smoothstep(0.35, 1.0, lb);
@@ -146,6 +150,99 @@ fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: 
     col = col + vec3<f32>(blacks * 0.12 * bw);
 
     return max(col, vec3<f32>(0.0));
+}
+
+// ---- Lightroom's Light sliders as measured (crates/pipeline/src/lr_tone.rs, todo #543) -------------------
+// For a raw the five Light sliders act after its default look, on what the screen shows: a table of how many
+// display levels Lightroom moved a pixel, by slider value and by the pixel's display luma, read from a texture
+// (binding 8: 9 tones wide, each slider 11 value rows tall, the five stacked in the order below) and applied as
+// one neutral lift. The value rows are 0.2 apart from -1 to 1. A test pins the order and the tone knots.
+@group(0) @binding(8) var lr_tbl: texture_2d<f32>;
+const LR_ROW_BLACKS = 0;
+const LR_ROW_SHADOWS = 11;
+const LR_ROW_HIGHLIGHTS = 22;
+const LR_ROW_WHITES = 33;
+const LR_ROW_CONTRAST = 44;
+const LR_ROW_VIBRANCE = 55;
+const LR_ROW_SATURATION = 66;
+var<private> LR_SAT_Y: array<f32, 9> = array<f32, 9>(0.05, 0.15, 0.25, 0.375, 0.575, 0.85, 0.9, 0.95, 1.0);
+var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(
+    0.031373, 0.094118, 0.188235, 0.313725, 0.439216, 0.564706, 0.690196, 0.815686, 0.941176,
+);
+
+// One value row of a table at tone `y`: linear between the tone knots, held at the ends.
+fn lr_row(base: i32, r: i32, y: f32) -> f32 {
+    let yy = clamp(y, LR_TONE_Y[0], LR_TONE_Y[8]);
+    var j = 0;
+    for (var k = 0; k < 7; k = k + 1) {
+        if (yy > LR_TONE_Y[k + 1]) { j = k + 1; }
+    }
+    let ty = clamp((yy - LR_TONE_Y[j]) / (LR_TONE_Y[j + 1] - LR_TONE_Y[j]), 0.0, 1.0);
+    let a = textureLoad(lr_tbl, vec2<i32>(j, base + r), 0).r;
+    let b = textureLoad(lr_tbl, vec2<i32>(j + 1, base + r), 0).r;
+    return mix(a, b, ty);
+}
+
+// One value row of a colour table at HSV saturation `s`: the same, over the saturation knots.
+fn lr_row_sat(base: i32, r: i32, s: f32) -> f32 {
+    let ss = clamp(s, LR_SAT_Y[0], LR_SAT_Y[8]);
+    var j = 0;
+    for (var k = 0; k < 7; k = k + 1) {
+        if (ss > LR_SAT_Y[k + 1]) { j = k + 1; }
+    }
+    let ts = clamp((ss - LR_SAT_Y[j]) / (LR_SAT_Y[j + 1] - LR_SAT_Y[j]), 0.0, 1.0);
+    let a = textureLoad(lr_tbl, vec2<i32>(j, base + r), 0).r;
+    let b = textureLoad(lr_tbl, vec2<i32>(j + 1, base + r), 0).r;
+    return mix(a, b, ts);
+}
+
+// The change of HSV saturation at slider value `v` for a pixel of saturation `s`.
+fn lr_effect_sat(base: i32, v_in: f32, s: f32) -> f32 {
+    let pos = (clamp(v_in, -1.0, 1.0) + 1.0) * 5.0;
+    let i = min(i32(floor(pos)), 9);
+    let tv = pos - f32(i);
+    return mix(lr_row_sat(base, i, s), lr_row_sat(base, i + 1, s), tv);
+}
+
+// The effect at slider value `v` and display luma `y`, as a share of 255.
+fn lr_effect(base: i32, v_in: f32, y: f32) -> f32 {
+    let pos = (clamp(v_in, -1.0, 1.0) + 1.0) * 5.0;
+    let i = min(i32(floor(pos)), 9);
+    let tv = pos - f32(i);
+    return mix(lr_row(base, i, y), lr_row(base, i + 1, y), tv);
+}
+
+fn srgb_decode_vec(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// Vibrance and Saturation of a raw: Lightroom's measured change of HSV saturation (of the displayed colour), by
+// the saturation the pixel has, applied by scaling the pixel's distance from its brightest channel, so its hue and
+// brightness stay. Pixels darker than about 24/255 are left (their saturation is noise).
+fn lr_colour(col: vec3<f32>, vib: f32, sat: f32) -> vec3<f32> {
+    let enc = srgb_encode(col);
+    let mx = max(max(enc.r, enc.g), enc.b);
+    let mn = min(min(enc.r, enc.g), enc.b);
+    let s = select(0.0, (mx - mn) / mx, mx > 1e-4);
+    let w = smoothstep(0.06, 0.1, mx);
+    let ds = (lr_effect_sat(LR_ROW_VIBRANCE, vib, s) + lr_effect_sat(LR_ROW_SATURATION, sat, s)) * w;
+    let s2 = clamp(s + ds, 0.0, 1.0);
+    let k = select(1.0, s2 / s, s > 1e-4);
+    let out_enc = vec3<f32>(mx) - (vec3<f32>(mx) - enc) * k;
+    return max(srgb_decode_vec(out_enc), vec3<f32>(0.0));
+}
+
+fn srgb_decode_scalar(x: f32) -> f32 {
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+
+// Move the display luma of `col` (display-linear) by `delta` display levels (as a share of 255), neutrally:
+// the same linear amount on every channel, as a black point moves, so a lift desaturates a little.
+fn lr_lift(col: vec3<f32>, delta: f32) -> vec3<f32> {
+    let l = luma(col);
+    let y = srgb_scalar(clamp(l, 0.0, 1.0));
+    let l2 = srgb_decode_scalar(clamp(y + delta, 0.0, 1.0));
+    return max(col + vec3<f32>(l2 - l), vec3<f32>(0.0));
 }
 
 // Highlights and Whites for a raw, applied to display-linear colour after the
@@ -368,7 +465,11 @@ fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
         return c;
     }
     var col = c;
-    let a = clamp(amt, -1.0, 1.0);
+    // Lightroom's negative Dehaze is about a fifth of what this was: against JW's export of -30 on a sunrise (local
+    // contrast 0.83 of the zero render, the darkest 2% lifted 30 levels) ours cut local contrast to 0.40 and lifted
+    // the darkest 2% by 102 (#543). Positive Dehaze already matched (contrast 1.12 vs 1.13).
+    let a0 = clamp(amt, -1.0, 1.0);
+    let a = select(a0, a0 * 0.22, a0 < 0.0);
     if (a > 0.0) {
         col = dehaze_relative_veil(col, a);
     } else {
@@ -721,7 +822,9 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = tone(c, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.z + G_LOCAL.sh, params.vib_tone.w + G_LOCAL.wh, params.blacks_curve.x + G_LOCAL.bl);
 
     // Contrast pivots on middle grey so it does not shift overall brightness.
-    let k = contrast_exponent(params.ev_contrast.y + G_LOCAL.contrast);
+    // (A raw's Contrast is Lightroom's measured effect after its look: `lr_lift` in display_encode, #543.)
+    let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
+    let k = contrast_exponent(select(params.ev_contrast.y + G_LOCAL.contrast, 0.0, raw_look));
     let pivot = vec3<f32>(0.18);
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));
@@ -736,7 +839,8 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x + G_LOCAL.tex, params.tex_clarity_dehaze.y + G_LOCAL.cla);
     c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
     c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
-    c = color_boost(c, params.orient_wb_sat.w + G_LOCAL.sat, params.vib_tone.x + G_LOCAL.vib);
+    // (A raw's Saturation and Vibrance are Lightroom's measured effect after its look: `lr_colour` in display_encode, #543.)
+    c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
     return max(c, vec3<f32>(0.0));
 }
 
@@ -811,7 +915,15 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
     if (((i32(params.geom.w) >> 5) & 1) == 1) {
         let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
-        col = top_tone(col, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.w + G_LOCAL.wh);
+        // The five Light sliders, Lightroom's measured effect, as one neutral lift by the pixel's display tone (#543).
+        let yb = srgb_scalar(clamp(luma(col), 0.0, 1.0));
+        let lift = lr_effect(LR_ROW_BLACKS, params.blacks_curve.x + G_LOCAL.bl, yb)
+            + lr_effect(LR_ROW_SHADOWS, params.vib_tone.z + G_LOCAL.sh, yb)
+            + lr_effect(LR_ROW_HIGHLIGHTS, params.vib_tone.y + G_LOCAL.hi, yb)
+            + lr_effect(LR_ROW_WHITES, params.vib_tone.w + G_LOCAL.wh, yb)
+            + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
+        col = lr_lift(col, lift);
+        col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
     }
     return srgb_encode(col);
 }

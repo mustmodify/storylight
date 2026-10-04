@@ -1,6 +1,7 @@
 // Presets (#649). A preset is a named look: the values of chosen setting groups (the same groups Copy
-// settings works by, ui/paste.js, #647), kept in the catalog. Develop has a "Presets" button beside Copy and Paste
-// settings: a card lists the presets (Apply, Delete) and saves the open photo's settings under a name. Applying one
+// settings works by, ui/paste.js, #647), kept in the catalog. Develop's Utilities menu (ui/develop.js, #681) has
+// "Save as preset..." (a card that saves the open photo's settings under a name) and "Apply preset..." (a short list,
+// with Delete until that moves to Settings, #674). Applying one
 // is ONE develop.preset.run request with every path, so a stack, a selection or a single photo is one step in the
 // library history (Ctrl+Z undoes all of it). The palette applies one by name: /preset . warm.
 //
@@ -9,6 +10,9 @@
 
 /// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
 let presetList = [];
+/// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
+let presetStrength = 100;
+let presetPooled = false;
 
 const PRESET_WORDS = {
   button: "Presets",
@@ -25,10 +29,22 @@ const PRESET_WORDS = {
   needName: "Give the preset a name.",
   needGroup: "Tick a group to keep.",
   saved: (name) => `Saved the preset ${name}`,
+  strength: "Strength",
+  strengthTitle: "How much of the look to apply (presets that match a look)",
+  pooled: "Same values for all photos",
+  pooledTitle: "Solve each photo, then give all of them the middle values (a burst or stack that must not flicker)",
+  matchesLook: "matches the look",
+  applying: (name, n) => `Applying ${name} to ${n} photos (see Tasks)`,
   applied: (name, n) => `Applied ${name} to ${n} photo${n === 1 ? "" : "s"}`,
   nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a preset to.",
   openInDevelop: "Open a photo in Develop to save its settings as a preset.",
   deleted: (name) => `Deleted the preset ${name}`,
+};
+
+const AUTO_WORDS = {
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
+  running: (n) => `Auto on ${n} photos (see Tasks)`,
+  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
 };
 
 /// Read the presets again from the backend.
@@ -40,6 +56,7 @@ async function loadPresets() {
     presetList = [];
   }
   paintPresetCard();
+  if (typeof renderGroupActions === "function") renderGroupActions(); // Apply preset is off with none saved (#681)
   return presetList;
 }
 
@@ -50,6 +67,40 @@ function presetTargetPaths() {
   return t ? t.paths : [];
 }
 
+/// Auto (#71): Lightroom-like Light, Vibrance and Saturation values for the open photo, the selected photos, or
+/// the selected stack (one set of values for all its frames, so a burst does not flicker). One request, one step
+/// in the history; white balance is left alone.
+async function autoTone() {
+  let paths = [];
+  let pooled = false;
+  if (views.develop.classList.contains("active") && currentDevelopPath) {
+    paths = [currentDevelopPath];
+  } else {
+    const t = typeof pasteTargets === "function" ? pasteTargets() : null;
+    if (t) {
+      paths = t.paths;
+      pooled = t.kind === "stacks" && t.stacks === 1 && paths.length > 1;
+    }
+  }
+  paths = [...new Set(paths)].filter(Boolean);
+  if (!paths.length) {
+    showKeyHint(AUTO_WORDS.nowhere);
+    return false;
+  }
+  try {
+    const r = await Bus.request("develop.auto.run", pooled ? { paths, pooled } : { paths });
+    if (r && r.task) {
+      showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
+      return true;
+    }
+    showKeyHint(AUTO_WORDS.done(paths.length));
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
 /// Apply the preset `name` to `paths`: one request, one step in the history.
 async function applyPreset(name, paths) {
   const targets = [...new Set(paths)].filter(Boolean);
@@ -58,8 +109,17 @@ async function applyPreset(name, paths) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.run", { name, paths: targets });
-    showKeyHint(PRESET_WORDS.applied(name, targets.length));
+    const req = { name, paths: targets };
+    if (presetStrength !== 100) req.strength = presetStrength;
+    if (presetPooled && targets.length > 1) req.pooled = true;
+    const r = await Bus.request("develop.preset.run", req);
+    if (r && r.task) {
+      // A preset that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
+      showKeyHint(PRESET_WORDS.applying(name, r.photos || targets.length));
+      return true;
+    }
+    const weak = (r && r.couldnt_match) || 0;
+    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (weak ? `; ${weak} couldn't fully match` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -79,7 +139,8 @@ async function savePreset(name, ids) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState) });
+    // look_from: the photo whose look (colour cast, brightness spread, colour strength) the preset will match (#685).
+    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState), look_from: currentDevelopPath || undefined });
     showKeyHint(PRESET_WORDS.saved(clean));
     await loadPresets();
     return true;
@@ -100,26 +161,45 @@ async function deletePreset(name) {
 }
 
 function closePresetCard() {
-  const c = document.getElementById("preset-card");
-  if (c) c.remove();
+  removeCard("preset-card");
 }
 
-/// The card: the presets with Apply and Delete, and the form that saves a new one.
-function openPresetCard() {
+/// The card of presets. `mode` "save" is the form that keeps the open photo's settings under a name; "apply" is the
+/// short list (a click applies one to the photo and closes the card; Delete stays here until it moves to Settings,
+/// #674); "both" is the whole card.
+function openPresetCard(mode = "both") {
   closePresetCard();
   const on = settingsGroupsOn();
   const card = document.createElement("div");
   card.id = "preset-card";
-  card.className = "copy-card preset-card";
+  card.className = `copy-card preset-card preset-${mode}`;
   card.setAttribute("role", "dialog");
+  const title = mode === "save" ? "Save as preset" : mode === "apply" ? "Apply preset" : PRESET_WORDS.title;
   card.innerHTML =
-    `<h3>${esc(PRESET_WORDS.title)}</h3><div class="preset-list" id="preset-list"></div>` +
-    `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
+    `<h3>${esc(title)}</h3>` +
+    (mode === "save" ? "" : `<div class="preset-options"><label title="${esc(PRESET_WORDS.strengthTitle)}">${esc(PRESET_WORDS.strength)} <input type="range" id="preset-strength" min="0" max="100" step="5" value="${presetStrength}"> <span id="preset-strength-val">${presetStrength}%</span></label>` +
+      `<label title="${esc(PRESET_WORDS.pooledTitle)}"><input type="checkbox" id="preset-pooled"${presetPooled ? " checked" : ""}> ${esc(PRESET_WORDS.pooled)}</label></div><div class="preset-list" id="preset-list"></div>`) +
+    (mode === "apply" ? "" : `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
     `<input type="text" id="preset-name" maxlength="60" placeholder="${esc(PRESET_WORDS.namePlaceholder)}" autocomplete="off">` +
-    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
-    `<div class="copy-actions"><button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button><button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
+    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
+    `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button>`}<button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
+  cardOverlay(card, "preset-card", closePresetCard);
   document.getElementById("preset-close").onclick = closePresetCard;
+  const strength = document.getElementById("preset-strength");
+  if (strength) {
+    strength.oninput = () => {
+      presetStrength = +strength.value;
+      document.getElementById("preset-strength-val").textContent = `${presetStrength}%`;
+    };
+    document.getElementById("preset-pooled").onchange = (e) => {
+      presetPooled = e.target.checked;
+    };
+  }
+  if (mode === "apply") {
+    paintPresetCard();
+    return;
+  }
   const save = async () => {
     const ids = [...card.querySelectorAll("input[data-group]:checked")].map((i) => i.dataset.group);
     try {
@@ -130,6 +210,7 @@ function openPresetCard() {
     if (await savePreset(document.getElementById("preset-name").value, ids)) {
       const n = document.getElementById("preset-name");
       if (n) n.value = "";
+      if (mode === "save") closePresetCard();
     }
   };
   document.getElementById("preset-save").onclick = save;
@@ -152,33 +233,21 @@ function paintPresetCard() {
   host.innerHTML = presetList
     .map(
       (p, i) =>
-        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}">${esc(p.name)}</span>` +
+        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + PRESET_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="preset-tag">\u2248</span>' : ""}</span>` +
         `<button type="button" class="btn" data-apply="${i}" title="${esc(PRESET_WORDS.applyTitle(p.name))}">${esc(PRESET_WORDS.apply)}</button>` +
         `<button type="button" class="link" data-del="${i}">${esc(PRESET_WORDS.del)}</button></div>`
     )
     .join("");
   host.querySelectorAll("[data-apply]").forEach((b) => {
-    b.onclick = () => applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
+    b.onclick = async () => {
+      const done = await applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
+      if (done && host.closest(".preset-apply")) closePresetCard();
+    };
   });
   host.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = () => deletePreset(presetList[+b.dataset.del].name);
   });
 }
-
-/// Develop's button, beside Copy and Paste settings.
-function mountPresetButton() {
-  const row = document.getElementById("settings-row");
-  if (!row || document.getElementById("settings-presets")) return;
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "btn";
-  b.id = "settings-presets";
-  b.title = PRESET_WORDS.buttonTitle;
-  b.textContent = PRESET_WORDS.button;
-  b.onclick = openPresetCard;
-  row.appendChild(b);
-}
-mountPresetButton();
 
 if (window.Bus) {
   window.Bus.on("develop.presets.changed", () => loadPresets());

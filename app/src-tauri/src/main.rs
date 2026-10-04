@@ -6,7 +6,9 @@
 
 mod applog;
 mod bus_bridge;
+mod clipboard;
 mod commands;
+mod cutout;
 mod decodes;
 mod devtools;
 mod export;
@@ -17,11 +19,15 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod pause;
+mod resume;
+mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod lens;
 mod library_cmds;
 mod render;
+mod tag_index;
 mod tasks;
 mod timing;
 mod ui_writes;
@@ -654,6 +660,15 @@ struct RenderResult {
 #[tauri::command]
 fn set_viewport_rect(state: tauri::State<'_, AppState>, x: f64, y: f64, w: f64, h: f64) {
     state.render.send(render::Msg::Rect { x, y, w, h });
+    cutout::set_rect((x, y, w, h));
+}
+
+/// The command palette's rectangle (CSS pixels, like the viewport's), or nothing when it closes:
+/// the photo's window gets a hole there so the page shows through (#683). Runs on the window's
+/// thread, where `SetWindowRgn` is safe; see cutout.rs.
+#[tauri::command]
+fn set_viewport_cutout(x: Option<f64>, y: Option<f64>, w: Option<f64>, h: Option<f64>) {
+    cutout::set_cut(x.zip(y).zip(w).zip(h).map(|(((x, y), w), h)| (x, y, w, h)));
 }
 
 /// Progressive open, phase 1 (#128): paint the camera's embedded preview into
@@ -780,6 +795,28 @@ fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previe
 #[tauri::command(async)]
 fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
     stored_edit(&cat.0, &path)
+}
+
+/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
+/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
+#[tauri::command(async)]
+fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    for p in paths {
+        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
+        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
+        if !tags.is_empty() {
+            out.insert(storylight_catalog::pathkey::canon(&p), tags);
+        }
+    }
+    out
+}
+
+/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
+#[tauri::command(async)]
+fn tag_vocabulary() -> Vec<String> {
+    storylight_library::tags::vocabulary()
 }
 
 /// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
@@ -2338,6 +2375,28 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
+                // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
+                // first screen has had its work, so the launch itself is no slower.
+                {
+                    let cat = catalog.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(45));
+                        let age = cat.newest_backup_age();
+                        let line = match age {
+                            Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
+                            None => "no catalog backup yet".to_string(),
+                        };
+                        if !storylight_catalog::backup_due(age, std::time::Duration::from_secs(24 * 3600)) {
+                            applog::sys(&format!("{line}; none needed"));
+                            return;
+                        }
+                        match cat.backup_rotate() {
+                            Ok(()) => applog::sys(&format!("{line}; catalog backup rotated at startup")),
+                            Err(e) => applog::warn("sys", &format!("{line}; catalog backup at startup failed: {e}")),
+                        }
+                    });
+                }
                 let drain_lock = std::sync::Arc::new(Mutex::new(()));
                 // XMP sidecar writer. **Woken by the message bus**, not by a
                 // poll: the events that dirty a sidecar announce themselves on
@@ -2434,11 +2493,16 @@ fn main() {
                         lens::warm(&catalog);
                     });
                 }
+                pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
+                // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
+                mutations::stack::recover_resets(&catalog);
+                resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
+                cutout::init(child.0 as isize);
                 app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
                 app.manage(decodes::init(decode_job));
                 Ok(())
@@ -2451,11 +2515,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
+            set_viewport_cutout,
             open_preview,
             winnow_page,
             winnow_release,
             fullview_release,
             photo_caption_get,
+            tag_vocabulary,
+            frames_tags,
             wb_sample,
             winnow_points,
             develop_peek,
@@ -2494,6 +2561,7 @@ fn main() {
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_scan,
             ingest_cmds::ingest_skipped,
+            ingest_cmds::ingest_importing,
             ingest_cmds::ingest_merge,
             ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
@@ -2509,8 +2577,11 @@ fn main() {
             library_cmds::library_scan,
             library_cmds::library_scan_progress,
             library_cmds::library_open,
+            clipboard::photo_clipboard_set,
+            library_cmds::library_seed_sidecars,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
+            library_cmds::library_labels,
             library_cmds::library_dims,
             fill::rendered_fill_start,
             fill::rendered_have,
@@ -2521,6 +2592,7 @@ fn main() {
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
+            library_cmds::library_exif_idle,
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
@@ -3269,6 +3341,8 @@ mod tests {
         let mut expected: Vec<&str> =
             storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         expected.push("exposure"); // written separately, same hazard
+        // the crop block is written from keys named in `our_props` itself (#102)
+        expected.extend(["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]);
 
         for key in expected {
             assert!(

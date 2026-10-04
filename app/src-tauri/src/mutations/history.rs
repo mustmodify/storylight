@@ -53,11 +53,36 @@ fn scope_of(payload: &Value) -> String {
     payload.get("scope").and_then(Value::as_str).unwrap_or(LIBRARY).to_string()
 }
 
+/// The sender's guard on which step it is about to undo or redo (#379). `expected` is the history entry id the
+/// sender means; `own_only` says it means its own step, whichever that turns out to be. A step made in the gap
+/// between the sender looking and the undo arriving is not the sender's to reverse: the reply names it instead.
+/// `None`: go ahead.
+fn refusal(top: Option<&storylight_catalog::HistoryEntry>, payload: &Value, actor: Actor, scope: &str, redo: bool) -> Option<Value> {
+    let top = top?;
+    let expected = payload.get("expected").and_then(Value::as_i64);
+    let own_only = payload.get("own_only").and_then(Value::as_bool).unwrap_or(false);
+    let status = match expected {
+        Some(id) if id != top.id => "stale",
+        None if own_only && serde_json::to_value(actor).ok().as_ref().and_then(Value::as_str) != Some(top.actor.as_str()) => "not_yours",
+        _ => return None,
+    };
+    Some(json!({
+        "status": status, "scope": scope, "redo": redo,
+        "top": { "id": top.id, "actor": top.actor, "label": top.label },
+    }))
+}
+
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
     let scope = scope_of(&msg.payload);
     let scope = scope.as_str();
     let actor = super::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
+    if msg.payload.get("expected").is_some() || msg.payload.get("own_only").is_some() {
+        let top = cat.transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) }).ok().flatten();
+        if let Some(refused) = refusal(top.as_ref(), &msg.payload, actor, scope, redo) {
+            return Ok(refused);
+        }
+    }
     // An HDR merge is a file (hdr-merge-plan.md D1): undoing it deletes the file for good, so the
     // history asks first ("Are you sure? This can't be undone."), unless the sender already has an
     // answer (`confirmed`: the dialog's yes, or Settings turned the question off); redoing it
@@ -108,6 +133,11 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["caption"] = json!(caption);
                     }
+                    Fact::Label { path, slot } => {
+                        reply["path"] = json!(path);
+                        reply["label"] = crate::mutations::label::word_of_slot(*slot);
+                    }
+                    Fact::Tag { path, .. } => reply["path"] = json!(path),
                 }
             }
             Ok(reply)
@@ -713,6 +743,31 @@ mod tests {
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
         assert_eq!(state(&c), curated, "one undo brings the curated stacks back, same uuids");
+    }
+
+    /// Naming a draft keeps it (#321): the name and the promotion are ONE history step. They used to be two requests
+    /// (`stack.name.set`, then `stack.set` with the members again), so one Ctrl+Z undid the keep and left the name.
+    #[test]
+    fn naming_a_draft_keeps_it_with_its_name_in_one_undo_step() {
+        let (c, x, _y) = two_stacks("namekeep");
+        let key = format!("{COLL}|a.cr3");
+        let members = files(&["a.cr3", "b.cr3", "c.cr3"]);
+        let named = |c: &Catalog| c.names(name::SCOPE).unwrap().get(&key).cloned();
+        let stack_x = |c: &Catalog| c.stacks_of(COLL).unwrap().into_iter().find(|s| s.uuid == x).unwrap();
+
+        stack::update_named(&c, "n1", COLL, Some(&x), Some(&members), Actor::User, Some((&key, Some("Sunset")))).unwrap();
+        assert!(!stack_x(&c).draft, "naming kept it");
+        assert_eq!(stack_x(&c).name.as_deref(), Some("Sunset"));
+        assert_eq!(named(&c).as_deref(), Some("Sunset"));
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(stack_x(&c).draft, "one undo: a draft again");
+        assert_eq!(stack_x(&c).name, None, "...and without the name");
+        assert_eq!(named(&c), None);
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing), "there is no second step");
+
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(!stack_x(&c).draft && stack_x(&c).name.as_deref() == Some("Sunset") && named(&c).as_deref() == Some("Sunset"), "redo: kept and named again");
     }
 
     // --- Develop: one history per photo ------------------------------------

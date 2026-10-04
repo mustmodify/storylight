@@ -430,6 +430,7 @@ const views = {
   library: $("view-library"),
   develop: $("view-develop"),
   analysis: $("view-analysis"),
+  settings: $("view-settings"), // the Settings tab (#674)
   hdr: $("view-hdr"), // the HDR merge screen (ui/hdr.js): no tab, opened from a bracket's badge
   dev: $("view-dev"),
 };
@@ -439,6 +440,7 @@ const tabs = {
   library: $("tab-library"),
   develop: $("tab-develop"),
   analysis: $("tab-analysis"),
+  settings: $("tab-settings"),
   dev: $("tab-dev"),
 };
 
@@ -449,6 +451,12 @@ function showView(name) {
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
   const wasDevelop = views.develop.classList.contains("active");
+  // The Copy settings and Presets cards belong to Develop (#681).
+  if (name !== "develop" && typeof closeCopyCard === "function") {
+    closeCopyCard();
+    closePresetCard();
+    if (typeof closeHeaderMenus === "function") closeHeaderMenus(); // Develop's Utilities card
+  }
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
   if (typeof publishAttention === "function") {
@@ -468,8 +476,16 @@ function showView(name) {
   // The title tracks where you are. Library and Develop name the collection and
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.
+  // No collection on screen any more: the camera-info passes that gave way to it (#692) may take their turn.
+  if (name !== "library") invoke("library_exif_idle").catch(() => {});
   if (name === "home") setWindowTitle();
-  else if (name === "import") setWindowTitle("Import");
+  else if (name === "import") {
+    setWindowTitle("Import");
+    loadDevices().catch((e) => slog(`looking for cards failed: ${e}`, "error")); // each visit looks again (#675)
+  }
+  else if (name === "settings") setWindowTitle("Settings");
+  // A key capture armed in Keyboard dies with the tab (#408).
+  if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
   // The analysis view draws the open photo's report each time it is shown.
   if (name === "analysis" && typeof renderAnalysis === "function") renderAnalysis();
   // The dev tab reads the dev store each time it is shown (ui/devboard.js).
@@ -541,6 +557,7 @@ tabs.develop.onclick = () => {
   if (viewportReopenOwed && currentDevelopPath) reopenForRebuiltViewport();
 };
 tabs.analysis.onclick = () => showView("analysis");
+tabs.settings.onclick = () => openSettings();
 tabs.dev.onclick = () => showView("dev");
 tabs.home.onclick = () => showHome();
 
@@ -647,13 +664,16 @@ let selected = new Set();
 // ------------------------------------------------------------------ devices
 
 async function loadDevices() {
-  $("groups").innerHTML = `<div class="empty">Looking for cards…</div>`;
-  devices = await invoke("ingest_devices");
+  // Looked for each time the Import screen is shown (#675): a list of cards already on screen stays as it is until the
+  // answer comes, instead of flashing "Looking for cards…".
+  if (!devices.length && !groups.length) $("groups").innerHTML = `<div class="empty">Looking for cards…</div>`;
+  devices = (await invoke("ingest_devices")) || [];
   const el = $("devices");
   if (!devices.length) {
     el.innerHTML = "";
+    groups = [];
     $("groups").innerHTML =
-      `<div class="empty">No camera card found.<br><small>Insert a card with a DCIM folder and press Rescan.</small></div>`;
+      `<div class="empty">No camera card found.<br><small>Insert a card with a DCIM folder; Storylight looks each time you open Import, or use Utilities › Rescan cards.</small></div>`;
     return;
   }
   if (!device || !devices.find((d) => d.volume_id === device.volume_id)) device = devices[0];
@@ -669,10 +689,25 @@ async function loadDevices() {
   el.querySelectorAll(".device-chip").forEach((c) => {
     c.onclick = () => {
       device = devices.find((d) => d.volume_id === c.dataset.vol);
+      groups = []; // another card: the events of the last one are not its own
       loadDevices().then(scan);
     };
   });
   await scan();
+}
+
+/// Events whose copy is running in the backend are busy here too, whatever this page remembers: after a reload
+/// (Ctrl+R, a crash recovery) it remembers nothing, and the card read "This import didn't finish" with live
+/// buttons while the copy went on. The backend says which are running; their progress repaints them, and
+/// `ingest://done` ends them (#252).
+async function markRunningImports() {
+  try {
+    for (const key of (await invoke("ingest_importing")) || []) {
+      if (!importing.has(key)) importing.set(key, null);
+    }
+  } catch (_) {
+    // Nothing to mark: the events show as the scan found them.
+  }
 }
 
 /// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
@@ -698,10 +733,11 @@ function skippedDeleteWarning(list) {
 
 async function scan() {
   if (!device) return;
-  $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`;
+  if (!groups.length) $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`; // events already shown stay until the read answers (#675)
   try {
     groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
     cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    await markRunningImports();
     render();
   } catch (e) {
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
@@ -848,9 +884,9 @@ function groupHtml(g) {
       <div class="event-title ${g.name ? "named" : ""}" data-act="rename"
            title="Click to name this event">${esc(title)}</div>
       ${meta}
+      <div class="actions">${actions}</div>
       ${thumbs}
       ${splitHint}
-      <div class="actions">${actions}</div>
       <div class="progress-block" style="display:none">
         <div class="bar-label">Copying</div>
         <div class="progress" data-bar="copy"><div></div></div>
@@ -1043,10 +1079,6 @@ function updateMergeBar() {
 /// Groups with an import running, by key -> its latest progress (null before
 /// the first). Outlives render(), which rebuilds every group's DOM.
 const importing = new Map();
-/// Of those, the ones this page didn't start (they were running before a
-/// reload): nothing awaits their result, so their "done" rescans the card.
-const resumed = new Set();
-
 /// The background verify of fresh copies, by `verifyKey(key, destination)`:
 /// `{ done, total, ended: null }` while it runs (`done` is the file it is on,
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An
@@ -1125,11 +1157,6 @@ function repaintEvent(g) {
 listen("ingest://progress", (e) => {
   const p = e.payload;
   if (importing.has(p.key)) importing.set(p.key, p);
-  if (p.phase === "done" && resumed.delete(p.key)) {
-    importing.delete(p.key);
-    // The record is written just after "done"; give it a moment.
-    setTimeout(() => Promise.resolve().then(scan).catch(() => {}), 500);
-  }
   const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
   if (root) paintProgress(root, p);
 });
@@ -1165,8 +1192,8 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     if (!dest) return;
   } else if (!finishInto) {
     if (!settings.library_root.trim()) {
-      alert("Choose a library folder first (the cog, top right).");
-      return openSettings();
+      alert("Choose a library folder first (Settings, Import).");
+      return openSettings("import");
     }
     if (!g.name) {
       alert("Name this event first — click the date heading. The name becomes its folder.");
@@ -1208,12 +1235,10 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
-  } else if (String(failed).includes("already importing")) {
-    // Started before a reload of this page: the backend is still copying.
-    // Keep the event busy; its progress events repaint it, and its "done"
-    // rescans (see the ingest://progress listener).
+  } else if ((await invoke("ingest_importing").catch(() => [])).includes(g.key)) {
+    // Started before a reload of this page, or from another window: the backend is still copying. Keep
+    // the event busy; its progress events repaint it and its ingest://done ends it.
     importing.set(g.key, null);
-    resumed.add(g.key);
     if (now) {
       now.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
       const note = now.querySelector(".progress-note");
@@ -1269,7 +1294,6 @@ async function openImportingCollection(destination, key, total) {
 listen("ingest://done", async (e) => {
   const d = e.payload;
   importing.delete(d.key);
-  resumed.delete(d.key);
   if (typeof importEnded === "function") importEnded(d.destination, d.key);
   const g = groups.find((x) => x.key === d.key);
   if (!g) return; // this screen was reloaded meanwhile: the next scan shows the record
@@ -1401,9 +1425,43 @@ function deleteSummary(r) {
 async function loadSettings() {
   settings = await invoke("ingest_settings");
 }
-function openSettings() {
-  titleBeforeSettings = titleParts;
-  setWindowTitle("Settings");
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "export", "keyboard", "integrations", "advanced"];
+
+/// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
+const SETTINGS_ICONS = {
+  import: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7v3M14 7v3"/>',
+  organize: '<path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/>',
+  culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
+  develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
+  export: '<path d="M12 4v11"/><path d="M8 8l4 -4l4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-4"/>',
+  keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
+  integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
+  advanced: '<path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/>',
+};
+document.querySelectorAll("#settings-nav button").forEach((b) => {
+  const icon = b.querySelector(".settings-icon");
+  if (icon) icon.innerHTML = `<svg class="hicon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SETTINGS_ICONS[b.dataset.section]}</svg>`;
+  b.onclick = () => showSettingsSection(b.dataset.section);
+});
+
+/// The section last shown, kept in browser storage (a per-viewer choice); Import the first time.
+let settingsSection = "import";
+try {
+  const saved = localStorage.getItem("settingsSection");
+  if (SETTINGS_SECTIONS.includes(saved)) settingsSection = saved;
+} catch (e) {}
+
+function showSettingsSection(name) {
+  if (!SETTINGS_SECTIONS.includes(name)) return;
+  settingsSection = name;
+  try { localStorage.setItem("settingsSection", name); } catch (e) {}
+  document.querySelectorAll(".settings-pane").forEach((p) => (p.hidden = p.dataset.section !== name));
+  document.querySelectorAll("#settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.section === name));
+}
+showSettingsSection(settingsSection);
+
+/// Fill every field from the settings in force.
+function fillSettingsForm() {
   $("lib-root").value = settings.library_root;
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
@@ -1412,31 +1470,34 @@ function openSettings() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
+  $("advance-on-flag").checked = settings.advance_on_flag === true;
+  $("advance-on-flag-help").textContent = advanceHelpText();
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
+  document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
+}
+
+/// Show the Settings tab, at `section` when one is named (and the one last shown otherwise).
+function openSettings(section) {
+  if (section) showSettingsSection(section);
+  fillSettingsForm();
   refreshClaudeStatus();
   loadDevSettings();
-  // Bindings save the moment they are pressed (they are not part of the Save
-  // button's transaction), so this only has to paint the current state.
-  // Defined in library.js, which loads after this file.
+  // Bindings save the moment they are pressed. Defined in library.js, which loads after this file.
   if (typeof renderKeymapEditor === "function") renderKeymapEditor();
   // develop.js, likewise loaded after this file.
   if (typeof renderTechOrderEditor === "function") renderTechOrderEditor();
-  $("settings").showModal();
-  // The browser's top layer beats every DOM element but not the native Develop
-  // photo, which would sit over the dialog. The dialog's `close` event (Save,
-  // Cancel, Esc alike) brings it back.
-  suspendViewportForOverlay(true, "settings");
+  showView("settings");
 }
-// The page the title named before Settings opened; it comes back when the dialog closes.
-let titleBeforeSettings = [];
-$("settings").addEventListener("close", () => {
-  suspendViewportForOverlay(false, "settings");
-  setWindowTitle(...titleBeforeSettings);
-  // A key capture armed in Keyboard dies with the dialog (#408): Cancel, Save, Esc alike.
-  if (typeof keymapCapture !== "undefined") keymapCapture = null;
+// Ctrl+, (the keymap's openSettings, rebindable) and the openSettings command open the tab.
+window.addEventListener("keydown", (e) => {
+  if (typeof keyAction !== "function" || (typeof keymapCapture !== "undefined" && keymapCapture)) return;
+  if (keyAction(e) !== "openSettings") return;
+  e.preventDefault();
+  openSettings();
 });
+Bus.on("settings.requested", (p) => openSettings(p && SETTINGS_SECTIONS.includes(p.section) ? p.section : undefined));
 
 // Keys pressed inside a modal dialog stay in it (#410). The shortcuts (flags, arrows, Enter, Escape, the crop tool) are
 // listeners on the window and the document; without this, a key on a Settings control also drove the screen behind
@@ -1590,35 +1651,43 @@ function syncGapPreset() {
   sel.value = [...sel.options].some((o) => o.value === v) ? v : "";
 }
 $("gap-preset").onchange = () => {
-  if ($("gap-preset").value) $("gap").value = $("gap-preset").value;
+  if ($("gap-preset").value) {
+    $("gap").value = $("gap-preset").value;
+    $("gap").dispatchEvent(new Event("change"));
+  }
 };
 $("gap").oninput = syncGapPreset;
 $("tmpl").oninput = updateTmplPreview;
 $("lib-root").oninput = updateTmplPreview;
-$("open-settings").onclick = openSettings;
-$("settings-cancel").onclick = () => $("settings").close();
 $("browse-root").onclick = async () => {
   const d = await open({ directory: true, title: "Choose your library folder" });
   if (d) {
     $("lib-root").value = d;
     updateTmplPreview();
+    $("lib-root").dispatchEvent(new Event("change"));
   }
 };
 $("browse-export").onclick = async () => {
   const d = await open({ directory: true, title: "Choose the folder exports go to", defaultPath: $("export-folder").value || undefined });
-  if (d) $("export-folder").value = d;
+  if (d) {
+    $("export-folder").value = d;
+    $("export-folder").dispatchEvent(new Event("change"));
+  }
 };
 $("browse-lensfun").onclick = async () => {
   const d = await open({ directory: true, title: "Choose the lensfun database folder (its data/db)", defaultPath: $("lensfun-folder").value || undefined });
-  if (d) $("lensfun-folder").value = d;
+  if (d) {
+    $("lensfun-folder").value = d;
+    $("lensfun-folder").dispatchEvent(new Event("change"));
+  }
 };
 // No link opener is wired into the app, so the address is shown and copied.
 $("copy-lensfun-url").onclick = async () => {
   try { await navigator.clipboard.writeText($("lensfun-url").textContent.trim()); } catch (e) { slog(`lensfun link not copied: ${e}`, "warn"); }
 };
-$("settings-save").onclick = async () => {
-  const prevGap = settings.gap_secs;
-  const next = {
+/// The settings as the form has them now.
+function settingsFromForm() {
+  return {
     library_root: $("lib-root").value,
     folder_template: $("tmpl").value,
     gap_secs: Number($("gap").value),
@@ -1626,36 +1695,73 @@ $("settings-save").onclick = async () => {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
+    advance_on_flag: $("advance-on-flag").checked,
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
   };
-  // The new settings are the app's only once the save succeeded (SHL-32: assigned first, a refused
-  // save left the screens running on settings the backend never took). A refusal is said in the dialog.
-  const problem = $("settings-error");
-  if (problem) problem.hidden = true;
-  try {
-    await Bus.request("ingest.settings.set", { settings: next });
-  } catch (e) {
-    slog(`settings not saved: ${e}`, "error");
-    if (problem) {
-      problem.textContent = `Settings were not saved: ${(e && e.message) || e}`;
-      problem.hidden = false;
-    }
-    return;
+}
+
+/// Where a refusal is said: under the field the message names ("library_root: this folder does not exist"), or in the
+/// log when it names none.
+function showSettingsProblem(e) {
+  const msg = String((e && e.message) || e);
+  const m = /^(\w+): (.*)$/s.exec(msg);
+  const at = m && document.querySelector(`.field-error[data-error="${m[1]}"]`);
+  if (at) {
+    at.textContent = m[2];
+    at.hidden = false;
+  } else {
+    slog(`settings not saved: ${msg}`, "error");
   }
-  settings = next;
-  if (devSettings) {
+}
+
+// Each setting saves when it changes (#674): no Save button. A refusal is said next to the field, the field keeps
+// what was typed, and the settings in force stay as they were (SHL-32: they are the app's only once the save succeeded).
+let settingsSaving = Promise.resolve();
+function saveSettings() {
+  settingsSaving = settingsSaving.then(async () => {
+    const prevGap = settings.gap_secs;
+    const next = settingsFromForm();
+    document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
     try {
-      paintDevSettings(await invoke("dev_settings_save", { settings: devSettingsFromForm() }));
+      await Bus.request("ingest.settings.set", { settings: next });
     } catch (e) {
-      slog(`developer settings not saved: ${e}`, "warn");
+      showSettingsProblem(e);
+      return;
     }
+    settings = next;
+    if (settings.gap_secs !== prevGap) await scan();
+    else render();
+  });
+  return settingsSaving;
+}
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder"]) {
+  $(id).addEventListener("change", saveSettings);
+}
+async function saveDevSettings() {
+  if (!devSettings) return; // unread: do not overwrite them with blanks
+  try {
+    // What was saved comes back; the fields are what the person typed, so only the state around them is taken.
+    const view = await invoke("dev_settings_save", { settings: devSettingsFromForm() });
+    devSettings = view.settings;
+    devServer = view.server || null;
+    if (typeof applyDevMode === "function") applyDevMode(!!view.settings.dev_mode);
+    paintDevServerNote();
+    $("dev-paths").textContent = view.problem || `Dev data is kept in ${view.paths.db}`;
+  } catch (e) {
+    slog(`developer settings not saved: ${e}`, "warn");
   }
-  $("settings").close();
-  if (settings.gap_secs !== prevGap) await scan();
-  else render();
-};
-$("rescan").onclick = () => loadDevices();
+}
+for (const id of ["dev-mode", "dev-repo", "dev-wt-root", "dev-max-builds"]) $(id).addEventListener("change", saveDevSettings);
+{
+  // The Import screen's Utilities menu (#675): the top bar's Rescan moved here.
+  $("import-actions").innerHTML = headerMenuHtml("import-utilities", "Utilities", "utilities", importUtilitiesCardHtml());
+  wireHeaderMenus($("import-actions"));
+  $("rescan-cards").onclick = () => {
+    closeHeaderMenus();
+    loadDevices();
+  };
+}
 
 // ------------------------------------------------------------------ develop
 
@@ -1768,6 +1874,19 @@ Bus.on("task/", async (payload, msg) => {
 // task with live progress. Everything here is fed by `tasks://changed` events.
 
 let tasksList = [];
+/// Tasks whose Cancel was pressed (ids), so the button says so until the task ends.
+const tasksCancelling = new Set();
+
+/// Ask the backend to stop task `id` (the generic task.cancel).
+function cancelTask(id) {
+  tasksCancelling.add(id);
+  renderTasksPanel();
+  Bus.request("task.cancel", { task: id }).catch((e) => {
+    tasksCancelling.delete(id);
+    renderTasksPanel();
+    slog(`cancel task ${id} failed: ${e}`, "warn");
+  });
+}
 
 function renderTasksButton() {
   const btn = $("tasks-btn");
@@ -1808,17 +1927,24 @@ function renderTasksPanel() {
         : t.state === "running"
           ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
           : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
+      // A running task that can be stopped has a Cancel button (task.cancel, #588 4b). It reads "Cancelling..." once
+      // pressed, until the task ends and the row changes.
+      const cancel = t.state === "running" && t.cancellable
+        ? `<button type="button" class="task-cancel link" data-task="${t.id}"${tasksCancelling.has(t.id) ? " disabled" : ""}>${tasksCancelling.has(t.id) ? "Cancelling..." : "Cancel"}</button>`
+        : "";
       return `<div class="task-row ${t.state}${waiting ? " waiting" : ""}">
-        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span></div>
+        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span>${cancel}</div>
         ${body}</div>`;
     })
     .join("");
   panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
+  panel.querySelectorAll(".task-cancel").forEach((b) => (b.onclick = () => cancelTask(Number(b.dataset.task))));
 }
 
 listen("tasks://changed", (ev) => {
   tasksList = ev.payload || [];
   renderTasksButton();
+  paintSyncButton();
 });
 
 $("tasks-btn").onclick = async () => {

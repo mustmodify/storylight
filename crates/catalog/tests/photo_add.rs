@@ -50,3 +50,21 @@ fn adding_again_changes_nothing_and_keeps_a_flag_set_meanwhile() {
     assert_eq!(cat.images_of(COLL).unwrap().len(), 2, "one row per photo");
     assert_eq!(cat.photo_flag_label("e:/photography/2026/zoo/img_0001.cr3").unwrap().0, 1, "the flag survived");
 }
+
+/// #261: a decode failure is recorded for a photo of a registered collection, and makes no row for a path
+/// outside one (a card file, a stray folder): it would show up as a phantom frame and a badge nobody can explain.
+#[test]
+fn a_decode_error_makes_a_row_only_inside_a_registered_collection() {
+    let cat = seeded("decode-error");
+    let inside = format!("{COLL}/img_0001.cr3");
+    let outside = "f:/dcim/100canon/img_9999.cr3";
+    cat.set_decode_error(&inside, "corrupt raw header").unwrap();
+    cat.set_decode_error(outside, "corrupt raw header").unwrap();
+    assert_eq!(cat.decode_error(&inside).unwrap().as_deref(), Some("corrupt raw header"));
+    assert_eq!(cat.decode_error(outside).unwrap(), None, "no row, so nothing to badge");
+    assert!(cat.decode_errors_all().unwrap().keys().all(|p| !p.contains("dcim")));
+    // A row that is already there is still marked, wherever it is.
+    cat.photo_add(&[(outside.to_string(), 5)]).unwrap();
+    cat.set_decode_error(outside, "corrupt raw header").unwrap();
+    assert_eq!(cat.decode_error(outside).unwrap().as_deref(), Some("corrupt raw header"));
+}

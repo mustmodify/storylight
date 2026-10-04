@@ -19,11 +19,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+mod search;
+mod sync;
+pub use sync::SyncReport;
 pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -38,12 +41,17 @@ pub struct Label {
 fn default_labels() -> Vec<Label> {
     let mk = |slot, color: &str, name: &str| Label { slot, color: color.into(), name: name.into() };
     vec![
-        mk(1, "red", "Reject-ish"),
-        mk(2, "yellow", "Maybe"),
-        mk(3, "green", "Good"),
-        mk(4, "blue", "Come back to this"),
-        mk(5, "purple", "Special"),
+        mk(1, "red", "Red"),
+        mk(2, "yellow", "Yellow"),
+        mk(3, "green", "Green"),
+        mk(4, "blue", "Blue"),
+        mk(5, "purple", "Purple"),
     ]
+}
+
+/// The slot of a colour label by Lightroom's word for it (Red=1 ... Purple=5), whatever the case.
+pub fn color_word_slot(word: &str) -> Option<u8> {
+    ["red", "yellow", "green", "blue", "purple"].iter().position(|w| w.eq_ignore_ascii_case(word.trim())).map(|i| i as u8 + 1)
 }
 
 pub fn appdata_dir() -> PathBuf {
@@ -167,6 +175,8 @@ pub struct SearchHit {
     pub collection: String,
     /// For a stack: the filename of its first frame, which opens it. None otherwise.
     pub member: Option<String>,
+    /// Found by a loose (typo) match, not an exact one (#697).
+    pub fuzzy: bool,
 }
 
 /// One stack, resolved for display: members as both bare filenames and
@@ -492,6 +502,32 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
+    /// The colour label slot on one photo (None when it has none or is unknown).
+    pub fn label_of(&self, path: &str) -> Result<Option<u8>> {
+        Ok(self
+            .tx
+            .query_row("SELECT label_slot FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<u8>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// Set (or, with None, clear) a photo's colour label (#111). The slot must be one the catalog has, and the
+    /// photo must exist: a label never makes a row (a phantom frame). Clearing remembers that it was cleared here
+    /// (`label_clear`), which tells the sidecar drain to remove the `xmp:Label` it wrote; setting forgets it.
+    pub fn set_label(&self, path: &str, slot: Option<u8>) -> Result<()> {
+        if let Some(s) = slot {
+            let known = self.tx.query_row("SELECT 1 FROM labels WHERE slot=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_some();
+            if !known {
+                anyhow::bail!("there is no colour label in slot {s}");
+            }
+        }
+        self.tx.execute(
+            "UPDATE photos SET label_slot=?2, label_clear=?3, xmp_dirty=1 WHERE path=?1",
+            params![pathkey::canon(path), slot, slot.is_none() as i64],
+        )?;
+        Ok(())
+    }
+
     /// The caption on one photo (None when it has none, was cleared, or is unknown). In the column,
     /// NULL means Storylight never had a say (a sidecar's description is left alone) and `''` means
     /// the caption was cleared here (the sidecar's is removed): both read as no caption.
@@ -512,6 +548,29 @@ impl CatalogTx<'_> {
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
+        Ok(())
+    }
+
+    /// The hand correction of `tag` on one photo (#691), if there is one.
+    pub fn tag_edit_of(&self, path: &str, tag: &str) -> Result<Option<TagEdit>> {
+        Ok(self
+            .tx
+            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|e| TagEdit::parse(&e)))
+    }
+
+    /// Set (or, with None, clear) a photo's correction of `tag` (#691). The photo must exist (the Op checks it): a
+    /// correction never makes a row. It touches nothing else, the sidecar included: corrections live in the catalog only.
+    pub fn set_tag_edit(&self, path: &str, tag: &str, edit: Option<TagEdit>) -> Result<()> {
+        match edit {
+            Some(e) => self.tx.execute(
+                "INSERT INTO tag_edits(path, tag, edit) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path, tag) DO UPDATE SET edit=excluded.edit, at=unixepoch('subsec')",
+                params![pathkey::canon(path), tag, e.as_str()],
+            )?,
+            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag])?,
+        };
         Ok(())
     }
 
@@ -1148,6 +1207,8 @@ pub struct Catalog {
     /// The WAL checkpoint thread's shared state, and the thread (joined when the catalog drops).
     checkpointer: std::sync::Arc<checkpoint::Checkpointer>,
     checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The words people name things with, for typo matching in [`Catalog::search`] (#697); built on first use.
+    vocabulary: Mutex<Option<search::Vocabulary>>,
 }
 
 /// The write connection, held. Letting it go tells the checkpoint thread that a write may
@@ -1359,6 +1420,7 @@ impl Catalog {
             committed: Default::default(),
             checkpointer,
             checkpoint_thread: Mutex::new(Some(thread)),
+            vocabulary: Mutex::new(None),
         };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
@@ -1645,6 +1707,14 @@ impl Catalog {
         Ok(v)
     }
 
+    /// Every meta entry whose key starts with `prefix`: `(key, value)`, by key.
+    pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.writer();
+        let mut st = conn.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
@@ -1693,64 +1763,6 @@ impl Catalog {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
-    /// over catalog columns only — collection names, stack names, photo filenames
-    /// and captions (#529) — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
-    /// and `\` in `text` are literal. Never reads an analysis record (the
-    /// auto-tags are not in the catalog). Blank text matches nothing.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let text = text.trim();
-        if text.is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut pat = String::from("%");
-        for c in text.chars() {
-            if matches!(c, '%' | '_' | '\\') {
-                pat.push('\\');
-            }
-            pat.push(c);
-        }
-        pat.push('%');
-        let conn = self.reader();
-        let mut out = Vec::new();
-        let run = |sql: &str, kind: SearchKind, out: &mut Vec<SearchHit>| -> Result<()> {
-            let room = limit - out.len();
-            if room == 0 {
-                return Ok(());
-            }
-            let mut st = conn.prepare_cached(sql)?;
-            let rows = st.query_map(params![pat, room as i64], |r| {
-                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)? })
-            })?;
-            for hit in rows {
-                out.push(hit?);
-            }
-            Ok(())
-        };
-        run(
-            "SELECT name, path, path, NULL FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
-            SearchKind::Collection,
-            &mut out,
-        )?;
-        run(
-            "SELECT p.name, c.path, c.path, \
-                    (SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id \
-                     WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo' \
-                     ORDER BY e.position, e.rowid LIMIT 1) \
-             FROM stacks p JOIN collections c ON c.id = p.collection_id \
-             WHERE p.name LIKE ?1 ESCAPE '\\' ORDER BY p.id LIMIT ?2",
-            SearchKind::Stack,
-            &mut out,
-        )?;
-        run(
-            "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
-             WHERE (ph.filename LIKE ?1 ESCAPE '\\' OR ph.caption LIKE ?1 ESCAPE '\\') ORDER BY ph.id LIMIT ?2",
-            SearchKind::Photo,
-            &mut out,
-        )?;
-        Ok(out)
     }
 
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
@@ -1819,7 +1831,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path")]
         {
             tx.execute(
                 &format!(
@@ -1892,7 +1904,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -1918,6 +1930,51 @@ impl Catalog {
              WHERE lower(replace(substr(cover_path, 1, length(?1)), char(92), '/')) = ?1",
             params![old_prefix.as_str(), new_prefix.as_str()],
         )?;
+        // What still names the old folder (#660): the grouping names (`<collection dir>|<anchor file>`), the last-change
+        // marks of names, covers and orders (`name:`, `cover:`, `order:` + the same), and the history's own text, whose
+        // JSON holds photo and collection paths and whose `image:<path>` scope is a photo's Develop history.
+        let reroot = PathReroot::new(&old_path, &new_path_kept);
+        let names: Vec<(String, String, String)> = {
+            let mut st = tx.prepare("SELECT scope, key, name FROM names WHERE instr(lower(key), ?1) > 0")?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (scope, key, name) in names {
+            if let Some(new_key) = reroot.string(&key) {
+                tx.execute("DELETE FROM names WHERE scope=?1 AND key=?2", params![scope, key])?;
+                tx.execute(
+                    "INSERT INTO names(scope, key, name) VALUES(?1, ?2, ?3) ON CONFLICT(scope, key) DO UPDATE SET name=excluded.name",
+                    params![scope, new_key, name],
+                )?;
+            }
+        }
+        let marks: Vec<(String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT path, field FROM last_change WHERE (path LIKE 'name:%' OR path LIKE 'order:%' OR path LIKE 'cover:%') AND instr(lower(path), ?1) > 0",
+            )?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (path, field) in marks {
+            if let Some(new_path) = reroot.string(&path) {
+                tx.execute("UPDATE OR IGNORE last_change SET path=?3 WHERE path=?1 AND field=?2", params![path, field, new_path])?;
+            }
+        }
+        let entries: Vec<(i64, String, String, String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT id, scope, op, inverse, prev FROM history
+                 WHERE instr(lower(scope), ?1) > 0 OR instr(lower(op), ?1) > 0 OR instr(lower(inverse), ?1) > 0 OR instr(lower(prev), ?1) > 0",
+            )?;
+            let rows = st.query_map([reroot.old_canon.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (id, scope, op, inverse, prev) in entries {
+            let scope = reroot.string(&scope).unwrap_or(scope);
+            tx.execute(
+                "UPDATE history SET scope=?2, op=?3, inverse=?4, prev=?5 WHERE id=?1",
+                params![id, scope, reroot.json_text(&op), reroot.json_text(&inverse), reroot.json_text(&prev)],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1938,7 +1995,7 @@ impl Catalog {
     /// path (the shape the UI's flagMap expects).
     /// Record that a decoder could not read this file, so we neither retry
     /// the (expensive, panicking) decode nor leave the user staring at a
-    /// placeholder with no explanation. Creates the photo row if the file has
+    /// placeholder with no explanation. Creates the photo row, if the file is in a registered collection and has
     /// never been seen — a thumbnail request can arrive before any scan.
     pub fn set_decode_error(&self, path: &str, reason: &str) -> Result<()> {
         // Canonical form at the boundary: callers pass whatever the OS or the
@@ -1949,11 +2006,18 @@ impl Catalog {
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string());
-        self.writer().execute(
-            "INSERT INTO photos(path, filename, decode_error, edited_at) VALUES(?1, ?2, ?3, 0)
-             ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
-            params![key, filename, reason],
-        )?;
+        let conn = self.writer();
+        // A row is made only for a photo of a registered collection (#261): a card file or a stray folder would
+        // become a phantom frame with a badge nobody can explain. One that is already there is still marked.
+        if Self::collection_for_photo(&conn, &key).is_some() {
+            conn.execute(
+                "INSERT INTO photos(path, filename, decode_error, edited_at) VALUES(?1, ?2, ?3, 0)
+                 ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
+                params![key, filename, reason],
+            )?;
+        } else {
+            conn.execute("UPDATE photos SET decode_error=?2 WHERE path=?1", params![key, reason])?;
+        }
         Ok(())
     }
 
@@ -1989,14 +2053,18 @@ impl Catalog {
     /// The UI marks these tiles rather than showing an empty placeholder.
     pub fn decode_errors_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
         let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else {
+            return Ok(BTreeMap::new());
+        };
         let conn = self.reader();
+        // A range on the UNIQUE(path) index, as `images_of` reads it, not a scan of every photo of the catalog.
         let mut st = conn.prepare(
             "SELECT path, decode_error FROM photos
-             WHERE decode_error IS NOT NULL AND decode_error != ''
-               AND substr(lower(path), 1, length(?1)) = ?1",
+             WHERE path >= ?1 AND path < ?2
+               AND decode_error IS NOT NULL AND decode_error != ''",
         )?;
         let rows = st
-            .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([prefix.as_str(), upper.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
     }
@@ -2059,6 +2127,56 @@ impl Catalog {
             out.insert(p, c);
         }
         Ok(out)
+    }
+
+    /// One photo's hand corrections of its tags (#691), by tag.
+    pub fn tag_edits_of(&self, path: &str) -> Result<BTreeMap<String, TagEdit>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT tag, edit FROM tag_edits WHERE path=?1")?;
+        let mut out = BTreeMap::new();
+        for row in st.query_map([pathkey::canon(path)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.insert(t, e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The hand corrections of the tags of the photos under `dir` (the whole catalog when `dir` is empty), by
+    /// canonical path, then tag (#691).
+    pub fn tag_edits_under(&self, dir: &str) -> Result<BTreeMap<String, BTreeMap<String, TagEdit>>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut out: BTreeMap<String, BTreeMap<String, TagEdit>> = BTreeMap::new();
+        let mut st = conn.prepare("SELECT path, tag, edit FROM tag_edits WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (p, t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.entry(p).or_default().insert(t, e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The colour labels of the photos under `dir`, keyed by canonical path, as the colour word (red ... purple).
+    pub fn labels_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        const WORDS: [&str; 5] = ["red", "yellow", "green", "blue", "purple"];
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, label_slot FROM photos WHERE label_slot IS NOT NULL AND path >= ?1 AND path < ?2")?;
+        let (lo, hi) = (prefix.clone(), prefix_upper(&prefix).unwrap_or_else(|| "\u{10FFFF}".to_string()));
+        let rows = st
+            .query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(p, slot)| WORDS.get((slot - 1).max(0) as usize).map(|w| (pathkey::canon(&p), w.to_string())))
+            .collect())
     }
 
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
@@ -3101,6 +3219,7 @@ impl Catalog {
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.
@@ -3586,6 +3705,17 @@ impl Catalog {
             .query_row("SELECT caption FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
+        // Three states, like the caption: no label of ours leaves the sidecar's alone, one cleared here removes the
+        // `xmp:Label` we wrote (`Some("")`), one set here is written.
+        let cleared: bool = self
+            .reader()
+            .query_row("SELECT label_clear FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some_and(|c| c != 0);
+        let label = match label {
+            None if cleared => Some(String::new()),
+            other => other,
+        };
         Ok((
             xmp::SidecarState {
                 flag,
@@ -3707,9 +3837,14 @@ impl Catalog {
                     let coll = Self::collection_for_photo(&tx, &key);
                     let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
                     let slot: Option<u8> = match &read.label {
-                        Some(name) => tx
+                        Some(name) => match tx
                             .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))
-                            .optional()?,
+                            .optional()?
+                        {
+                            Some(s) => Some(s),
+                            // Lightroom's own colour word lands whatever the slots were renamed to (XMP-14).
+                            None => color_word_slot(name),
+                        },
                         None => None,
                     };
                     // A sidecar that says what the row already says is not news
@@ -3727,6 +3862,7 @@ impl Catalog {
                              ON CONFLICT(path) DO UPDATE SET
                                flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
                                label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
+                               label_clear=CASE WHEN ?7 THEN 0 ELSE photos.label_clear END,
                                edited_at=unixepoch('subsec'), xmp_dirty=0",
                             params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                         )?;
@@ -3804,16 +3940,34 @@ impl Catalog {
     // ---------------------------------------------------------------- backup
 
     /// Rotating backup (`.bak1` newest … `.bak3` oldest) via VACUUM INTO.
+    /// How old the newest backup is (its file's age), or None when there is none yet or its time cannot be read.
+    pub fn newest_backup_age(&self) -> Option<Duration> {
+        let base = self.db_path.as_os_str().to_string_lossy().into_owned();
+        std::fs::metadata(format!("{base}.bak1")).ok()?.modified().ok()?.elapsed().ok()
+    }
+
     pub fn backup_rotate(&self) -> Result<()> {
         let base = self.db_path.as_os_str().to_string_lossy().into_owned();
         let bak = |n: usize| PathBuf::from(format!("{base}.bak{n}"));
+        // The new copy is made and checked under a name of its own; the generations are shifted only once it is
+        // good, so a full disk or a cut-off run leaves every earlier backup as it was (#385).
+        let fresh = PathBuf::from(format!("{base}.bak-new"));
+        let _ = std::fs::remove_file(&fresh);
+        // On a read connection, not the writer: the copy is a snapshot under WAL, so a flag pressed meanwhile is
+        // written at once instead of waiting for the whole copy.
+        let made = self
+            .reader()
+            .execute("VACUUM INTO ?1", [fresh.to_string_lossy().into_owned()])
+            .map_err(anyhow::Error::from)
+            .and_then(|_| backup_is_whole(&fresh));
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(e);
+        }
         let _ = std::fs::remove_file(bak(3));
         let _ = std::fs::rename(bak(2), bak(3));
         let _ = std::fs::rename(bak(1), bak(2));
-        self.writer().execute(
-            "VACUUM INTO ?1",
-            [bak(1).to_string_lossy().into_owned()],
-        )?;
+        std::fs::rename(&fresh, bak(1))?;
         Ok(())
     }
 
@@ -4195,6 +4349,70 @@ fn delete_emptied_stacks(conn: &rusqlite::Connection, coll: i64, keep: Option<i6
 /// prefix_upper` matches exactly the rows whose value starts with `prefix`.
 /// `None` only for a final char with no successor code point, where the caller
 /// falls back to an unscoped query.
+/// A relink's way of saying where a path string goes: the old folder's name for anything that starts with it, in the
+/// forms the catalog keeps paths in (a photo's path, a collection, a grouping key `dir|file`, and those after the
+/// `image:`, `order:`, `cover:` and `name:` of a scope or a last-change key).
+struct PathReroot {
+    old_canon: String,
+    new_canon: String,
+    new_kept: String,
+}
+
+impl PathReroot {
+    fn new(old: &str, new_kept: &str) -> Self {
+        let trim = |s: String| s.trim_end_matches('/').to_string();
+        PathReroot { old_canon: trim(pathkey::canon(old)), new_canon: trim(pathkey::canon(new_kept)), new_kept: trim(new_kept.replace('\\', "/")) }
+    }
+
+    /// `s` with the old folder replaced, or `None` when it does not start with it (as a whole folder: a sibling whose name
+    /// starts the same way is not it).
+    fn string(&self, s: &str) -> Option<String> {
+        let t = s.replace('\\', "/");
+        for lead in ["", "image:", "order:", "cover:", "name:"] {
+            if t.len() < lead.len() || !t.is_char_boundary(lead.len()) || !t[..lead.len()].eq_ignore_ascii_case(lead) {
+                continue;
+            }
+            let rest = &t[lead.len()..];
+            let n = self.old_canon.len();
+            if rest.len() < n || !rest.is_char_boundary(n) || rest[..n].to_lowercase() != self.old_canon {
+                continue;
+            }
+            let after = &rest[n..];
+            if !(after.is_empty() || after.starts_with('/') || after.starts_with('|')) {
+                continue;
+            }
+            // lower case where it was (a photo's or a grouping's key), as the user typed it where it was (a collection)
+            let new = if rest[..n] == self.old_canon { &self.new_canon } else { &self.new_kept };
+            return Some(format!("{}{new}{after}", &t[..lead.len()]));
+        }
+        None
+    }
+
+    fn walk(&self, v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(n) = self.string(s) {
+                    *s = n;
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| self.walk(x)),
+            serde_json::Value::Object(o) => o.values_mut().for_each(|x| self.walk(x)),
+            _ => {}
+        }
+    }
+
+    /// A JSON column's text with every path in it re-rooted; text that is not JSON is left as it was.
+    fn json_text(&self, text: &str) -> String {
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(mut v) => {
+                self.walk(&mut v);
+                v.to_string()
+            }
+            Err(_) => text.to_string(),
+        }
+    }
+}
+
 fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
     let prefix = prefix.as_str();
     let last = prefix.chars().next_back()?;
@@ -4686,5 +4904,79 @@ mod tests {
         // No slot open: nothing is stamped, and nothing fails.
         let _ = cat.meta_get("z");
         assert!(super::timing::take().is_empty());
+    }
+}
+
+/// A backup that opens and passes SQLite's own check, and has the tables a catalog has: what a rotation needs before it
+/// lets the copy replace the newest generation.
+fn backup_is_whole(path: &Path) -> Result<()> {
+    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        anyhow::bail!("the new backup failed its check: {check}");
+    }
+    let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('photos','collections')", [], |r| r.get(0))?;
+    if tables != 2 {
+        anyhow::bail!("the new backup is missing the photos or collections table");
+    }
+    Ok(())
+}
+
+/// Whether a backup taken at startup is due: none yet, or the newest older than `max` (a clock that ran backwards
+/// reads as due too, rather than trusting a date in the future).
+pub fn backup_due(newest_age: Option<Duration>, max: Duration) -> bool {
+    newest_age.map_or(true, |age| age >= max)
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    /// #385: the exit backup misses a kill, a crash or a shutdown, so startup takes one when the newest is a day old.
+    #[test]
+    fn a_startup_backup_is_due_when_there_is_none_or_the_newest_is_a_day_old() {
+        let day = Duration::from_secs(24 * 3600);
+        assert!(backup_due(None, day), "no backup yet");
+        assert!(backup_due(Some(day), day) && backup_due(Some(day * 9), day));
+        assert!(!backup_due(Some(day - Duration::from_secs(1)), day), "a fresh one is left alone");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-backup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// #385: the copy is taken on a read connection, so it neither waits for the writer nor makes a flag press wait:
+    /// with the write connection held by another thread the backup still completes.
+    #[test]
+    fn a_backup_does_not_need_the_writer() {
+        let d = scratch("nowriter");
+        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+        let cat = std::sync::Arc::new(cat);
+        let held = cat.lock_conn();
+        let c = cat.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(c.backup_rotate().map_err(|e| e.to_string())).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the backup finished while the writer was held");
+        drop(held);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(d.join("catalog.slcat.bak1").exists());
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #385: a file that is not a catalog (cut off, or garbage) is refused, so it never replaces a good backup.
+    #[test]
+    fn a_backup_that_is_not_a_catalog_is_refused() {
+        let d = scratch("whole");
+        let junk = d.join("junk");
+        std::fs::write(&junk, b"not a database at all, just bytes that are long enough to look like a page").unwrap();
+        assert!(backup_is_whole(&junk).is_err());
+        let empty_db = d.join("empty.db");
+        rusqlite::Connection::open(&empty_db).unwrap().execute_batch("CREATE TABLE other(x)").unwrap();
+        assert!(backup_is_whole(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

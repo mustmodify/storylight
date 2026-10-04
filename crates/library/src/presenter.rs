@@ -9,32 +9,39 @@
 //! knowing any section, so a new section or row is a change here only.
 //!
 //! The report shows every number we produce, graded or not. A grade is on the
-//! 0 (worst) to 4 (best) scale of the rest of the app, and is `None` for a value
-//! nothing grades; the view shows a dash. A value that could not be measured is
-//! also `None` (a frame that won't decode has a report full of dashes, not an
-//! error).
+//! 0 (worst) to 4 (best) scale of the rest of the app. Whether a measure is graded at all is a property of the row
+//! ([`Row::graded`], set by the presenter, #678), separate from the grade's value: a graded measure that could not
+//! be measured has `graded: true` and no grade (the view shows a dash); a measure nothing grades has `graded: false`
+//! and no grade cell. A value that could not be measured is `None` (a frame that won't decode has a report full of
+//! dashes, not an error).
+//!
+//! ORDER (#678): in every section and subsection the graded rows come first, as one block, then the ungraded ones,
+//! each block in the presenter's own order. [`section`] does it for every section a presenter builds, so a new one
+//! follows the rule without thinking about it. A presenter that must keep an order for a reason would say so here
+//! with the reason; none does yet.
 //!
 //! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
 //! which rubric scores which value.
 //!
-//! Tags: one section listing every search tag the frame has, a row per kind
-//! (camera facts, develop state, people and faces), from the same function and
-//! the same stored inputs as `photo_search` ([`crate::tags::FrameTags`]), so
-//! the report and search agree. A kind with no tags shows a dash.
+//! Tags: one section, marked chips-only, listing every search tag the frame has as one line of chips in the order
+//! problems, people and faces, objects, look, camera facts (#677), each with its group (its colour), its tooltip and
+//! the boxes it toggles. From the same function and the same stored inputs as `photo_search`
+//! ([`crate::tags::FrameTags`]), so the report and search agree. A frame with no tags shows a dash.
 //!
 //! People and faces: a "People and faces" section on every frame (whether the
 //! detectors are available, and what they found), plus a Person and a Face
 //! section that appear only when one was detected. The report also carries
 //! the boxes ([`Report::overlay`]) for the view to draw over the photo.
 //!
-//! Tone: the one brightness, contrast and colour measurement (`crate::tone`,
-//! on the 320 px thumbnail), which the rank's exposure, contrast and colour
-//! grades and the develop-state tags all read, each number beside the grade it
-//! feeds and naming the tag that reads it. Each value is shown once: the rank's
-//! contrast and colour sub-scores are those grades, so they have no rows of
-//! their own; Colour shows the rest of the same measurement (saturation,
-//! channel means, cast). Light shows the rank's exposure, which caps the tone
-//! grade by blown area and the light on the person, and the blown area.
+//! Light (#679; it was Light and Tone): the one brightness, contrast and blown measurement. Six main rows, one per
+//! idea: the rank's Exposure score, Brightness, Highlights blown (the raw's when there is one), Largest blown
+//! region, Shadows clipped and Contrast, then Bright area and Dark area (ungraded); a collapsed Details subsection
+//! holds the rest (what the blown share is judged on, the raw's per-channel counts, the preview's blown and
+//! near-white numbers, the thumbnail's clipped highlights, Brightness deviation). The thumbnail numbers
+//! (`crate::tone`, 320 px) are what the rank's exposure and contrast grades and the develop-state tags read, each
+//! beside the grade it feeds and naming the tag that reads it. Each value is shown once: the rank's contrast and
+//! colour sub-scores are those grades, so they have no rows of their own; Colour shows Colourfulness (its grade) and
+//! the rest of the same measurement (saturation, channel means, cast).
 //!
 //! Not built, so not shown: by-zone light, "percentage sharp" (waits on the
 //! focus map, TODO #164), other subjects (buildings, animals).
@@ -73,6 +80,23 @@ pub struct Report {
 pub struct Overlay {
     pub persons: Vec<OverlayBox>,
     pub faces: Vec<OverlayBox>,
+    /// The detected objects and animals (#677), each with its class so a chip can show just that class's boxes.
+    pub objects: Vec<OverlayObject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OverlayObject {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub score: f32,
+    /// The class tag: `dog`, `wine-glass`.
+    pub class: String,
+    /// An animal: its chip and the `animal` chip both show it.
+    pub animal: bool,
+    /// "dog 0.87": the label drawn on the box.
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -96,8 +120,13 @@ pub struct Section {
     pub title: String,
     /// Rows directly under the title.
     pub rows: Vec<Row>,
-    /// Groups within the section (Light has overall, blown out, crushed).
+    /// Groups within the section (Light has Details).
     pub subsections: Vec<Section>,
+    /// The rows are lists of chips, drawn full width under the title with no name, value or grade columns (the Tags
+    /// card, #677). The view needs to know no section by name for that.
+    pub chips: bool,
+    /// Starts collapsed (a Details subsection, #679); the view lets the user open it.
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -106,7 +135,10 @@ pub struct Row {
     pub name: String,
     pub value: Option<Value>,
     pub unit: Option<String>,
-    /// 0 (worst) .. 4 (best), or `None` when nothing grades this value.
+    /// Whether this measure is graded at all (#678). The view draws a grade cell only for a graded row; a graded row
+    /// whose grade is `None` could not be measured, and shows a dash.
+    pub graded: bool,
+    /// 0 (worst) .. 4 (best), or `None` when nothing grades this value or it could not be measured.
     pub grade: Option<f32>,
     /// What it measures and how, for a tooltip.
     pub note: Option<String>,
@@ -117,8 +149,24 @@ pub struct Row {
 pub enum Value {
     Num(f64),
     Text(String),
-    /// A list of tags; the view draws each as a chip.
-    Tags(Vec<String>),
+    /// A list of chips (the Tags card): each a tag with its group (the colour), its tooltip, and the boxes it shows.
+    Chips(Vec<Chip>),
+}
+
+/// One tag as the Tags card draws it (#677).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Chip {
+    pub tag: String,
+    /// `problems`, `detected` (people, faces, objects), `look` or `camera`: the chip's colour.
+    pub group: String,
+    /// What it means and how it was measured.
+    pub tip: String,
+    /// The boxes it toggles on the photo: `person`, `face`, `animal` or an object's class; `None` for a chip with no
+    /// boxes (not clickable).
+    pub boxes: Option<String>,
+    /// The user's hand correction of this tag (#691): `add` (a pencil mark), or `remove` (faded and struck through, click
+    /// to restore); `None` for a tag as the analysis gave it.
+    pub edit: Option<String>,
 }
 
 /// One frame's facts, gathered once and read by every section.
@@ -158,6 +206,8 @@ pub struct Stored {
     pub stats: Option<crate::ImageStats>,
     /// Why the decoder refused the file, when it did.
     pub decode_error: Option<String>,
+    /// The user's hand corrections of this photo's tags (#691).
+    pub tag_corrections: crate::tags::TagCorrections,
 }
 
 impl FrameFacts {
@@ -165,7 +215,7 @@ impl FrameFacts {
         let any = m.sharp.is_some() || m.tone_scores().is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
-            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()),
+            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()).corrected(&stored.tag_corrections),
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
@@ -191,6 +241,10 @@ pub(crate) trait SectionPresenter {
     /// Whether this frame has anything for the section (a person section
     /// applies only to a frame with a person in it).
     fn applies(&self, facts: &FrameFacts) -> bool;
+    /// Whether the section is one line of chips, drawn without the Measure / Value / Grade columns (the Tags card).
+    fn chips_only(&self) -> bool {
+        false
+    }
     /// The section's rows and subsections; [`build_report`] puts the
     /// presenter's own id and title on top.
     fn present(&self, facts: &FrameFacts) -> Body;
@@ -211,7 +265,6 @@ pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
     vec![
         Box::new(Tags),
         Box::new(Light),
-        Box::new(Tone),
         Box::new(Detail),
         Box::new(Colour),
         Box::new(SubjectsSummary),
@@ -237,7 +290,7 @@ pub(crate) fn build_report(path: &str, facts: &FrameFacts, presenters: &[Box<dyn
             .filter(|p| p.applies(facts))
             .map(|p| {
                 let b = p.present(facts);
-                section(p.id(), p.title(), b.rows, b.subsections)
+                Section { chips: p.chips_only(), ..section(p.id(), p.title(), b.rows, b.subsections) }
             })
             .collect(),
         overlay: facts.measured.subjects.as_ref().map(overlay_of),
@@ -256,6 +309,20 @@ fn overlay_of(s: &Subjects) -> Overlay {
         tiled,
     };
     Overlay {
+        objects: s
+            .objects
+            .iter()
+            .map(|o| OverlayObject {
+                x1: o.rect.x1,
+                y1: o.rect.y1,
+                x2: o.rect.x2,
+                y2: o.rect.y2,
+                score: o.score,
+                class: o.class.clone(),
+                animal: o.animal,
+                label: format!("{} {:.2}", o.class, o.score),
+            })
+            .collect(),
         persons: s.persons.iter().enumerate().map(|(i, p)| bx(&p.rect, p.score, format!("Person {}", i + 1), vec![], false)).collect(),
         faces: s
             .faces
@@ -276,11 +343,25 @@ impl Report {
         fn put(s: &Section, depth: usize, out: &mut String) {
             let pad = "  ".repeat(depth);
             out.push_str(&format!("{pad}{}\n", s.title));
+            // The Tags card reads best by group (what the colours mean on screen): one line per group, in the card's order.
+            if s.chips {
+                let chips: Vec<&Chip> = s.rows.iter().filter_map(|r| if let Some(Value::Chips(c)) = &r.value { Some(c) } else { None }).flatten().collect();
+                if chips.is_empty() {
+                    out.push_str(&format!("{pad}  -\n"));
+                }
+                for (group, name) in [("problems", "Problems"), ("detected", "Detected"), ("look", "Look"), ("camera", "Camera facts")] {
+                    let tags: Vec<&str> = chips.iter().filter(|c| c.group == group).map(|c| c.tag.as_str()).collect();
+                    if !tags.is_empty() {
+                        out.push_str(&format!("{pad}  {name}: {}\n", tags.join(", ")));
+                    }
+                }
+                return;
+            }
             for r in &s.rows {
                 let value = match &r.value {
                     Some(Value::Num(n)) => format!("{n}"),
                     Some(Value::Text(t)) => t.clone(),
-                    Some(Value::Tags(t)) => t.join(", "),
+                    Some(Value::Chips(c)) => c.iter().map(|c| c.tag.as_str()).collect::<Vec<_>>().join(", "),
                     None => "-".into(),
                 };
                 let unit = match (&r.value, &r.unit) {
@@ -315,13 +396,40 @@ pub fn photo_report(path: &str, stored: Stored) -> Report {
 // ---------------------------------------------------------------- row helpers
 
 
-fn row(id: &str, name: &str, value: Option<f64>, unit: &str, grade: Option<f32>, note: &str) -> Row {
+/// A row's grade and whether the measure is graded at all (#678): what [`graded`] makes, or `None` for a measure
+/// nothing grades.
+#[derive(Clone, Copy)]
+struct Grade {
+    graded: bool,
+    value: Option<f32>,
+}
+
+trait IntoGrade {
+    fn into_grade(self) -> Grade;
+}
+
+impl IntoGrade for Grade {
+    fn into_grade(self) -> Grade {
+        self
+    }
+}
+
+/// `None`: nothing grades this measure. (`Some` is a grade already worked out.)
+impl IntoGrade for Option<f32> {
+    fn into_grade(self) -> Grade {
+        Grade { graded: self.is_some(), value: self }
+    }
+}
+
+fn row(id: &str, name: &str, value: Option<f64>, unit: &str, grade: impl IntoGrade, note: &str) -> Row {
+    let grade = grade.into_grade();
     Row {
         id: id.into(),
         name: name.into(),
         value: value.map(Value::Num),
         unit: (!unit.is_empty()).then(|| unit.to_string()),
-        grade,
+        graded: grade.graded,
+        grade: grade.value,
         note: (!note.is_empty()).then(|| note.to_string()),
     }
 }
@@ -338,13 +446,15 @@ fn objects_text(s: &crate::subjects::Subjects) -> String {
         .join("; ")
 }
 
-fn text_row(id: &str, name: &str, value: Option<String>, grade: Option<f32>, note: &str) -> Row {
+fn text_row(id: &str, name: &str, value: Option<String>, grade: impl IntoGrade, note: &str) -> Row {
+    let grade = grade.into_grade();
     Row {
         id: id.into(),
         name: name.into(),
         value: value.map(Value::Text),
         unit: None,
-        grade,
+        graded: grade.graded,
+        grade: grade.value,
         note: (!note.is_empty()).then(|| note.to_string()),
     }
 }
@@ -358,14 +468,18 @@ fn round(v: f64, places: i32) -> f64 {
     (v * k).round() / k
 }
 
-/// A row's grade: what `rubric` scores the value, `None` when there is no value.
-/// Every grade in the report comes through here.
-fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Option<f32> {
-    rubric.score(Quantity::new(value?, rubric.unit())).map(Score::get)
+/// A row's grade: what `rubric` scores the value, with no value when there is nothing to score. The row is graded
+/// either way (#678). Every grade in the report comes through here.
+fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Grade {
+    Grade { graded: true, value: value.and_then(|v| rubric.score(Quantity::new(v, rubric.unit()))).map(Score::get) }
 }
 
-fn section(id: &str, title: &str, rows: Vec<Row>, subsections: Vec<Section>) -> Section {
-    Section { id: id.into(), title: title.into(), rows, subsections }
+/// A section, its rows with the graded ones first as one block (a stable split: each block keeps the presenter's
+/// order), and the same inside every subsection (#678).
+fn section(id: &str, title: &str, mut rows: Vec<Row>, subsections: Vec<Section>) -> Section {
+    let (mut first, rest): (Vec<Row>, Vec<Row>) = rows.drain(..).partition(|r| r.graded);
+    first.extend(rest);
+    Section { id: id.into(), title: title.into(), rows: first, subsections, chips: false, collapsed: false }
 }
 
 // ------------------------------------------------------------------- sections
@@ -390,26 +504,86 @@ impl SectionPresenter for Light {
         let b: Option<&BlownArea> = judged.as_ref().map(|j| &j.0);
         let source = judged.as_ref().map(|j| &j.1);
         let exposure = f.sub.map(|p| p.1);
+        // The thumbnail's numbers (`crate::tone`), each with the grade it feeds and the develop-state tag that reads
+        // it. The grades are judged from the stored measurement on every read (`crate::rubric::tone`).
+        let t = f.measured.current_stats();
+        let exposure_grade = t
+            .and_then(|t| {
+                Exposure.score(
+                    Quantity::new(t.clip_high, Unit::FrameFraction),
+                    Quantity::new(t.clip_low, Unit::FrameFraction),
+                    Quantity::new(t.luma_mean, Unit::MeanBrightness),
+                )
+            })
+            .map(Score::get);
+        let share = |v: Option<f64>| v.map(|v| round(v * 100.0, 2));
 
-        let rows = vec![row(
-            "exposure_score",
-            "Exposure score (rank)",
-            exposure.map(|e| round(e as f64, 2)),
-            "0-1",
-            graded(&SubScoreRubric, exposure.map(f64::from)),
-            "The rank's exposure sub-score: the Tone section's exposure grade (over four), capped by the blown-area grade (Blown out, below: the raw's when there is one, else the preview's) and by the light on the judged person and face.",
-        )];
+        let (blown_main, mut details) = blown_rows(b, source, preview, f);
+        // the thumbnail's clipped highlights: the exposure grade's input, not the judged blown share above
+        details.push(row(
+            "hi_clip_thumb",
+            "Clipped highlights (thumbnail)",
+            share(t.map(|t| t.clip_high)),
+            "% of frame",
+            exposure_grade,
+            &format!("Pixels at brightness 251 or more. {THUMB} Feeds the exposure grade, judged with clipped shadows and mean brightness: more than 1% starts to cost. 5% or more is tagged blown-highlights. This is not the Highlights blown row above, which is the raw's when there is one; the exposure grade still reads this thumbnail number (making it read the judged share would change ranks, and is a separate decision)."),
+        ));
+        details.push(row(
+            "brightness_std",
+            "Brightness deviation",
+            t.map(|t| round(t.luma_std, 1)),
+            "of 255",
+            None,
+            &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
+        ));
 
-        let blown = section("light-blown", "Blown out", blown_rows(f, b, source, preview), vec![]);
+        let mut rows = vec![
+            row(
+                "exposure_score",
+                "Exposure score (rank)",
+                exposure.map(|e| round(e as f64, 2)),
+                "0-1",
+                graded(&SubScoreRubric, exposure.map(f64::from)),
+                "The rank's exposure sub-score: the exposure grade (Brightness, Shadows clipped and the thumbnail's clipped highlights under Details, over four), capped by the blown-area grade (Highlights blown and Largest blown region: the raw's when there is one, else the preview's) and by the light on the judged person and face.",
+            ),
+            row(
+                "brightness",
+                "Brightness",
+                t.map(|t| round(t.luma_mean, 1)),
+                "of 255",
+                exposure_grade,
+                &format!("The mean. {THUMB} Feeds the exposure grade: below 70 or above 190 starts to cost, softly, so low-key and high-key frames are not ruled out. Below 60 is tagged underexposed, above 195 overexposed."),
+            ),
+        ];
+        rows.extend(blown_main);
+        rows.push(row(
+            "shadows_clipped",
+            "Shadows clipped",
+            share(t.map(|t| t.clip_low)),
+            "% of frame",
+            exposure_grade,
+            &format!("Pixels at brightness 4 or less. {THUMB} Feeds the exposure grade: more than 2% starts to cost. 5% or more is tagged crushed-blacks."),
+        ));
+        rows.push(row(
+            "contrast",
+            "Contrast",
+            t.map(|t| round(t.luma_spread, 0)),
+            "of 255",
+            graded(&ContrastRubric, t.map(|t| t.luma_spread)),
+            &format!("The brightness spread: the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
+        ));
+        rows.push(row("bright_area", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")));
+        rows.push(row("dark_area", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")));
 
-        body(rows, vec![blown])
+        let details = Section { collapsed: true, ..section("light-details", "Details", details, vec![]) };
+        body(rows, vec![details])
     }
 }
 
-/// The Blown out rows: what the frame is judged on and where it came from,
-/// then the raw's own counts per channel when it was measured, then the
-/// preview's numbers.
-fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource>, preview: Option<&BlownArea>) -> Vec<Row> {
+/// The blown rows, as (main, details): the judged share and largest region are Light's own rows (the raw's when
+/// there is one); what the frame is judged on and where it came from, the raw's own counts per channel when it was
+/// measured, and the preview's numbers go under Details.
+fn blown_rows(b: Option<&BlownArea>, source: Option<&BlownSource>, preview: Option<&BlownArea>, f: &FrameFacts) -> (Vec<Row>, Vec<Row>) {
     let (tag, how) = match source {
         Some(BlownSource::Raw) => (
             " (raw)".to_string(),
@@ -436,15 +610,6 @@ fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource
             None,
             "Which measure the blown grades, the issue and the rank use: the raw's when there is one (measured on this frame, or inferred from a sibling and named), otherwise the camera's preview.",
         ),
-        row(
-            "blown_largest",
-            &format!("Largest blown region{tag}"),
-            pct(b.map(|b| b.largest_blown)),
-            "% of frame",
-            graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
-            &format!("The biggest connected blown patch. One large patch counts more than the same area as scattered sparkle. {how}"),
-        ),
-        row("blown", &format!("Blown pixels{tag}"), pct(b.map(|b| b.blown)), "% of frame", graded(&BlownShare, b.map(|b| b.blown as f64)), &how),
     ];
     if let Some(crate::rawcheck::RawBlown::Measured { clip: c }) = &f.measured.raw_blown {
         let raw = "Counted on this frame's raw sensor data (photosites at 99.5% of the white level or more). Not graded: only every channel clipped is graded as blown.";
@@ -468,93 +633,21 @@ fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource
         &format!("The biggest connected patch at brightness 235 or more: a looser band, so a patch just under the clip shows. {p_note}"),
     ));
     rows.push(row("near_white", "Near-white pixels (preview)", pct(preview.map(|b| b.near_white)), "% of frame", None, &format!("Pixels at brightness 235 or more. {p_note}")));
-    rows
+    let main = vec![
+        row("blown", &format!("Highlights blown{tag}"), pct(b.map(|b| b.blown)), "% of frame", graded(&BlownShare, b.map(|b| b.blown as f64)), &format!("The share of the frame that is blown, on what the frame is judged on (Details says which). {how}")),
+        row(
+            "blown_largest",
+            &format!("Largest blown region{tag}"),
+            pct(b.map(|b| b.largest_blown)),
+            "% of frame",
+            graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
+            &format!("The biggest connected blown patch. One large patch counts more than the same area as scattered sparkle. {how}"),
+        ),
+    ];
+    (main, rows)
 }
 
-/// The one tone measurement (`crate::tone`): each number with the grade it
-/// feeds and the develop-state tag that reads it. The grades are judged from
-/// the stored measurement on every read (`crate::rubric::tone`).
-struct Tone;
-
-impl SectionPresenter for Tone {
-    fn id(&self) -> &'static str {
-        "tone"
-    }
-    fn title(&self) -> &'static str {
-        "Tone"
-    }
-    fn applies(&self, _: &FrameFacts) -> bool {
-        true
-    }
-    fn present(&self, f: &FrameFacts) -> Body {
-        let t = f.measured.current_stats();
-        let exposure = t
-            .and_then(|t| {
-                Exposure.score(
-                    Quantity::new(t.clip_high, Unit::FrameFraction),
-                    Quantity::new(t.clip_low, Unit::FrameFraction),
-                    Quantity::new(t.luma_mean, Unit::MeanBrightness),
-                )
-            })
-            .map(Score::get);
-        let share = |v: Option<f64>| v.map(|v| round(v * 100.0, 2));
-        let rows = vec![
-            row(
-                "tone_hi_clip",
-                "Clipped highlights",
-                share(t.map(|t| t.clip_high)),
-                "% of frame",
-                exposure,
-                &format!("Pixels at brightness 251 or more. {THUMB} Feeds the exposure grade, judged with clipped shadows and mean brightness: more than 1% starts to cost. 5% or more is tagged blown-highlights."),
-            ),
-            row(
-                "tone_lo_clip",
-                "Clipped shadows",
-                share(t.map(|t| t.clip_low)),
-                "% of frame",
-                exposure,
-                &format!("Pixels at brightness 4 or less. {THUMB} Feeds the exposure grade: more than 2% starts to cost. 5% or more is tagged crushed-blacks."),
-            ),
-            row(
-                "tone_mean",
-                "Mean brightness",
-                t.map(|t| round(t.luma_mean, 1)),
-                "of 255",
-                exposure,
-                &format!("{THUMB} Feeds the exposure grade: below 70 or above 190 starts to cost, softly, so low-key and high-key frames are not ruled out. Below 60 is tagged underexposed, above 195 overexposed."),
-            ),
-            row(
-                "tone_spread",
-                "Brightness spread",
-                t.map(|t| round(t.luma_spread, 0)),
-                "of 255",
-                graded(&ContrastRubric, t.map(|t| t.luma_spread)),
-                &format!("Brightness at the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
-            ),
-            row(
-                "tone_std",
-                "Brightness deviation",
-                t.map(|t| round(t.luma_std, 1)),
-                "of 255",
-                None,
-                &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
-            ),
-            row("tone_bright", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")),
-            row("tone_dark", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")),
-            row(
-                "tone_colourfulness",
-                "Colourfulness",
-                t.map(|t| round(t.colourfulness, 1)),
-                "index",
-                graded(&ColourRubric, t.map(|t| t.colourfulness)),
-                &format!("Hasler-Susstrunk colourfulness: about 0 for grey, 100 or more for vivid. {THUMB} The colour grade: 4 at 80 or more; a mild reward with a low weight in the rank."),
-            ),
-        ];
-        body(rows, vec![])
-    }
-}
-
-/// Where every Tone and Colour number comes from.
+/// Where every Light and Colour thumbnail number comes from.
 const THUMB: &str = "On the 320 px thumbnail of the camera's embedded preview (the grid's), not the raw.";
 
 struct Detail;
@@ -622,8 +715,17 @@ impl SectionPresenter for Colour {
             }
             .to_string()
         });
+        let colourfulness = s.map(|s| round(s.colourfulness, 1));
         body(
             vec![
+                row(
+                    "colourfulness",
+                    "Colourfulness",
+                    colourfulness,
+                    "index",
+                    graded(&ColourRubric, s.map(|s| s.colourfulness)),
+                    &format!("Hasler-Susstrunk colourfulness: about 0 for grey, 100 or more for vivid. {THUMB} The colour grade: 4 at 80 or more; a mild reward with a low weight in the rank."),
+                ),
                 row("chroma", "Saturation", s.map(|s| round(s.chroma_mean * 100.0, 1)), "% mean", None, &format!("Mean saturation across the frame. {THUMB} Below 10% is tagged muted, above 35% vivid.")),
                 row("r_mean", "Mean red", s.map(|s| round(s.r_mean, 1)), "of 255", None, THUMB),
                 row("g_mean", "Mean green", s.map(|s| round(s.g_mean, 1)), "of 255", None, THUMB),
@@ -1032,9 +1134,9 @@ impl SectionPresenter for QualitySummary {
     }
 }
 
-/// Every search tag the frame has, a row per kind, each with where it comes
-/// from. On every frame, and every kind on it: a kind with no tags is a dash,
-/// so it is plain the kind exists.
+/// Every search tag the frame has, as one line of chips in the order of [`crate::tags::KINDS`] (problems, people and
+/// faces, objects, look, camera facts), each coloured by its kind and carrying its own tooltip (#677). A frame with
+/// none has a dash; a kind not yet measured just has no chips.
 struct Tags;
 
 impl SectionPresenter for Tags {
@@ -1047,22 +1149,59 @@ impl SectionPresenter for Tags {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
+    fn chips_only(&self) -> bool {
+        true
+    }
     fn present(&self, f: &FrameFacts) -> Body {
-        let rows = crate::tags::KINDS
+        let subjects = f.measured.subjects.as_ref();
+        // The boxes a tag can show: only when the detector has some to draw.
+        let boxes = |tag: &str| -> Option<String> {
+            let s = subjects?;
+            match tag {
+                "person" | "people" => (!s.persons.is_empty()).then(|| "person".to_string()),
+                "face" => (!s.faces.is_empty()).then(|| "face".to_string()),
+                "animal" => s.objects.iter().any(|o| o.animal).then(|| "animal".to_string()),
+                "no-people" => None,
+                other => s.objects.iter().any(|o| o.class == other).then(|| other.to_string()),
+            }
+        };
+        let chips: Vec<Chip> = crate::tags::KINDS
             .iter()
-            .map(|k| {
-                let tags = f.tags.of_kind(k);
-                Row {
-                    id: format!("tags_{}", k.id),
-                    name: k.title.into(),
-                    value: (!tags.is_empty()).then(|| Value::Tags(tags.to_vec())),
-                    unit: None,
-                    grade: None,
-                    note: Some(k.note.into()),
-                }
+            .flat_map(|k| {
+                let group = match k.id {
+                    "people" | "objects" => "detected",
+                    other => other,
+                };
+                f.tags.of_kind(k).iter().map(move |t| (*k, group, t))
+            })
+            .map(|(k, group, t)| Chip {
+                tag: t.clone(),
+                group: group.into(),
+                tip: if f.tags.added.contains(t) { "Added by you".to_string() } else { crate::tags::tip_of(k, t) },
+                boxes: if matches!(k.id, "people" | "objects") { boxes(t) } else { None },
+                edit: f.tags.added.contains(t).then(|| "add".to_string()),
             })
             .collect();
-        body(rows, vec![])
+        // What the user removed stays at the end of the line, so what they overrode is always in sight.
+        let mut chips = chips;
+        chips.extend(f.tags.removed.iter().map(|t| {
+            let k = crate::tags::kind_of(t);
+            let group = match k.id {
+                "people" | "objects" => "detected",
+                other => other,
+            };
+            Chip { tag: t.clone(), group: group.into(), tip: "Removed by you; the analysis found it. Click to restore".into(), boxes: None, edit: Some("remove".into()) }
+        }));
+        let row = Row {
+            id: "tags".into(),
+            name: "Tags".into(),
+            value: (!chips.is_empty()).then_some(Value::Chips(chips)),
+            unit: None,
+            graded: false,
+            grade: None,
+            note: None,
+        };
+        body(vec![row], vec![])
     }
 }
 
@@ -1070,6 +1209,35 @@ impl SectionPresenter for Tags {
 mod tests {
     use super::*;
     use crate::{ImageStats, Sharpness};
+
+    /// The tags the Tags card shows, in its order.
+    fn tag_names(r: &Report) -> Vec<String> {
+        match r.sections.iter().find(|s| s.id == "tags").and_then(|s| s.rows.first()).and_then(|row| row.value.clone()) {
+            Some(Value::Chips(c)) => c.into_iter().map(|c| c.tag).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// #677: the Tags card puts the kinds in JW's order on a frame that has all five, and the overlay carries the
+    /// objects with their class.
+    #[test]
+    fn a_frame_with_all_five_kinds_shows_problems_people_objects_look_camera_and_the_overlay_has_the_objects() {
+        let stats = ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
+        let exif = storylight_ingest::capture::ExifFacts { width: Some(6000), height: Some(4000), ..Default::default() };
+        let mut m = with_subjects(vec![person(0.9, 0.0)], vec![]);
+        m.subjects.as_mut().unwrap().objects = vec![crate::subjects::Object { class: "dog".into(), animal: true, rect: Rect { x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8 }, score: 0.87 }];
+        let stored = Stored { stats: Some(stats), exif: Some(exif), ..Default::default() };
+        let r = build_report("x", &FrameFacts::from_measured(m, stored, no_models()), &presenters());
+        assert_eq!(tag_names(&r), ["underexposed", "person", "animal", "dog", "flat", "wide"], "problems, people, objects, look, camera");
+        let Some(Value::Chips(c)) = &sec(&r, "tags").rows[0].value else { panic!("chips") };
+        let group = |tag: &str| c.iter().find(|x| x.tag == tag).unwrap().group.clone();
+        assert_eq!((group("underexposed"), group("person"), group("dog"), group("flat"), group("wide")), ("problems".into(), "detected".into(), "detected".into(), "look".into(), "camera".into()));
+        assert_eq!(c.iter().find(|x| x.tag == "dog").unwrap().boxes.as_deref(), Some("dog"));
+        assert_eq!(c.iter().find(|x| x.tag == "animal").unwrap().boxes.as_deref(), Some("animal"));
+        assert_eq!(c.iter().find(|x| x.tag == "wide").unwrap().boxes, None, "a camera chip shows nothing");
+        let o = r.overlay.as_ref().unwrap();
+        assert_eq!((o.objects.len(), o.objects[0].class.as_str(), o.objects[0].animal, o.objects[0].label.as_str()), (1, "dog", true, "dog 0.87"));
+    }
 
     fn find<'a>(s: &'a Section, id: &str) -> Option<&'a Row> {
         s.rows.iter().find(|r| r.id == id).or_else(|| s.subsections.iter().find_map(|x| find(x, id)))
@@ -1117,14 +1285,14 @@ mod tests {
     fn the_report_has_every_section_and_every_row_has_a_name_and_a_unit_or_text() {
         let r = report(measured());
         let ids: Vec<_> = r.sections.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["tags", "light", "tone", "detail", "colour", "subjects", "shot", "library", "quality"]);
+        assert_eq!(ids, ["tags", "light", "detail", "colour", "subjects", "shot", "library", "quality"]);
         for s in &r.sections {
             for row in all_rows(s) {
                 assert!(!row.name.is_empty() && !row.id.is_empty());
                 match &row.value {
                     Some(Value::Num(_)) => assert!(row.unit.is_some(), "{} has a number but no unit", row.id),
                     Some(Value::Text(t)) => assert!(!t.is_empty()),
-                    Some(Value::Tags(t)) => assert!(!t.is_empty(), "{} has an empty tag list: a dash is None", row.id),
+                    Some(Value::Chips(c)) => assert!(!c.is_empty(), "{} has an empty chip list: a dash is None", row.id),
                     None => {}
                 }
             }
@@ -1140,12 +1308,56 @@ mod tests {
     #[test]
     fn a_missing_measurement_is_a_dash_not_a_crash() {
         let r = report(Measured::default());
-        assert_eq!(r.sections.len(), 9);
+        assert_eq!(r.sections.len(), 8);
         for s in r.sections.iter().filter(|s| s.id != "library") {
             for row in all_rows(s).into_iter().filter(|r| r.id != "detector") {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
             }
         }
+    }
+
+    /// #678: in every section and subsection of a fully measured frame, no ungraded row comes before a graded one
+    /// (no presenter documents an override), and the order inside each block is the presenter's.
+    #[test]
+    fn graded_rows_come_first_in_every_section_and_subsection() {
+        fn check(s: &Section, frame: &str) {
+            let first_ungraded = s.rows.iter().position(|r| !r.graded);
+            if let Some(i) = first_ungraded {
+                assert!(s.rows[i..].iter().all(|r| !r.graded), "{frame}: {} has a graded row after an ungraded one: {:?}", s.id, s.rows.iter().map(|r| (r.id.as_str(), r.graded)).collect::<Vec<_>>());
+            }
+            for sub in &s.subsections {
+                check(sub, frame);
+            }
+        }
+        let with_people = with_subjects(vec![person(0.9, 0.0)], vec![]);
+        for (name, m) in [("plain", measured()), ("with a person", with_people)] {
+            let r = report(m);
+            for s in &r.sections {
+                check(s, name);
+            }
+        }
+        // and the split is stable: Light's graded rows keep their relative order
+        let r = report(measured());
+        let light: Vec<&str> = sec(&r, "light").rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(light.first().copied(), Some("exposure_score"), "{light:?}");
+    }
+
+    /// #678: whether a measure is graded is the row's own property. A graded measure that could not be measured
+    /// keeps `graded` with no grade (the view shows a dash); a measure nothing grades is not graded.
+    #[test]
+    fn a_graded_measure_that_could_not_be_measured_stays_graded_with_no_grade() {
+        let r = report(Measured::default());
+        let light = sec(&r, "light");
+        let largest = find(light, "blown_largest").unwrap();
+        assert!(largest.graded && largest.grade.is_none() && largest.value.is_none(), "{largest:?}");
+        let exposure = find(light, "exposure_score").unwrap();
+        assert!(exposure.graded && exposure.grade.is_none());
+        let near_white = find(light, "near_white").unwrap();
+        assert!(!near_white.graded && near_white.grade.is_none(), "nothing grades near-white: {near_white:?}");
+        let r = report(measured());
+        assert!(find(sec(&r, "light"), "exposure_score").unwrap().graded);
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(json["sections"][1]["rows"][0]["graded"].is_boolean(), "the view reads the flag: {json}");
     }
 
     #[test]
@@ -1185,7 +1397,7 @@ mod tests {
         assert!(sec(&r, "quality").rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
     }
 
-    /// With a raw count, the Blown out rows and the grades come from the raw,
+    /// With a raw count, the Highlights blown rows and the grades come from the raw,
     /// say so, and keep the preview's numbers ungraded beside them.
     #[test]
     fn the_raw_is_shown_and_graded_when_present_and_the_preview_is_kept_ungraded() {
@@ -1289,7 +1501,7 @@ mod tests {
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
         assert_eq!(find(sec(&r, "subjects"), "people").unwrap().value, None);
-        assert_eq!(find(sec(&r, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["face".into()])));
+        assert_eq!(tag_names(&r), ["face"]);
         let face = sec(&r, "face");
         assert_eq!(find(face, "face1_eyes").unwrap().value, Some(Value::Num(0.8)));
         assert_eq!(find(face, "face1_eyes").unwrap().grade, Some(0.0));
@@ -1309,7 +1521,7 @@ mod tests {
         let nobody = report(with_subjects(vec![], vec![]));
         assert!(!ids(&nobody).contains(&"person") && !ids(&nobody).contains(&"face"));
         assert_eq!(find(sec(&nobody, "subjects"), "people").unwrap().value, Some(Value::Num(0.0)));
-        assert_eq!(find(sec(&nobody, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["no-people".into()])));
+        assert_eq!(tag_names(&nobody), ["no-people"]);
 
         let body_only = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         assert!(ids(&body_only).contains(&"person") && !ids(&body_only).contains(&"face"), "{:?}", ids(&body_only));
@@ -1328,7 +1540,7 @@ mod tests {
         }
         assert_eq!(find(f, "face1_luma").unwrap().unit.as_deref(), Some("of 255"));
         assert_eq!(find(f, "face1_vs_rest").unwrap().unit.as_deref(), Some("stops"));
-        assert_eq!(find(sec(&both, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into(), "people".into(), "face".into()])));
+        assert_eq!(tag_names(&both), ["person", "people", "face"]);
         let o = both.overlay.as_ref().unwrap();
         assert_eq!((o.persons.len(), o.faces.len(), o.faces[0].landmarks.len()), (2, 1, 5));
         assert_eq!(o.faces[0].label, "Face 1");
@@ -1388,8 +1600,7 @@ mod tests {
         assert_eq!(get("shot", "iso").value, Some(Value::Num(3200.0)));
         assert_eq!(get("shot", "orientation").value, Some(Value::Text("landscape".into())));
         assert_eq!(get("shot", "megapixels").value, Some(Value::Num(44.8)));
-        let tags = get("tags", "tags_camera").value;
-        assert_eq!(tags, Some(Value::Tags(["wide", "wide-angle", "low-light", "action"].map(String::from).to_vec())));
+        assert_eq!(tag_names(&r), ["wide", "wide-angle", "low-light", "action"]);
         assert_eq!(get("library", "flag").value, Some(Value::Text("pick".into())));
         assert_eq!(get("library", "label").value, Some(Value::Text("Keeper".into())));
     }
@@ -1398,37 +1609,41 @@ mod tests {
     fn the_text_form_lists_every_row_with_its_value_unit_and_grade() {
         let t = report(measured()).to_text();
         assert!(t.contains("Largest blown region (preview): 2 % of frame  (grade "), "{t}");
-        assert!(t.contains("Mean brightness: 118.4 of 255  (grade "), "{t}");
+        assert!(t.contains("Brightness: 118.4 of 255  (grade "), "{t}");
         assert!(!t.contains("512 px)"), "no second brightness measurement: {t}");
-        assert!(t.contains("Light") && t.contains("Blown out") && t.contains("Quality summary"));
+        assert!(t.contains("Light") && t.contains("Details") && t.contains("Quality summary"));
     }
 
     #[test]
     fn the_report_serialises_with_numbers_and_text_as_plain_values() {
         let j = serde_json::to_value(report(measured())).unwrap();
-        let light = j["sections"][1]["subsections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "blown_largest").unwrap();
+        let light = j["sections"][1]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "blown_largest").unwrap();
         assert!(light["value"].is_number());
         assert_eq!(j["sections"][1]["id"], "light");
         assert_eq!(j["sections"][0]["id"], "tags");
-        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
-        assert!(develop["value"].is_null(), "no stored stats in the catalog, so no develop tags: {develop}");
+        let tags = &j["sections"][0]["rows"][0];
+        assert!(tags["value"].is_null(), "no stored stats in the catalog, so no look or problem tags: {tags}");
+        assert_eq!(j["sections"][0]["chips"], true, "the Tags card is marked chips-only for the view");
+        assert_eq!(j["sections"][1]["chips"], false);
         let stored = Stored { stats: measured().stats, ..Default::default() };
         let j = serde_json::to_value(build_report("x", &FrameFacts::from_measured(measured(), stored, no_models()), &presenters())).unwrap();
-        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
-        assert_eq!(develop["value"], serde_json::json!(["muted", "warm-cast"]), "a tag list is a plain array");
+        let chips = j["sections"][0]["rows"][0]["value"].as_array().unwrap().clone();
+        let names: Vec<&str> = chips.iter().map(|c| c["tag"].as_str().unwrap()).collect();
+        assert_eq!(names, ["muted", "warm-cast"], "a chip list is a plain array of tags");
+        assert!(chips.iter().all(|c| c["group"] == "look" && c["tip"].as_str().unwrap().contains("preview") && c["boxes"].is_null()), "{chips:?}");
     }
 
-    /// The Tags section lists every kind, each tag once in the report, and a
-    /// kind with nothing is a dash rather than missing.
+    /// The Tags section is one line of chips, in the order problems, people and faces, objects, look, camera facts, each
+    /// with its group and tooltip; no other section repeats a tag (#677).
     #[test]
-    fn the_tags_section_lists_every_kind_and_no_other_section_repeats_a_tag() {
+    fn the_tags_section_is_one_line_of_chips_in_kind_order_and_no_other_section_repeats_a_tag() {
         let r = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         let t = sec(&r, "tags");
-        let kinds: Vec<_> = t.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(kinds, ["tags_camera", "tags_develop", "tags_people", "tags_objects"]);
-        assert!(t.rows.iter().all(|r| r.note.as_deref().is_some_and(|n| n.starts_with("From "))), "each kind says where it comes from");
-        assert_eq!(find(t, "tags_camera").unwrap().value, None, "no EXIF stored: a dash");
-        assert_eq!(find(t, "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into()])));
+        assert!(t.chips && t.rows.len() == 1 && t.rows[0].id == "tags");
+        assert_eq!(tag_names(&r), ["person"]);
+        let Some(Value::Chips(c)) = &t.rows[0].value else { panic!("chips") };
+        assert_eq!((c[0].group.as_str(), c[0].boxes.as_deref()), ("detected", Some("person")), "a person chip shows the person boxes");
+        assert!(c[0].tip.contains("Click"), "{}", c[0].tip);
         for s in r.sections.iter().filter(|s| s.id != "tags") {
             for row in all_rows(s) {
                 assert!(!row.id.contains("tags") && !row.name.to_lowercase().contains("tags"), "{} repeats tags in {}", row.id, s.id);
@@ -1436,40 +1651,71 @@ mod tests {
         }
     }
 
-    /// The Tone section lists each tone measurement with its unit and, beside
-    /// it, the grade the rubric judges from it.
+    /// #679: Light and Tone are one section. Light's main rows are one per idea, in the order the view shows them; every
+    /// measure either section had appears exactly once in the report (main, Details or Colour), and the Details
+    /// subsection starts collapsed.
     #[test]
-    fn the_tone_section_lists_each_measurement_with_its_unit_and_the_grade_it_feeds() {
+    fn light_is_one_section_with_six_main_rows_and_a_collapsed_details() {
+        let mut m = measured();
+        m.raw_blown = Some(crate::rawcheck::RawBlown::Measured { clip: crate::RawClip::default() });
+        let r = report(m);
+        assert!(r.sections.iter().all(|s| s.id != "tone"), "no Tone section any more");
+        let light = sec(&r, "light");
+        let main: Vec<_> = light.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(main, ["exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area"], "the six graded rows, then the ungraded two (#678)");
+        assert_eq!(light.subsections.len(), 1);
+        let details = &light.subsections[0];
+        assert_eq!((details.id.as_str(), details.title.as_str(), details.collapsed), ("light-details", "Details", true));
+        assert!(!light.collapsed, "only Details starts collapsed");
+        // every old measure once, wherever it went
+        let all = all_rows(light);
+        for id in [
+            "exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "blown_source", "raw_any",
+            "raw_any_largest", "raw_r", "raw_g1", "raw_g2", "raw_b", "preview_blown_largest", "preview_blown", "near_white_largest", "near_white", "hi_clip_thumb",
+            "brightness_std",
+        ] {
+            assert_eq!(all.iter().filter(|r| r.id == id).count(), 1, "{id}");
+            if !main.contains(&id) {
+                assert!(details.rows.iter().any(|r| r.id == id), "{id} belongs under Details");
+            }
+        }
+        let everywhere: Vec<_> = r.sections.iter().flat_map(|s| all_rows(s)).collect();
+        assert!(everywhere.iter().filter(|r| r.id == "colourfulness").count() == 1 && find(sec(&r, "colour"), "colourfulness").is_some(), "Colourfulness is in Colour");
+        assert!(everywhere.iter().all(|r| !r.id.starts_with("tone_")), "no row keeps a tone_ id");
+        // one "Highlights" row, not two
+        assert_eq!(everywhere.iter().filter(|r| r.name.starts_with("Highlights")).count(), 1);
+    }
+
+    /// #679: the same grades from the same measures as when they were two sections, and the rank's sub-scores are
+    /// those grades over four.
+    #[test]
+    fn the_merge_changes_no_grade() {
         let r = report(measured());
-        let order = ids(&r);
-        assert_eq!(order.iter().position(|s| *s == "tone"), Some(order.iter().position(|s| *s == "light").unwrap() + 1), "{order:?}");
-        let tone = sec(&r, "tone");
-        let ids: Vec<_> = tone.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["tone_hi_clip", "tone_lo_clip", "tone_mean", "tone_spread", "tone_std", "tone_bright", "tone_dark", "tone_colourfulness"]);
-        let get = |id: &str| find(tone, id).unwrap().clone();
+        let light = sec(&r, "light");
+        let get = |id: &str| find(light, id).unwrap().clone();
         let num = |r: &Row| match &r.value {
             Some(Value::Num(n)) => *n,
             v => panic!("{v:?}"),
         };
-        assert_eq!((num(&get("tone_hi_clip")), get("tone_hi_clip").unit.as_deref()), (2.0, Some("% of frame")));
-        assert_eq!((num(&get("tone_lo_clip")), get("tone_lo_clip").unit.as_deref()), (0.5, Some("% of frame")));
-        assert_eq!((num(&get("tone_mean")), get("tone_mean").unit.as_deref()), (118.4, Some("of 255")));
-        assert_eq!((num(&get("tone_spread")), get("tone_spread").unit.as_deref()), (150.0, Some("of 255")));
-        assert_eq!((num(&get("tone_colourfulness")), get("tone_colourfulness").unit.as_deref()), (40.0, Some("index")));
-        assert_eq!((num(&get("tone_std")), num(&get("tone_bright")), num(&get("tone_dark"))), (50.0, 20.0, 0.0));
-        for id in ["tone_std", "tone_bright", "tone_dark"] {
+        assert_eq!((num(&get("hi_clip_thumb")), get("hi_clip_thumb").unit.as_deref()), (2.0, Some("% of frame")));
+        assert_eq!((num(&get("shadows_clipped")), get("shadows_clipped").unit.as_deref()), (0.5, Some("% of frame")));
+        assert_eq!((num(&get("brightness")), get("brightness").unit.as_deref()), (118.4, Some("of 255")));
+        assert_eq!((num(&get("contrast")), get("contrast").unit.as_deref()), (150.0, Some("of 255")));
+        assert_eq!((num(&get("brightness_std")), num(&get("bright_area")), num(&get("dark_area"))), (50.0, 20.0, 0.0));
+        for id in ["brightness_std", "bright_area", "dark_area"] {
             assert_eq!(get(id).grade, None, "{id} feeds a tag, not a grade");
         }
-
         let exposure = crate::rubric::tone::Exposure.judge(0.02, 0.005, 118.4).get();
-        for id in ["tone_hi_clip", "tone_lo_clip", "tone_mean"] {
+        for id in ["hi_clip_thumb", "shadows_clipped", "brightness"] {
             assert_eq!(get(id).grade, Some(exposure), "{id} feeds the exposure grade");
         }
-        assert_eq!(get("tone_spread").grade, Some(ContrastRubric.judge(150.0).get()));
-        assert_eq!(get("tone_colourfulness").grade, Some(2.0), "colourfulness 40 of the 80 that earns a 4");
-        // The rank's sub-scores are those same grades over four.
+        assert_eq!(get("contrast").grade, Some(ContrastRubric.judge(150.0).get()));
+        let colourfulness = find(sec(&r, "colour"), "colourfulness").unwrap().clone();
+        assert_eq!((num(&colourfulness), colourfulness.unit.as_deref()), (40.0, Some("index")));
+        assert_eq!(colourfulness.grade, Some(2.0), "colourfulness 40 of the 80 that earns a 4");
         let sub = FrameFacts::from_measured(measured(), Stored::default(), no_models()).sub.unwrap();
-        assert_eq!((sub.2 * 4.0, sub.3 * 4.0), (get("tone_spread").grade.unwrap(), get("tone_colourfulness").grade.unwrap()));
+        assert_eq!((sub.2 * 4.0, sub.3 * 4.0), (get("contrast").grade.unwrap(), colourfulness.grade.unwrap()));
+        assert_eq!(sec(&r, "colour").rows[0].id, "colourfulness", "its grade puts it first in Colour (#678)");
     }
 
     /// Each value is shown once: the contrast and colour sub-scores are the
@@ -1487,7 +1733,7 @@ mod tests {
             assert!(r.sections.iter().all(|s| find(s, gone).is_none()), "{gone} repeats a Tone value");
         }
         let mut names = std::collections::HashSet::new();
-        for s in r.sections.iter().filter(|s| ["light", "tone", "detail", "colour"].contains(&s.id.as_str())) {
+        for s in r.sections.iter().filter(|s| ["light", "detail", "colour"].contains(&s.id.as_str())) {
             for row in all_rows(s) {
                 assert!(names.insert(row.name.clone()), "{} appears twice", row.name);
             }
@@ -1495,17 +1741,21 @@ mod tests {
     }
 
     /// A record from before the one measurement (512 px stats, stored scores)
-    /// has no current Tone or Colour numbers to show (dashes, never the old
+    /// has no current Light or Colour thumbnail numbers to show (dashes, never the old
     /// image's), but the rank still reads its stored scores.
     #[test]
-    fn an_old_record_shows_dashes_for_tone_and_still_ranks_from_its_scores() {
+    fn an_old_record_shows_dashes_for_the_thumbnail_rows_and_still_ranks_from_its_scores() {
         let mut m = measured();
         m.stats = Some(ImageStats { v: 0, ..m.stats.unwrap() });
         m.tone = Some((0.75, 0.5, 0.25));
         // No blown area, so nothing caps the exposure sub-score.
         m.blown = None;
         let r = report(m);
-        assert!(sec(&r, "tone").rows.iter().all(|row| row.value.is_none() && row.grade.is_none()));
+        let light = sec(&r, "light");
+        for id in ["brightness", "shadows_clipped", "contrast", "bright_area", "dark_area", "hi_clip_thumb", "brightness_std"] {
+            let row = find(light, id).unwrap();
+            assert!(row.value.is_none() && row.grade.is_none(), "{id}");
+        }
         assert!(sec(&r, "colour").rows.iter().all(|row| row.value.is_none()));
         assert_eq!(find(sec(&r, "light"), "exposure_score").unwrap().value, Some(Value::Num(0.75)));
     }

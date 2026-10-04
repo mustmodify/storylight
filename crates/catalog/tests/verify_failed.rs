@@ -11,8 +11,8 @@ fn catalog() -> Catalog {
 }
 
 #[test]
-fn the_schema_is_v20() {
-    assert_eq!(storylight_catalog::schema::CURRENT_VERSION, 20);
+fn the_schema_has_the_verify_failed_column() {
+    assert!(storylight_catalog::schema::CURRENT_VERSION >= 20);
 }
 
 #[test]

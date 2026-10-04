@@ -152,6 +152,13 @@ impl Measured {
         self.current_stats().map(crate::rubric::tone::sub_scores).or(self.tone)
     }
 
+    /// Nothing could be measured of this frame (#373): its preview did not decode, or no measurement of any kind
+    /// is stored. Such a frame is neither clean nor middling; it has no score and ranks below every measured
+    /// frame, so a broken file cannot win a stack's trophy or cover.
+    pub fn is_unmeasured(&self) -> bool {
+        self.undecodable || (self.sharp.is_none() && self.tone_scores().is_none() && self.blown.is_none() && self.subjects.is_none())
+    }
+
     /// The tone measurement, when it was measured the current way.
     pub fn current_stats(&self) -> Option<&ImageStats> {
         self.stats.as_ref().filter(|s| s.is_current())
@@ -822,7 +829,7 @@ pub(crate) mod tests {
         assert_eq!(again, first);
         let why = crate::subjects::availability().unwrap_err();
         assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::YUNET_FILE), "{why}");
-        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.is_empty());
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people.is_empty());
     }
 
     /// The detectors on a real photo of a person, through the analysis decode.
@@ -850,7 +857,7 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1);
         measure(&p, want);
         assert_eq!(decodes_of(&p), 1, "stored, so read back");
-        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.contains(&"person".to_string()));
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people.contains(&"person".to_string()));
 
         // A record from other models is measured again, not mixed.
         let (mtime, len) = stamp(&p).unwrap();
@@ -889,7 +896,7 @@ pub(crate) mod tests {
         assert!(!s.persons_searched && s.persons.is_empty());
         assert!(!s.faces.is_empty(), "{s:?}");
         assert!(s.faces[0].sharp.is_some() && s.faces[0].eyes.as_ref().is_some_and(|e| e.pitch.is_some()), "{:?}", s.faces[0]);
-        let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people;
+        let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people;
         assert_eq!(tags, ["face"]);
     }
 
@@ -1058,7 +1065,7 @@ pub(crate) mod tests {
     /// previous formula's on the same thumbnail) against the thumbnail's one
     /// measurement. Writes one tab-separated line per frame to
     /// STORYLIGHT_TEST_OUT (path; old and new develop tags; letters of the
-    /// exposure, contrast and colour Tone grades; letters of the rank's capped
+    /// exposure, contrast and colour grades; letters of the rank's capped
     /// sub-scores; rank score; mean brightness; brightness deviation; whether
     /// the frame had a record) for the stack comparison (a script outside the
     /// repo joins it with the catalog's stacks), and prints a summary,

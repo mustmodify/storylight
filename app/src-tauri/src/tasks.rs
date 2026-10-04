@@ -44,6 +44,9 @@ pub struct TaskInfo {
     /// (it has not started its work yet). Shown in the panel as waiting, not
     /// as running at 0 / N.
     pub waiting: bool,
+    /// The user can stop it (`task.cancel`, the Cancel button in the panel): it handed its flag to
+    /// [`register_cancel`] and has not ended.
+    pub cancellable: bool,
     pub done: usize,
     pub total: usize,
     /// Epoch milliseconds.
@@ -108,6 +111,7 @@ fn start(spec: &Spec) -> u64 {
             class: spec.class,
             state: "running".into(),
             waiting: false,
+            cancellable: false,
             done: 0,
             total: spec.total,
             started_ms: now_ms(),
@@ -739,6 +743,16 @@ where
     F: FnOnce(u64) -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    run_job_task_noting(spec, f, |_| "done".to_string()).await
+}
+
+/// As [`run_job_task`], and `note` turns the result into the detail the finished task shows ("paused after 12 files…").
+pub async fn run_job_task_noting<T, F, N>(spec: Spec, f: F, note: N) -> Result<T, String>
+where
+    F: FnOnce(u64) -> anyhow::Result<T> + Send + 'static,
+    T: Send + 'static,
+    N: FnOnce(&T) -> String,
+{
     let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
     let task = active.id();
@@ -755,7 +769,7 @@ where
     .await;
     match joined {
         Ok((active, Ok(value))) => {
-            active.finish("done");
+            active.finish(&note(&value));
             Ok(value)
         }
         Ok((active, Err(e))) => {
@@ -786,6 +800,13 @@ pub fn register_cancel(id: u64, flag: storylight_pipeline::CancelFlag) {
         v.retain(|(i, _)| *i != id);
         v.push((id, flag));
     }
+    // The panel offers Cancel on a task that has a flag to set.
+    if let Ok(mut v) = TASKS.lock() {
+        if let Some(t) = v.iter_mut().find(|t| t.id == id && t.state == "running") {
+            t.cancellable = true;
+        }
+    }
+    emit(true);
 }
 
 /// Ask task `id` to stop. `false` when there is no such running task that can be cancelled.
@@ -832,6 +853,18 @@ where
 #[cfg(test)]
 mod cancel_tests {
     use super::*;
+
+    /// The panel offers Cancel on a task that registered a flag (#588 4b), and on no other.
+    #[test]
+    fn a_task_with_a_flag_is_listed_as_cancellable_and_a_plain_one_is_not() {
+        let plain = start(&Spec { kind: "test", label: "plain".into(), resource: Resource::Io, class: Class::Action, total: 0 });
+        let stoppable = start(&Spec { kind: "test", label: "stoppable".into(), resource: Resource::Io, class: Class::Action, total: 0 });
+        register_cancel(stoppable, storylight_pipeline::CancelFlag::default());
+        let flag_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| t.cancellable);
+        assert_eq!((flag_of(plain), flag_of(stoppable)), (Some(false), Some(true)));
+        finish(plain, "done");
+        finish(stoppable, "done");
+    }
 
     /// The registry the `task.cancel` command is backed by: a registered flag is set by `cancel`,
     /// an unknown id is `false`, and a task that ended is forgotten.
