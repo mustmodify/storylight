@@ -46,7 +46,7 @@ const palette = {
   registry: null, // command_list's reply by id, when it has arrived
   // The "elsewhere" tier (section 3a): the rest of the library, searched once you stop typing.
   // `hits` belong to the text `q`; `timer` is the pause that fetches them.
-  searchWideAfterMs: paletteSetting("searchWideAfterMs", 5000),
+  searchWideAfterMs: paletteSetting("searchWideAfterMs", 1000),
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
@@ -596,6 +596,39 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   paletteOpen();
 });
+
+// Esc closes the palette wherever focus is, text typed or not, and the screen behind it (Develop's Back, #613) does not
+// also hear it (#698). Capture phase, so nothing underneath sees the key first.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || !palette.open || e.isComposing) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    paletteClose();
+  },
+  true,
+);
+
+// A press anywhere outside the strip closes it without running anything, and the click that follows does not reach what
+// is under it (a tile select, a stack open): the other overlays do the same (#698).
+window.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!palette.open || (e.target.closest && e.target.closest("#palette"))) return;
+    paletteClose();
+    e.preventDefault();
+    e.stopPropagation();
+    const eat = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("click", eat, true);
+    };
+    window.addEventListener("click", eat, true);
+    setTimeout(() => window.removeEventListener("click", eat, true), 500);
+  },
+  true,
+);
 
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];

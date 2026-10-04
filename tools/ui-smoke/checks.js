@@ -10438,6 +10438,40 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
+    try {
+      const r = paletteRig();
+      let underClicks = 0;
+      let underKeys = 0;
+      const onClick = () => underClicks++;
+      const onKey = (e) => { if (e.key === "Escape") underKeys++; };
+      document.body.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey);
+      try {
+        r.open("pick xyz");
+        const outside = document.getElementById("library-view") || document.body;
+        outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        ok("palette: a press outside closes it with a query typed in", !r.isOpen());
+        ok("palette: ...and the click does not reach what is under it", underClicks === 0, String(underClicks));
+        r.open("pick xyz");
+        document.getElementById("palette-input").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        ok("palette: a press inside it leaves it open", r.isOpen());
+        r.key("Escape");
+        ok("palette: Esc from the input closes it in one go, query and all", !r.isOpen() && underKeys === 0, String(underKeys));
+        r.open("pick xyz");
+        document.getElementById("palette-input").blur();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("palette: Esc with focus elsewhere closes it, and the screen behind does not also hear it", !r.isOpen() && underKeys === 0, String(underKeys));
+      } finally {
+        document.body.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey);
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
     try {
       const r = paletteRig();

@@ -138,7 +138,7 @@ scrolls to the photo and selects it (`/s 5811` ⏎ `/pick .` ⏎ is a flow);
 Shift+Enter keeps the list.
 
 **Elsewhere** — after **5 s** with no keystroke (JW; a Settings value,
-`palette.searchWideAfterMs`, default 5000), the rest of the library, listed
+`palette.searchWideAfterMs`, default 1000, JW 2026-10-03: "yes shorten"), the rest of the library, listed
 *below a divider* so the local rows never move. No key widens it early (JW:
 skip for now). Each row says where it is: `_T1A0234.CR3 · Juniper Picnic 91`,
 `Sunset probly dup (collection)`, `golden hour (stack · Pisgah Walk)`.
@@ -349,7 +349,7 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    `/back` (#613) is a view word: it calls `goBack()`, what Esc and the side button do.
 9. **Elsewhere is built** (tests 14, 15). `Catalog::search` / `library_search {text, limit}` return collections,
    then stacks, then photos (a stack hit carries `member`, the filename of its first frame, so Enter can open
-   it). The UI asks once `palette.searchWideAfterMs` (5000) passes with no keystroke, and drops the rows at the
+   it). The UI asks once `palette.searchWideAfterMs` (1000) passes with no keystroke, and drops the rows at the
    next keystroke. Rows: a divider, then hits grouped by collection (3 each, "+N more in <collection>"), 8 rows
    in all; the list scrolls past that. Enter: a photo or a stack opens its collection at that frame
    (`enterCollection(c, filename)`); a collection opens with `nameFilter` set, shown as a "matches ..." chip
