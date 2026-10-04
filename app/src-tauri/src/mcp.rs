@@ -2515,6 +2515,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             }
             let reply = bus_request(crate::mutations::preset::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(task) = reply.get("task").and_then(Value::as_u64) {
+                return Ok(text_reply(format!(
+                    "Started applying the preset \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
+                    reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
+                )));
+            }
             // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
             if let Some(results) = reply.get("results").and_then(Value::as_array) {
                 let weak = reply.get("couldnt_match").and_then(Value::as_u64).unwrap_or(0);

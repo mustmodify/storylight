@@ -26,6 +26,7 @@ const PRESET_WORDS = {
   needName: "Give the preset a name.",
   needGroup: "Tick a group to keep.",
   saved: (name) => `Saved the preset ${name}`,
+  applying: (name, n) => `Applying ${name} to ${n} photos (see Tasks)`,
   applied: (name, n) => `Applied ${name} to ${n} photo${n === 1 ? "" : "s"}`,
   nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a preset to.",
   openInDevelop: "Open a photo in Develop to save its settings as a preset.",
@@ -61,6 +62,11 @@ async function applyPreset(name, paths) {
   }
   try {
     const r = await Bus.request("develop.preset.run", { name, paths: targets });
+    if (r && r.task) {
+      // A preset that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
+      showKeyHint(PRESET_WORDS.applying(name, r.photos || targets.length));
+      return true;
+    }
     const weak = (r && r.couldnt_match) || 0;
     showKeyHint(PRESET_WORDS.applied(name, targets.length) + (weak ? `; ${weak} couldn't fully match` : ""));
     return true;

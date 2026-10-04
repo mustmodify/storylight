@@ -261,11 +261,62 @@ fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<Str
     out
 }
 
+/// More photos than this and an apply of a matching preset is a background task (Tasks panel, progress, Cancel):
+/// each photo takes about 1.7 s (decode, upload, ~140 small renders), and a command holds every other command.
+const SYNC_MAX: usize = 3;
+
+/// What a solve of many photos found.
+struct Solves {
+    /// `{ path: { setting: value } }`, the values to put on each photo.
+    per: Map<String, Value>,
+    /// Per photo: the values, the residual and whether it matched.
+    results: Vec<Value>,
+    /// How many photos could not fully match.
+    weak: usize,
+}
+
+/// Solve every distinct path of `list` against `look`, all or nothing. `step` is told how many are done.
+fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, look: &LookTargets, list: &[String], strength: f32, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Solves { per: Map::new(), results: Vec::new(), weak: 0 };
+    for path in list {
+        if !seen.insert(storylight_catalog::pathkey::canon(path)) {
+            continue;
+        }
+        let solved = crate::export::solve_look(cat, path, cancel, look).map_err(|f| match f {
+            Failure::Cancelled => "cancelled".to_string(),
+            Failure::Failed(e) => format!("Not applied: {path}: {e}"),
+        })?;
+        let values = solved_settings(&solved, &preset.groups, strength);
+        let matched = solved.residual <= MATCH_OK;
+        out.weak += usize::from(!matched);
+        out.results.push(json!({ "path": path, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
+        out.per.insert(path.clone(), Value::Object(values));
+        step(out.results.len());
+    }
+    Ok(out)
+}
+
+/// The change that puts the solved values on the photos: what is copied (the saved values less the sliders the
+/// look decides) for all, the solved values per photo, as `develop::many` takes them.
+fn apply_payload(preset: &Preset, list: &[String], per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
+    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
+    let absolute: Map<String, Value> = preset.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "preset": preset.name });
+    for (key, v) in [("actor", actor), ("seq", seq)] {
+        if let Some(v) = v {
+            payload[key] = v.clone();
+        }
+    }
+    payload
+}
+
 /// Apply a preset that matches a look (#685): each photo's Light and Colour sliders are solved to reach the
 /// preset's look, the other saved settings are copied, and all of it is ONE change in the library history.
 /// `strength` (0..100, default 100) blends each solved slider from neutral; `dry_run` answers with what would be
-/// put on each photo and writes nothing. The reply lists, per photo, the values, the residual (mean dE76 from the
-/// look; how far it still is) and whether it matched.
+/// put on each photo and writes nothing (at most [`SYNC_MAX`] photos). The reply lists, per photo, the values,
+/// the residual (mean dE76 from the look; how far it still is) and whether it matched. Over [`SYNC_MAX`] photos
+/// the solving is a task: the reply is `{ task }`, and the task's end carries "Applied ...; N couldn't fully match".
 fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -> Result<Run, String> {
     let p = &c.msg.payload;
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
@@ -274,38 +325,47 @@ fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -
     if list.is_empty() {
         return Err("paths is required (a list of photo paths)".into());
     }
-    let cancel = CancelFlag::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut per = Map::new();
-    let mut results = Vec::new();
-    let mut weak = 0usize;
-    for path in &list {
-        if !seen.insert(storylight_catalog::pathkey::canon(path)) {
-            continue;
+    let distinct = list.iter().map(|x| storylight_catalog::pathkey::canon(x)).collect::<std::collections::HashSet<_>>().len();
+    if distinct > SYNC_MAX {
+        if dry {
+            return Err(format!("A dry run covers at most {SYNC_MAX} photos (each takes a couple of seconds to solve); run it on fewer, or apply for real, which runs as a task."));
         }
-        let solved = crate::export::solve_look(c.cat, path, &cancel, look).map_err(|f| match f {
-            Failure::Cancelled => "Not applied: cancelled.".to_string(),
-            Failure::Failed(e) => format!("Not applied: {path}: {e}"),
-        })?;
-        let values = solved_settings(&solved, &preset.groups, strength);
-        let matched = solved.residual <= MATCH_OK;
-        weak += usize::from(!matched);
-        results.push(json!({ "path": path, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
-        per.insert(path.clone(), Value::Object(values));
+        for path in &list {
+            if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+                return Err(format!("Not applied: {path} is not in the catalog."));
+            }
+        }
+        let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
+        let (preset, look) = (preset.clone(), *look);
+        let spec = crate::tasks::Spec {
+            kind: "preset",
+            label: format!("Preset {} on {} photos", preset.name, distinct),
+            resource: crate::tasks::Resource::GpuDecode,
+            class: crate::tasks::Class::Action,
+            total: distinct,
+        };
+        let task = crate::tasks::spawn_job_task(spec, move |task| {
+            let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+            let cancel = CancelFlag::default();
+            crate::tasks::register_cancel(task, cancel.clone());
+            crate::tasks::progress(task, 0);
+            let solves = solve_all(cat, &preset, &look, &list, strength, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
+                if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
+            })?;
+            let payload = apply_payload(&preset, &list, solves.per, actor.as_ref(), seq.as_ref());
+            storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let n = solves.results.len();
+            Ok(format!("Applied {} to {n} photos{}", preset.name, if solves.weak > 0 { format!("; {} couldn't fully match", solves.weak) } else { String::new() }))
+        });
+        return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
-    let n = results.len();
+    let solves = solve_all(c.cat, preset, look, &list, strength, &CancelFlag::default(), &mut |_| {})?;
+    let (n, weak) = (solves.results.len(), solves.weak);
     if dry {
-        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "strength": strength * 100.0, "results": results })));
+        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "strength": strength * 100.0, "results": solves.results })));
     }
-    // What is copied: the saved values, less the sliders the look decides.
-    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
-    let absolute: Map<String, Value> = preset.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "preset": preset.name });
-    for key in ["actor", "seq"] {
-        if let Some(v) = p.get(key) {
-            payload[key] = v.clone();
-        }
-    }
+    let payload = apply_payload(preset, &list, solves.per, p.get("actor"), p.get("seq"));
+    let results = solves.results;
     match develop::many(&payload)? {
         Run::Ops(mut change) => {
             let inner = change.reply;
@@ -439,5 +499,42 @@ mod tests {
         let light_only = solved_settings(&solved, &["light".to_string()], 1.0);
         assert!(light_only.contains_key("whites") && !light_only.contains_key("temp"), "colour is not carried, so not set");
         assert!(solved_settings(&solved, &all, 0.0).values().all(|v| v.as_f64() == Some(0.0)), "strength 0 is neutral");
+    }
+
+    /// The whole matching path on a real picture (needs a GPU): a look made by +0.5 EV is measured from the photo,
+    /// solved back on the same photo from its plain edit, and the values it puts on the photo are in range, in
+    /// Develop's units, and accepted by the change that writes them.
+    #[test]
+    fn a_look_measured_from_a_photo_is_solved_on_a_photo_and_written_as_settings() {
+        if !crate::export::gpu_or_skip("the matching preset") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-match-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut img = image::RgbImage::new(160, 120);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let g = 30.0 + 190.0 * x as f32 / 159.0;
+            *px = image::Rgb(if y < 60 { [g as u8; 3] } else { [(g * 0.9) as u8, (g * 0.7) as u8, (g * 0.5) as u8] });
+        }
+        let file = root.join("a.jpg");
+        img.save(&file).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let cat = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0;
+        let bright: crate::DevelopEdit = serde_json::from_value(json!({ "exposure": 0.5 })).unwrap();
+        let cancel = CancelFlag::default();
+        let look = crate::export::measure_look(&cat, &path, &cancel, Some(bright)).unwrap_or_else(|f| panic!("{}", f.message()));
+        let preset = Preset { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)) };
+        let list = vec![path.clone(), path.clone()];
+        let mut steps = Vec::new();
+        let solves = solve_all(&cat, &preset, &look, &list, 1.0, &cancel, &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(steps, [1], "a path listed twice is solved once");
+        assert_eq!((solves.results.len(), solves.weak), (1, 0), "{:?}", solves.results);
+        let ev = solves.per[&path]["exposure"].as_f64().unwrap();
+        assert!((ev - 0.5).abs() < 0.25, "the +0.5 EV look comes back as about +0.5: {ev}");
+        let payload = apply_payload(&preset, &list, solves.per, None, None);
+        assert_eq!(payload["settings"], json!({ "sharpen_amount": 30 }), "the sliders the look decides are not copied; detail is");
+        develop::check_settings(payload["per_photo"][&path].as_object().unwrap()).expect("the solved values are valid settings");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
