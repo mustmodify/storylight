@@ -9,6 +9,32 @@ system.
 
 ---
 
+## 0. Build only through the build script (JW, 2026-10-04, high priority)
+
+**Rule (JW, 2026-10-04):** "I want devs to be prohibited from building any
+other way than the build script. Prevent builds from starting if the entire
+folder is over 400gb. Prevent devs or yourself from modifying the build script
+without my permission."
+
+- Every build, test and example run goes through `scripts\build.ps1`. Never
+  run `cargo build/test/run/check/clippy/...` or `rustc` directly, and never
+  through a wrapper (`cmd /c`, `powershell -c`, `bash -c`, `Start-Process`, a
+  scratch script) either.
+- No session, dev or Code Reviewer, edits the build script, `.cargo/config.toml`
+  or the enforcement around them without JW's own yes in chat. A peer's or the
+  Tech Lead's word is not his yes.
+- The shared Claude Code settings (`~/.claude/settings.json`) deny direct cargo
+  and rustc, the common second-tier ways to run them, and edits to these files.
+  Those rules are the first layer. #709 adds the admin-locked script and rustc
+  gate that close the gaps.
+- Where builds live: C: for now. JW, 2026-10-04: the next time build output
+  fills a drive, everything moves to E:, with no further discussion.
+
+**Why:** 28 worktrees' `target\` folders (about 830 GB) filled C: (JW's system
+drive, shared by everyone in the house) to under 1% free on 2026-10-04, after
+it hit 0 bytes on 2026-09-20 (#633). The cleanup the build script already does
+never ran, because builds went around it.
+
 ## 1. Work in a worktree, never in the main checkout
 
 **Rule (JW, 2026-08-23):** every change goes on a branch in its own git
