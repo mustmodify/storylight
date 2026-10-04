@@ -57,9 +57,10 @@ pub struct ImageStats {
     pub g_mean: f64,
     pub b_mean: f64,
     /// How dark the corners are against the picture just inside them, 0 (no darker) to 1 (black): each corner's
-    /// brightness 2% of the way to the centre over its brightness 30% of the way in, and this is 1 minus the second
-    /// lowest of the four (two corners must be dark, so a dark tree in one corner is not it). A corner is judged only
-    /// where the inner point is bright enough to say (50 of 255); 0 when fewer than two can be. An ND filter, hood or
+    /// brightness 2% of the way to the centre over its brightness 30% of the way in, and this is 1 minus the higher
+    /// of the two corners of the best side (the top, the bottom, the left or the right), so both must be dark: a dark
+    /// tree in one corner, or in two opposite ones, is not it. A corner is judged only where the inner point is
+    /// bright enough to say (50 of 255); 0 when no side has both judged. An ND filter, hood or
     /// holder in the way of a 15 mm lens leaves a corner at a few percent of the picture inside it (#689; 5811-5813 on
     /// Juniper Picnic 91); a lens's own vignetting stays near 70%.
     #[serde(default)]
@@ -179,15 +180,17 @@ fn corner_dark(rgb: &image::RgbImage) -> f64 {
         }
         sum / n.max(1.0)
     };
-    let mut ratios: Vec<f64> = [(0.0, 0.0), (w - 1.0, 0.0), (0.0, h - 1.0), (w - 1.0, h - 1.0)]
+    // TL, TR, BL, BR: the ratio where the inner point is bright enough to judge
+    let ratio = |cx: f64, cy: f64| -> Option<f64> {
+        let reference = at(cx, cy, REFERENCE_AT);
+        (reference >= CORNER_REFERENCE_MIN).then(|| (at(cx, cy, CORNER_AT) / reference).clamp(0.0, 1.0))
+    };
+    let (tl, tr, bl, br) = (ratio(0.0, 0.0), ratio(w - 1.0, 0.0), ratio(0.0, h - 1.0), ratio(w - 1.0, h - 1.0));
+    // an obstruction darkens the two corners of a side together; the worse (higher) ratio of a pair is what both reach
+    [(tl, tr), (bl, br), (tl, bl), (tr, br)]
         .iter()
-        .filter_map(|&(cx, cy)| {
-            let reference = at(cx, cy, REFERENCE_AT);
-            (reference >= CORNER_REFERENCE_MIN).then(|| (at(cx, cy, CORNER_AT) / reference).clamp(0.0, 1.0))
-        })
-        .collect();
-    ratios.sort_by(f64::total_cmp);
-    if ratios.len() < 2 { 0.0 } else { 1.0 - ratios[1] }
+        .filter_map(|&(a, b)| Some(1.0 - a?.max(b?)))
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -252,6 +255,7 @@ mod tests {
         let two = dark(160, 10, &[0, 1]);
         assert!(two > 0.85, "two blocked corners (Juniper Picnic 91's top pair): {two}");
         assert_eq!(dark(160, 10, &[0]), 0.0, "one dark corner is a tree or a shadow, not an obstruction");
+        assert_eq!(dark(160, 10, &[0, 3]), 0.0, "two opposite corners are a scene, not an obstruction");
         let vignette = dark(160, 112, &all);
         assert!((vignette - 0.30).abs() < 0.05 && vignette < 0.70, "70% of the edge is a lens vignette: {vignette}");
         assert_eq!(dark(160, 160, &all), 0.0, "no dark corner");
