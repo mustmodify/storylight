@@ -1694,6 +1694,7 @@ function developUtilitiesCardHtml() {
   const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
   const anyPreset = typeof presetList !== "undefined" && presetList.length > 0;
   return (
+    row("util-auto", "wand", "Auto", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
@@ -1711,6 +1712,7 @@ function wireDevelopUtilities(card) {
       fn();
     };
   };
+  on("util-auto", autoTone);
   on("util-reset", resetGroup);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));

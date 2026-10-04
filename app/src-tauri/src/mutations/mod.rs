@@ -13,6 +13,7 @@
 //! mutations refactor settled on (docs/design/mutations-refactor.md, "The
 //! directory system").
 
+pub mod auto;
 pub mod caption;
 pub mod label;
 pub mod cover;

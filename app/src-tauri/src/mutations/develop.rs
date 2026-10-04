@@ -299,6 +299,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     };
     let from_reply = from.clone();
     let preset = payload.get("preset").and_then(Value::as_str).map(str::to_string);
+    let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
             // the values to put: as given, or the source's as Develop shows them now
@@ -347,7 +348,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         seq,
         cause: "update",
         label: Box::new(move |d| {
-            if let Some(name) = &preset {
+            if auto {
+                label_auto(d.facts.len(), actor)
+            } else if let Some(name) = &preset {
                 label_preset(name, d.facts.len(), actor)
             } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
@@ -357,6 +360,15 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         }),
         reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
     }))
+}
+
+/// "Auto on 8 photos".
+fn label_auto(n: usize, actor: Actor) -> String {
+    let what = format!("Auto on {n} photo{}", if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
+    }
 }
 
 /// "Preset Moody on 8 photos".

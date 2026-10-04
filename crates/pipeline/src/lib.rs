@@ -6,6 +6,7 @@
 //! raw → texture → compute → shader → HWND; the full op graph comes later.
 
 pub mod acr3_curve;
+pub mod auto;
 pub mod base_tone;
 pub mod lr_tone;
 pub mod color;

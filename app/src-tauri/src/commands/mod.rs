@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -421,6 +421,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::wb_eyedropper_run,
         mcp: Some(WB_EYEDROPPER_AGENT),
+    },
+    CommandSpec {
+        id: "develop.auto.run",
+        label: "Auto",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        enabled: always,
+        run: auto::run,
+        mcp: None,
     },
     CommandSpec {
         id: "models.list",
