@@ -56,10 +56,12 @@ pub struct ImageStats {
     pub r_mean: f64,
     pub g_mean: f64,
     pub b_mean: f64,
-    /// How much darker the darkest corner is than the edges beside it, 0 (as bright) to 1 (black): the largest over
-    /// the four corners of 1 - corner / the mean of its two neighbouring edge middles, each a 12% patch. 0 when no
-    /// corner can be judged (the edges are too dark to say, as in a night sky). An ND filter, hood or holder in the
-    /// way of a 15 mm lens leaves a corner at 6% of its edge (#689); a lens's own vignetting stays well under.
+    /// How dark the corners are against the picture just inside them, 0 (no darker) to 1 (black): each corner's
+    /// brightness 2% of the way to the centre over its brightness 30% of the way in, and this is 1 minus the second
+    /// lowest of the four (two corners must be dark, so a dark tree in one corner is not it). A corner is judged only
+    /// where the inner point is bright enough to say (50 of 255); 0 when fewer than two can be. An ND filter, hood or
+    /// holder in the way of a 15 mm lens leaves a corner at a few percent of the picture inside it (#689; 5811-5813 on
+    /// Juniper Picnic 91); a lens's own vignetting stays near 70%.
     #[serde(default)]
     pub corner_dark: f64,
 }
@@ -153,44 +155,39 @@ pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ImageStats> {
     })
 }
 
-/// The share of each side a corner or edge patch covers.
-const CORNER_PATCH: f64 = 0.12;
-/// An edge darker than this (of 255) says too little to judge a corner against: a night sky.
-const CORNER_EDGE_MIN: f64 = 50.0;
+/// How far toward the centre the corner sample and the reference sample are, as a share of the way.
+const CORNER_AT: f64 = 0.02;
+const REFERENCE_AT: f64 = 0.30;
+/// An inner point darker than this (of 255) says too little to judge a corner against: a night sky, a dark scene.
+const CORNER_REFERENCE_MIN: f64 = 50.0;
 
-/// [`ImageStats::corner_dark`]: each corner's patch against the mean of the middles of the two edges beside it; the
-/// worst corner whose edges are bright enough to judge, else 0.
+/// [`ImageStats::corner_dark`].
 fn corner_dark(rgb: &image::RgbImage) -> f64 {
     let (w, h) = (rgb.width() as f64, rgb.height() as f64);
-    let (pw, ph) = ((w * CORNER_PATCH).round().max(1.0), (h * CORNER_PATCH).round().max(1.0));
-    let mean = |x0: f64, y0: f64| -> f64 {
+    // 3x3 mean luma around the point `t` of the way from (cx, cy) to the centre
+    let at = |cx: f64, cy: f64, t: f64| -> f64 {
+        let (x, y) = (cx + (w / 2.0 - cx) * t, cy + (h / 2.0 - cy) * t);
         let (mut sum, mut n) = (0f64, 0f64);
-        for y in (y0 as u32)..((y0 + ph) as u32).min(rgb.height()) {
-            for x in (x0 as u32)..((x0 + pw) as u32).min(rgb.width()) {
-                let p = rgb.get_pixel(x, y).0;
-                sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
-                n += 1.0;
+        for yy in (y.round() as i64 - 1)..=(y.round() as i64 + 1) {
+            for xx in (x.round() as i64 - 1)..=(x.round() as i64 + 1) {
+                if xx >= 0 && yy >= 0 && (xx as u32) < rgb.width() && (yy as u32) < rgb.height() {
+                    let p = rgb.get_pixel(xx as u32, yy as u32).0;
+                    sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                    n += 1.0;
+                }
             }
         }
-        if n == 0.0 { 0.0 } else { sum / n }
+        sum / n.max(1.0)
     };
-    // the edge middles: top, bottom, left, right
-    let (mid_x, mid_y) = ((w - pw) / 2.0, (h - ph) / 2.0);
-    let (top, bottom) = (mean(mid_x, 0.0), mean(mid_x, h - ph));
-    let (left, right) = (mean(0.0, mid_y), mean(w - pw, mid_y));
-    let corners = [
-        (mean(0.0, 0.0), top, left),
-        (mean(w - pw, 0.0), top, right),
-        (mean(0.0, h - ph), bottom, left),
-        (mean(w - pw, h - ph), bottom, right),
-    ];
-    corners
+    let mut ratios: Vec<f64> = [(0.0, 0.0), (w - 1.0, 0.0), (0.0, h - 1.0), (w - 1.0, h - 1.0)]
         .iter()
-        .filter_map(|&(c, e1, e2)| {
-            let edge = (e1 + e2) / 2.0;
-            (edge >= CORNER_EDGE_MIN).then(|| (1.0 - c / edge).clamp(0.0, 1.0))
+        .filter_map(|&(cx, cy)| {
+            let reference = at(cx, cy, REFERENCE_AT);
+            (reference >= CORNER_REFERENCE_MIN).then(|| (at(cx, cy, CORNER_AT) / reference).clamp(0.0, 1.0))
         })
-        .fold(0.0, f64::max)
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    if ratios.len() < 2 { 0.0 } else { 1.0 - ratios[1] }
 }
 
 #[cfg(test)]
@@ -229,11 +226,11 @@ mod tests {
         assert!(rb.colourfulness > 100.0, "{rb:?}");
     }
 
-    /// A frame of `edge` brightness with a quarter-disc of `corner` brightness (radius a quarter of the width) cut
+    /// A frame of `edge` brightness with a quarter-disc of `corner` brightness (radius an eighth of the width) cut
     /// from the corners listed (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
     fn with_corners(edge: u8, corner: u8, which: &[u32]) -> image::RgbImage {
         let (w, h) = (200u32, 150u32);
-        let r = (w / 4) as f64;
+        let r = (w / 8) as f64;
         img(w, h, |x, y| {
             let hit = which.iter().any(|c| {
                 let (cx, cy) = (if c % 2 == 0 { 0.0 } else { w as f64 }, if *c < 2 { 0.0 } else { h as f64 });
@@ -244,7 +241,7 @@ mod tests {
         })
     }
 
-    /// #689: corners at 10% of their edge are an obstruction and read as dark corners; a lens's own vignetting (70% of
+    /// #689: corners at 10% of the picture inside them are an obstruction and read as dark corners; a lens's own vignetting (70% of
     /// the edge) is far from it, and a frame whose edges are too dark to judge (a night sky) says nothing.
     #[test]
     fn dark_corners_read_a_blocked_corner_and_not_vignetting_or_a_night_sky() {
@@ -252,8 +249,9 @@ mod tests {
         let dark = |e, c, which: &[u32]| measure_rgb(&with_corners(e, c, which)).unwrap().corner_dark;
         let all = [0, 1, 2, 3];
         assert!(dark(160, 16, &all) > 0.85, "10% corners: {}", dark(160, 16, &all));
-        let one = dark(160, 10, &[0]);
-        assert!(one > 0.85, "one blocked corner is enough (Juniper Picnic 91's top-left): {one}");
+        let two = dark(160, 10, &[0, 1]);
+        assert!(two > 0.85, "two blocked corners (Juniper Picnic 91's top pair): {two}");
+        assert_eq!(dark(160, 10, &[0]), 0.0, "one dark corner is a tree or a shadow, not an obstruction");
         let vignette = dark(160, 112, &all);
         assert!((vignette - 0.30).abs() < 0.05 && vignette < 0.70, "70% of the edge is a lens vignette: {vignette}");
         assert_eq!(dark(160, 160, &all), 0.0, "no dark corner");
