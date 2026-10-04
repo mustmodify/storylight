@@ -10544,6 +10544,36 @@
       results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- an edit settled in Develop asks for the tile to be read off Develop's own picture (#699) ---
+    try {
+      const realMs = RENDER_REFRESH_MS;
+      const wasDev = views.develop.classList.contains("active");
+      const savedPath = currentDevelopPath;
+      const mark = window.__SL_CALLS.length;
+      const asked = (cmd) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === cmd).map((c) => c.args);
+      try {
+        RENDER_REFRESH_MS = 20;
+        views.develop.classList.add("active");
+        currentDevelopPath = "E:/x/dv-a.cr3";
+        scheduleRenderRefresh("E:/x/dv-a.cr3");
+        scheduleRenderRefresh("E:/x/dv-other.cr3");
+        await wait(80);
+        ok("an edit settled on the photo Develop shows reads its tile off Develop", asked("rendered_tile_from_develop").length === 1 && asked("rendered_tile_from_develop")[0].path === "E:/x/dv-a.cr3", JSON.stringify(asked("rendered_tile_from_develop")));
+        ok("...and the full render is still asked for both photos", asked("rendered_refresh").length === 2);
+        views.develop.classList.remove("active");
+        scheduleRenderRefresh("E:/x/dv-a.cr3");
+        await wait(80);
+        ok("outside Develop no tile is read off the viewport", asked("rendered_tile_from_develop").length === 1);
+      } finally {
+        RENDER_REFRESH_MS = realMs;
+        currentDevelopPath = savedPath;
+        views.develop.classList.toggle("active", wasDev);
+        renderStale.clear();
+      }
+    } catch (e) {
+      results.push({ name: "develop tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- preview-view names the photo as its file is named, not as the canonical key is spelled (#699) ---
     try {
       const frame = { filename: "_T1A4272.CR3", path: "E:/x/_T1A4272.CR3" };

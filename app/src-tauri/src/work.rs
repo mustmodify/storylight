@@ -112,6 +112,13 @@ struct Focus {
     develop: bool,
 }
 
+/// Whether the user is in Develop on exactly this photo (#699): its viewport holds the photo, so a tile can be read
+/// off it. `open` names the Develop photo alone while Develop is up.
+pub fn develop_shows(path: &str) -> bool {
+    let key = storylight_ingest::pathkey::canon(path);
+    lock(&FOCUS).as_ref().is_some_and(|f| f.develop && f.open.len() == 1 && f.open.iter().any(|p| storylight_ingest::pathkey::canon(p) == key))
+}
+
 /// Whether the user is in Develop right now. The render fill (fill.rs) waits while they are: its
 /// decodes and draws would compete with the photo being edited.
 pub fn user_in_develop() -> bool {

@@ -43,14 +43,18 @@ fn drag_step(v: &mut Viewport, i: usize) {
     v.params.exposure_ev = ((i % 40) as f32 - 20.0) / 20.0;
 }
 
-/// `frames` drag frames at about 60 per second (a drag is paced by the mouse, not run flat out).
-fn drag(v: &mut Viewport, frames: usize) -> anyhow::Result<Vec<f64>> {
+/// `frames` drag frames at about 60 per second (a drag is paced by the mouse, not run flat out). With `gpu`, each
+/// frame's time runs to the moment the GPU has finished it, not just to its submission.
+fn drag(v: &mut Viewport, frames: usize, gpu: bool) -> anyhow::Result<Vec<f64>> {
     let mut out = Vec::with_capacity(frames);
     for i in 0..frames {
         let tick = Instant::now();
         drag_step(v, i);
         let t = Instant::now();
         v.render()?;
+        if gpu {
+            v.wait_gpu()?;
+        }
         out.push(ms(t));
         let left = 16.6 - ms(tick);
         if left > 0.0 {
@@ -112,28 +116,36 @@ fn main() -> anyhow::Result<()> {
     println!("adapter: {} (software: {})", dev.adapter_info, dev.is_software);
     dev.load_decoded(&decoded)?;
     dev.render()?;
-    drag(&mut dev, 60)?; // warm the shaders
+    drag(&mut dev, 60, true)?; // warm the shaders
 
-    println!("\n1. the drag alone");
-    stats("render (drag frame)", drag(&mut dev, frames)?);
+    for gpu in [false, true] {
+        let what = if gpu { "to GPU done" } else { "to submitted" };
+        println!("
+===== drag frame time {what} =====");
+        println!("
+1. the drag alone");
+        stats("render (drag frame)", drag(&mut dev, frames, gpu)?);
 
-    for (title, decode_only, low) in [
-        ("2. the drag while the fill draws photos (normal priority)", false, false),
-        ("3. the drag while the fill only decodes the raw", true, false),
-        ("4. the drag while the fill draws photos (low priority, as the fill runs)", false, true),
-    ] {
-        println!("\n{title}");
-        let stop = Arc::new(AtomicBool::new(false));
-        let h = fill_loop(path.clone(), stop.clone(), decode_only, low);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let frames_ms = drag(&mut dev, frames)?;
-        stop.store(true, Ordering::Relaxed);
-        let fills = h.join().unwrap_or_default();
-        stats("render (drag frame)", frames_ms);
-        stats(if decode_only { "the fill's decode (per photo)" } else { "the fill's whole draw (per photo)" }, fills);
+        for (title, decode_only, low) in [
+            ("2. the drag while the fill draws photos (normal priority)", false, false),
+            ("3. the drag while the fill only decodes the raw", true, false),
+            ("4. the drag while the fill draws photos (low priority, as the fill runs)", false, true),
+        ] {
+            println!("
+{title}");
+            let stop = Arc::new(AtomicBool::new(false));
+            let h = fill_loop(path.clone(), stop.clone(), decode_only, low);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let frames_ms = drag(&mut dev, frames, gpu)?;
+            stop.store(true, Ordering::Relaxed);
+            let fills = h.join().unwrap_or_default();
+            stats("render (drag frame)", frames_ms);
+            stats(if decode_only { "the fill's decode (per photo)" } else { "the fill's whole draw (per photo)" }, fills);
+        }
     }
 
-    println!("\n5. the other idea: Develop's viewport reads its own picture back at tile size");
+    println!("
+5. the other idea: Develop's viewport reads its own picture back at tile size");
     let mut once = Vec::new();
     for _ in 0..10 {
         let t = Instant::now();
@@ -141,7 +153,7 @@ fn main() -> anyhow::Result<()> {
         once.push(ms(t));
     }
     stats("export_fit_rgb8(320) on the drag viewport", once);
-    // as part of a drag: one frame in thirty also reads back
+    // as part of a drag: one frame in thirty also reads back, timed to GPU done
     let mut out = Vec::new();
     for i in 0..frames {
         drag_step(&mut dev, i);
@@ -150,8 +162,9 @@ fn main() -> anyhow::Result<()> {
         if i % 30 == 29 {
             dev.export_fit_rgb8(320)?;
         }
+        dev.wait_gpu()?;
         out.push(ms(t));
     }
-    stats("drag frames with a readback every 30th", out);
+    stats("drag frames (to GPU done), a readback every 30th", out);
     Ok(())
 }

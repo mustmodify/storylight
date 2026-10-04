@@ -86,6 +86,9 @@ pub trait Target {
     fn open_reset(&mut self);
     fn panes(&mut self, panes: Vec<Pane>);
     fn histogram(&mut self) -> anyhow::Result<Self::Hist>;
+    /// The photo as it is now, drawn to fit at `long_edge` pixels on its longest side and read back (#699): the
+    /// picture Develop is showing, at tile size, from the image already on the GPU.
+    fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels>;
     /// Why the target can no longer draw (a lost GPU device), if it can't.
     fn lost(&self) -> Option<String>;
 }
@@ -141,9 +144,20 @@ impl Target for Viewport {
     fn histogram(&mut self) -> anyhow::Result<HistogramData> {
         Viewport::histogram(self)
     }
+    fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
+        let img = self.export_fit_rgb8(long_edge)?;
+        Ok(TilePixels { rgb: img.rgb, w: img.w, h: img.h })
+    }
     fn lost(&self) -> Option<String> {
         Viewport::lost(self)
     }
+}
+
+/// A small picture of the photo on screen, 8-bit RGB (#699).
+pub struct TilePixels {
+    pub rgb: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
 }
 
 /// An open's GPU half, as the render thread reports it back.
@@ -195,6 +209,8 @@ pub enum Msg<T: Target> {
     MaskOverlay(u32),
     Panes(Vec<Pane>),
     Histogram(Reply<T::Hist>),
+    /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
+    Tile { long_edge: u32, reply: Reply<TilePixels> },
     Quit,
 }
 
@@ -598,6 +614,7 @@ fn apply_batch<T, P>(
     let last_panes = last(|m| matches!(m, Msg::Panes(_)));
 
     let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
+    let mut tiles: Vec<(u32, Reply<TilePixels>)> = Vec::new();
     let start = Instant::now();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
@@ -719,9 +736,19 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::Histogram(reply) => s.histograms.push(reply),
+            Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
     }
 
+    // After the frame, so the tile shows every edit of this batch; it never makes a frame of its own.
+    let answer_tiles = |target: &mut Option<T>, tiles: Vec<(u32, Reply<TilePixels>)>| {
+        for (long_edge, reply) in tiles {
+            let _ = reply.send(match target.as_mut() {
+                Some(t) => t.tile(long_edge).map_err(|e| e.to_string()),
+                None => Err("viewport not ready".to_string()),
+            });
+        }
+    };
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
         (true, Some(t)) => t.render().map_err(|e| e.to_string()),
         _ => Ok(()),
@@ -739,6 +766,7 @@ fn apply_batch<T, P>(
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
     }
+    answer_tiles(target, tiles);
     for (reply, stats, queue_ms, t0) in p.loads {
         let _ = reply.send(match &rendered {
             Ok(()) => Ok(Loaded { stats, queue_ms, gpu_ms: t0.elapsed().as_millis(), blank_ms }),
@@ -819,6 +847,10 @@ mod tests {
         }
         fn panes(&mut self, panes: Vec<Pane>) {
             self.log.push(format!("panes {}", panes.len()));
+        }
+        fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
+            self.log.push(format!("tile {long_edge}"));
+            Ok(TilePixels { rgb: vec![0; 3], w: 1, h: 1 })
         }
         fn histogram(&mut self) -> anyhow::Result<u32> {
             self.log.push("histogram");
@@ -1094,6 +1126,27 @@ mod tests {
         r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(busy).is_ok());
         assert!(h.blocking_recv().is_err(), "failed, not zeros from the new viewport");
+    }
+
+    /// #699: a tile is read off the viewport after the frame of every edit sent before it, once, and without a frame
+    /// of its own.
+    #[test]
+    fn a_tile_is_read_after_the_frame_of_the_edit_before_it() {
+        let _g = gen_lock();
+        let (r, log) = start(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        log.take();
+        let p = params(&r, 0.5);
+        let (tx, tile) = oneshot::channel();
+        r.send(Msg::Tile { long_edge: 320, reply: tx });
+        assert!(wait(p).is_ok());
+        let got = wait(tile).expect("the tile");
+        assert_eq!((got.w, got.h), (1, 1));
+        let seen = log.take();
+        let at = |what: &str| seen.iter().position(|l| l.starts_with(what));
+        assert!(at("render").is_some() && at("tile 320") > at("render"), "the frame first, then the tile: {seen:?}");
+        assert_eq!(seen.iter().filter(|l| l.starts_with("tile")).count(), 1, "{seen:?}");
     }
 
     /// #338: an open sends a blank first; when that frame goes out alone and the

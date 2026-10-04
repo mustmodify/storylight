@@ -221,6 +221,25 @@ pub fn rendered_have(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<Stri
     paths.into_iter().filter(|p| rendered::has_current(&cat.0, p)).collect()
 }
 
+/// An edit settled on the photo Develop is showing (#699): read its tile off Develop's own viewport (one small fit
+/// draw and readback, no decode) and keep it as the photo's thumbnail, so its tiles update at once. Answers whether it
+/// did: false when Develop is not on this photo (the render fill draws it instead).
+#[tauri::command]
+pub async fn rendered_tile_from_develop(app: tauri::AppHandle, path: String) -> Result<bool, String> {
+    use tauri::Manager;
+    if !work::develop_shows(&path) {
+        return Ok(false);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<crate::AppState>().render.send(crate::render::Msg::Tile { long_edge: 320, reply: tx });
+    let tile = crate::render::await_reply("tile", rx).await?;
+    let cat = app.state::<crate::CatalogState>().0.clone();
+    let p = path.clone();
+    tauri::async_runtime::spawn_blocking(move || rendered::put_develop_tile(&cat, &p, &tile)).await.map_err(|e| e.to_string())??;
+    crate::bus_bridge::publish("rendered/ready", serde_json::json!({ "path": path }));
+    Ok(true)
+}
+
 /// An edit settled on these photos (Develop saved): draw them again now.
 #[tauri::command(async)]
 pub fn rendered_refresh(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) {

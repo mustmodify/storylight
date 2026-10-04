@@ -2585,6 +2585,7 @@ fn main() {
             fill::rendered_fill_start,
             fill::rendered_have,
             fill::rendered_refresh,
+            fill::rendered_tile_from_develop,
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,
