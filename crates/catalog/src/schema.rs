@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 22;
+pub const CURRENT_VERSION: i64 = 24;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -123,6 +123,8 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         20 => v20_verify_failed(tx),
         21 => v21_color_labels(tx),
         22 => v22_missing_since(tx),
+        23 => v23_tag_edits(tx),
+        24 => v24_search(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1043,6 +1045,82 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
 /// of the photo, so it does not bump `edited_at` or make its sidecar stale.
 fn v20_verify_failed(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_failed TEXT;")?;
+    Ok(())
+}
+
+/// v24 — full-text search (#697). Trigram FTS5 tables over the text a person searches: collection names,
+/// stack names, and each photo's filename, caption and tags (`photos.tags`, a space-separated line, NULL until filled).
+/// External-content tables (the rows are not stored twice), kept current by triggers in the writer's own transaction, so a
+/// caption, a rename or an import is searchable the moment it commits. `search_gen` counts changes to the words people
+/// type (for the typo vocabulary).
+fn v24_search(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE photos ADD COLUMN tags TEXT;
+         CREATE VIRTUAL TABLE collections_fts USING fts5(name, content='collections', content_rowid='id', tokenize='trigram remove_diacritics 1');
+         CREATE VIRTUAL TABLE stacks_fts USING fts5(name, content='stacks', content_rowid='id', tokenize='trigram remove_diacritics 1');
+         CREATE VIRTUAL TABLE photos_fts USING fts5(filename, caption, tags, content='photos', content_rowid='id', tokenize='trigram remove_diacritics 1');
+         CREATE TABLE search_gen(id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL);
+         INSERT INTO search_gen(id, gen) VALUES (1, 0);
+
+         CREATE TRIGGER collections_fts_ai AFTER INSERT ON collections BEGIN
+           INSERT INTO collections_fts(rowid, name) VALUES (new.id, new.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+         CREATE TRIGGER collections_fts_ad AFTER DELETE ON collections BEGIN
+           INSERT INTO collections_fts(collections_fts, rowid, name) VALUES ('delete', old.id, old.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+         CREATE TRIGGER collections_fts_au AFTER UPDATE OF name ON collections BEGIN
+           INSERT INTO collections_fts(collections_fts, rowid, name) VALUES ('delete', old.id, old.name);
+           INSERT INTO collections_fts(rowid, name) VALUES (new.id, new.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+
+         CREATE TRIGGER stacks_fts_ai AFTER INSERT ON stacks BEGIN
+           INSERT INTO stacks_fts(rowid, name) VALUES (new.id, new.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+         CREATE TRIGGER stacks_fts_ad AFTER DELETE ON stacks BEGIN
+           INSERT INTO stacks_fts(stacks_fts, rowid, name) VALUES ('delete', old.id, old.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+         CREATE TRIGGER stacks_fts_au AFTER UPDATE OF name ON stacks BEGIN
+           INSERT INTO stacks_fts(stacks_fts, rowid, name) VALUES ('delete', old.id, old.name);
+           INSERT INTO stacks_fts(rowid, name) VALUES (new.id, new.name);
+           UPDATE search_gen SET gen = gen + 1;
+         END;
+
+         CREATE TRIGGER photos_fts_ai AFTER INSERT ON photos BEGIN
+           INSERT INTO photos_fts(rowid, filename, caption, tags) VALUES (new.id, new.filename, new.caption, new.tags);
+         END;
+         CREATE TRIGGER photos_fts_ad AFTER DELETE ON photos BEGIN
+           INSERT INTO photos_fts(photos_fts, rowid, filename, caption, tags) VALUES ('delete', old.id, old.filename, old.caption, old.tags);
+         END;
+         CREATE TRIGGER photos_fts_au AFTER UPDATE OF filename, caption, tags ON photos BEGIN
+           INSERT INTO photos_fts(photos_fts, rowid, filename, caption, tags) VALUES ('delete', old.id, old.filename, old.caption, old.tags);
+           INSERT INTO photos_fts(rowid, filename, caption, tags) VALUES (new.id, new.filename, new.caption, new.tags);
+         END;
+
+         INSERT INTO collections_fts(collections_fts) VALUES ('rebuild');
+         INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
+         INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
+)?;
+    Ok(())
+}
+
+/// v23 — hand-corrected tags (#691): `tag_edits`, one row per photo and tag the user added (`'add'`) or removed
+/// (`'remove'`) against what the analysis says. Tags themselves are never stored (they are read from the analysis); this
+/// is the small list applied on top, and re-measuring never touches it. Keyed by path like `develop_edits`.
+fn v23_tag_edits(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE tag_edits (
+             path TEXT NOT NULL COLLATE NOCASE,
+             tag  TEXT NOT NULL,
+             edit TEXT NOT NULL CHECK (edit IN ('add','remove')),
+             at   REAL NOT NULL DEFAULT (unixepoch('subsec')),
+             PRIMARY KEY (path, tag)
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 

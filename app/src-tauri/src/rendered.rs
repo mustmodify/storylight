@@ -86,7 +86,13 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
         if let Some(bytes) = rendered_try(&thumb_key(key, px)) {
             return Some(bytes);
         }
-        let big = rendered_try(key)?;
+        let Some(big) = rendered_try(key) else {
+            // Only the tile Develop gave (#699) exists for this key: serve it at this size, and keep nothing,
+            // so the render's own picture, when it lands, is not shadowed by a copy made from the tile.
+            let tile = rendered_try(&thumb_key(key, RENDER_THUMB_PX))?;
+            let img = image::load_from_memory(&tile).ok()?.to_rgb8();
+            return thumb_jpeg(img.as_raw(), img.width(), img.height(), px);
+        };
         let img = image::load_from_memory(&big).ok()?.to_rgb8();
         let small = thumb_jpeg(img.as_raw(), img.width(), img.height(), px)?;
         rendered_put(&thumb_key(key, px), &small);
@@ -96,6 +102,16 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
         return Some(bytes);
     }
     from(&rendered_last_get(path)?)
+}
+
+/// Keep the tile-size picture Develop read off its own viewport (#699) as `path`'s thumbnail as it is now, and say
+/// so (`rendered/ready`), so its tiles pick it up. The 2560 px render replaces it when it lands. Whether the picture
+/// is the photo with its stored edit is the caller's to know: it asks while Develop shows this photo, after the save.
+pub fn put_develop_tile(cat: &Catalog, path: &str, tile: &crate::render::TilePixels) -> Result<(), String> {
+    let key = key_for(cat, path, LONG_EDGE).ok_or_else(|| format!("could not read {path}"))?;
+    let jpeg = thumb_jpeg(&tile.rgb, tile.w, tile.h, RENDER_THUMB_PX).ok_or("the tile could not be encoded")?;
+    rendered_put(&thumb_key(&key, RENDER_THUMB_PX), &jpeg);
+    Ok(())
 }
 
 /// Test helper: keep `jpeg` as the render of `path` as it is now.

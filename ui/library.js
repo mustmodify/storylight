@@ -690,6 +690,7 @@ async function renderLibraryRoot() {
   openCollection = null;
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
+  invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
   // After the clear, not before: this records "the root", and going up is an
   // explicit choice that should survive a restart like any other.
   rememberLocation();
@@ -1414,6 +1415,7 @@ async function enterCollection(c, focusFrame) {
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
   libraryCrumbs(c);
+  setWindowTitle(c.name); // before any stack is drawn: renderCollection names it only once there are stacks (#692)
   // Read camera facts (EXIF) into the catalog in the background — incremental, a
   // below-normal chore. Fire-and-forget; nothing on screen waits on it.
   // When it stored anything new, re-read the dimensions: on a first visit the
@@ -1442,6 +1444,7 @@ async function enterCollection(c, focusFrame) {
     } else {
       groupings = []; // none known for THIS collection: the last one's stacks are not its own
       $("library-body").innerHTML = scanProgressHtml(c.count);
+      armScanWaiting(scanGen);
     }
   };
 
@@ -1627,12 +1630,30 @@ listen("library://scan-phase", (ev) => {
   showScanPhase(phase);
 });
 
+/// A bar that has counted nothing after this long is waiting behind other work (the first open of folders just
+/// registered by Synchronize reads camera info first, and the machine-load throttle holds background work), not
+/// grouping: say so, so "0 / 115" is not mistaken for a stuck scan (#692). The next count puts the numbers back.
+const SCAN_WAITING_AFTER_MS = 1500;
+function armScanWaiting(gen) {
+  setTimeout(() => {
+    const label = $("scan-label");
+    const num = $("scan-num");
+    if (gen !== scanGen || !label || !num || Number(num.textContent) > 0 || label.dataset.waiting) return;
+    if (label.textContent.startsWith("Reading")) return; // the sidecar phase already says what it waits for
+    label.dataset.waiting = "1";
+    label.textContent = "Waiting for other work…";
+    const fill = $("scan-fill");
+    if (fill) fill.classList.add("indeterminate");
+  }, SCAN_WAITING_AFTER_MS);
+}
+
 /// Name the phase on the big progress bar, if it is showing: "sidecars" while
 /// `library_seed_sidecars` reads the .xmp files (set by enterCollection), anything else
 /// restores the determinate "Grouping N / M" bar.
 function showScanPhase(phase) {
   const label = $("scan-label");
   const fill = $("scan-fill");
+  if (label) delete label.dataset.waiting;
   if (phase === "sidecars") {
     if (label) label.textContent = "Reading Lightroom sidecars…";
     if (fill) fill.classList.add("indeterminate");
@@ -1657,6 +1678,7 @@ function noteDroppedScan(what, sid) {
 listen("library://scan-progress", (ev) => {
   const [sid, done, total] = ev.payload || [0, 0, 0];
   if (sid !== scanGen) return noteDroppedScan("scan-progress", sid); // a departed collection's ticker
+  if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
   // The big bar (before the first partial) and the slim strip (after) — update
   // whichever is on screen.
   for (const [fillId, numId] of [
@@ -2371,8 +2393,6 @@ function renderCollection(keepLoupe = false) {
         </div>
         <div class="actions-more">
           ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
-          <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
-                  title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
           <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
         </div>
       </div>
@@ -2441,12 +2461,6 @@ function renderCollection(keepLoupe = false) {
       $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
     }
   }
-  const aa = $("auto-advance");
-  if (aa) aa.onclick = () => {
-    autoAdvance = !autoAdvance;
-    aa.classList.toggle("on", autoAdvance);
-    slog(`auto-advance ${autoAdvance ? "on" : "off"}`);
-  };
   const cs = $("check-sharpness");
   if (Object.keys(qualityScores).length) {
     cs.textContent = "Sharpness ✓";
@@ -3375,6 +3389,7 @@ function layoutDrawer() {
 /// the layout changes it: a bigger drawer, the L size, a resized window or Winnow's page.
 function fitDrawerTiles(grid) {
   paintStandins(grid.closest(".stack-loupe") || document);
+  paintStale(grid.closest(".stack-loupe") || document);
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
@@ -3995,19 +4010,28 @@ async function applyFlag(flag, advance = false) {
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
-  if (advance || (autoAdvance && paths.length === 1)) advanceAfterFlag();
+  if (advance || (advanceOnFlag() && paths.length === 1)) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
   sendFlag(paths, flag, was, () => paintFlags(panel), "flag set");
 }
 
-// --- auto-advance culling (#83) -------------------------------------------
+// --- advance when pressing P and X (#83, #701) ----------------------------
 // Off by default: it is exactly wrong when you are re-reviewing your own
 // picks, and a cursor that moves when you did not ask is worse than one that
-// does not move when you wanted it to. Session state, like the flag filter —
-// finding it silently on next launch is a bug report.
-let autoAdvance = false;
+// does not move when you wanted it to. A setting (Settings > Culling), kept
+// with the others; the toolbar button it was is gone.
+const advanceOnFlag = () => !!(typeof settings !== "undefined" && settings && settings.advance_on_flag === true);
+
+/// The help line under the setting: the keys that always advance, as the keymap has them now. With the default keys it
+/// spells the mnemonic, (N)ope and (K)eep.
+function advanceHelpText() {
+  const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
+  const [n, k] = [key("rejectNext"), key("pickNext")];
+  const word = (letter, rest) => (letter === rest[0].toUpperCase() ? `(${letter})${rest.slice(1)}` : `${letter} (${rest})`);
+  return `Alternately, you can use ${word(n, "Nope")} or ${word(k, "Keep")} to flag and move on.`;
+}
 
 /// Step to the next frame that is still VISIBLE. With rejects filtered out,
 /// rejecting the focused frame makes it vanish, and every frame between here
@@ -4042,6 +4066,7 @@ let gridRepainting = false;
 function paintGridFlags() {
   paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
+  paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
   // What the grid shows is derived from the flags: when a flag (or the filter) changed
   // which frames a tile shows, or which stacks there are, draw the grid again (#591).
   const shown = visibleStacks(groupings, flagFilter);

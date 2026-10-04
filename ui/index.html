@@ -248,6 +248,17 @@
     .an-chip-detected { --chip-c: var(--chip-detected); --chip-bg: var(--chip-detected-bg); }
     .an-chip-look { --chip-c: var(--chip-look); --chip-bg: var(--chip-look-bg); }
     .an-chip-camera { --chip-c: var(--chip-camera); --chip-bg: var(--chip-camera-bg); }
+    .an-chip { position: relative; }
+    .an-chip-x { display: none; margin-left: 5px; cursor: pointer; opacity: .7; }
+    .an-chip:hover .an-chip-x { display: inline; }
+    .an-chip-x:hover { opacity: 1; }
+    .an-chip-pencil { margin-right: 4px; font-size: .9em; opacity: .8; }
+    .an-chip-removed { opacity: .45; text-decoration: line-through; cursor: pointer; }
+    .an-chip-x::before { content: "\00d7"; }
+    .an-chip-pencil::before { content: "\270e"; }
+    .an-addchip { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; color: var(--dim); border: 1px dashed var(--dim); cursor: pointer; }
+    .an-addchip::before { content: "+"; }
+    .an-chip-input { width: 110px; font: inherit; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--dim); background: transparent; color: inherit; }
     .an-chip-btn { cursor: pointer; }
     .an-chip-btn:hover { filter: brightness(1.2); }
     .an-chip-btn.on { background: var(--chip-c) !important; color: #111 !important; }
@@ -809,6 +820,7 @@
     }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
     /* A cover still showing the camera's picture, not Storylight's render (#645): the same dot. */
+    .tile-spin { position: absolute; left: 8px; top: 8px; z-index: 60; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.45); animation: palette-spin .8s linear infinite; pointer-events: none; }
     .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .drag-ghost {
       position: fixed; z-index: 999; pointer-events: none; opacity: .9;
@@ -881,8 +893,13 @@
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
     /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
-    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; }
+    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 8px; }
+    /* The name above its syntax, not side by side (#694): room is not scarce here. */
+    .palette-list.grid .palette-row { flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; }
+    .palette-list.grid .palette-hint { margin-left: 0; }
     .palette-row.else { cursor: pointer; color: var(--text); }
+    .palette-row.spin::before { content: ""; width: 10px; height: 10px; border: 2px solid var(--faint); border-top-color: var(--text); border-radius: 50%; animation: palette-spin .8s linear infinite; flex: none; }
+    @keyframes palette-spin { to { transform: rotate(360deg); } }
     .palette-row.divider { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 5px; }
     .match-chip { align-self: center; margin-right: 8px; color: var(--accent); font-size: 12px; }
     .match-chip button { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; padding: 0 2px; }
@@ -1923,6 +1940,12 @@
           <section class="settings-pane" data-section="culling" hidden>
             <h2>Culling</h2>
             <p class="hint">Picking, rejecting and labelling photos in the library.</p>
+            <div class="checkline">
+              <input type="checkbox" id="advance-on-flag" />
+              <label for="advance-on-flag" style="margin:0">Advance when pressing P and X
+                <small id="advance-on-flag-help"></small>
+              </label>
+            </div>
             <div class="field">
               <label>Culling shortcuts</label>
               <div class="keymap" data-keymap-editor="culling"></div>

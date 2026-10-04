@@ -19,6 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+mod search;
 mod sync;
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
@@ -59,7 +60,7 @@ pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -208,6 +209,8 @@ pub struct SearchHit {
     pub collection: String,
     /// For a stack: the filename of its first frame, which opens it. None otherwise.
     pub member: Option<String>,
+    /// Found by a loose (typo) match, not an exact one (#697).
+    pub fuzzy: bool,
 }
 
 /// One stack, resolved for display: members as both bare filenames and
@@ -579,6 +582,29 @@ impl CatalogTx<'_> {
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
+        Ok(())
+    }
+
+    /// The hand correction of `tag` on one photo (#691), if there is one.
+    pub fn tag_edit_of(&self, path: &str, tag: &str) -> Result<Option<TagEdit>> {
+        Ok(self
+            .tx
+            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|e| TagEdit::parse(&e)))
+    }
+
+    /// Set (or, with None, clear) a photo's correction of `tag` (#691). The photo must exist (the Op checks it): a
+    /// correction never makes a row. It touches nothing else, the sidecar included: corrections live in the catalog only.
+    pub fn set_tag_edit(&self, path: &str, tag: &str, edit: Option<TagEdit>) -> Result<()> {
+        match edit {
+            Some(e) => self.tx.execute(
+                "INSERT INTO tag_edits(path, tag, edit) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path, tag) DO UPDATE SET edit=excluded.edit, at=unixepoch('subsec')",
+                params![pathkey::canon(path), tag, e.as_str()],
+            )?,
+            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![pathkey::canon(path), tag])?,
+        };
         Ok(())
     }
 
@@ -1220,6 +1246,8 @@ pub struct Catalog {
     /// The WAL checkpoint thread's shared state, and the thread (joined when the catalog drops).
     checkpointer: std::sync::Arc<checkpoint::Checkpointer>,
     checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The words people name things with, for typo matching in [`Catalog::search`] (#697); built on first use.
+    vocabulary: Mutex<Option<search::Vocabulary>>,
 }
 
 /// The write connection, held. Letting it go tells the checkpoint thread that a write may
@@ -1431,6 +1459,7 @@ impl Catalog {
             committed: Default::default(),
             checkpointer,
             checkpoint_thread: Mutex::new(Some(thread)),
+            vocabulary: Mutex::new(None),
         };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
@@ -1775,64 +1804,6 @@ impl Catalog {
         Ok(rows)
     }
 
-    /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
-    /// over catalog columns only — collection names, stack names, photo filenames
-    /// and captions (#529) — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
-    /// and `\` in `text` are literal. Never reads an analysis record (the
-    /// auto-tags are not in the catalog). Blank text matches nothing.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let text = text.trim();
-        if text.is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut pat = String::from("%");
-        for c in text.chars() {
-            if matches!(c, '%' | '_' | '\\') {
-                pat.push('\\');
-            }
-            pat.push(c);
-        }
-        pat.push('%');
-        let conn = self.reader();
-        let mut out = Vec::new();
-        let run = |sql: &str, kind: SearchKind, out: &mut Vec<SearchHit>| -> Result<()> {
-            let room = limit - out.len();
-            if room == 0 {
-                return Ok(());
-            }
-            let mut st = conn.prepare_cached(sql)?;
-            let rows = st.query_map(params![pat, room as i64], |r| {
-                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)? })
-            })?;
-            for hit in rows {
-                out.push(hit?);
-            }
-            Ok(())
-        };
-        run(
-            "SELECT name, path, path, NULL FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
-            SearchKind::Collection,
-            &mut out,
-        )?;
-        run(
-            "SELECT p.name, c.path, c.path, \
-                    (SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id \
-                     WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo' \
-                     ORDER BY e.position, e.rowid LIMIT 1) \
-             FROM stacks p JOIN collections c ON c.id = p.collection_id \
-             WHERE p.name LIKE ?1 ESCAPE '\\' ORDER BY p.id LIMIT ?2",
-            SearchKind::Stack,
-            &mut out,
-        )?;
-        run(
-            "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
-             WHERE (ph.filename LIKE ?1 ESCAPE '\\' OR ph.caption LIKE ?1 ESCAPE '\\') ORDER BY ph.id LIMIT ?2",
-            SearchKind::Photo,
-            &mut out,
-        )?;
-        Ok(out)
-    }
-
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
     /// otherwise it's the earliest-modified frame in the folder, recomputed
     /// live on every describe. Matched by path (NOCASE, like the table's own
@@ -1899,7 +1870,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path")]
         {
             tx.execute(
                 &format!(
@@ -1972,7 +1943,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2193,6 +2164,40 @@ impl Catalog {
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
             out.insert(p, c);
+        }
+        Ok(out)
+    }
+
+    /// One photo's hand corrections of its tags (#691), by tag.
+    pub fn tag_edits_of(&self, path: &str) -> Result<BTreeMap<String, TagEdit>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT tag, edit FROM tag_edits WHERE path=?1")?;
+        let mut out = BTreeMap::new();
+        for row in st.query_map([pathkey::canon(path)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.insert(t, e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The hand corrections of the tags of the photos under `dir` (the whole catalog when `dir` is empty), by
+    /// canonical path, then tag (#691).
+    pub fn tag_edits_under(&self, dir: &str) -> Result<BTreeMap<String, BTreeMap<String, TagEdit>>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut out: BTreeMap<String, BTreeMap<String, TagEdit>> = BTreeMap::new();
+        let mut st = conn.prepare("SELECT path, tag, edit FROM tag_edits WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (p, t, e) = row?;
+            if let Some(e) = TagEdit::parse(&e) {
+                out.entry(p).or_default().insert(t, e);
+            }
         }
         Ok(out)
     }
@@ -3253,6 +3258,7 @@ impl Catalog {
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.

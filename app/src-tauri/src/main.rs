@@ -21,11 +21,13 @@ mod rendered;
 mod fill;
 mod pause;
 mod resume;
+mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod lens;
 mod library_cmds;
 mod render;
+mod tag_index;
 mod tasks;
 mod timing;
 mod ui_writes;
@@ -797,6 +799,28 @@ fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previe
 #[tauri::command(async)]
 fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
     stored_edit(&cat.0, &path)
+}
+
+/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
+/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
+#[tauri::command(async)]
+fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    for p in paths {
+        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
+        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
+        if !tags.is_empty() {
+            out.insert(storylight_catalog::pathkey::canon(&p), tags);
+        }
+    }
+    out
+}
+
+/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
+#[tauri::command(async)]
+fn tag_vocabulary() -> Vec<String> {
+    storylight_library::tags::vocabulary()
 }
 
 /// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
@@ -2525,6 +2549,8 @@ fn main() {
             winnow_release,
             fullview_release,
             photo_caption_get,
+            tag_vocabulary,
+            frames_tags,
             wb_sample,
             winnow_points,
             develop_peek,
@@ -2589,12 +2615,14 @@ fn main() {
             fill::rendered_fill_start,
             fill::rendered_have,
             fill::rendered_refresh,
+            fill::rendered_tile_from_develop,
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
+            library_cmds::library_exif_idle,
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,

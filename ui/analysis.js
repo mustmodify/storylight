@@ -149,17 +149,79 @@ function analysisSubHtml(s) {
 function analysisChipsHtml(s) {
   const on = analysisChipsOn();
   const chips = s.rows.flatMap((r) => (Array.isArray(r.value) ? r.value : []));
-  if (!chips.length) return `<div class="an-chips"><span class="an-dash">&mdash;</span></div>`;
+  // Hand corrections (#691): a removed tag stays, faded and struck through, and a click restores it; every other tag has
+  // a small cross on hover; a hand-added one carries a pencil. The "+" chip at the end adds a tag.
+  const add = `<span class="an-addchip" data-tag-add role="button" tabindex="0" title="Add a tag" aria-label="Add a tag"></span>`;
+  const dash = chips.length ? "" : `<span class="an-dash">&mdash;</span>`;
   return (
     `<div class="an-chips">` +
+    dash +
     chips
       .map((c) => {
+        if (c.edit === "remove") {
+          return `<span class="an-chip an-chip-${esc(c.group)} an-chip-removed" title="${esc(c.tip)}" data-tag-restore="${esc(c.tag)}" role="button" tabindex="0">${esc(c.tag)}</span>`;
+        }
         const btn = c.boxes ? ` an-chip-btn${on.has(c.boxes) ? " on" : ""}` : "";
-        return `<span class="an-chip an-chip-${esc(c.group)}${btn}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ""}>${esc(c.tag)}</span>`;
+        const hand = c.edit === "add" ? ` an-chip-hand` : "";
+        const pencil = c.edit === "add" ? `<span class="an-chip-pencil" aria-hidden="true"></span>` : "";
+        const x = `<span class="an-chip-x" data-tag-remove="${esc(c.tag)}" role="button" aria-label="Remove ${esc(c.tag)}" title="Remove this tag"></span>`;
+        return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ""}>${pencil}${esc(c.tag)}${x}</span>`;
       })
       .join("") +
+    add +
     `</div>`
   );
+}
+
+/// Correct this photo's tags (#691): one request, one undo step. The card repaints from `photo.tag.changed`.
+function analysisTagSet(change) {
+  if (!analysisPath) return;
+  Bus.request("photo.tag.set", { paths: [analysisPath], ...change }).catch((e) => slog(`tag: ${e}`, "warn"));
+}
+
+/// The words the "+" chip suggests, asked for once.
+let analysisTagWords = null;
+function analysisTagVocabulary() {
+  if (!analysisTagWords) analysisTagWords = invoke("tag_vocabulary").catch(() => []);
+  return analysisTagWords;
+}
+
+/// Turn the "+" chip into a text field with the known words to pick from; Enter adds, Escape cancels.
+function analysisTagAddField(chip) {
+  const input = document.createElement("input");
+  input.className = "an-chip-input";
+  input.placeholder = "tag";
+  input.setAttribute("list", "an-tag-words");
+  chip.replaceWith(input);
+  input.focus();
+  analysisTagVocabulary().then((words) => {
+    let list = $("an-tag-words");
+    if (!list) {
+      list = document.createElement("datalist");
+      list.id = "an-tag-words";
+      document.body.appendChild(list);
+    }
+    list.innerHTML = words.map((w) => `<option value="${esc(w)}"></option>`).join("");
+  });
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    const word = input.value.trim();
+    if (commit && word) analysisTagSet({ add: [word] });
+    else input.replaceWith(chip);
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    }
+  };
+  input.onblur = () => finish(false);
 }
 
 function analysisSectionHtml(s, collapsed) {
@@ -203,6 +265,31 @@ function paintAnalysis(report) {
       }
     };
   });
+  panel.querySelectorAll("[data-tag-remove]").forEach((x) => {
+    x.onclick = (e) => {
+      e.stopPropagation();
+      analysisTagSet({ remove: [x.dataset.tagRemove] });
+    };
+  });
+  panel.querySelectorAll("[data-tag-restore]").forEach((chip) => {
+    const restore = () => analysisTagSet({ clear: [chip.dataset.tagRestore] });
+    chip.onclick = restore;
+    chip.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        restore();
+      }
+    };
+  });
+  panel.querySelectorAll("[data-tag-add]").forEach((chip) => {
+    chip.onclick = () => analysisTagAddField(chip);
+    chip.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        analysisTagAddField(chip);
+      }
+    };
+  });
   drawAnalysisBoxes();
   panel.querySelectorAll("[data-an-sub-toggle]").forEach((head) => {
     head.onclick = () => {
@@ -225,6 +312,13 @@ function analysisEmpty(message) {
   analysisAsk++;
   $("analysis-photo").innerHTML = `<div class="empty">${esc(message)}</div>`;
   $("analysis-panel").innerHTML = "";
+}
+
+/// A tag correction (this card, `/tag`, Claude, an undo or a redo) repaints the card of the photo it is about.
+if (window.Bus) {
+  window.Bus.on("photo.tag.changed", (p) => {
+    if (p && analysisPath && pathKey(p.path) === pathKey(analysisPath)) renderAnalysis();
+  });
 }
 
 /// Draw the view for the open photo. Called whenever the view is shown and

@@ -25,6 +25,8 @@ const PALETTE_WORDS = [
   { words: ["paste"], command: "develop.paste.run", params: {}, label: "Paste settings", takes: "none", generic: true },
   { words: ["crop"], command: "develop.crop.toggle", params: {}, label: "Crop tool", takes: "none", generic: true },
   { words: ["eyedropper", "wb"], command: "develop.eyedropper.toggle", params: {}, label: "White balance eyedropper", takes: "none", generic: true },
+  { words: ["tag"], command: "photo.tag.set", params: {}, mode: "add", label: "Add a tag", takes: "photos", value: "text", generic: true },
+  { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" },
   { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
@@ -95,14 +97,19 @@ function paletteRankCommands(token, entries = PALETTE_WORDS, recent = {}) {
 /// Photos whose filename (or stem) matches a typed token, best first. A token is matched
 /// as typed, in a row, never as scattered letters: a photo is the target of a command, so
 /// the match has to be one you can check by eye. exact 4 > prefix 3 > inside 2.
-function paletteMatchPhotos(token, frames) {
+function paletteMatchPhotos(token, frames, tagsOf = null) {
   const t = String(token || "").toLowerCase();
   if (!t) return [];
   const out = [];
   for (const f of frames) {
     const name = String(f.filename || "").toLowerCase();
     const stem = name.replace(/\.[^.]*$/, "");
-    const score = name === t || stem === t ? 4 : name.startsWith(t) || stem.startsWith(t) ? 3 : name.includes(t) ? 2 : 0;
+    let score = name === t || stem === t ? 4 : name.startsWith(t) || stem.startsWith(t) ? 3 : name.includes(t) ? 2 : 0;
+    // A tag the photo has (the analysis's or the user's, #691) matches after the name does: the whole word first.
+    if (!score && tagsOf) {
+      const tags = tagsOf(f);
+      score = tags.includes(t) ? 1.5 : tags.some((x) => x.includes(t)) ? 1 : 0;
+    }
     if (score) out.push({ frame: f, score });
   }
   out.sort((a, b) => b.score - a.score || String(a.frame.filename).localeCompare(String(b.frame.filename)));

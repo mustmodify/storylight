@@ -654,12 +654,13 @@ fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result
 
     // Camera-fact tags come from the EXIF the index pass stored (no re-decode
     // here). Empty until that pass has run for this collection.
+    let edits = cat.tag_edits_under(&dir).unwrap_or_default();
     let tag_map: std::collections::HashMap<String, Vec<String>> = cat
         .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
         .map(|(p, exif, stats)| {
-            let t = tags_for(&p, exif.as_deref(), stats.as_deref());
+            let t = tags_for(&p, exif.as_deref(), stats.as_deref(), &edits);
             (p, t)
         })
         .collect();
@@ -703,8 +704,17 @@ fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result
 /// [`storylight_library::tags::FrameTags`] is the one derivation, shared with
 /// the Analysis report's Tags section, so search, the listings and the report
 /// agree.
-fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
-    storylight_library::tags::FrameTags::stored(path, exif, stats).all()
+fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>, edits: &TagEdits) -> Vec<String> {
+    frame_tags_for(path, exif, stats, edits).all()
+}
+
+/// The hand corrections of tags (#691) of the photos in a folder, by canonical path.
+type TagEdits = std::collections::BTreeMap<String, std::collections::BTreeMap<String, storylight_catalog::TagEdit>>;
+
+/// [`tags_for`], with the corrections kept apart, for a listing that marks them.
+fn frame_tags_for(path: &str, exif: Option<&str>, stats: Option<&str>, edits: &TagEdits) -> storylight_library::tags::FrameTags {
+    let corrections = edits.get(&pathkey::canon(path)).cloned().map(crate::library_cmds::corrections_from).unwrap_or_default();
+    storylight_library::tags::FrameTags::stored(path, exif, stats, &corrections)
 }
 
 /// Find photos carrying a tag ([`tags_for`]: camera-fact, develop-state or
@@ -715,30 +725,45 @@ fn photo_search(
     collection_id: Option<&str>,
     tag: Option<&str>,
     caption: Option<&str>,
+    text: Option<&str>,
     limit: usize,
 ) -> Result<Value, String> {
     let scope = match collection_id {
         Some(id) => collection_dir(cat, id)?,
         None => String::new(), // whole catalog
     };
-    // A caption search reads the catalog only (#529): the photos whose caption contains the text.
-    let by_caption: Option<std::collections::BTreeMap<String, String>> = match caption.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(text) => {
-            let needle = text.to_lowercase();
-            Some(
-                cat.captions_under(&scope)
+    // Caption and text searches read the catalog's full-text index (#529, #697): every word, any order, a word may be part of
+    // a longer one. `caption` looks in captions only; `text` in filenames, captions and tags.
+    let by_column = |text: Option<&str>, column: Option<&str>| -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
+        match text.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(t) => Ok(Some(
+                cat.photos_matching(&scope, t, column, usize::MAX / 2)
                     .map_err(|e| e.to_string())?
                     .into_iter()
-                    .filter(|(_, c)| c.to_lowercase().contains(&needle))
+                    .map(|(p, c)| (p, c.unwrap_or_default()))
                     .collect(),
-            )
+            )),
+            None => Ok(None),
         }
-        None => None,
+    };
+    let by_caption = by_column(caption, Some("caption"))?;
+    let by_text = by_column(text, None)?;
+    // With both, a photo must be in both.
+    let by_caption = match (by_caption, by_text) {
+        (Some(a), Some(b)) => Some(a.into_iter().filter(|(p, _)| b.contains_key(p)).collect()),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let described = match (caption.map(str::trim).filter(|c| !c.is_empty()), text.map(str::trim).filter(|c| !c.is_empty())) {
+        (Some(c), _) => ("whose caption contains", c),
+        (None, Some(t)) => ("matching", t),
+        _ => ("", ""),
     };
     let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
-        let found = by_caption.ok_or("tag or caption is required.")?;
+        let found = by_caption.ok_or("tag, caption or text is required.")?;
         let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
-        let mut out = format!("{} photo(s) in {where_} whose caption contains '{}'.\n", found.len(), caption.unwrap_or("").trim());
+        let mut out = format!("{} photo(s) in {where_} {} '{}'.\n", found.len(), described.0, described.1);
         if !found.is_empty() {
             out.push_str("\nphoto | caption\n");
             for (p, c) in found.iter().take(limit) {
@@ -751,23 +776,24 @@ fn photo_search(
         return Ok(text_reply(out));
     };
     let want = tag.to_ascii_lowercase();
-    let rows = cat.analysis_under(&scope).map_err(|e| e.to_string())?;
-    if rows.is_empty() {
-        return Ok(text_reply(
-            "Nothing analysed to search yet — open the collection in Storylight once so the \
-             background camera-info and image-analysis passes can read it, then try again."
-                .into(),
-        ));
-    }
-    let mut matches: Vec<(String, Vec<String>)> = rows
+    // The tags are read from the index's tags line (#697), not from every photo's analysis record.
+    let mut matches: Vec<(String, Vec<String>)> = cat
+        .photos_with_tag(&scope, &want)
+        .map_err(|e| e.to_string())?
         .into_iter()
-        .filter_map(|(p, exif, stats)| {
-            let tags = tags_for(&p, exif.as_deref(), stats.as_deref());
-            // With a caption too, both must hold.
-            let captioned = by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(&p)));
-            (captioned && tags.iter().any(|t| *t == want)).then_some((p, tags))
-        })
+        // With a caption or text too, both must hold.
+        .filter(|(p, _)| by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(p))))
         .collect();
+    if matches.is_empty() {
+        let indexing = cat.collections_with_untagged().map(|c| !c.is_empty()).unwrap_or(false);
+        if indexing || cat.analysis_under(&scope).map(|r| r.is_empty()).unwrap_or(false) {
+            return Ok(text_reply(
+                "Nothing tagged yet — open the collection in Storylight once so the background camera-info and \
+                 image-analysis passes can read it (tags are indexed in the background right after), then try again."
+                    .into(),
+            ));
+        }
+    }
     matches.sort();
     let where_ = collection_id
         .map(|_| pathkey::display(&scope))
@@ -1391,12 +1417,17 @@ fn frame_list(
     let flags = cat.flags_under(&dir).unwrap_or_default();
     // Tags come from the stored EXIF + develop-state analysis, same as
     // capture_time_list / photo_search (post-#120 refactor).
+    let edits = cat.tag_edits_under(&dir).unwrap_or_default();
     let tag_map: std::collections::HashMap<String, Vec<String>> = cat
         .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
         .map(|(p, exif, stats)| {
-            let t = tags_for(&p, exif.as_deref(), stats.as_deref());
+            let f = frame_tags_for(&p, exif.as_deref(), stats.as_deref(), &edits);
+            // Claude can tell a correction from a detection: a hand-added tag reads `bird (yours)`, a removed one is
+            // listed as `removed: bear` (#691).
+            let mut t: Vec<String> = f.all().into_iter().map(|t| if f.added.contains(&t) { format!("{t} (yours)") } else { t }).collect();
+            t.extend(f.removed.iter().map(|r| format!("removed: {r}")));
             (p, t)
         })
         .collect();
@@ -2388,6 +2419,55 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
             }))
         }
+        "photo.tag.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to tag (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            for key in ["add", "remove", "clear"] {
+                if let Some(v) = args.and_then(|a| a.get(key)) {
+                    payload[key] = v.clone();
+                }
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::tag::TOPIC, payload)?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let lines: Vec<String> = reply
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|cs| {
+                    cs.iter()
+                        .map(|c| {
+                            let file = c.get("path").and_then(Value::as_str).map(|p| pathkey::display(p)).unwrap_or_default();
+                            let what = match c.get("edit").and_then(Value::as_str) {
+                                Some("add") => "added",
+                                Some("remove") => "removed",
+                                _ => "back to the analysis's word",
+                            };
+                            format!("{} | {} | {what}", file, c.get("tag").and_then(Value::as_str).unwrap_or(""))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let head = if dry_run {
+                format!("Dry run, nothing written: would change {n} of {} photo(s).", names.len())
+            } else if n == 0 {
+                format!("Nothing changed: {} photo(s) already had those tags.", names.len())
+            } else {
+                format!("Changed tags on {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            };
+            Ok(text_reply(if lines.is_empty() { head } else { format!("{head}\nphoto | tag | now\n{}", lines.join("\n")) }))
+        }
         "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = match args.and_then(|a| a.get("filename")) {
@@ -2857,15 +2937,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     })
                 }
-                Some("photo_search") => match (text("tag"), text("caption")) {
-                    (tag, caption) if tag.is_some() || caption.is_some() => photo_search(
+                Some("photo_search") => match (text("tag"), text("caption"), text("text")) {
+                    (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search(
                         &ctx.catalog,
                         text("collection_id"),
                         tag,
                         caption,
+                        words,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    _ => Err("tag or caption is required. caption: text a photo's caption contains. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
+                    _ => Err("tag, caption or text is required. caption: words a photo's caption has (any order, part of a word is enough). text: words in a photo's filename, caption or tags. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
@@ -3571,7 +3652,7 @@ mod tests {
         let (t, _) = call(&ctx, "photo_search", json!({"collection_id": cid, "caption": "nothing like it"}));
         assert!(t.starts_with("0 photo(s)"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({}));
-        assert!(e && t.contains("tag or caption is required"), "{t}");
+        assert!(e && t.contains("tag, caption or text is required"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4393,7 +4474,10 @@ mod tests {
         assert_eq!(shown, ["underexposed", "person", "people", "flat"], "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
-        assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
+        let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
+        assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref(), &edits), "the report and search's tags_for agree");
+        // search reads the index's tags line (#697), which the passes and a correction keep; here the test does it
+        crate::tag_index::refresh_under(cat, &coll.to_string_lossy());
         for tag in &shown {
             let (t, e) = call(ctx, "photo_search", json!({"collection_id": cid, "tag": tag}));
             assert!(!e && t.starts_with("1 photo(s)") && t.contains("a.png"), "search by {tag}: {t}");

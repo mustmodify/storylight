@@ -443,14 +443,14 @@
 
   // --- pick and next, reject and next (#643) ----------------------------------------------
   section("pick and reject, and on to the next photo", () => {
-    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: autoAdvance };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: !!(settings && settings.advance_on_flag) };
     const mark = window.__SL_CALLS.length;
     const lib = views.library, wasLib = lib.classList.contains("active");
     try {
       lib.classList.add("active"); // the drawer's keys belong to the Library
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
-      autoAdvance = false; // these keys go on whatever the toggle says
+      settings = { ...(settings || {}), advance_on_flag: false }; // these keys go on whatever the setting says
       const frames = ["a", "b", "c", "d"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/pn-${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "pn", uuid: "u-pn", is_stack: true, count: 4, start: 0, end: 0, frames, name: "PN" };
       expandStack(g, null);
@@ -465,7 +465,14 @@
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
-      ok("P alone still flags and stays (Auto-advance is off)", flag("c") === 1 && focusFile === "c.cr3");
+      ok("P alone still flags and stays (the setting is off)", flag("c") === 1 && focusFile === "c.cr3");
+      // #701: the toolbar button is gone; "Advance when pressing P and X" is a setting, off by default
+      ok("no Auto-advance button in the toolbar", !document.getElementById("auto-advance"));
+      settings = { ...settings, advance_on_flag: true };
+      at("a");
+      press("p");
+      ok("with 'Advance when pressing P and X' on, P moves to the next photo", flag("a") === 1 && focusFile === "b.cr3", focusFile);
+      settings = { ...settings, advance_on_flag: false };
       at("d");
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
@@ -501,7 +508,7 @@
     } finally {
       lib.classList.toggle("active", wasLib);
       window.__SL_CALLS.splice(mark);
-      autoAdvance = saved.auto;
+      settings = { ...(settings || {}), advance_on_flag: saved.auto };
       if (fullView) fullViewClose(false);
       previewViewClose();
       removeLoupe();
@@ -1043,6 +1050,45 @@
       ok("another render of the photo (an edit) is another address, however its path is spelled", src("a").includes("&r=2"), src("a"));
       ok("a tile made before any render knows no tick", !thumbSrc("E:/x/other.cr3").includes("&r="));
       ok("the kind of a photo's tile is generated with a render and embedded without", thumbKind("E:/x/rf-a.cr3") === "thumb-generated" && thumbKind("E:/x/rf-c.cr3") === "thumb-embedded" && thumbKind("e:\\x\\RF-B.CR3") === "thumb-generated");
+
+      // An edited photo's tile shows a spinner until its new render lands (#699).
+      const spin = (n) => !!fig(n).querySelector(":scope > .tile-spin");
+      ok("a tile with no pending edit has no spinner", !spin("a") && !spin("b"));
+      scheduleRenderRefresh("E:/x/rf-a.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
+      ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("a render that lands before the new picture was asked for does not clear it", spin("a"));
+      renderStale.set(renderTickKey("E:/x/rf-a.cr3"), true); // the backend has been asked
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
+
+      // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
+      const savedPv = previewView;
+      const pvEl = previewViewEl();
+      const pvPic = pvEl.querySelector(".pv-pic");
+      previewView = { g, path: "E:/x/rf-c.cr3" };
+      pvPic.setAttribute("src", "http://rendered.localhost/?path=E%3A%2Fx%2Frf-c.cr3&px=2560");
+      pvPic.classList.add("shown");
+      scheduleRenderRefresh("E:/x/rf-c.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-c.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-c.cr3"));
+      paintStale();
+      ok("a stale tile whose photo preview-view shows borrows that picture", fig("c").querySelector("img.thumb").getAttribute("src") === pvPic.getAttribute("src") && !!fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      ok("...and another stale tile with nothing larger loaded keeps its own picture", !fig("a").querySelector("img.thumb").dataset.reuse);
+      renderStale.set(renderTickKey("E:/x/rf-c.cr3"), true);
+      onRenderedReady(["E:/x/rf-c.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+      ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      pvPic.classList.remove("shown");
+      pvPic.removeAttribute("src");
+      previewView = savedPv;
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
@@ -1904,8 +1950,8 @@
       };
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
-      // Opening may log the view change, move the window title and park the Develop viewport, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
+      // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -3579,7 +3625,7 @@
       flagMap["e:/x/_t1a9001.cr3"] = -1;
       flagFilter = "keep";
       r.open("s 9001");
-      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
       r.type("s 9001");
       ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
@@ -4485,7 +4531,7 @@
       // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
-        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "hdr-confirm-undo": "develop",
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
         "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
@@ -4493,6 +4539,8 @@
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
       const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
       ok("...with JW's line under Culling's", /These settings also available under keyboard/.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
       // one keymap, two editors
@@ -4850,7 +4898,7 @@
       renderCollection();
       const text = $("library-body").textContent;
       ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
-      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement, $("auto-advance")].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
       childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
       renderCollection();
       ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
@@ -6390,8 +6438,14 @@
         }, 8);
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        for (let i = 0; i < 150 && !(drawer() && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
-        const fadeIn = samples.find((x) => x.anim);
+        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
+        let seen = null;
+        for (let i = 0; i < 150 && !seen; i++) {
+          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+          else await wait(10);
+        }
+        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
@@ -6637,7 +6691,7 @@
         await wait(30);
         const preOpen = rects();
         expandStack(target, card(target.key).querySelector(".stack"));
-        await wait(60);
+        // read at once: the slide is started inside the open, and its 200 ms can run out before a wait (#687)
         const anims = slides();
         ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
         const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
@@ -6654,7 +6708,6 @@
 
         // --- closing slides back, as opening slid out
         closeLoupe();
-        await wait(60);
         const closing = slides();
         ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
         await settle();
@@ -6902,7 +6955,8 @@
         const before = calls().length;
         const release = await holdBackground("E:/x/shoot");
         ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
-        await wait(260);
+        // renewals are timer-driven: wait for the fourth (bounded) instead of a fixed time a loaded machine can overrun (#693)
+        for (let i = 0; i < 150 && calls().slice(before).filter((a) => a.paused).length < 4; i++) await wait(20);
         const during = calls().slice(before);
         ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
         await release();
@@ -7278,6 +7332,46 @@
       }
     } catch (e) {
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #692: opening a collection names it in the window title at once, before any stack is drawn ----
+    // JW opened a 2025 folder with no previews yet and the title still read the shoot he had open before.
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+      try {
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "library_scan_progress", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
+        await wait(40);
+        ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        enterCollection({ path: "E:/Title/New", name: "TitleNew", count: 115 });
+        await wait(40);
+        ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        // #692 part 2: a scan that has counted nothing for a while says it is waiting behind other work
+        const label = () => (document.getElementById("scan-label") || {}).textContent || "";
+        ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
+        await wait(1700);
+        ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
+        window.__SL_EMIT("library://scan-progress", [scanGen, 3, 115]);
+        await wait(30);
+        ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
+      } finally {
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        scanGen = saved.gen;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        inflightScans.delete("E:/Title/Old");
+        inflightScans.delete("E:/Title/New");
+        groupingsCache.delete("E:/Title/Old");
+        groupingsCache.delete("E:/Title/New");
+      }
+    } catch (e) {
+      results.push({ name: "title on open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #306: scan ids are never reused, and a visit registers before it awaits ----
@@ -9223,7 +9317,7 @@
       try {
         window.__SL_CANNED.library_open = [];
         window.__SL_CANNED.library_scan_progress = [];
-        ARRIVE_REGROUP_EVERY_MS = 200;
+        ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         await wait(40);
@@ -9263,7 +9357,7 @@
         landed(names(11, 2));
         await wait(60);
         ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
-        await wait(300);
+        await wait(1100);
         ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
@@ -10166,6 +10260,30 @@
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
       ok("a frame with no tags shows a dash on the line", document.querySelector('#analysis-panel [data-section="tags"] .an-dash') && !document.querySelector('#analysis-panel [data-section="tags"] .an-chip'));
+      // --- hand corrections of the tags (#691): a cross on each chip, a pencil on a hand-added one, a removed one struck
+      // through and restorable, and a + chip that adds ---
+      CANNED.photo_analysis = Object.assign({}, plain, { overlay: null, sections: plain.sections.map((s) => (s.chips ? { ...s, rows: [{ ...s.rows[0], value: [
+        { tag: "bird", group: "detected", tip: "Added by you", boxes: null, edit: "add" },
+        { tag: "dark-corners", group: "problems", tip: "x", boxes: null, edit: "remove" },
+        { tag: "muted", group: "look", tip: "m", boxes: null, edit: null },
+      ] }] } : s)) });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      const tagMark = window.__SL_CALLS.length;
+      const tagSent = () => window.__SL_CALLS.slice(tagMark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.tag.set").map((c) => c.args.payload);
+      const card = document.querySelector('#analysis-panel [data-section="tags"]');
+      ok("a hand-added tag has a pencil and the tooltip 'Added by you'", !!card.querySelector(".an-chip-hand .an-chip-pencil") && card.querySelector(".an-chip-hand").title === "Added by you");
+      ok("a removed tag stays on the line, struck through, after the others", card.querySelector(".an-chip-removed") && card.querySelector(".an-chip-removed").textContent === "dark-corners" && !card.querySelector(".an-chip-removed .an-chip-x"));
+      ok("every other chip has a cross, and there is a + chip", card.querySelectorAll(".an-chip:not(.an-chip-removed) .an-chip-x").length === 2 && !!card.querySelector(".an-addchip"));
+      card.querySelector('[data-tag-remove="muted"]').click();
+      ok("the cross removes that tag, as one request for this photo", tagSent().length === 1 && JSON.stringify(tagSent()[0].remove) === '["muted"]' && tagSent()[0].paths.length === 1, JSON.stringify(tagSent()));
+      card.querySelector(".an-chip-removed").click();
+      ok("clicking a removed tag restores it (clear)", tagSent().length === 2 && JSON.stringify(tagSent()[1].clear) === '["dark-corners"]', JSON.stringify(tagSent()));
+      card.querySelector(".an-addchip").click();
+      const field = card.querySelector(".an-chip-input");
+      field.value = "Sports Ball";
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ok("the + chip takes a word and adds it", tagSent().length === 3 && JSON.stringify(tagSent()[2].add) === '["Sports Ball"]', JSON.stringify(tagSent()));
       CANNED.photo_analysis = plain;
       try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
       renderAnalysis();
@@ -10373,6 +10491,34 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      try {
+        palette.searchWideAfterMs = 40;
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        window.__SL_CANNED.library_search = [
+          hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
+          hit("collection", "Sunrse Beach", "E:/exact/beach", false),
+          hit("photo", "_T1A0001.CR3", "E:/exact/beach", false),
+        ];
+        r.open("search sunrse");
+        await wait(200);
+        const rest = r.rows().map((n) => n.textContent);
+        const at = (re) => rest.findIndex((t) => re.test(t));
+        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise with Lisbon/) >= 0, rest.join(" / "));
+        ok("...and an exact hit does not", at(/^Sunrse Beach/) >= 0 && at(/^~ Sunrse Beach/) < 0, rest.join(" / "));
+        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise with Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
+      } finally {
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette loose hits (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- top or bottom: one element, moved to the edge (#528) ---
     try {
       const r = paletteRig();
@@ -10440,6 +10586,173 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a press on the Develop photo (a native window) closes the palette and goes no further (#698) ---
+    try {
+      const r = paletteRig();
+      const ptr = (kind) => window.__SL_EMIT("viewport://pointer", { kind, x: 700, y: 500, w: 1500, h: 1000, buttons: 0 });
+      try {
+        r.open("pick xyz");
+        ptr("down");
+        ok("palette: a press on the Develop photo closes it, with a query typed", !r.isOpen());
+        ptr("up");
+        ok("palette: ...and its release is dropped, so the next press acts again", paletteClickAway === false);
+      } finally {
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette viewport click (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
+    try {
+      const r = paletteRig();
+      let underClicks = 0;
+      let underKeys = 0;
+      const onClick = () => underClicks++;
+      const onKey = (e) => { if (e.key === "Escape") underKeys++; };
+      document.body.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey);
+      try {
+        r.open("pick xyz");
+        const outside = document.getElementById("library-view") || document.body;
+        outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        ok("palette: a press outside closes it with a query typed in", !r.isOpen());
+        ok("palette: ...and the click does not reach what is under it", underClicks === 0, String(underClicks));
+        r.open("pick xyz");
+        document.getElementById("palette-input").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        ok("palette: a press inside it leaves it open", r.isOpen());
+        r.key("Escape");
+        ok("palette: Esc from the input closes it in one go, query and all", !r.isOpen() && underKeys === 0, String(underKeys));
+        r.open("pick xyz");
+        document.getElementById("palette-input").blur();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("palette: Esc with focus elsewhere closes it, and the screen behind does not also hear it", !r.isOpen() && underKeys === 0, String(underKeys));
+      } finally {
+        document.body.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey);
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- an edit settled in Develop asks for the tile to be read off Develop's own picture (#699) ---
+    try {
+      const realMs = RENDER_REFRESH_MS;
+      const wasDev = views.develop.classList.contains("active");
+      const savedPath = currentDevelopPath;
+      const mark = window.__SL_CALLS.length;
+      const asked = (cmd) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === cmd).map((c) => c.args);
+      try {
+        RENDER_REFRESH_MS = 20;
+        views.develop.classList.add("active");
+        currentDevelopPath = "E:/x/dv-a.cr3";
+        scheduleRenderRefresh("E:/x/dv-a.cr3");
+        scheduleRenderRefresh("E:/x/dv-other.cr3");
+        await wait(80);
+        ok("an edit settled on the photo Develop shows reads its tile off Develop", asked("rendered_tile_from_develop").length === 1 && asked("rendered_tile_from_develop")[0].path === "E:/x/dv-a.cr3", JSON.stringify(asked("rendered_tile_from_develop")));
+        ok("...and the full render is still asked for both photos", asked("rendered_refresh").length === 2);
+        views.develop.classList.remove("active");
+        scheduleRenderRefresh("E:/x/dv-a.cr3");
+        await wait(80);
+        ok("outside Develop no tile is read off the viewport", asked("rendered_tile_from_develop").length === 1);
+      } finally {
+        RENDER_REFRESH_MS = realMs;
+        currentDevelopPath = savedPath;
+        views.develop.classList.toggle("active", wasDev);
+        renderStale.clear();
+      }
+    } catch (e) {
+      results.push({ name: "develop tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- preview-view names the photo as its file is named, not as the canonical key is spelled (#699) ---
+    try {
+      const frame = { filename: "_T1A4272.CR3", path: "E:/x/_T1A4272.CR3" };
+      groupings[0].frames.push(frame);
+      try {
+        ok("preview caption: the name is the file's own, from a lowercase key", frameNameOf("e:/x/_t1a4272.cr3") === "_T1A4272.CR3", frameNameOf("e:/x/_t1a4272.cr3"));
+      } finally {
+        groupings[0].frames.pop();
+      }
+      ok("preview caption: a photo no frame knows falls back to the path's last part", frameNameOf("E:/nowhere/Odd.CR3") === "Odd.CR3");
+    } catch (e) {
+      results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
+    try {
+      const r = paletteRig();
+      try {
+        const frame = groupings[0].frames[0];
+        window.__SL_CANNED.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
+        palette.tags = { key: null, map: new Map() };
+        r.open("search zzzbird");
+        ok("tag search: a word that is in no filename and no tag finds no photo", !r.rows().some((x) => x.classList.contains("photo")));
+        r.type("search sports-ball");
+        await wait(60);
+        ok("tag search: a tag the photo has finds it, after the lookup answers", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)), r.rows().map((x) => x.textContent).join(" / "));
+        r.type("search bir");
+        ok("tag search: part of a tag finds it too", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)));
+      } finally {
+        window.__SL_CANNED.frames_tags = {};
+        palette.tags = { key: null, map: new Map() };
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette tag search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWide = palette.searchWideAfterMs;
+      const realImplicit = palette.searchImplicitAfterMs;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 120;
+        palette.searchImplicitAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
+          hit("collection", "Sunrise Safari", "E:/other/sunrise"),
+          hit("collection", "Sunset Beach", "E:/other/sunset"),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/sunrise", name: "Sunrise Safari", present: true };
+        r.open("sun");
+        await wait(200);
+        const labels = () => r.rows().map((n) => n.textContent);
+        ok("implicit search: /sun lists the collections whose name holds it, collections first", /^Sunrise Safari \(collection\)/.test(labels()[0] || "") && labels().some((t) => t === "Sunset Beach (collection)"), labels().join(" / "));
+        ok("implicit search: ...and the first row is the highlighted one", r.rows()[0].classList.contains("sel"), r.rows().map((n) => n.className).join(" / "));
+        r.key("Enter");
+        await wait(50);
+        ok("implicit search: Enter opens the first collection", entered.length === 1 && entered[0][0] === "E:/other/sunrise", JSON.stringify(entered));
+        r.open("pick");
+        await wait(100);
+        ok("implicit search: a word that is a command still offers it first (/pick)", r.rows()[0].classList.contains("command") && /Pick/.test(r.rows()[0].textContent) && !labels().some((t) => /\(collection\)/.test(t)), labels().join(" / "));
+        r.type("search zzqq");
+        ok("search pending: before the library answers the line says it is searching, not that nothing matches (#696)", /searching the rest of your library/.test(labels().join(" / ")) && !/no photo here matches/.test(labels().join(" / ")), labels().join(" / "));
+        window.__SL_CANNED.library_search = [hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        await wait(250);
+        ok("search pending: once library results show, no 'nothing here' line remains", !/no photo here|Nothing in this collection|searching the rest/.test(labels().join(" / ")) && labels().some((t) => /Sunrise Safari/.test(t)), labels().join(" / "));
+        window.__SL_CANNED.library_search = [];
+        r.type("search yyxx");
+        await wait(250);
+        ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWide;
+        palette.searchImplicitAfterMs = realImplicit;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette implicit search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
     try {
       const r = paletteRig();
@@ -10450,6 +10763,10 @@
         const n = r.rows().length;
         ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
         const perRow = cols();
+        const first = r.rows().find((x) => x.querySelector(".palette-hint"));
+        const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
+        ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
+        ok("grid: the blocks are wider (at least 260 px; they were 200)", first && first.getBoundingClientRect().width >= 260, first ? String(first.getBoundingClientRect().width) : "");
         const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
         ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
         r.key("ArrowRight");

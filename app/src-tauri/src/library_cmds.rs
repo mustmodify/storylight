@@ -688,6 +688,15 @@ pub async fn library_scan_progress(
     use std::sync::Arc;
     use tauri::Emitter;
 
+    // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
+    struct ScanDone(String);
+    impl Drop for ScanDone {
+        fn drop(&mut self) {
+            crate::exif_queue::scan_done(&self.0);
+        }
+    }
+    let _scan_done = ScanDone(path.clone());
+
     // Grouping is complete for this folder when every photo in it has an
     // entry (JW, 2026-08-29): reply with the stored stacks and run no scan.
     // Entries are written only when a scan has finished, so a scan that is
@@ -1582,12 +1591,21 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
 /// frames it read. Metadata only — no pixel decode.
 #[tauri::command(async)]
 pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
-    let catalog = cat.0.clone();
+    // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
+    let stop = crate::exif_queue::opened(&path);
+    let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
+    crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
+    r.map(|(n, _)| n)
+}
+
+/// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
+/// them all. What it read is stored either way; the next pass skips those files.
+pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(usize, bool), String> {
     let label = crate::applog::base(&path).to_string();
     crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_job_task(
+    let (n, complete) = crate::tasks::run_job_task_noting(
         crate::tasks::Spec {
             kind: "exif",
             label: format!("Reading camera info {label}"),
@@ -1601,7 +1619,8 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
             let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
-            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under_with(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n))
+            let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
+            let rows: Vec<storylight_catalog::ExifRow> = read
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {
                     model: f.model.clone(),
@@ -1628,15 +1647,25 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
                 Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
                 Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
             }
-            Ok(n)
+            // the camera facts are tags too: put them in the search index's tags line (#697)
+            crate::tag_index::refresh_under(&catalog, &dir);
+            Ok((n, complete))
         },
+        |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },
     )
     .await?;
     crate::applog::proc(&format!(
-        "exif pass DONE: {label} — {n} new in {:.0} ms",
+        "exif pass {}: {label} — {n} new in {:.0} ms",
+        if complete { "DONE" } else { "PAUSED" },
         t0.elapsed().as_secs_f64() * 1000.0
     ));
-    Ok(n)
+    Ok((n, complete))
+}
+
+/// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
+#[tauri::command(async)]
+pub fn library_exif_idle() {
+    crate::exif_queue::idle();
 }
 
 /// Image-stats pass (#120 develop-state tags): store each frame's tone
@@ -2540,7 +2569,26 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
         exif: rec.exif_json.and_then(|j| serde_json::from_str(&j).ok()),
         stats: rec.stats_json.and_then(|j| serde_json::from_str(&j).ok()),
         decode_error: rec.decode_error,
+        tag_corrections: tag_corrections_of(cat, path),
     }
+}
+
+/// One photo's hand corrections of its tags (#691), in the shape [`lib::tags::FrameTags::corrected`] takes. A catalog read
+/// that fails is no corrections (the tags are then the analysis's own).
+pub(crate) fn tag_corrections_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::tags::TagCorrections {
+    corrections_from(cat.tag_edits_of(path).unwrap_or_default())
+}
+
+/// The corrections among a photo's stored edits.
+pub(crate) fn corrections_from(edits: std::collections::BTreeMap<String, storylight_catalog::TagEdit>) -> lib::tags::TagCorrections {
+    let mut c = lib::tags::TagCorrections::default();
+    for (tag, edit) in edits {
+        match edit {
+            storylight_catalog::TagEdit::Add => c.add.push(tag),
+            storylight_catalog::TagEdit::Remove => c.remove.push(tag),
+        }
+    }
+    c
 }
 
 /// Everything measured or derived about one frame, grouped into sections (the

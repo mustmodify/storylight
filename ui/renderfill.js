@@ -68,8 +68,16 @@ function flushRenderReady() {
   const ready = renderReadyQueue;
   renderReadyQueue = new Set();
   if (!ready.size) return;
+  const repainted = new Map();
   document.querySelectorAll("img.thumb").forEach((img) => {
     const src = img.getAttribute("src");
+    if (img.dataset.reuse === "1" && img.dataset.path && ready.has(renderTickKey(img.dataset.path))) {
+      // the borrowed picture goes: the real thumbnail, under its new address
+      delete img.dataset.reuse;
+      img.src = thumbSrc(img.dataset.path, tileDefaultPx());
+      repainted.set(renderTickKey(img.dataset.path), (repainted.get(renderTickKey(img.dataset.path)) || 0) + 1);
+      return;
+    }
     if (!src || !src.startsWith("http://thumb.localhost/")) return;
     const k = renderAddressKey(src);
     if (!k || !ready.has(k)) return;
@@ -77,7 +85,17 @@ function flushRenderReady() {
     // The old picture stays until the new address has loaded (the browser keeps an <img>'s
     // current picture while its next src loads), so the tile keeps its place and size.
     img.src = thumbSrc(decodeURIComponent(/[?&]path=([^&]*)/.exec(src)[1]), px);
+    repainted.set(k, (repainted.get(k) || 0) + 1);
   });
+  // An edited photo's render landing is the case that was slow to show (#699): the spinner goes, the log says how many
+  // tiles took it.
+  for (const k of ready) {
+    if (renderStale.get(k) === true) {
+      renderStale.delete(k);
+      slog(`render ready after an edit: ${repainted.get(k) || 0} tile(s) repainted for ${k.split("/").pop()}`, "info");
+    }
+  }
+  paintStale();
   paintStandins();
 }
 
@@ -97,15 +115,63 @@ async function startRenderFill(collectionPath) {
 }
 
 const renderRefreshTimers = new Map();
+/// The photos whose tile is out of date (#699): renderTickKey -> whether the backend has been asked to draw them again.
+/// An edit adds a key; the render landing (`rendered/ready`, after the ask) removes it. Every tile reads this to show a
+/// small spinner, so a tile that is waiting for its new picture says so. An edit after the ask puts it back to unasked,
+/// so an older render that lands first does not clear the spinner.
+const renderStale = new Map();
+
+function setTileSpin(host, on) {
+  let spin = host.querySelector(":scope > .tile-spin");
+  if (on && !spin) {
+    spin = document.createElement("span");
+    spin.className = "tile-spin";
+    spin.setAttribute("aria-hidden", "true");
+    host.appendChild(spin);
+  } else if (!on && spin) spin.remove();
+}
+
+/// A stale tile borrows a larger picture of its photo that is already in the page (#699): the preview-view's, which
+/// shows the edit. The tile points at the same address and the browser scales it down, so no render and no wait; the
+/// real thumbnail replaces it when the render lands (`flushRenderReady`).
+function borrowLargerPicture() {
+  const pic = typeof previewView !== "undefined" && previewView ? document.querySelector("#preview-view .pv-pic") : null;
+  if (!pic || !pic.classList.contains("shown") || !pic.getAttribute("src")) return;
+  const key = renderTickKey(previewView.path);
+  if (!renderStale.has(key)) return;
+  document.querySelectorAll("img.thumb[data-path]").forEach((img) => {
+    if (renderTickKey(img.dataset.path) !== key || img.dataset.reuse === "1") return;
+    img.dataset.reuse = "1";
+    img.src = pic.getAttribute("src");
+  });
+}
+
+/// Show the spinner on every tile of a stale photo: the drawer's frames, and a stack's cover (its top sheet).
+function paintStale(root = document) {
+  borrowLargerPicture();
+  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path))));
+  root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
+    const imgs = stack.querySelectorAll("img.thumb[data-path]");
+    const top = imgs[imgs.length - 1];
+    if (top) setTileSpin(stack, renderStale.has(renderTickKey(top.dataset.path)));
+  });
+}
 
 /// An edit settled on `path`: draw it again once it has rested (not on every slider frame).
 function scheduleRenderRefresh(path) {
   const k = renderTickKey(path);
+  renderStale.set(k, false);
+  paintStale();
   clearTimeout(renderRefreshTimers.get(k));
   renderRefreshTimers.set(
     k,
     setTimeout(() => {
       renderRefreshTimers.delete(k);
+      if (renderStale.has(k)) renderStale.set(k, true);
+      // In Develop on this photo, its tile is read straight off Develop's own picture (one small draw and readback,
+      // no decode): the tile updates at once. The full render below follows and replaces it (#699).
+      const inDevelop = typeof currentDevelopPath !== "undefined" && currentDevelopPath && renderTickKey(currentDevelopPath) === k && views.develop.classList.contains("active");
+      if (inDevelop) invoke("rendered_tile_from_develop", { path }).catch((e) => slog(`develop tile: ${e}`, "warn"));
       invoke("rendered_refresh", { paths: [path] }).catch(() => {});
     }, RENDER_REFRESH_MS)
   );

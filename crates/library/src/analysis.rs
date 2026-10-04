@@ -829,7 +829,7 @@ pub(crate) mod tests {
         assert_eq!(again, first);
         let why = crate::subjects::availability().unwrap_err();
         assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::YUNET_FILE), "{why}");
-        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.is_empty());
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people.is_empty());
     }
 
     /// The detectors on a real photo of a person, through the analysis decode.
@@ -857,7 +857,7 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1);
         measure(&p, want);
         assert_eq!(decodes_of(&p), 1, "stored, so read back");
-        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.contains(&"person".to_string()));
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people.contains(&"person".to_string()));
 
         // A record from other models is measured again, not mixed.
         let (mtime, len) = stamp(&p).unwrap();
@@ -896,7 +896,7 @@ pub(crate) mod tests {
         assert!(!s.persons_searched && s.persons.is_empty());
         assert!(!s.faces.is_empty(), "{s:?}");
         assert!(s.faces[0].sharp.is_some() && s.faces[0].eyes.as_ref().is_some_and(|e| e.pitch.is_some()), "{:?}", s.faces[0]);
-        let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people;
+        let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None, &Default::default()).people;
         assert_eq!(tags, ["face"]);
     }
 
