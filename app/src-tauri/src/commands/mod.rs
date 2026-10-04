@@ -786,6 +786,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
     hdr::init(cat.clone());
     sync::init(cat.clone());
+    crate::exif_queue::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),

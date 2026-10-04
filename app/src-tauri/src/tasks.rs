@@ -743,6 +743,16 @@ where
     F: FnOnce(u64) -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    run_job_task_noting(spec, f, |_| "done".to_string()).await
+}
+
+/// As [`run_job_task`], and `note` turns the result into the detail the finished task shows ("paused after 12 files…").
+pub async fn run_job_task_noting<T, F, N>(spec: Spec, f: F, note: N) -> Result<T, String>
+where
+    F: FnOnce(u64) -> anyhow::Result<T> + Send + 'static,
+    T: Send + 'static,
+    N: FnOnce(&T) -> String,
+{
     let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
     let task = active.id();
@@ -759,7 +769,7 @@ where
     .await;
     match joined {
         Ok((active, Ok(value))) => {
-            active.finish("done");
+            active.finish(&note(&value));
             Ok(value)
         }
         Ok((active, Err(e))) => {
