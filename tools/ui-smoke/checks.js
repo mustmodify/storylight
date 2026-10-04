@@ -6596,7 +6596,7 @@
         await wait(30);
         const preOpen = rects();
         expandStack(target, card(target.key).querySelector(".stack"));
-        await wait(60);
+        // read at once: the slide is started inside the open, and its 200 ms can run out before a wait (#687)
         const anims = slides();
         ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
         const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
@@ -6613,7 +6613,6 @@
 
         // --- closing slides back, as opening slid out
         closeLoupe();
-        await wait(60);
         const closing = slides();
         ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
         await settle();
