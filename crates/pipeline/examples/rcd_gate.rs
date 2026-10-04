@@ -69,7 +69,8 @@ fn load(path: &Path) -> Result<Mosaic, String> {
             (v * g).min(1.0)
         })
         .collect();
-    eprintln!("{}: {w} x {h}, red at {:?}, blue at {:?}, WB gains {gr:.3} / {gb:.3}", path.file_name().unwrap().to_string_lossy(), red, blue);
+    let iso = storylight_ingest::capture::read_exif(path).and_then(|f| f.iso).map_or("?".to_string(), |i| i.to_string());
+    eprintln!("{}: {w} x {h}, ISO {iso}, red at {:?}, blue at {:?}, WB gains {gr:.3} / {gb:.3}", path.file_name().unwrap().to_string_lossy(), red, blue);
     Ok(Mosaic { w, h, cfa, data })
 }
 
@@ -191,11 +192,16 @@ fn run() -> Result<(), String> {
     let margin = FOOTPRINT.next_multiple_of(2);
 
     // where to look: given, or the grid cells with the most detail (by MHC's gradient) and the flattest bright one
-    let mut spots: Vec<(usize, usize, &str)> = args
-        .windows(2)
-        .filter(|p| p[0] == "--at")
-        .filter_map(|p| p[1].split_once(',').and_then(|(x, y)| Some(((x.parse::<usize>().ok()? & !1, y.parse::<usize>().ok()? & !1, "chosen"))))
-        .collect();
+    let mut spots: Vec<(usize, usize, &str)> = Vec::new();
+    for p in args.windows(2) {
+        if p[0] == "--at" {
+            if let Some((x, y)) = p[1].split_once(',') {
+                if let (Ok(x), Ok(y)) = (x.parse::<usize>(), y.parse::<usize>()) {
+                    spots.push((x & !1, y & !1, "chosen"));
+                }
+            }
+        }
+    }
     if spots.is_empty() {
         let step = size;
         let mut cells = Vec::new();
