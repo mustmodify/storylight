@@ -10003,7 +10003,14 @@
       ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
       ok("a graded measure that could not be measured shows a dash for its grade", cell("blown_share", ".an-grade") === "\u2014");
-      ok("an ungraded row has no grade cell, in a mixed subsection too", !rowOf("near_white").querySelector(".an-grade") && !!rowOf("blown_largest").querySelector(".an-grade"));
+      ok("an ungraded row has no grade cell, in a mixed subsection too", !rowOf("bright_area").querySelector(".an-grade") && !!rowOf("blown_largest").querySelector(".an-grade"));
+      const box = document.querySelector('#analysis-panel [data-sub="light-details"]').parentElement;
+      ok("Light's Details starts collapsed, its rows hidden (#679)", box.classList.contains("collapsed") && getComputedStyle(box.querySelector(".an-subbody")).display === "none");
+      ok("...and there is one Highlights row, not two", [...document.querySelectorAll('#analysis-panel [data-section="light"] .an-name')].filter((n) => /^Highlights/.test(n.textContent)).length === 1);
+      box.querySelector("[data-an-sub-toggle]").click();
+      ok("clicking Details opens it and shows its rows", !box.classList.contains("collapsed") && getComputedStyle(box.querySelector(".an-subbody")).display !== "none" && !!box.querySelector('[data-row="near_white"]'));
+      box.querySelector("[data-an-sub-toggle]").click();
+      ok("...and again shuts it", box.classList.contains("collapsed"));
       ok("a section with no graded row has no grade cells at all, nor a Grade header", !document.querySelector('#analysis-panel [data-section="library"] .an-grade, #analysis-panel [data-section="library"] .an-gradehead'));
       ok("a block with graded rows has one Grade header over them, and the global column header is gone", document.querySelectorAll('#analysis-panel [data-section="light"] .an-gradehead').length === 1 && !document.querySelector("#analysis-panel .an-head"));
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");

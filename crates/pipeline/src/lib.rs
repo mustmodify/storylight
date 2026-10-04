@@ -15,6 +15,7 @@ pub mod hdr;
 pub mod hdr_regions;
 pub mod lens;
 pub mod lensfun;
+pub mod look;
 pub mod masks;
 mod cancel;
 pub mod rawread;

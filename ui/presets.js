@@ -10,6 +10,9 @@
 
 /// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
 let presetList = [];
+/// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
+let presetStrength = 100;
+let presetPooled = false;
 
 const PRESET_WORDS = {
   button: "Presets",
@@ -26,6 +29,12 @@ const PRESET_WORDS = {
   needName: "Give the preset a name.",
   needGroup: "Tick a group to keep.",
   saved: (name) => `Saved the preset ${name}`,
+  strength: "Strength",
+  strengthTitle: "How much of the look to apply (presets that match a look)",
+  pooled: "Same values for all photos",
+  pooledTitle: "Solve each photo, then give all of them the middle values (a burst or stack that must not flicker)",
+  matchesLook: "matches the look",
+  applying: (name, n) => `Applying ${name} to ${n} photos (see Tasks)`,
   applied: (name, n) => `Applied ${name} to ${n} photo${n === 1 ? "" : "s"}`,
   nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a preset to.",
   openInDevelop: "Open a photo in Develop to save its settings as a preset.",
@@ -60,8 +69,17 @@ async function applyPreset(name, paths) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.run", { name, paths: targets });
-    showKeyHint(PRESET_WORDS.applied(name, targets.length));
+    const req = { name, paths: targets };
+    if (presetStrength !== 100) req.strength = presetStrength;
+    if (presetPooled && targets.length > 1) req.pooled = true;
+    const r = await Bus.request("develop.preset.run", req);
+    if (r && r.task) {
+      // A preset that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
+      showKeyHint(PRESET_WORDS.applying(name, r.photos || targets.length));
+      return true;
+    }
+    const weak = (r && r.couldnt_match) || 0;
+    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (weak ? `; ${weak} couldn't fully match` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -81,7 +99,8 @@ async function savePreset(name, ids) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState) });
+    // look_from: the photo whose look (colour cast, brightness spread, colour strength) the preset will match (#685).
+    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState), look_from: currentDevelopPath || undefined });
     showKeyHint(PRESET_WORDS.saved(clean));
     await loadPresets();
     return true;
@@ -118,7 +137,8 @@ function openPresetCard(mode = "both") {
   const title = mode === "save" ? "Save as preset" : mode === "apply" ? "Apply preset" : PRESET_WORDS.title;
   card.innerHTML =
     `<h3>${esc(title)}</h3>` +
-    (mode === "save" ? "" : `<div class="preset-list" id="preset-list"></div>`) +
+    (mode === "save" ? "" : `<div class="preset-options"><label title="${esc(PRESET_WORDS.strengthTitle)}">${esc(PRESET_WORDS.strength)} <input type="range" id="preset-strength" min="0" max="100" step="5" value="${presetStrength}"> <span id="preset-strength-val">${presetStrength}%</span></label>` +
+      `<label title="${esc(PRESET_WORDS.pooledTitle)}"><input type="checkbox" id="preset-pooled"${presetPooled ? " checked" : ""}> ${esc(PRESET_WORDS.pooled)}</label></div><div class="preset-list" id="preset-list"></div>`) +
     (mode === "apply" ? "" : `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
     `<input type="text" id="preset-name" maxlength="60" placeholder="${esc(PRESET_WORDS.namePlaceholder)}" autocomplete="off">` +
     SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
@@ -126,6 +146,16 @@ function openPresetCard(mode = "both") {
   document.body.appendChild(card);
   cardOverlay(card, "preset-card", closePresetCard);
   document.getElementById("preset-close").onclick = closePresetCard;
+  const strength = document.getElementById("preset-strength");
+  if (strength) {
+    strength.oninput = () => {
+      presetStrength = +strength.value;
+      document.getElementById("preset-strength-val").textContent = `${presetStrength}%`;
+    };
+    document.getElementById("preset-pooled").onchange = (e) => {
+      presetPooled = e.target.checked;
+    };
+  }
   if (mode === "apply") {
     paintPresetCard();
     return;
@@ -163,7 +193,7 @@ function paintPresetCard() {
   host.innerHTML = presetList
     .map(
       (p, i) =>
-        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}">${esc(p.name)}</span>` +
+        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + PRESET_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="preset-tag">\u2248</span>' : ""}</span>` +
         `<button type="button" class="btn" data-apply="${i}" title="${esc(PRESET_WORDS.applyTitle(p.name))}">${esc(PRESET_WORDS.apply)}</button>` +
         `<button type="button" class="link" data-del="${i}">${esc(PRESET_WORDS.del)}</button></div>`
     )

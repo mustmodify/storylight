@@ -2494,7 +2494,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 reply.get("settings").and_then(Value::as_u64).unwrap_or(0),
                 groups.join(", "),
                 if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a preset of that name)" } else { "" }
-            )))
+            ) + &match (reply.get("matches_look").and_then(Value::as_bool), reply.get("look_error").and_then(Value::as_str)) {
+                (Some(true), _) => " It matches the photo's look when applied, not its slider positions.".to_string(),
+                (_, Some(why)) => format!(" The photo's look could not be measured ({why}), so it copies the values."),
+                _ => String::new(),
+            }))
         }
         "develop.preset.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
@@ -2508,8 +2512,36 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
             }
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
-            let reply = bus_request(crate::mutations::preset::RUN, json!({ "name": name, "paths": paths, "actor": Actor::Assistant }))?;
+            let mut payload = json!({ "name": name, "paths": paths, "actor": Actor::Assistant });
+            if let Some(strength) = args.and_then(|a| a.get("strength")).and_then(Value::as_f64) {
+                payload["strength"] = json!(strength);
+            }
+            if args.and_then(|a| a.get("pooled")).and_then(Value::as_bool).unwrap_or(false) {
+                payload["pooled"] = json!(true);
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::preset::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(task) = reply.get("task").and_then(Value::as_u64) {
+                return Ok(text_reply(format!(
+                    "Started applying the preset \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
+                    reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
+                )));
+            }
+            // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
+            if let Some(results) = reply.get("results").and_then(Value::as_array) {
+                let weak = reply.get("couldnt_match").and_then(Value::as_u64).unwrap_or(0);
+                let head = if dry_run {
+                    format!("Dry run of the preset \"{name}\" (it matches a look; nothing was written): {} photo(s), {weak} could not fully match.", results.len())
+                } else {
+                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s), matching its look; {weak} could not fully match. ONE undoable step in the library history (history_undo, no scope).", names.len())
+                };
+                let body = serde_json::to_string_pretty(results).map_err(|e| e.to_string())?;
+                return Ok(text_reply(format!("{head} Per photo: the settings put on it, the residual (mean colour difference from the look; under 5 is a match) and whether it matched:\n{body}")));
+            }
             Ok(text_reply(if changed == 0 {
                 format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())
             } else {
