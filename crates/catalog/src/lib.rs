@@ -19,6 +19,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+mod sync;
+pub use sync::SyncReport;
 pub mod ops;
 pub mod timing;
 pub mod xmp;

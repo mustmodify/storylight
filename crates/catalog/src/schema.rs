@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 21;
+pub const CURRENT_VERSION: i64 = 22;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -122,6 +122,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         19 => v19_caption(tx),
         20 => v20_verify_failed(tx),
         21 => v21_color_labels(tx),
+        22 => v22_missing_since(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1042,6 +1043,13 @@ fn v17_hdr_mosaics(tx: &Transaction) -> Result<()> {
 /// of the photo, so it does not bump `edited_at` or make its sidecar stale.
 fn v20_verify_failed(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_failed TEXT;")?;
+    Ok(())
+}
+
+/// v22 — Synchronize (#686): `collections.missing_since` is the unix time a Synchronize first found the collection's
+/// folder gone from the disk; NULL while it is there. Nothing is deleted for it.
+fn v22_missing_since(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE collections ADD COLUMN missing_since INTEGER;")?;
     Ok(())
 }
 

@@ -2413,6 +2413,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
             ))
         }
+        "library.sync.run" => {
+            let reply = bus_request("library.sync.run", json!({}))?;
+            Ok(text_reply(format!(
+                "Started Synchronize (task {}, shown in the Tasks panel, cancellable). It adds the folders and photos found under the library folder and says what was new when it ends.",
+                reply.get("task").and_then(Value::as_u64).unwrap_or(0)
+            )))
+        }
         "models.list" => {
             let reply = bus_request(crate::mutations::models::LIST, json!({}))?;
             serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())

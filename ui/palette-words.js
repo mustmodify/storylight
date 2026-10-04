@@ -28,6 +28,7 @@ const PALETTE_WORDS = [
   { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
+  { words: ["synchronize", "sync"], command: "library.sync.run", params: {}, label: "Synchronize", takes: "none", generic: true },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" },
   { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" },

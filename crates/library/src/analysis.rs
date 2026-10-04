@@ -1065,7 +1065,7 @@ pub(crate) mod tests {
     /// previous formula's on the same thumbnail) against the thumbnail's one
     /// measurement. Writes one tab-separated line per frame to
     /// STORYLIGHT_TEST_OUT (path; old and new develop tags; letters of the
-    /// exposure, contrast and colour Tone grades; letters of the rank's capped
+    /// exposure, contrast and colour grades; letters of the rank's capped
     /// sub-scores; rank score; mean brightness; brightness deviation; whether
     /// the frame had a record) for the stack comparison (a script outside the
     /// repo joins it with the catalog's stacks), and prints a summary,

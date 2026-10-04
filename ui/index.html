@@ -258,6 +258,9 @@
     }
     .an-grade { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
     .an-sub { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 6px 0 2px; }
+    .an-sub-toggle { display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+    .an-subbox.collapsed .an-subbody { display: none; }
+    .an-subbox.collapsed .an-sub-toggle .chev { transform: rotate(-90deg); }
     /* A block of graded rows has its own small "Grade" header; ungraded rows are name | value only (#678). */
     .an-gradehead { display: flex; justify-content: flex-end; font-size: 10.5px; color: var(--faint); }
     .an-gradehead span { width: 30px; text-align: right; }

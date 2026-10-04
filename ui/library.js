@@ -680,7 +680,8 @@ async function showLibrary() {
 function libraryRootHeadHtml() {
   return (
     `<div class="screen-head"><h2 class="screen-name">Library</h2>` +
-    `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button></div></div>`
+    `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button>` +
+    `<button class="btn" id="sync-library">Synchronize</button></div></div>`
   );
 }
 
@@ -728,7 +729,7 @@ async function renderLibraryRoot() {
           `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
              <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
              <h3>${esc(c.name)}</h3>
-             <small>${c.present ? "" : "folder missing · "}${
+             <small>${c.present ? "" : "Not found on disk · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
              <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
@@ -749,7 +750,79 @@ async function renderLibraryRoot() {
   });
 }
 
+// ------------------------------------------------------------------ Synchronize (#686)
+// The Library's Synchronize button asks `library.sync.run` (the palette's "Synchronize" is the same command): the catalog
+// takes in every folder of photos under the library folder. It runs as a task; while it does the button shows "folder N of
+// M" and is Cancel. The report is a toast when the task ends.
+
+/// The running Synchronize's task id, or null.
+let syncTask = null;
+const SYNC_LAST_KEY = "sl.sync.last";
+
+function syncLastRun() {
+  try {
+    return localStorage.getItem(SYNC_LAST_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+/// The button's face: its word, the progress while it runs.
+function paintSyncButton() {
+  const b = document.getElementById("sync-library");
+  if (!b) return;
+  if (syncTask === null) {
+    b.textContent = "Synchronize";
+    const last = syncLastRun();
+    b.title = last ? `Take in every folder of photos under the library folder. Last run ${last}.` : "Take in every folder of photos under the library folder.";
+    return;
+  }
+  const t = (typeof tasksList !== "undefined" ? tasksList : []).find((x) => x.id === syncTask);
+  b.textContent = t && t.total ? `Cancel · folder ${Math.min(t.done + 1, t.total)} of ${t.total}` : "Cancel · reading folders…";
+  b.title = "Stop Synchronize. What it has taken in stays; run it again to finish.";
+}
+
+/// Start Synchronize, or cancel it when it is running.
+async function syncLibrary() {
+  if (syncTask !== null) {
+    cancelTask(syncTask);
+    return;
+  }
+  try {
+    const r = await Bus.request("library.sync.run", {});
+    syncTask = r.task;
+    paintSyncButton();
+  } catch (e) {
+    showKeyHint(`Couldn't synchronize: ${String(e).replace(/^Error: /, "")}`);
+  }
+}
+
+Bus.on("task/", (payload, msg) => {
+  if (syncTask === null || !payload || payload.id !== syncTask) return;
+  if (msg.topic === "task/progress") return void paintSyncButton();
+  if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
+  syncTask = null;
+  if (msg.topic === "task/done") {
+    try {
+      localStorage.setItem(SYNC_LAST_KEY, new Date().toLocaleString());
+    } catch (_) {}
+    showKeyHint(`Synchronize: ${payload.detail}`);
+    slog(`synchronize: ${payload.detail}`);
+  } else if (payload.detail === "cancelled") {
+    showKeyHint("Synchronize stopped. Run it again to finish.");
+  } else {
+    showKeyHint(`Synchronize: ${payload.detail}`);
+  }
+  paintSyncButton();
+  if (!openCollection && views.library.classList.contains("active")) renderLibraryRoot();
+});
+
 function wireAddCollection() {
+  const sync = $("sync-library");
+  if (sync) {
+    sync.onclick = syncLibrary;
+    paintSyncButton();
+  }
   const b = $("add-collection");
   if (!b) return;
   b.onclick = async () => {

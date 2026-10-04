@@ -1939,6 +1939,7 @@ function renderTasksPanel() {
 listen("tasks://changed", (ev) => {
   tasksList = ev.payload || [];
   renderTasksButton();
+  paintSyncButton();
 });
 
 $("tasks-btn").onclick = async () => {
