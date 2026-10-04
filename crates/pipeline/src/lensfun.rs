@@ -162,7 +162,13 @@ impl LensDb {
     /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
     pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
         let cam_key = name_key(camera_model);
-        let camera = self.cameras.iter().find(|c| name_key(&c.model) == cam_key || name_key(&format!("{} {}", c.maker, c.model)) == cam_key)?;
+        // lensfun's model often repeats the maker ("Canon EOS R5") that EXIF's model drops ("EOS R5"): compare without it.
+        let bare_cam = |maker: &str, k: &str| k.strip_prefix(name_key(maker).as_str()).unwrap_or(k).to_string();
+        let camera = self.cameras.iter().find(|c| {
+            name_key(&c.model) == cam_key
+                || name_key(&format!("{} {}", c.maker, c.model)) == cam_key
+                || bare_cam(&c.maker, &name_key(&c.model)) == bare_cam(&c.maker, &cam_key)
+        })?;
         let lens_key = name_key(lens_model);
         if lens_key.is_empty() {
             return None;
@@ -543,6 +549,14 @@ mod tests {
         assert!(db.find_lens("Canon EOS R5", "RF15-35mm F2.8 L IS").is_none(), "a different lens");
         assert!(db.find_lens("Canon EOS R5", "").is_none());
         assert!(db.find_lens("Canon EOS R5", "RF15-35mm F28 L IS USM").is_none(), "2.8 is not 28");
+    }
+
+    #[test]
+    fn a_camera_model_without_its_maker_finds_the_lens() {
+        // Canon's EXIF model is "EOS R5"; lensfun's is "Canon EOS R5".
+        let db = db();
+        assert!(db.find_lens("EOS R5", "RF15-35mm F2.8 L IS USM").is_some());
+        assert!(db.find_lens("EOS R99", "RF15-35mm F2.8 L IS USM").is_none());
     }
 
     #[test]
