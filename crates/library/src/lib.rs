@@ -1625,8 +1625,8 @@ pub fn analyze_image(path: &str) -> Option<ImageStats> {
 /// one names the *current look* so the answer to "which way, how much?" is a
 /// search, not a guess. Derived on read (no storage of the tags themselves).
 pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
-    /// A corner more than this much darker than its edges (#689): well beyond a lens's own vignetting.
-    const DARK_CORNERS: f64 = 0.70;
+    /// A corner more than this much darker than its edges (#689): well beyond a lens's own vignetting (70% of the picture inside it, so 0.30).
+    const DARK_CORNERS: f64 = 0.75;
     let mut t: Vec<&'static str> = Vec::new();
     if s.luma_mean < 60.0 {
         t.push("underexposed");
