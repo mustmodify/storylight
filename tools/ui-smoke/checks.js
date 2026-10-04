@@ -3538,7 +3538,7 @@
       flagMap["e:/x/_t1a9001.cr3"] = -1;
       flagFilter = "keep";
       r.open("s 9001");
-      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
       r.type("s 9001");
       ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
@@ -6349,8 +6349,14 @@
         }, 8);
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        for (let i = 0; i < 150 && !(drawer() && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
-        const fadeIn = samples.find((x) => x.anim);
+        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
+        let seen = null;
+        for (let i = 0; i < 150 && !seen; i++) {
+          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+          else await wait(10);
+        }
+        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
@@ -6596,7 +6602,7 @@
         await wait(30);
         const preOpen = rects();
         expandStack(target, card(target.key).querySelector(".stack"));
-        await wait(60);
+        // read at once: the slide is started inside the open, and its 200 ms can run out before a wait (#687)
         const anims = slides();
         ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
         const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
@@ -6613,7 +6619,6 @@
 
         // --- closing slides back, as opening slid out
         closeLoupe();
-        await wait(60);
         const closing = slides();
         ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
         await settle();
@@ -6861,7 +6866,8 @@
         const before = calls().length;
         const release = await holdBackground("E:/x/shoot");
         ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
-        await wait(260);
+        // renewals are timer-driven: wait for the fourth (bounded) instead of a fixed time a loaded machine can overrun (#693)
+        for (let i = 0; i < 150 && calls().slice(before).filter((a) => a.paused).length < 4; i++) await wait(20);
         const during = calls().slice(before);
         ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
         await release();
@@ -7230,6 +7236,46 @@
       }
     } catch (e) {
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #692: opening a collection names it in the window title at once, before any stack is drawn ----
+    // JW opened a 2025 folder with no previews yet and the title still read the shoot he had open before.
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+      try {
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "library_scan_progress", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
+        await wait(40);
+        ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        enterCollection({ path: "E:/Title/New", name: "TitleNew", count: 115 });
+        await wait(40);
+        ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        // #692 part 2: a scan that has counted nothing for a while says it is waiting behind other work
+        const label = () => (document.getElementById("scan-label") || {}).textContent || "";
+        ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
+        await wait(1700);
+        ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
+        window.__SL_EMIT("library://scan-progress", [scanGen, 3, 115]);
+        await wait(30);
+        ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
+      } finally {
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        scanGen = saved.gen;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        inflightScans.delete("E:/Title/Old");
+        inflightScans.delete("E:/Title/New");
+        groupingsCache.delete("E:/Title/Old");
+        groupingsCache.delete("E:/Title/New");
+      }
+    } catch (e) {
+      results.push({ name: "title on open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #306: scan ids are never reused, and a visit registers before it awaits ----
@@ -9175,7 +9221,7 @@
       try {
         window.__SL_CANNED.library_open = [];
         window.__SL_CANNED.library_scan_progress = [];
-        ARRIVE_REGROUP_EVERY_MS = 200;
+        ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         await wait(40);
@@ -9215,7 +9261,7 @@
         landed(names(11, 2));
         await wait(60);
         ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
-        await wait(300);
+        await wait(1100);
         ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
@@ -10416,6 +10462,89 @@
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the palette closes on a click outside it and on Esc, with a query typed in it (#698) ---
+    try {
+      const r = paletteRig();
+      let underClicks = 0;
+      let underKeys = 0;
+      const onClick = () => underClicks++;
+      const onKey = (e) => { if (e.key === "Escape") underKeys++; };
+      document.body.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey);
+      try {
+        r.open("pick xyz");
+        const outside = document.getElementById("library-view") || document.body;
+        outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        ok("palette: a press outside closes it with a query typed in", !r.isOpen());
+        ok("palette: ...and the click does not reach what is under it", underClicks === 0, String(underClicks));
+        r.open("pick xyz");
+        document.getElementById("palette-input").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        ok("palette: a press inside it leaves it open", r.isOpen());
+        r.key("Escape");
+        ok("palette: Esc from the input closes it in one go, query and all", !r.isOpen() && underKeys === 0, String(underKeys));
+        r.open("pick xyz");
+        document.getElementById("palette-input").blur();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("palette: Esc with focus elsewhere closes it, and the screen behind does not also hear it", !r.isOpen() && underKeys === 0, String(underKeys));
+      } finally {
+        document.body.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey);
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWide = palette.searchWideAfterMs;
+      const realImplicit = palette.searchImplicitAfterMs;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 120;
+        palette.searchImplicitAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
+          hit("collection", "Sunrise Safari", "E:/other/sunrise"),
+          hit("collection", "Sunset Beach", "E:/other/sunset"),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/sunrise", name: "Sunrise Safari", present: true };
+        r.open("sun");
+        await wait(200);
+        const labels = () => r.rows().map((n) => n.textContent);
+        ok("implicit search: /sun lists the collections whose name holds it, collections first", /^Sunrise Safari \(collection\)/.test(labels()[0] || "") && labels().some((t) => t === "Sunset Beach (collection)"), labels().join(" / "));
+        ok("implicit search: ...and the first row is the highlighted one", r.rows()[0].classList.contains("sel"), r.rows().map((n) => n.className).join(" / "));
+        r.key("Enter");
+        await wait(50);
+        ok("implicit search: Enter opens the first collection", entered.length === 1 && entered[0][0] === "E:/other/sunrise", JSON.stringify(entered));
+        r.open("pick");
+        await wait(100);
+        ok("implicit search: a word that is a command still offers it first (/pick)", r.rows()[0].classList.contains("command") && /Pick/.test(r.rows()[0].textContent) && !labels().some((t) => /\(collection\)/.test(t)), labels().join(" / "));
+        r.type("search zzqq");
+        ok("search pending: before the library answers the line says it is searching, not that nothing matches (#696)", /searching the rest of your library/.test(labels().join(" / ")) && !/no photo here matches/.test(labels().join(" / ")), labels().join(" / "));
+        window.__SL_CANNED.library_search = [hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        await wait(250);
+        ok("search pending: once library results show, no 'nothing here' line remains", !/no photo here|Nothing in this collection|searching the rest/.test(labels().join(" / ")) && labels().some((t) => /Sunrise Safari/.test(t)), labels().join(" / "));
+        window.__SL_CANNED.library_search = [];
+        r.type("search yyxx");
+        await wait(250);
+        ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWide;
+        palette.searchImplicitAfterMs = realImplicit;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette implicit search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---
     try {
       const r = paletteRig();
@@ -10426,6 +10555,10 @@
         const n = r.rows().length;
         ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
         const perRow = cols();
+        const first = r.rows().find((x) => x.querySelector(".palette-hint"));
+        const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
+        ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
+        ok("grid: the blocks are wider (at least 260 px; they were 200)", first && first.getBoundingClientRect().width >= 260, first ? String(first.getBoundingClientRect().width) : "");
         const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
         ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
         r.key("ArrowRight");

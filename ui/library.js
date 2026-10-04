@@ -1414,6 +1414,7 @@ async function enterCollection(c, focusFrame) {
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
   libraryCrumbs(c);
+  setWindowTitle(c.name); // before any stack is drawn: renderCollection names it only once there are stacks (#692)
   // Read camera facts (EXIF) into the catalog in the background — incremental, a
   // below-normal chore. Fire-and-forget; nothing on screen waits on it.
   // When it stored anything new, re-read the dimensions: on a first visit the
@@ -1442,6 +1443,7 @@ async function enterCollection(c, focusFrame) {
     } else {
       groupings = []; // none known for THIS collection: the last one's stacks are not its own
       $("library-body").innerHTML = scanProgressHtml(c.count);
+      armScanWaiting(scanGen);
     }
   };
 
@@ -1627,12 +1629,30 @@ listen("library://scan-phase", (ev) => {
   showScanPhase(phase);
 });
 
+/// A bar that has counted nothing after this long is waiting behind other work (the first open of folders just
+/// registered by Synchronize reads camera info first, and the machine-load throttle holds background work), not
+/// grouping: say so, so "0 / 115" is not mistaken for a stuck scan (#692). The next count puts the numbers back.
+const SCAN_WAITING_AFTER_MS = 1500;
+function armScanWaiting(gen) {
+  setTimeout(() => {
+    const label = $("scan-label");
+    const num = $("scan-num");
+    if (gen !== scanGen || !label || !num || Number(num.textContent) > 0 || label.dataset.waiting) return;
+    if (label.textContent.startsWith("Reading")) return; // the sidecar phase already says what it waits for
+    label.dataset.waiting = "1";
+    label.textContent = "Waiting for other work…";
+    const fill = $("scan-fill");
+    if (fill) fill.classList.add("indeterminate");
+  }, SCAN_WAITING_AFTER_MS);
+}
+
 /// Name the phase on the big progress bar, if it is showing: "sidecars" while
 /// `library_seed_sidecars` reads the .xmp files (set by enterCollection), anything else
 /// restores the determinate "Grouping N / M" bar.
 function showScanPhase(phase) {
   const label = $("scan-label");
   const fill = $("scan-fill");
+  if (label) delete label.dataset.waiting;
   if (phase === "sidecars") {
     if (label) label.textContent = "Reading Lightroom sidecars…";
     if (fill) fill.classList.add("indeterminate");
@@ -1657,6 +1677,7 @@ function noteDroppedScan(what, sid) {
 listen("library://scan-progress", (ev) => {
   const [sid, done, total] = ev.payload || [0, 0, 0];
   if (sid !== scanGen) return noteDroppedScan("scan-progress", sid); // a departed collection's ticker
+  if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
   // The big bar (before the first partial) and the slim strip (after) — update
   // whichever is on screen.
   for (const [fillId, numId] of [

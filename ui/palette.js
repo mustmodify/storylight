@@ -46,7 +46,9 @@ const palette = {
   registry: null, // command_list's reply by id, when it has arrived
   // The "elsewhere" tier (section 3a): the rest of the library, searched once you stop typing.
   // `hits` belong to the text `q`; `timer` is the pause that fetches them.
-  searchWideAfterMs: paletteSetting("searchWideAfterMs", 5000),
+  searchWideAfterMs: paletteSetting("searchWideAfterMs", 1000),
+  // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
+  searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
 };
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
@@ -119,8 +121,30 @@ function paletteCompute(text) {
 
   if (!p.spaced) {
     palette.lock = null;
-    const rows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
-    if (cands.length > PALETTE_ROWS) rows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    // A word that matches no command well is a search (#695): the library's collections first, then stacks and photos,
+    // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
+    const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
+    const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
+    const cmdRows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    if (cands.length > PALETTE_ROWS) cmdRows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    if (q) {
+      const here = paletteMatchPhotos(q, paletteTargets(true));
+      const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
+      const rows = [...wide, ...palettePhotoRows(here), ...cmdRows];
+      const at = rows[palette.sel];
+      const first = cands[0];
+      const plan = at && at.kind === "else"
+        ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word: "search" }
+        : at && at.kind === "photo"
+        ? { run: () => paletteGoTo(at.frame.path), what: "search", word: "search" }
+        : at && at.kind === "command"
+        ? paletteStageB(at.entry, "", p).plan
+        : first && !wide.length
+        ? paletteStageB(first, "", p).plan
+        : { error: `no command matches "${q}"` };
+      return { p, rows, plan, entry: at && at.kind === "command" ? at.entry : first, stage: "command", marks: here.map((f) => f.path), implicitQ: q };
+    }
+    const rows = cmdRows;
     if (!cands.length) rows.push({ kind: "note", label: `no command matches "${p.cmdTok}"` });
     const first = cands[Math.min(palette.sel, cands.length - 1)];
     const plan = first ? paletteStageB(first, "", p).plan : { error: `no command matches "${p.cmdTok}"` };
@@ -161,12 +185,16 @@ function palettePhotoRows(frames, max = PALETTE_ROWS) {
 
 /// The "elsewhere" rows for `q`, once its hits have arrived: a divider, then the hits grouped
 /// by collection (at most 3 each, then "+N more"), 8 rows in all. Nothing until the pause is over.
-function paletteElseRows(q) {
-  if (palette.else.q !== q) return [];
-  const rows = [{ kind: "divider", label: "elsewhere in the library" }];
-  if (!palette.else.hits.length) return [...rows, { kind: "note", label: "nothing elsewhere" }];
+function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
+  // Still waiting for the library: say so, instead of letting a quiet list read as "nothing found" (#696).
+  if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
+  const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
+  if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
   const groups = new Map();
-  for (const h of palette.else.hits) {
+  // collections first, then stacks, then photos
+  const order = { collection: 0, stack: 1, photo: 2 };
+  const hits = palette.else.hits.slice().sort((a, b) => (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
+  for (const h of hits) {
     if (!groups.has(h.collection)) groups.set(h.collection, []);
     groups.get(h.collection).push(h);
   }
@@ -184,7 +212,8 @@ function paletteElseRows(q) {
 /// you type, never on a redraw, so moving the highlight does not restart it.
 function paletteWatch() {
   const c = palette.view;
-  const q = c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
+  const q = c && c.implicitQ ? c.implicitQ : c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
+  const wait = c && c.implicitQ ? palette.searchImplicitAfterMs : palette.searchWideAfterMs;
   if (palette.else.q === q || (palette.else.pending === q && q)) return;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
@@ -198,7 +227,7 @@ function paletteWatch() {
         paletteDraw();
       })
       .catch(() => {});
-  }, palette.searchWideAfterMs);
+  }, wait);
 }
 
 /// The second stage: a command is chosen and `rest` is the target and the value.
@@ -211,9 +240,9 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const q = rest.trim();
     const hits = q ? paletteMatchPhotos(q, paletteTargets(true)) : [];
     const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename" }];
-    if (q && !hits.length) rows.push({ kind: "note", label: `no photo here matches "${q}"` });
     const marks = hits.map((f) => f.path);
-    const wide = q ? paletteElseRows(q) : [];
+    // Nothing here: wait for the library before saying so (#696), and once its results show, the line is gone.
+    const wide = q ? paletteElseRows(q, { hereCount: hits.length }) : [];
     rows.push(...wide);
     const at = rows[palette.sel];
     const plan = at && at.kind === "else"
@@ -452,7 +481,7 @@ function paletteDraw() {
   list.classList.toggle("grid", input.value === "");
   list.innerHTML = c.rows
     .map((r, i) => {
-      const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
+      const cls = `palette-row ${r.kind}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
       const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
@@ -590,6 +619,39 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   paletteOpen();
 });
+
+// Esc closes the palette wherever focus is, text typed or not, and the screen behind it (Develop's Back, #613) does not
+// also hear it (#698). Capture phase, so nothing underneath sees the key first.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || !palette.open || e.isComposing) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    paletteClose();
+  },
+  true,
+);
+
+// A press anywhere outside the strip closes it without running anything, and the click that follows does not reach what
+// is under it (a tile select, a stack open): the other overlays do the same (#698).
+window.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!palette.open || (e.target.closest && e.target.closest("#palette"))) return;
+    paletteClose();
+    e.preventDefault();
+    e.stopPropagation();
+    const eat = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener("click", eat, true);
+    };
+    window.addEventListener("click", eat, true);
+    setTimeout(() => window.removeEventListener("click", eat, true), 500);
+  },
+  true,
+);
 
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
