@@ -61,6 +61,15 @@ impl Catalog {
             return Ok(Vec::new());
         }
         let conn = self.reader();
+        let mut out = Self::search_terms(&conn, &terms, limit)?;
+        if out.len() < limit {
+            self.add_loose_hits(&conn, &terms, limit, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// The exact search for `terms`: collections, then stacks, then photos, a word start before a mid-word match.
+    fn search_terms(conn: &rusqlite::Connection, terms: &Terms, limit: usize) -> Result<Vec<SearchHit>> {
         let mut out = Vec::new();
         for kind in [SearchKind::Collection, SearchKind::Stack, SearchKind::Photo] {
             let room = limit - out.len();
@@ -71,12 +80,65 @@ impl Catalog {
             if kind == SearchKind::Photo && terms.long.is_empty() {
                 break;
             }
-            let mut hits = Self::search_kind(&conn, kind, &terms, room * 4)?;
+            let mut hits = Self::search_kind(conn, kind, terms, room * 4)?;
             // a word start before a mid-word match; the SQL order (relevance, newest) is kept inside each class
             hits.sort_by_key(|(_, hay)| !terms.all().all(|t| at_word_start(hay, t)));
             out.extend(hits.into_iter().take(room).map(|(h, _)| h));
         }
         Ok(out)
+    }
+
+    /// Typos (#697): a term of 4+ characters that is not a word of the vocabulary is tried as the words within one or two
+    /// letters of it, and what those find is added below the exact hits, marked `fuzzy`.
+    fn add_loose_hits(&self, conn: &rusqlite::Connection, terms: &Terms, limit: usize, out: &mut Vec<SearchHit>) -> Result<()> {
+        let words = self.vocabulary_words(conn)?;
+        let mut tried = 0;
+        for (i, term) in terms.long.iter().enumerate() {
+            for word in near_words(&words, term) {
+                if tried >= MAX_LOOSE_QUERIES || out.len() >= limit {
+                    return Ok(());
+                }
+                tried += 1;
+                let mut swapped = Terms { long: terms.long.clone(), short: terms.short.clone() };
+                swapped.long[i] = word;
+                for mut hit in Self::search_terms(conn, &swapped, limit - out.len())? {
+                    if !out.iter().any(|h| h.kind == hit.kind && h.path == hit.path && h.name == hit.name) {
+                        hit.fuzzy = true;
+                        out.push(hit);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The vocabulary, built from the catalog on first use and again when a name changed (`search_gen`) or it is
+    /// older than [`VOCABULARY_MAX_AGE`] (a caption or tag changes no counter: that would cost a write per photo).
+    fn vocabulary_words(&self, conn: &rusqlite::Connection) -> Result<std::sync::Arc<Vec<String>>> {
+        let gen: i64 = conn.query_row("SELECT gen FROM search_gen WHERE id = 1", [], |r| r.get(0))?;
+        let mut slot = self.vocabulary.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = slot.as_ref() {
+            if v.gen == gen && v.built.elapsed() < VOCABULARY_MAX_AGE {
+                return Ok(v.words.clone());
+            }
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for sql in [
+            "SELECT name FROM collections",
+            "SELECT name FROM stacks WHERE name IS NOT NULL",
+            "SELECT DISTINCT caption FROM photos WHERE caption IS NOT NULL",
+            "SELECT DISTINCT tags FROM photos WHERE tags IS NOT NULL",
+        ] {
+            let mut st = conn.prepare_cached(sql)?;
+            for text in st.query_map([], |r| r.get::<_, String>(0))? {
+                for w in words_of(&text?) {
+                    set.insert(w);
+                }
+            }
+        }
+        let words = std::sync::Arc::new(set.into_iter().collect::<Vec<_>>());
+        *slot = Some(Vocabulary { gen, built: std::time::Instant::now(), words: words.clone() });
+        Ok(words)
     }
 
     /// Up to `fetch` candidates of one kind, best first by relevance then newest, with the lower-cased text each one matched on.
@@ -129,10 +191,105 @@ impl Catalog {
         sql.push_str(&format!(" WHERE {} ORDER BY {order} LIMIT {fetch}", wheres.join(" AND ")));
         let mut st = conn.prepare_cached(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            Ok((SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)? }, r.get::<_, String>(4)?))
+            Ok((SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)?, fuzzy: false }, r.get::<_, String>(4)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+}
+
+/// How many loose (typo) searches one search may run.
+const MAX_LOOSE_QUERIES: usize = 8;
+/// A vocabulary this old is built again, so a caption or tag written since is in it.
+const VOCABULARY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The words typos are matched against: those of collection and stack names, captions and tags (not filenames).
+pub(crate) struct Vocabulary {
+    gen: i64,
+    built: std::time::Instant,
+    words: std::sync::Arc<Vec<String>>,
+}
+
+/// Accented Latin letters as the plain letter, as the trigram index also folds them.
+fn fold(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+        'ñ' | 'ń' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'š' | 'ś' => 's',
+        'ž' | 'ź' | 'ż' => 'z',
+        c => c,
+    }
+}
+
+fn fold_chars(s: &str) -> Vec<char> {
+    s.to_lowercase().chars().map(fold).collect()
+}
+
+/// The lower-cased, accent-folded words of 3+ characters in `text`.
+fn words_of(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(|w| fold_chars(w).into_iter().collect::<String>())
+        .filter(|w| w.chars().count() >= 3)
+        .collect()
+}
+
+/// Optimal string alignment distance (insert, delete, replace, swap two neighbours), or more than `max` for "too far".
+fn distance(a: &[char], b: &[char], max: usize) -> usize {
+    if a.len().abs_diff(b.len()) > max {
+        return max + 1;
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=m {
+        d[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = (a[i - 1] != b[j - 1]) as usize;
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[n][m]
+}
+
+/// The vocabulary words `term` is one or two letters away from, closest first, at most five. A term of 4-7 characters
+/// allows one slip, 8 or more two; the slip may be in the first letters of a longer word ("suunr" reaches "sunrise"). A
+/// term is never offered itself or a word it starts, and a term under 4 characters is too short to guess at.
+fn near_words(words: &[String], term: &str) -> Vec<String> {
+    let t = fold_chars(term);
+    if t.len() < 4 {
+        return Vec::new();
+    }
+    let k = if t.len() <= 7 { 1 } else { 2 };
+    let mut found: Vec<(usize, &String)> = Vec::new();
+    for w in words {
+        let wc: Vec<char> = w.chars().collect();
+        let mut best = distance(&t, &wc, k);
+        for p in t.len().saturating_sub(1)..=t.len() + 1 {
+            if p > 0 && p <= wc.len() {
+                best = best.min(distance(&t, &wc[..p], k));
+            }
+        }
+        if best == 0 {
+            continue; // the word itself, or the start of one: the exact search has it
+        }
+        if best <= k {
+            found.push((best, w));
+        }
+    }
+    found.sort();
+    found.into_iter().take(5).map(|(_, w)| w.clone()).collect()
 }
 
 #[cfg(test)]
@@ -146,6 +303,24 @@ mod tests {
         assert_eq!(t.short, vec!["a"]);
         assert_eq!(t.match_expr(), "\"lis\" AND \"sunr\"");
         assert!(Terms::of(" \" \" ").is_empty());
+    }
+
+    #[test]
+    fn distance_counts_a_slip_as_one_and_a_swap_as_one() {
+        let d = |a: &str, b: &str| distance(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>(), 3);
+        assert_eq!((d("lisbon", "lisbon"), d("lisbn", "lisbon"), d("lsibon", "lisbon"), d("lxsbon", "lisbon")), (0, 1, 1, 1));
+        assert!(d("paris", "lisbon") > 2);
+    }
+
+    #[test]
+    fn near_words_are_close_ones_only_and_never_for_a_real_word_or_a_short_one() {
+        let w: Vec<String> = ["lisbon", "sunrise", "zoo", "august"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(near_words(&w, "lisbn"), vec!["lisbon"]);
+        assert_eq!(near_words(&w, "suunr"), vec!["sunrise"], "a slip in the first letters of a longer word");
+        assert!(near_words(&w, "lisb").is_empty(), "the start of a word is exact, not a typo");
+        assert!(near_words(&w, "zoa").is_empty(), "too short");
+        assert!(near_words(&w, "paris").is_empty());
+        assert_eq!(words_of("Caf\u00e9 au lait, 5811 e"), vec!["cafe", "lait", "5811"]);
     }
 
     #[test]

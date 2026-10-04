@@ -175,6 +175,8 @@ pub struct SearchHit {
     pub collection: String,
     /// For a stack: the filename of its first frame, which opens it. None otherwise.
     pub member: Option<String>,
+    /// Found by a loose (typo) match, not an exact one (#697).
+    pub fuzzy: bool,
 }
 
 /// One stack, resolved for display: members as both bare filenames and
@@ -1182,6 +1184,8 @@ pub struct Catalog {
     /// The WAL checkpoint thread's shared state, and the thread (joined when the catalog drops).
     checkpointer: std::sync::Arc<checkpoint::Checkpointer>,
     checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The words people name things with, for typo matching in [`Catalog::search`] (#697); built on first use.
+    vocabulary: Mutex<Option<search::Vocabulary>>,
 }
 
 /// The write connection, held. Letting it go tells the checkpoint thread that a write may
@@ -1393,6 +1397,7 @@ impl Catalog {
             committed: Default::default(),
             checkpointer,
             checkpoint_thread: Mutex::new(Some(thread)),
+            vocabulary: Mutex::new(None),
         };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.

@@ -111,3 +111,39 @@ fn collections_come_before_stacks_before_photos_and_a_word_start_before_a_mid_wo
     assert_eq!(hits[0].1, "Union Square", "the word start first");
     assert_eq!(hits[1].1, "Reunion");
 }
+
+fn fuzzy_names(cat: &Catalog, text: &str) -> Vec<(String, bool)> {
+    cat.search(text, 20).unwrap().into_iter().map(|h| (h.name, h.fuzzy)).collect()
+}
+
+#[test]
+fn a_typo_finds_the_word_below_the_exact_hits_and_says_it_is_loose() {
+    let cat = with_lisbon("typo");
+    cat.collection_add("e:/photography/2026/beach", "Sunrse Beach", "import").unwrap(); // the typo is in the name itself
+    let hits = fuzzy_names(&cat, "sunrse");
+    let pos = |n: &str| hits.iter().position(|(h, _)| h == n);
+    assert_eq!(hits[0], ("Sunrse Beach".to_string(), false), "the exact hit first: {hits:?}");
+    let loose = pos("Sunrise with Lisbon August 15,2026").expect("sunrise is found by the typo");
+    assert!(loose > 0 && hits[loose].1, "below the exact one, marked loose: {hits:?}");
+    assert!(fuzzy_names(&cat, "lisbn").iter().any(|(n, f)| n.contains("Lisbon") && *f), "a letter missing");
+    assert!(fuzzy_names(&cat, "lsibon").iter().any(|(n, f)| n.contains("Lisbon") && *f), "two letters swapped");
+    assert!(fuzzy_names(&cat, "suunr").iter().any(|(n, _)| n.contains("Sunrise")), "a typo in the prefix of a word");
+}
+
+#[test]
+fn a_loose_match_is_not_made_for_a_short_word_or_a_word_that_is_already_there() {
+    let cat = with_lisbon("noloose");
+    assert!(fuzzy_names(&cat, "zoa").is_empty(), "three characters are too few to guess at");
+    assert!(fuzzy_names(&cat, "lisb").iter().all(|(_, f)| !f), "a prefix of a real word is exact, not loose");
+    assert!(fuzzy_names(&cat, "paris").is_empty(), "nothing is within reach of paris");
+    // a loose word must still agree with the other words of the search
+    assert!(fuzzy_names(&cat, "lisbn zoo").is_empty(), "lisbn finds Lisbon, but Lisbon is not in the Zoo collection");
+}
+
+#[test]
+fn a_captions_words_are_in_the_vocabulary_and_a_new_caption_is_picked_up() {
+    let cat = with_lisbon("vocab");
+    let photo = format!("{LISBON}/_t1a5811.cr3");
+    cat.transaction(|tx| tx.set_caption(&photo, Some("Misty cauldron morning"))).unwrap();
+    assert!(fuzzy_names(&cat, "cauldrn").iter().any(|(_, f)| *f), "a caption word is searched loosely too");
+}
