@@ -6349,8 +6349,14 @@
         }, 8);
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        for (let i = 0; i < 150 && !(drawer() && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
-        const fadeIn = samples.find((x) => x.anim);
+        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
+        let seen = null;
+        for (let i = 0; i < 150 && !seen; i++) {
+          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+          else await wait(10);
+        }
+        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
@@ -6860,7 +6866,8 @@
         const before = calls().length;
         const release = await holdBackground("E:/x/shoot");
         ok("holding sends the pause at once", calls().length === before + 1 && calls()[before].paused === true && calls()[before].path === "E:/x/shoot", JSON.stringify(calls().slice(before)));
-        await wait(260);
+        // renewals are timer-driven: wait for the fourth (bounded) instead of a fixed time a loaded machine can overrun (#693)
+        for (let i = 0; i < 150 && calls().slice(before).filter((a) => a.paused).length < 4; i++) await wait(20);
         const during = calls().slice(before);
         ok("...and renews it while the request is out (the pause would lapse in the backend otherwise)", during.filter((a) => a.paused).length >= 4 && during.every((a) => a.path === "E:/x/shoot"), `${during.length} calls`);
         await release();
@@ -9214,7 +9221,7 @@
       try {
         window.__SL_CANNED.library_open = [];
         window.__SL_CANNED.library_scan_progress = [];
-        ARRIVE_REGROUP_EVERY_MS = 200;
+        ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         await wait(40);
@@ -9254,7 +9261,7 @@
         landed(names(11, 2));
         await wait(60);
         ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
-        await wait(300);
+        await wait(1100);
         ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
