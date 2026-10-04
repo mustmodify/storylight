@@ -127,6 +127,7 @@ const CANNED = {
   library_flags: {},
   library_labels: {},
   library_dims: {},
+  frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
   home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false },
   collection_image_counts: [],

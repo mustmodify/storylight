@@ -46,6 +46,8 @@ const palette = {
   registry: null, // command_list's reply by id, when it has arrived
   // The "elsewhere" tier (section 3a): the rest of the library, searched once you stop typing.
   // `hits` belong to the text `q`; `timer` is the pause that fetches them.
+  // The tags of the photos in view, asked for once per set of photos (#691): `key` says which set, `map` is path key -> tags.
+  tags: { key: null, map: new Map() },
   searchWideAfterMs: paletteSetting("searchWideAfterMs", 1000),
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
@@ -128,7 +130,7 @@ function paletteCompute(text) {
     const cmdRows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
     if (cands.length > PALETTE_ROWS) cmdRows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
-      const here = paletteMatchPhotos(q, paletteTargets(true));
+      const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
       const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
       const rows = [...wide, ...palettePhotoRows(here), ...cmdRows];
       const at = rows[palette.sel];
@@ -208,12 +210,41 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   return [...rows, ...shown.slice(0, PALETTE_ROWS)];
 }
 
+/// The tags of a photo in view, lower case; none until the lookup has answered.
+function paletteTagsOf(f) {
+  return palette.tags.map.get(pathKey(f.path)) || [];
+}
+
+/// Ask for the tags of the photos in view when a search starts, once for the same set of photos (#691). The answer
+/// redraws the list, so a search for "bird" finds a photo tagged bird, by the analysis or by hand.
+function paletteEnsureTags() {
+  const paths = paletteTargets(true).map((f) => f.path);
+  const key = `${paths.length}|${paths[0] || ""}|${paths[paths.length - 1] || ""}`;
+  if (palette.tags.key === key || !paths.length) return;
+  palette.tags = { key, map: new Map() };
+  invoke("frames_tags", { paths })
+    .then((m) => {
+      if (palette.tags.key !== key) return;
+      palette.tags.map = new Map(Object.entries(m || {}).map(([p, t]) => [pathKey(p), t]));
+      if (palette.open) paletteDraw();
+    })
+    .catch(() => {});
+}
+
+if (window.Bus) {
+  // A correction (the card, /tag, Claude, an undo) changes what a photo is tagged: ask again next time.
+  window.Bus.on("photo.tag.changed", () => {
+    palette.tags = { key: null, map: new Map() };
+  });
+}
+
 /// Restart the pause when the search text changes; when it is over, ask the catalog. Called as
 /// you type, never on a redraw, so moving the highlight does not restart it.
 function paletteWatch() {
   const c = palette.view;
   const q = c && c.implicitQ ? c.implicitQ : c && c.entry && c.entry.view === "search" ? c.p.rest.trim() : "";
   const wait = c && c.implicitQ ? palette.searchImplicitAfterMs : palette.searchWideAfterMs;
+  if (q) paletteEnsureTags();
   if (palette.else.q === q || (palette.else.pending === q && q)) return;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
@@ -238,8 +269,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
   // ---- view words: no target, the rest of the line is the value ----------
   if (entry.view === "search") {
     const q = rest.trim();
-    const hits = q ? paletteMatchPhotos(q, paletteTargets(true)) : [];
-    const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename" }];
+    const hits = q ? paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf) : [];
+    const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename or a tag" }];
     const marks = hits.map((f) => f.path);
     // Nothing here: wait for the library before saying so (#696), and once its results show, the line is gone.
     const wide = q ? paletteElseRows(q, { hereCount: hits.length }) : [];

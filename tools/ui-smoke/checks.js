@@ -10496,6 +10496,29 @@
       results.push({ name: "palette close (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
+    try {
+      const r = paletteRig();
+      try {
+        const frame = groupings[0].frames[0];
+        window.__SL_CANNED.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
+        palette.tags = { key: null, map: new Map() };
+        r.open("search zzzbird");
+        ok("tag search: a word that is in no filename and no tag finds no photo", !r.rows().some((x) => x.classList.contains("photo")));
+        r.type("search sports-ball");
+        await wait(60);
+        ok("tag search: a tag the photo has finds it, after the lookup answers", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)), r.rows().map((x) => x.textContent).join(" / "));
+        r.type("search bir");
+        ok("tag search: part of a tag finds it too", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)));
+      } finally {
+        window.__SL_CANNED.frames_tags = {};
+        palette.tags = { key: null, map: new Map() };
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette tag search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
     try {
       const r = paletteRig();
