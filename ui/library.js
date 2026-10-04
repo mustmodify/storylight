@@ -2393,8 +2393,6 @@ function renderCollection(keepLoupe = false) {
         </div>
         <div class="actions-more">
           ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
-          <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
-                  title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
           <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
         </div>
       </div>
@@ -2463,12 +2461,6 @@ function renderCollection(keepLoupe = false) {
       $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
     }
   }
-  const aa = $("auto-advance");
-  if (aa) aa.onclick = () => {
-    autoAdvance = !autoAdvance;
-    aa.classList.toggle("on", autoAdvance);
-    slog(`auto-advance ${autoAdvance ? "on" : "off"}`);
-  };
   const cs = $("check-sharpness");
   if (Object.keys(qualityScores).length) {
     cs.textContent = "Sharpness ✓";
@@ -3397,6 +3389,7 @@ function layoutDrawer() {
 /// the layout changes it: a bigger drawer, the L size, a resized window or Winnow's page.
 function fitDrawerTiles(grid) {
   paintStandins(grid.closest(".stack-loupe") || document);
+  paintStale(grid.closest(".stack-loupe") || document);
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
@@ -4017,19 +4010,28 @@ async function applyFlag(flag, advance = false) {
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
-  if (advance || (autoAdvance && paths.length === 1)) advanceAfterFlag();
+  if (advance || (advanceOnFlag() && paths.length === 1)) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
   sendFlag(paths, flag, was, () => paintFlags(panel), "flag set");
 }
 
-// --- auto-advance culling (#83) -------------------------------------------
+// --- advance when pressing P and X (#83, #701) ----------------------------
 // Off by default: it is exactly wrong when you are re-reviewing your own
 // picks, and a cursor that moves when you did not ask is worse than one that
-// does not move when you wanted it to. Session state, like the flag filter —
-// finding it silently on next launch is a bug report.
-let autoAdvance = false;
+// does not move when you wanted it to. A setting (Settings > Culling), kept
+// with the others; the toolbar button it was is gone.
+const advanceOnFlag = () => !!(typeof settings !== "undefined" && settings && settings.advance_on_flag === true);
+
+/// The help line under the setting: the keys that always advance, as the keymap has them now. With the default keys it
+/// spells the mnemonic, (N)ope and (K)eep.
+function advanceHelpText() {
+  const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
+  const [n, k] = [key("rejectNext"), key("pickNext")];
+  const word = (letter, rest) => (letter === rest[0].toUpperCase() ? `(${letter})${rest.slice(1)}` : `${letter} (${rest})`);
+  return `Alternately, you can use ${word(n, "Nope")} or ${word(k, "Keep")} to flag and move on.`;
+}
 
 /// Step to the next frame that is still VISIBLE. With rejects filtered out,
 /// rejecting the focused frame makes it vanish, and every frame between here
@@ -4064,6 +4066,7 @@ let gridRepainting = false;
 function paintGridFlags() {
   paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
+  paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
   // What the grid shows is derived from the flags: when a flag (or the filter) changed
   // which frames a tile shows, or which stacks there are, draw the grid again (#591).
   const shown = visibleStacks(groupings, flagFilter);

@@ -7,7 +7,7 @@
 //! Usage:
 //!   cargo run --release -p storylight-library --example scan_bench -- \
 //!       <folder A> <folder B> [--a 300] [--b 60] [--b-at 3] [--first 12]
-//!       [--workers W] [--reps 2] [--max-secs 400]
+//!       [--workers W] [--reps 2] [--max-secs 400] [--exif]
 //!
 //! Reads the first `--a` / `--b` media files of each folder in name order
 //! (read-only; the folders may be JW's library). Each run has cold caches in a
@@ -27,6 +27,13 @@
 //! (0.1-0.1), 2.0 (1.9-2.0), 7.5 (7.2-7.6): B waits behind A's remaining jobs today,
 //! and A finishes no later on the queue.
 
+//! #692, 2026-10-04 (`--exif`; A = Asheville Oak Chorus March 2026, 694 frames, B = Craggy Sunset June 23, 2026, 81
+//! frames, B opened 0.3 s in, 5 workers, 3 runs): B's first 12 frames, seconds from B's start, median (min-max): A's
+//! EXIF pass left running 0.6 (0.6-1.6); stopped when B opens 0.6 (0.6-0.7). With a warm OS file cache a header read is
+//! fast, so the pass is not in B's way; the stop shows only in the worst run (1.6 s down to 0.7 s). JW's 16-42 s were
+//! cold-disk header reads (a seek each), which this machine's cache hides after the first rep: the measurement
+//! confirms the stop costs nothing, not the size of the win on a cold disk.
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -41,15 +48,18 @@ struct Folder {
     files: Vec<PathBuf>,
     /// Lowercased names of every media file NOT in the first `n`: the scan's skip list.
     skip: HashSet<String>,
+    /// Canonical keys of every media file NOT in the first `n`: the EXIF pass's skip list.
+    skip_keys: HashSet<String>,
 }
 
 fn folder(dir: &str, n: usize) -> Folder {
     let mut all: Vec<PathBuf> =
         std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && lib::is_media_path(p)).collect();
     all.sort();
+    let skip_keys = all.iter().skip(n).map(|p| storylight_ingest::pathkey::key_from_path(p)).collect();
     let skip = all.iter().skip(n).filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_ascii_lowercase())).collect();
     all.truncate(n);
-    Folder { dir: dir.to_string(), files: all, skip }
+    Folder { dir: dir.to_string(), files: all, skip, skip_keys }
 }
 
 struct Run {
@@ -87,6 +97,37 @@ fn today(a: &Folder, b: &Folder, b_at: f64, first: usize) -> Run {
     jb.join().unwrap();
     ja.join().unwrap();
     Run { b_first, b_done: tb.load(Relaxed) as f64 / 1000.0 - b_at, a_done: ta.load(Relaxed) as f64 / 1000.0 }
+}
+
+/// #692: A's camera-info (EXIF) pass is running when B is opened, and B's scan wants its first frames. With `stop_on` the
+/// pass is stopped when B opens (what the app does now); without, it runs on and shares the index pool with B's scan.
+/// Returns seconds from B's start to its `first` frames. Note: the OS file cache is warm after the first rep, so this
+/// understates a cold disk, where each header read is a seek (JW's log: 16-42 s a pass).
+fn with_exif(a: &Folder, b: &Folder, b_at: f64, first: usize, stop_on: bool) -> f64 {
+    let stop = Arc::new(AtomicBool::new(false));
+    let exif = {
+        let (dir, skip, stop) = (a.dir.clone(), a.skip_keys.clone(), stop.clone());
+        std::thread::spawn(move || lib::read_exif_under_stoppable(&dir, &skip, &|_| {}, &|_| {}, &|| stop.load(Relaxed)))
+    };
+    std::thread::sleep(Duration::from_secs_f64(b_at));
+    let b_start = Instant::now();
+    if stop_on {
+        stop.store(true, Relaxed);
+    }
+    let buf_b = Arc::new(lib::ScanBuffer::default());
+    let jb = {
+        let (dir, skip, buf) = (b.dir.clone(), b.skip.clone(), buf_b.clone());
+        std::thread::spawn(move || {
+            let progress = AtomicUsize::new(0);
+            lib::scan_collection_into(&dir, lib::GroupingParams::default(), &progress, &buf, &skip).unwrap();
+        })
+    };
+    until(|| buf_b.len() >= first);
+    let b_first = b_start.elapsed().as_secs_f64();
+    jb.join().unwrap();
+    stop.store(true, Relaxed);
+    exif.join().unwrap();
+    b_first
 }
 
 fn queued(a: &Folder, b: &Folder, b_at: f64, first: usize, workers: usize) -> Run {
@@ -132,6 +173,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (da, db) = (args.next().expect("usage: scan_bench <folder A> <folder B> [options]"), args.next().expect("folder B"));
     let (mut na, mut nb, mut b_at, mut first, mut workers, mut reps, mut max_secs) = (300usize, 60usize, 3.0f64, 12usize, lib::work::default_workers(), 2usize, 400u64);
+    let mut exif = false;
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
@@ -142,6 +184,7 @@ fn main() {
             "--workers" => workers = next().parse().unwrap(),
             "--reps" => reps = next().parse().unwrap(),
             "--max-secs" => max_secs = next().parse().unwrap(),
+            "--exif" => exif = true,
             _ => panic!("unknown argument {a}"),
         }
     }
@@ -161,6 +204,27 @@ fn main() {
         let _cache = storylight_ingest::localdata::redirect_local_data(&cache); // cold, and never JW's
         if queue { queued(&a, &b, b_at, first, workers) } else { today(&a, &b, b_at, first) }
     };
+    let mut kx = 0;
+    if exif {
+        // A's EXIF pass runs from the start; B opens `b_at` s in (use a small --b-at for a pass that is still reading).
+        let (mut on, mut off) = (Vec::new(), Vec::new());
+        for _ in 0..reps {
+            for stop_on in [false, true] {
+                kx += 1;
+                let cache = root.join(format!("cachex{kx}"));
+                std::fs::create_dir_all(&cache).unwrap();
+                let _cache = storylight_ingest::localdata::redirect_local_data(&cache);
+                let r = with_exif(&a, &b, b_at, first, stop_on);
+                if stop_on { on.push(r) } else { off.push(r) }
+            }
+        }
+        println!("
+B's first {first} frames, seconds from B's start, while A's EXIF pass runs; median (min-max)");
+        println!("{:<34} {:>20}", "pass left running (before)", spread(&mut off));
+        println!("{:<34} {:>20}", "pass stopped when B opens (now)", spread(&mut on));
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
     let (mut t, mut q) = (Vec::new(), Vec::new());
     for _ in 0..reps {
         t.push(one(false));
