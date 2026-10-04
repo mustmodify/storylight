@@ -10448,6 +10448,10 @@
         const n = r.rows().length;
         ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
         const perRow = cols();
+        const first = r.rows().find((x) => x.querySelector(".palette-hint"));
+        const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
+        ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
+        ok("grid: the blocks are wider (at least 260 px; they were 200)", first && first.getBoundingClientRect().width >= 260, first ? String(first.getBoundingClientRect().width) : "");
         const sel = () => r.rows().findIndex((x) => x.classList.contains("sel"));
         ok("grid: the first option starts highlighted", sel() === 0, String(sel()));
         r.key("ArrowRight");

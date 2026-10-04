@@ -881,7 +881,10 @@
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
     /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
-    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; }
+    .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 8px; }
+    /* The name above its syntax, not side by side (#694): room is not scarce here. */
+    .palette-list.grid .palette-row { flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; }
+    .palette-list.grid .palette-hint { margin-left: 0; }
     .palette-row.else { cursor: pointer; color: var(--text); }
     .palette-row.divider { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 5px; }
     .match-chip { align-self: center; margin-right: 8px; color: var(--accent); font-size: 12px; }
