@@ -50,6 +50,22 @@ geometry (crop / straighten / flip) → orientation → sample → white balance
        → display encode (→ crop guides, while the crop tool is open)
 ```
 
+**The order is a rule (JW, #688).** A raw is read through the lens correction first, then the rest:
+
+```
+decode → demosaic → LENS (distortion and lateral CA resample where the pixel is read;
+vignetting gain on the linear raw sample) → white balance (as shot unless edited)
+→ camera matrix or profile → Light sliders → tone curve → colour sliders → effects
+→ the user's Effects vignette (after the crop, separate from the lens's) → output
+```
+
+So an unedited raw shows the lens-corrected picture at the as-shot white balance with every slider at its default,
+and Auto (#71) and the look match (#685) measure pixels that have had the lens correction and then the white
+balance, never the undeveloped preview (`export::with_photo` gives them that). Whether the lens correction is on is
+the photo's own choice (`lens_correction` in its edit), or the setting "Apply lens corrections to new photos" for a
+photo with none (`lens::wanted`). `a_flat_field_stays_flat_under_a_strong_tone_curve` fails if the vignetting gain
+ever moves after the tone curve.
+
 Contrast bends each channel about scene middle grey (0.18) as a power curve,
 `0.18 · (c / 0.18)^k` (`contrast_exponent` in pipeline_common.wgsl): `k = 1 +
 contrast` from 0 up, and `k = 1 / (1 − contrast)` below 0. The negative side is

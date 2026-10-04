@@ -178,6 +178,31 @@ fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
     assert!(gap(&fixed).abs() <= 3.0, "with the profile on the corner is {} levels off the centre", gap(&fixed));
 }
 
+/// #688, the pipeline order: the lens's vignetting gain acts on the linear sample BEFORE the tone sliders. A flat
+/// wall under a strong contrast and curve still comes out flat, corner to centre; with the gain after the curve the
+/// corners would sit well off the centre, because the curve is steep there.
+#[test]
+fn a_flat_field_stays_flat_under_a_strong_tone_curve() {
+    let (img, lens) = vignetted_wall();
+    let Some(mut vp) = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm).ok() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    vp.load_decoded_image(&img).expect("load");
+    vp.set_lens_correction(Some(lens));
+    vp.params.contrast = 0.8;
+    vp.params.curve_lights = 0.6;
+    vp.params.curve_darks = -0.6;
+    vp.params.exposure_ev = -0.5;
+    let out = vp.export_fit_rgb8(W).expect("render");
+    let gap = level(&out, W / 2, H / 2) - level(&out, 4, 4);
+    assert!(gap.abs() <= 6.0, "under a strong curve the corner is {gap} levels off the centre");
+    // The same picture with the correction off is far from flat, so the measure sees the difference.
+    vp.set_lens_correction(None);
+    let plain = vp.export_fit_rgb8(W).expect("render");
+    assert!((level(&plain, W / 2, H / 2) - level(&plain, 4, 4)) > 15.0, "the measure is blind");
+}
+
 /// The histogram counts the lifted corners as the wall's own tone: with the
 /// profile on nearly every pixel sits in the wall's luma bucket (or its
 /// neighbour), where without it the dark corners spread the histogram.

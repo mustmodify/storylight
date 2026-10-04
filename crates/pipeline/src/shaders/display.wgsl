@@ -7,6 +7,12 @@
 // position-dependent finishing touches that only make sense on screen:
 // letterboxing, EXIF orientation, vignette.
 //
+// ORDER (JW, #688): the lens correction comes first. The pixel is read where the lens profile says it was (distortion
+// and lateral CA resample at `lens_read`), and the vignetting gain multiplies the linear sample before anything else
+// touches it: lens -> white balance -> camera matrix or profile -> Light sliders -> tone curve -> colour sliders ->
+// effects -> the user's Effects vignette (after the crop; a different thing from the lens's) -> output. Auto and the
+// look match measure this order. histogram.wgsl reads the same way. docs/architecture/pipeline.md.
+//
 // Texture/Clarity/Dehaze/Encrisp (in the shared pipeline) read the working
 // texture's mip chain (built by the mipgen compute pass after demosaic) via
 // `textureSampleLevel` at a nonzero LOD -- a real blur made of neighbouring
