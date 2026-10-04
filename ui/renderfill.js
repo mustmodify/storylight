@@ -68,6 +68,7 @@ function flushRenderReady() {
   const ready = renderReadyQueue;
   renderReadyQueue = new Set();
   if (!ready.size) return;
+  const repainted = new Map();
   document.querySelectorAll("img.thumb").forEach((img) => {
     const src = img.getAttribute("src");
     if (!src || !src.startsWith("http://thumb.localhost/")) return;
@@ -77,7 +78,12 @@ function flushRenderReady() {
     // The old picture stays until the new address has loaded (the browser keeps an <img>'s
     // current picture while its next src loads), so the tile keeps its place and size.
     img.src = thumbSrc(decodeURIComponent(/[?&]path=([^&]*)/.exec(src)[1]), px);
+    repainted.set(k, (repainted.get(k) || 0) + 1);
   });
+  // An edited photo's render landing is the case that has gone unseen (#699): the log says how many tiles took it.
+  for (const k of ready) {
+    if (editedPhotos.delete(k)) slog(`render ready after an edit: ${repainted.get(k) || 0} tile(s) repainted for ${k.split("/").pop()}`, "info");
+  }
   paintStandins();
 }
 
@@ -97,10 +103,12 @@ async function startRenderFill(collectionPath) {
 }
 
 const renderRefreshTimers = new Map();
+const editedPhotos = new Set(); // renderTickKey of the photos edited since their last render landed
 
 /// An edit settled on `path`: draw it again once it has rested (not on every slider frame).
 function scheduleRenderRefresh(path) {
   const k = renderTickKey(path);
+  editedPhotos.add(k);
   clearTimeout(renderRefreshTimers.get(k));
   renderRefreshTimers.set(
     k,
