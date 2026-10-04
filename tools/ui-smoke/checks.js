@@ -3538,7 +3538,7 @@
       flagMap["e:/x/_t1a9001.cr3"] = -1;
       flagFilter = "keep";
       r.open("s 9001");
-      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
+      ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
       r.type("s 9001");
       ok("with the filter off it is", r.rows().some((x) => x.classList.contains("photo")));
@@ -10436,6 +10436,55 @@
       }
     } catch (e) {
       results.push({ name: "palette hover (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWide = palette.searchWideAfterMs;
+      const realImplicit = palette.searchImplicitAfterMs;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 120;
+        palette.searchImplicitAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        window.__SL_CANNED.library_search = [
+          hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
+          hit("collection", "Sunrise Safari", "E:/other/sunrise"),
+          hit("collection", "Sunset Beach", "E:/other/sunset"),
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/other/sunrise", name: "Sunrise Safari", present: true };
+        r.open("sun");
+        await wait(200);
+        const labels = () => r.rows().map((n) => n.textContent);
+        ok("implicit search: /sun lists the collections whose name holds it, collections first", /^Sunrise Safari \(collection\)/.test(labels()[0] || "") && labels().some((t) => t === "Sunset Beach (collection)"), labels().join(" / "));
+        ok("implicit search: ...and the first row is the highlighted one", r.rows()[0].classList.contains("sel"), r.rows().map((n) => n.className).join(" / "));
+        r.key("Enter");
+        await wait(50);
+        ok("implicit search: Enter opens the first collection", entered.length === 1 && entered[0][0] === "E:/other/sunrise", JSON.stringify(entered));
+        r.open("pick");
+        await wait(100);
+        ok("implicit search: a word that is a command still offers it first (/pick)", r.rows()[0].classList.contains("command") && /Pick/.test(r.rows()[0].textContent) && !labels().some((t) => /\(collection\)/.test(t)), labels().join(" / "));
+        r.type("search zzqq");
+        ok("search pending: before the library answers the line says it is searching, not that nothing matches (#696)", /searching the rest of your library/.test(labels().join(" / ")) && !/no photo here matches/.test(labels().join(" / ")), labels().join(" / "));
+        window.__SL_CANNED.library_search = [hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        await wait(250);
+        ok("search pending: once library results show, no 'nothing here' line remains", !/no photo here|Nothing in this collection|searching the rest/.test(labels().join(" / ")) && labels().some((t) => /Sunrise Safari/.test(t)), labels().join(" / "));
+        window.__SL_CANNED.library_search = [];
+        r.type("search yyxx");
+        await wait(250);
+        ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWide;
+        palette.searchImplicitAfterMs = realImplicit;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette implicit search (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a bare "/" shows the options as a grid; a letter brings back the column (#684) ---

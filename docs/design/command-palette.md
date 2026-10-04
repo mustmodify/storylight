@@ -150,6 +150,14 @@ view's session filters (Picks only / Hide rejects) gain a "matches …" entry,
 cleared like them. That is the "screen of results" without a new screen: it
 is the collection you would have landed in, filtered.
 
+A first word that matches no command well (nothing starts with it or has a word starting with it) is a search
+too (#695, JW: "/sun" should show the sunrise and sunset collections): after a short pause (`searchImplicitAfterMs`,
+250 ms, not the 5 s of `/s`) the list shows the library's collections first, then stacks and photos, above the weak command
+matches; Enter opens the highlighted one. A command that matches well still wins, so `/pick .` picks. While the wider
+search is pending and nothing here matches, the line says "Nothing in this collection; searching the rest of your
+library..." with a spinner instead of "no photo here matches"; once library results show that line is gone, and a library
+search that finds nothing says "Nothing in your library matches ..." (#696).
+
 What "elsewhere" searches: **catalog columns only** — filenames,
 collection names, stack captions (the names table), and photo captions once
 #529 adds them (a Storylight feature: `photo.caption.set`, a catalog
