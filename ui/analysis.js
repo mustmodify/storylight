@@ -151,7 +151,7 @@ function analysisChipsHtml(s) {
   const chips = s.rows.flatMap((r) => (Array.isArray(r.value) ? r.value : []));
   // Hand corrections (#691): a removed tag stays, faded and struck through, and a click restores it; every other tag has
   // a small cross on hover; a hand-added one carries a pencil. The "+" chip at the end adds a tag.
-  const add = `<span class="an-chip an-chip-add" data-tag-add role="button" tabindex="0" title="Add a tag">+</span>`;
+  const add = `<span class="an-addchip" data-tag-add role="button" tabindex="0" title="Add a tag" aria-label="Add a tag"></span>`;
   const dash = chips.length ? "" : `<span class="an-dash">&mdash;</span>`;
   return (
     `<div class="an-chips">` +
@@ -163,8 +163,8 @@ function analysisChipsHtml(s) {
         }
         const btn = c.boxes ? ` an-chip-btn${on.has(c.boxes) ? " on" : ""}` : "";
         const hand = c.edit === "add" ? ` an-chip-hand` : "";
-        const pencil = c.edit === "add" ? `<span class="an-chip-pencil" aria-hidden="true">\u270e</span>` : "";
-        const x = `<span class="an-chip-x" data-tag-remove="${esc(c.tag)}" role="button" aria-label="Remove ${esc(c.tag)}" title="Remove this tag">\u00d7</span>`;
+        const pencil = c.edit === "add" ? `<span class="an-chip-pencil" aria-hidden="true"></span>` : "";
+        const x = `<span class="an-chip-x" data-tag-remove="${esc(c.tag)}" role="button" aria-label="Remove ${esc(c.tag)}" title="Remove this tag"></span>`;
         return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ""}>${pencil}${esc(c.tag)}${x}</span>`;
       })
       .join("") +

@@ -254,7 +254,10 @@
     .an-chip-x:hover { opacity: 1; }
     .an-chip-pencil { margin-right: 4px; font-size: .9em; opacity: .8; }
     .an-chip-removed { opacity: .45; text-decoration: line-through; cursor: pointer; }
-    .an-chips .an-chip-add { color: var(--dim); background: transparent; border: 1px dashed var(--dim); cursor: pointer; }
+    .an-chip-x::before { content: "\00d7"; }
+    .an-chip-pencil::before { content: "\270e"; }
+    .an-addchip { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; color: var(--dim); border: 1px dashed var(--dim); cursor: pointer; }
+    .an-addchip::before { content: "+"; }
     .an-chip-input { width: 110px; font: inherit; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--dim); background: transparent; color: inherit; }
     .an-chip-btn { cursor: pointer; }
     .an-chip-btn:hover { filter: brightness(1.2); }
