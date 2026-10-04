@@ -569,6 +569,7 @@ impl SectionPresenter for Light {
         ));
         rows.push(row("bright_area", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")));
         rows.push(row("dark_area", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")));
+        rows.push(row("corner_dark", "Corner darkness", share(t.map(|t| t.corner_dark)), "% darker", None, &format!("How much darker the corners are than the picture just inside them: the second-darkest of the four corners, 2% of the way in against 30% of the way in; 0 when fewer than two can be judged (a dark scene). {THUMB} A lens's own vignetting is about 30%; more than 75% is tagged dark-corners (a filter, hood or holder in the way).")));
 
         let details = Section { collapsed: true, ..section("light-details", "Details", details, vec![]) };
         body(rows, vec![details])
@@ -1246,6 +1247,7 @@ mod tests {
                 r_mean: 140.0,
                 g_mean: 120.0,
                 b_mean: 100.0,
+                corner_dark: 0.8,
                 ..Default::default()
             }),
             blown: Some(BlownArea { blown: 0.03, near_white: 0.06, largest_blown: 0.02, largest_near_white: 0.04 }),
@@ -1646,7 +1648,7 @@ mod tests {
         assert!(r.sections.iter().all(|s| s.id != "tone"), "no Tone section any more");
         let light = sec(&r, "light");
         let main: Vec<_> = light.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(main, ["exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area"], "the six graded rows, then the ungraded two (#678)");
+        assert_eq!(main, ["exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "corner_dark"], "the six graded rows, then the ungraded three (#678, #689)");
         assert_eq!(light.subsections.len(), 1);
         let details = &light.subsections[0];
         assert_eq!((details.id.as_str(), details.title.as_str(), details.collapsed), ("light-details", "Details", true));
@@ -1654,7 +1656,7 @@ mod tests {
         // every old measure once, wherever it went
         let all = all_rows(light);
         for id in [
-            "exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "blown_source", "raw_any",
+            "exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "corner_dark", "blown_source", "raw_any",
             "raw_any_largest", "raw_r", "raw_g1", "raw_g2", "raw_b", "preview_blown_largest", "preview_blown", "near_white_largest", "near_white", "hi_clip_thumb",
             "brightness_std",
         ] {
@@ -1686,7 +1688,8 @@ mod tests {
         assert_eq!((num(&get("brightness")), get("brightness").unit.as_deref()), (118.4, Some("of 255")));
         assert_eq!((num(&get("contrast")), get("contrast").unit.as_deref()), (150.0, Some("of 255")));
         assert_eq!((num(&get("brightness_std")), num(&get("bright_area")), num(&get("dark_area"))), (50.0, 20.0, 0.0));
-        for id in ["brightness_std", "bright_area", "dark_area"] {
+        assert_eq!(num(&get("corner_dark")), 80.0, "corner_dark reads as a percentage");
+        for id in ["brightness_std", "bright_area", "dark_area", "corner_dark"] {
             assert_eq!(get(id).grade, None, "{id} feeds a tag, not a grade");
         }
         let exposure = crate::rubric::tone::Exposure.judge(0.02, 0.005, 118.4).get();
@@ -1736,7 +1739,7 @@ mod tests {
         m.blown = None;
         let r = report(m);
         let light = sec(&r, "light");
-        for id in ["brightness", "shadows_clipped", "contrast", "bright_area", "dark_area", "hi_clip_thumb", "brightness_std"] {
+        for id in ["brightness", "shadows_clipped", "contrast", "bright_area", "dark_area", "corner_dark", "hi_clip_thumb", "brightness_std"] {
             let row = find(light, id).unwrap();
             assert!(row.value.is_none() && row.grade.is_none(), "{id}");
         }
