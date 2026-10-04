@@ -1,6 +1,6 @@
 # One Lightroom session: every export the calibration work needs
 
-**For JW.** Tech Lead, 2026-09-20. This replaces question 170 (the Blacks
+**For JW.** (What we do with the files: [lightroom-calibration.md](lightroom-calibration.md).) Tech Lead, 2026-09-20. This replaces question 170 (the Blacks
 batch), so you sit down in Lightroom once instead of five times. It collects:
 
 | Batch | For | Exports | Needed |
