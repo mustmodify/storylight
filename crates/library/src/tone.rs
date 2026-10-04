@@ -56,6 +56,12 @@ pub struct ImageStats {
     pub r_mean: f64,
     pub g_mean: f64,
     pub b_mean: f64,
+    /// How much darker the darkest corner is than the edges beside it, 0 (as bright) to 1 (black): the largest over
+    /// the four corners of 1 - corner / the mean of its two neighbouring edge middles, each a 12% patch. 0 when no
+    /// corner can be judged (the edges are too dark to say, as in a night sky). An ND filter, hood or holder in the
+    /// way of a 15 mm lens leaves a corner at 6% of its edge (#689); a lens's own vignetting stays well under.
+    #[serde(default)]
+    pub corner_dark: f64,
 }
 
 impl ImageStats {
@@ -143,6 +149,7 @@ pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ImageStats> {
         r_mean: sr / n,
         g_mean: sg / n,
         b_mean: sb / n,
+        corner_dark: 0.0,
     })
 }
 
@@ -180,6 +187,47 @@ mod tests {
         let rb = measure_rgb(&img(64, 48, |x, _| if x % 2 == 0 { [255, 0, 0] } else { [0, 0, 255] })).unwrap();
         assert_eq!((rb.clip_high, rb.chroma_mean), (0.0, 1.0));
         assert!(rb.colourfulness > 100.0, "{rb:?}");
+    }
+
+    /// A frame of `edge` brightness with a quarter-disc of `corner` brightness (radius a quarter of the width) cut
+    /// from the corners listed (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
+    fn with_corners(edge: u8, corner: u8, which: &[u32]) -> image::RgbImage {
+        let (w, h) = (200u32, 150u32);
+        let r = (w / 4) as f64;
+        img(w, h, |x, y| {
+            let hit = which.iter().any(|c| {
+                let (cx, cy) = (if c % 2 == 0 { 0.0 } else { w as f64 }, if *c < 2 { 0.0 } else { h as f64 });
+                ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt() < r
+            });
+            let v = if hit { corner } else { edge };
+            [v, v, v]
+        })
+    }
+
+    /// #689: corners at 10% of their edge are an obstruction and read as dark corners; a lens's own vignetting (70% of
+    /// the edge) is far from it, and a frame whose edges are too dark to judge (a night sky) says nothing.
+    #[test]
+    fn dark_corners_read_a_blocked_corner_and_not_vignetting_or_a_night_sky() {
+        assert_eq!(STATS_VERSION, 2, "corner_dark changes what is measured: bump the version so a catalog measures again");
+        let dark = |e, c, which: &[u32]| measure_rgb(&with_corners(e, c, which)).unwrap().corner_dark;
+        let all = [0, 1, 2, 3];
+        assert!(dark(160, 16, &all) > 0.85, "10% corners: {}", dark(160, 16, &all));
+        let one = dark(160, 10, &[0]);
+        assert!(one > 0.85, "one blocked corner is enough (Juniper Picnic 91's top-left): {one}");
+        let vignette = dark(160, 112, &all);
+        assert!((vignette - 0.30).abs() < 0.05 && vignette < 0.70, "70% of the edge is a lens vignette: {vignette}");
+        assert_eq!(dark(160, 160, &all), 0.0, "no dark corner");
+        assert_eq!(dark(20, 0, &all), 0.0, "a night sky's edges are too dark to judge a corner against");
+        assert_eq!(dark(160, 220, &all), 0.0, "a brighter corner is not dark");
+    }
+
+    /// The old stored measurement has no corner reading: it reads as 0 and, for being an old version, is measured again.
+    #[test]
+    fn an_old_stored_measurement_has_no_corner_reading() {
+        let old = r#"{"v":1,"luma_mean":120.5,"luma_std":50.0,"clip_low":0.0,"clip_high":0.01,"dark_frac":0.1,"bright_frac":0.2,"chroma_mean":0.2,"r_mean":130.0,"g_mean":120.0,"b_mean":110.0}"#;
+        let s: ImageStats = serde_json::from_str(old).unwrap();
+        assert_eq!(s.corner_dark, 0.0);
+        assert!(!stats_json_is_current(old), "version 1 is measured again");
     }
 
     /// The white line is the blown-area measure's (251), on the exact luma,
@@ -236,6 +284,7 @@ mod tests {
                 r_mean: next() * 255.0,
                 g_mean: next() * 255.0,
                 b_mean: next() * 255.0,
+                corner_dark: next(),
             };
             let back: ImageStats = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
             assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&s).unwrap());

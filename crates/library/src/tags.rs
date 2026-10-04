@@ -185,6 +185,17 @@ mod tests {
         assert!(tip_of(&OBJECTS, "dog").contains("dog"), "a detector class gets words of its own");
     }
 
+    /// #689: the red `dark-corners` problem tag: from the corner reading, in the problems group, with its tooltip.
+    #[test]
+    fn dark_corners_is_a_red_problem_tag_from_the_corner_reading() {
+        let at = |c: f64| crate::tags_from_stats(&ImageStats { luma_mean: 90.0, luma_std: 50.0, chroma_mean: 0.2, r_mean: 100.0, b_mean: 100.0, corner_dark: c, ..Default::default() });
+        assert!(at(0.80).contains(&"dark-corners".to_string()), "{:?}", at(0.80));
+        assert!(!at(0.50).contains(&"dark-corners".to_string()) && !at(0.0).contains(&"dark-corners".to_string()));
+        assert!(PROBLEM_TAGS.contains(&"dark-corners"));
+        let tip = tip_of(&PROBLEMS, "dark-corners");
+        assert!(tip.contains("Corners") && tip.contains("filter"), "{tip}");
+    }
+
     #[test]
     fn each_kind_comes_from_its_own_source_and_all_keeps_the_order() {
         let exif = ExifFacts { width: Some(4000), height: Some(6000), iso: Some(6400), ..Default::default() };
