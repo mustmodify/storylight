@@ -41,6 +41,12 @@ const PRESET_WORDS = {
   deleted: (name) => `Deleted the preset ${name}`,
 };
 
+const AUTO_WORDS = {
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
+  running: (n) => `Auto on ${n} photos (see Tasks)`,
+  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+};
+
 /// Read the presets again from the backend.
 async function loadPresets() {
   try {
@@ -59,6 +65,40 @@ function presetTargetPaths() {
   if (views.develop.classList.contains("active") && currentDevelopPath) return [currentDevelopPath];
   const t = typeof pasteTargets === "function" ? pasteTargets() : null;
   return t ? t.paths : [];
+}
+
+/// Auto (#71): Lightroom-like Light, Vibrance and Saturation values for the open photo, the selected photos, or
+/// the selected stack (one set of values for all its frames, so a burst does not flicker). One request, one step
+/// in the history; white balance is left alone.
+async function autoTone() {
+  let paths = [];
+  let pooled = false;
+  if (views.develop.classList.contains("active") && currentDevelopPath) {
+    paths = [currentDevelopPath];
+  } else {
+    const t = typeof pasteTargets === "function" ? pasteTargets() : null;
+    if (t) {
+      paths = t.paths;
+      pooled = t.kind === "stacks" && t.stacks === 1 && paths.length > 1;
+    }
+  }
+  paths = [...new Set(paths)].filter(Boolean);
+  if (!paths.length) {
+    showKeyHint(AUTO_WORDS.nowhere);
+    return false;
+  }
+  try {
+    const r = await Bus.request("develop.auto.run", pooled ? { paths, pooled } : { paths });
+    if (r && r.task) {
+      showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
+      return true;
+    }
+    showKeyHint(AUTO_WORDS.done(paths.length));
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
 }
 
 /// Apply the preset `name` to `paths`: one request, one step in the history.

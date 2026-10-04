@@ -806,6 +806,8 @@
     const mark = window.__SL_CALLS.length;
     const savedList = presetList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
+    const autoWasDevelop = views.develop.classList.contains("active");
+    const autoSavedPath = currentDevelopPath;
     try {
       ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
       presetList = [];
@@ -855,8 +857,19 @@
       applyPreset("Warm", ["E:/x/a.cr3"]);
       const pp = sentTo("develop.preset.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
+
+      // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
+      ok("Auto is a row of Develop's Utilities menu", !!document.getElementById("util-auto"));
+      views.develop.classList.add("active");
+      currentDevelopPath = "E:/x/a.cr3";
+      const u0 = sentTo("develop.auto.run").length;
+      autoTone();
+      const au = sentTo("develop.auto.run").slice(u0);
+      ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
     } finally {
       window.__SL_CALLS.splice(mark);
+      views.develop.classList.toggle("active", autoWasDevelop);
+      currentDevelopPath = autoSavedPath;
       closePresetCard();
       presetStrength = 100;
       presetPooled = false;

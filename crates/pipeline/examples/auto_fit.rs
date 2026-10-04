@@ -42,21 +42,6 @@ fn params_of(v: &[f32; 8]) -> PipelineParams {
     p
 }
 
-fn lin(v: u8) -> f32 {
-    let c = v as f32 / 255.0;
-    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-fn log_mean(rgb: &[u8]) -> f32 {
-    let mut sum = 0.0f64;
-    let n = rgb.len() / 3;
-    for px in rgb.chunks_exact(3) {
-        let y = 0.2126 * lin(px[0]) + 0.7152 * lin(px[1]) + 0.0722 * lin(px[2]);
-        sum += ((y.max(1e-4)) / 0.18).log2() as f64;
-    }
-    (sum / n as f64) as f32
-}
-
 fn mid_de(a: &[u8], b: &[u8], w: u32, h: u32) -> f32 {
     let (x0, x1, y0, y1) = ((w as f32 * 0.2) as u32, (w as f32 * 0.8) as u32, (h as f32 * 0.2) as u32, (h as f32 * 0.8) as u32);
     let (mut sum, mut n) = (0.0f64, 0u32);
@@ -145,7 +130,7 @@ fn main() -> anyhow::Result<()> {
         if !(0.97..1.03).contains(&aspect) {
             println!("note: {} has another aspect than the render ({aspect:.2}); its pixels are stretched", r.jpg);
         }
-        seen.push(Seen { stat: log_mean(&base.rgb), look: measure(&small, base.w, base.h, None) });
+        seen.push(Seen { stat: storylight_pipeline::auto::log_mean(&base.rgb).unwrap_or(0.0), look: measure(&small, base.w, base.h, None) });
         theirs.push(small);
         dims.push((base.w, base.h));
     }

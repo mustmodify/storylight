@@ -1,0 +1,109 @@
+//! Auto (#71): the sliders Lightroom's Auto would reach for, from one number about the photo.
+//!
+//! Fitted on JW's R5 raws against Lightroom's own Auto exports (`examples/auto_fit.rs`, leave-one-out): Lightroom's
+//! Light and Colour sliders barely move from photo to photo except Exposure, which follows how bright the photo is.
+//! So Auto is a fixed recipe plus an Exposure line through [`log_mean`]. It sets sliders only (no white balance); the
+//! caller measures the photo after its lens correction and white balance (#71 ORDER).
+
+/// Lightroom's Exposure as a line through the photo's [`log_mean`]: `EXPOSURE_A + EXPOSURE_B * log_mean`.
+pub const EXPOSURE_A: f32 = -0.01;
+pub const EXPOSURE_B: f32 = -0.27;
+/// Exposure is held to this range (EV).
+pub const EXPOSURE_RANGE: (f32, f32) = (-2.0, 3.0);
+
+/// The sliders that do not follow the picture, in Develop's units: the median of Lightroom's Auto on the fit set.
+pub const RECIPE: [(&str, f64); 7] = [
+    ("contrast", 6.0),
+    ("highlights", -64.0),
+    ("shadows", 56.0),
+    ("whites", 10.0),
+    ("blacks", -16.0),
+    ("vibrance", 20.0),
+    ("saturation", 4.0),
+];
+
+fn lin(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The mean of log2(Y / 0.18) over an sRGB8 picture: 0 for a photo whose average is middle grey, -1 for one stop
+/// darker. Pure black pixels (a lens-corrected edge, a letterbox) are left out; `None` when nothing is left.
+pub fn log_mean(rgb: &[u8]) -> Option<f32> {
+    let (mut sum, mut n) = (0.0f64, 0u64);
+    for px in rgb.chunks_exact(3) {
+        if px == [0, 0, 0] {
+            continue;
+        }
+        let y = 0.2126 * lin(px[0]) + 0.7152 * lin(px[1]) + 0.0722 * lin(px[2]);
+        let l = (y.max(1e-4) / 0.18).log2();
+        if l.is_finite() {
+            sum += f64::from(l);
+            n += 1;
+        }
+    }
+    (n > 0).then(|| (sum / n as f64) as f32)
+}
+
+/// Exposure (EV) for a photo of this [`log_mean`].
+pub fn exposure(stat: f32) -> f32 {
+    (EXPOSURE_A + EXPOSURE_B * stat).clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1)
+}
+
+/// Auto's sliders for a photo of this [`log_mean`], as `(setting, value)` in Develop's units (Exposure to the
+/// hundredth, the rest whole).
+pub fn values(stat: f32) -> Vec<(&'static str, f64)> {
+    let mut out = vec![("exposure", (f64::from(exposure(stat)) * 100.0).round() / 100.0)];
+    out.extend(RECIPE.iter().copied());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat picture of one grey, as sRGB8.
+    fn grey(v: u8, pixels: usize) -> Vec<u8> {
+        vec![v; pixels * 3]
+    }
+
+    #[test]
+    fn mid_grey_reads_zero_and_each_stop_is_one() {
+        // sRGB 118 is linear 0.18
+        let s = log_mean(&grey(118, 100)).unwrap();
+        assert!(s.abs() < 0.02, "{s}");
+        // one stop darker is linear 0.09: sRGB 84
+        let dark = log_mean(&grey(84, 100)).unwrap();
+        assert!((dark + 1.0).abs() < 0.03, "{dark}");
+    }
+
+    #[test]
+    fn black_pixels_are_ignored_and_an_all_black_picture_has_no_reading() {
+        let mut px = grey(118, 50);
+        px.extend(grey(0, 50));
+        assert!((log_mean(&px).unwrap() - log_mean(&grey(118, 50)).unwrap()).abs() < 1e-6);
+        assert_eq!(log_mean(&grey(0, 10)), None);
+        assert_eq!(log_mean(&[]), None);
+    }
+
+    #[test]
+    fn a_dark_photo_is_lifted_a_bright_one_lowered_and_the_range_holds() {
+        assert!(exposure(-3.0) > exposure(0.0) && exposure(3.0) < exposure(0.0));
+        assert_eq!(exposure(-100.0), EXPOSURE_RANGE.1);
+        assert_eq!(exposure(100.0), EXPOSURE_RANGE.0);
+    }
+
+    #[test]
+    fn auto_sets_the_light_sliders_and_colour_but_never_white_balance() {
+        let v = values(-1.0);
+        let keys: Vec<&str> = v.iter().map(|(k, _)| *k).collect();
+        for k in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
+            assert!(keys.contains(&k), "{k} missing");
+        }
+        assert!(!keys.contains(&"temp") && !keys.contains(&"tint"));
+    }
+}

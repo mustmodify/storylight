@@ -571,6 +571,17 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
     })
 }
 
+/// What Auto reads off a photo (#71): `auto::log_mean` of its developed picture at [`LOOK_EDGE`], with the lens
+/// correction and the white balance it has (ORDER: Auto comes after both) and the sliders Auto sets at zero.
+pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
+    with_photo(cat, src, cancel, Some(flat), &mut |vp| {
+        let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+        storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))
+    })
+}
+
 /// `image` scaled down (Lanczos) so its long side is `long_edge`.
 fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Result<storylight_pipeline::ExportImage> {
     let scale = long_edge as f64 / image.w.max(image.h) as f64;
