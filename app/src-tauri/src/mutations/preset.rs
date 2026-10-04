@@ -275,8 +275,27 @@ struct Solves {
     weak: usize,
 }
 
-/// Solve every distinct path of `list` against `look`, all or nothing. `step` is told how many are done.
-fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, look: &LookTargets, list: &[String], strength: f32, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
+/// The middle value of each setting over the photos' solved values: what a stack shares (a burst of near-identical
+/// frames solves to near-identical values, and the median ignores a frame that went its own way).
+fn median_settings(per: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(first) = per.values().next().and_then(Value::as_object) else {
+        return out;
+    };
+    for key in first.keys() {
+        let mut v: Vec<f64> = per.values().filter_map(|s| s.get(key).and_then(Value::as_f64)).collect();
+        v.sort_by(f64::total_cmp);
+        let mid = if v.len() % 2 == 1 { v[v.len() / 2] } else { (v[v.len() / 2 - 1] + v[v.len() / 2]) / 2.0 };
+        out.insert(key.clone(), json!((mid * 100.0).round() / 100.0));
+    }
+    out
+}
+
+/// Solve every distinct path of `list` against `look`, all or nothing. `step` is told how many are done. With
+/// `pooled` every photo gets the same values, the median of the individual solves (each result keeps the residual of
+/// its own solve).
+#[allow(clippy::too_many_arguments)]
+fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, look: &LookTargets, list: &[String], strength: f32, pooled: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Solves { per: Map::new(), results: Vec::new(), weak: 0 };
     for path in list {
@@ -293,6 +312,16 @@ fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, look: &LookTarg
         out.results.push(json!({ "path": path, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
         out.per.insert(path.clone(), Value::Object(values));
         step(out.results.len());
+    }
+    if pooled {
+        let shared = median_settings(&out.per);
+        for v in out.per.values_mut() {
+            *v = Value::Object(shared.clone());
+        }
+        for r in &mut out.results {
+            r["settings"] = Value::Object(shared.clone());
+            r["pooled"] = json!(true);
+        }
     }
     Ok(out)
 }
@@ -313,7 +342,8 @@ fn apply_payload(preset: &Preset, list: &[String], per: Map<String, Value>, acto
 
 /// Apply a preset that matches a look (#685): each photo's Light and Colour sliders are solved to reach the
 /// preset's look, the other saved settings are copied, and all of it is ONE change in the library history.
-/// `strength` (0..100, default 100) blends each solved slider from neutral; `dry_run` answers with what would be
+/// `strength` (0..100, default 100) blends each solved slider from neutral; `pooled` gives every photo the same
+/// values, the median of the individual solves (a stack or a burst that must not flicker); `dry_run` answers with what would be
 /// put on each photo and writes nothing (at most [`SYNC_MAX`] photos). The reply lists, per photo, the values,
 /// the residual (mean dE76 from the look; how far it still is) and whether it matched. Over [`SYNC_MAX`] photos
 /// the solving is a task: the reply is `{ task }`, and the task's end carries "Applied ...; N couldn't fully match".
@@ -321,6 +351,7 @@ fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -
     let p = &c.msg.payload;
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let pooled = p.get("pooled").and_then(Value::as_bool).unwrap_or(false);
     let list: Vec<String> = paths.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if list.is_empty() {
         return Err("paths is required (a list of photo paths)".into());
@@ -349,7 +380,7 @@ fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
-            let solves = solve_all(cat, &preset, &look, &list, strength, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
+            let solves = solve_all(cat, &preset, &look, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
             let payload = apply_payload(&preset, &list, solves.per, actor.as_ref(), seq.as_ref());
@@ -359,7 +390,7 @@ fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
-    let solves = solve_all(c.cat, preset, look, &list, strength, &CancelFlag::default(), &mut |_| {})?;
+    let solves = solve_all(c.cat, preset, look, &list, strength, pooled, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak) = (solves.results.len(), solves.weak);
     if dry {
         return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "strength": strength * 100.0, "results": solves.results })));
@@ -527,7 +558,7 @@ mod tests {
         let preset = Preset { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)) };
         let list = vec![path.clone(), path.clone()];
         let mut steps = Vec::new();
-        let solves = solve_all(&cat, &preset, &look, &list, 1.0, &cancel, &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
+        let solves = solve_all(&cat, &preset, &look, &list, 1.0, false, &cancel, &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(steps, [1], "a path listed twice is solved once");
         assert_eq!((solves.results.len(), solves.weak), (1, 0), "{:?}", solves.results);
         let ev = solves.per[&path]["exposure"].as_f64().unwrap();
@@ -536,5 +567,16 @@ mod tests {
         assert_eq!(payload["settings"], json!({ "sharpen_amount": 30 }), "the sliders the look decides are not copied; detail is");
         develop::check_settings(payload["per_photo"][&path].as_object().unwrap()).expect("the solved values are valid settings");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stack shares the middle value of each setting: one frame that went its own way does not move it.
+    #[test]
+    fn a_stack_shares_the_median_of_its_solved_values() {
+        let per = json!({ "a": { "exposure": 0.3, "contrast": 10.0 }, "b": { "exposure": 0.5, "contrast": 12.0 }, "c": { "exposure": 2.0, "contrast": 11.0 } });
+        let m = median_settings(per.as_object().unwrap());
+        assert_eq!((m["exposure"].as_f64(), m["contrast"].as_f64()), (Some(0.5), Some(11.0)));
+        let two = median_settings(json!({ "a": { "exposure": 0.2 }, "b": { "exposure": 0.4 } }).as_object().unwrap());
+        assert_eq!(two["exposure"].as_f64(), Some(0.3), "the middle of two is their mean");
+        assert!(median_settings(&Map::new()).is_empty());
     }
 }

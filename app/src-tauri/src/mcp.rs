@@ -2509,6 +2509,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if let Some(strength) = args.and_then(|a| a.get("strength")).and_then(Value::as_f64) {
                 payload["strength"] = json!(strength);
             }
+            if args.and_then(|a| a.get("pooled")).and_then(Value::as_bool).unwrap_or(false) {
+                payload["pooled"] = json!(true);
+            }
             let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
             if dry_run {
                 payload["dry_run"] = json!(true);
