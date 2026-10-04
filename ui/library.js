@@ -1414,6 +1414,7 @@ async function enterCollection(c, focusFrame) {
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
   libraryCrumbs(c);
+  setWindowTitle(c.name); // before any stack is drawn: renderCollection names it only once there are stacks (#692)
   // Read camera facts (EXIF) into the catalog in the background — incremental, a
   // below-normal chore. Fire-and-forget; nothing on screen waits on it.
   // When it stored anything new, re-read the dimensions: on a first visit the

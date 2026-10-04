@@ -7231,6 +7231,38 @@
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #692: opening a collection names it in the window title at once, before any stack is drawn ----
+    // JW opened a 2025 folder with no previews yet and the title still read the shoot he had open before.
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+      try {
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "library_scan_progress", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
+        await wait(40);
+        ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        enterCollection({ path: "E:/Title/New", name: "TitleNew", count: 115 });
+        await wait(40);
+        ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+      } finally {
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        scanGen = saved.gen;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        inflightScans.delete("E:/Title/Old");
+        inflightScans.delete("E:/Title/New");
+        groupingsCache.delete("E:/Title/Old");
+        groupingsCache.delete("E:/Title/New");
+      }
+    } catch (e) {
+      results.push({ name: "title on open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #306: scan ids are never reused, and a visit registers before it awaits ----
     try {
       const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
