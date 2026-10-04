@@ -1593,7 +1593,7 @@ mod tests {
     fn the_text_form_lists_every_row_with_its_value_unit_and_grade() {
         let t = report(measured()).to_text();
         assert!(t.contains("Largest blown region (preview): 2 % of frame  (grade "), "{t}");
-        assert!(t.contains("Mean brightness: 118.4 of 255  (grade "), "{t}");
+        assert!(t.contains("Brightness: 118.4 of 255  (grade "), "{t}");
         assert!(!t.contains("512 px)"), "no second brightness measurement: {t}");
         assert!(t.contains("Light") && t.contains("Details") && t.contains("Quality summary"));
     }
@@ -1601,7 +1601,7 @@ mod tests {
     #[test]
     fn the_report_serialises_with_numbers_and_text_as_plain_values() {
         let j = serde_json::to_value(report(measured())).unwrap();
-        let light = j["sections"][1]["subsections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "blown_largest").unwrap();
+        let light = j["sections"][1]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "blown_largest").unwrap();
         assert!(light["value"].is_number());
         assert_eq!(j["sections"][1]["id"], "light");
         assert_eq!(j["sections"][0]["id"], "tags");
