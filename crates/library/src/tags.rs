@@ -40,12 +40,12 @@ pub const CAMERA: TagKind = TagKind {
 };
 
 /// The develop-state tags that are problems: the rest of that vocabulary describes a look, often on purpose (#677).
-pub const PROBLEM_TAGS: [&str; 4] = ["underexposed", "overexposed", "blown-highlights", "crushed-blacks"];
+pub const PROBLEM_TAGS: [&str; 5] = ["underexposed", "overexposed", "blown-highlights", "crushed-blacks", "dark-corners"];
 
 pub const PROBLEMS: TagKind = TagKind {
     id: "problems",
     title: "Problems",
-    note: "From the image-stats pass's measures of the camera's embedded preview, as stored in the catalog (not of the edit): underexposed (mean brightness below 60 of 255) or overexposed (above 195), blown-highlights (5% of the frame at pure white) and crushed-blacks (5% at pure black).",
+    note: "From the image-stats pass's measures of the camera's embedded preview, as stored in the catalog (not of the edit): underexposed (mean brightness below 60 of 255) or overexposed (above 195), blown-highlights (5% of the frame at pure white), crushed-blacks (5% at pure black) and dark-corners (a corner more than 70% darker than the edges beside it: a filter, hood or holder in the way).",
 };
 
 pub const LOOK: TagKind = TagKind {
@@ -130,6 +130,7 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "overexposed" => Some(format!("Overexposed: mean brightness above 195 of 255, {preview}.")),
         "blown-highlights" => Some(format!("Blown highlights: 5% or more of the frame is pure white, {preview}.")),
         "crushed-blacks" => Some(format!("Crushed blacks: 5% or more of the frame is pure black, {preview}.")),
+        "dark-corners" => Some(format!("Corners much darker than the lens explains: a filter, hood or holder in the way, {preview}.")),
         "flat" => Some(format!("Flat: little contrast (brightness spread below 40), {preview}.")),
         "high-contrast" => Some(format!("High contrast: brightness spread above 75, {preview}.")),
         "low-key" => Some(format!("Low-key: more than 60% of the frame is dark, {preview}.")),

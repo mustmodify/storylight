@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// at all: 0) is measured again, from the cached thumbnail, by the next pass
 /// that wants it. Bump when [`measure_rgb`], the image it reads, or a field's
 /// definition changes.
-pub const STATS_VERSION: u32 = 1;
+pub const STATS_VERSION: u32 = 2;
 
 /// A frame's tone, measured once from its 320 px thumbnail. The analysis
 /// record (`analysis::Measured::stats`) and the catalog (`stats_json`) store
@@ -149,8 +149,48 @@ pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ImageStats> {
         r_mean: sr / n,
         g_mean: sg / n,
         b_mean: sb / n,
-        corner_dark: 0.0,
+        corner_dark: corner_dark(rgb),
     })
+}
+
+/// The share of each side a corner or edge patch covers.
+const CORNER_PATCH: f64 = 0.12;
+/// An edge darker than this (of 255) says too little to judge a corner against: a night sky.
+const CORNER_EDGE_MIN: f64 = 50.0;
+
+/// [`ImageStats::corner_dark`]: each corner's patch against the mean of the middles of the two edges beside it; the
+/// worst corner whose edges are bright enough to judge, else 0.
+fn corner_dark(rgb: &image::RgbImage) -> f64 {
+    let (w, h) = (rgb.width() as f64, rgb.height() as f64);
+    let (pw, ph) = ((w * CORNER_PATCH).round().max(1.0), (h * CORNER_PATCH).round().max(1.0));
+    let mean = |x0: f64, y0: f64| -> f64 {
+        let (mut sum, mut n) = (0f64, 0f64);
+        for y in (y0 as u32)..((y0 + ph) as u32).min(rgb.height()) {
+            for x in (x0 as u32)..((x0 + pw) as u32).min(rgb.width()) {
+                let p = rgb.get_pixel(x, y).0;
+                sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                n += 1.0;
+            }
+        }
+        if n == 0.0 { 0.0 } else { sum / n }
+    };
+    // the edge middles: top, bottom, left, right
+    let (mid_x, mid_y) = ((w - pw) / 2.0, (h - ph) / 2.0);
+    let (top, bottom) = (mean(mid_x, 0.0), mean(mid_x, h - ph));
+    let (left, right) = (mean(0.0, mid_y), mean(w - pw, mid_y));
+    let corners = [
+        (mean(0.0, 0.0), top, left),
+        (mean(w - pw, 0.0), top, right),
+        (mean(0.0, h - ph), bottom, left),
+        (mean(w - pw, h - ph), bottom, right),
+    ];
+    corners
+        .iter()
+        .filter_map(|&(c, e1, e2)| {
+            let edge = (e1 + e2) / 2.0;
+            (edge >= CORNER_EDGE_MIN).then(|| (1.0 - c / edge).clamp(0.0, 1.0))
+        })
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
