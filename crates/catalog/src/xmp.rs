@@ -1407,7 +1407,7 @@ mod crop_interop_tests {
         let got = read_sidecar(&media).and_then(|r| r.crs_params).expect("crs settings");
         assert!(got.contains(r#""lens_correction":false"#), "{got}");
 
-        let mut s = state();
+        let mut s = SidecarState { flag: 0, label: None, params_json: None, params_version: 1, caption: None };
         s.params_json = Some(r#"{"exposure":0.5,"lens_correction":true}"#.into());
         let out = fresh_sidecar(&s);
         assert!(out.contains(r#"crs:LensProfileEnable="1""#), "{out}");
