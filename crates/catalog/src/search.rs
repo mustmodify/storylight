@@ -178,11 +178,18 @@ impl Catalog {
         let mut args: Vec<String> = Vec::new();
         let mut wheres: Vec<String> = Vec::new();
         let mut order = format!("{alias}.id DESC");
-        if !terms.long.is_empty() {
+        if !terms.long.is_empty() && kind == SearchKind::Photo && terms.short.is_empty() {
+            // Photos come newest first and relevance would sort every match of a common word ("cr3": 20 ms on 11k photos),
+            // so the index is asked for only the newest `fetch` rowids, which it returns in order.
+            wheres.push(format!("ph.id IN (SELECT rowid FROM photos_fts WHERE photos_fts MATCH ?1 ORDER BY rowid DESC LIMIT {fetch})"));
+            args.push(terms.match_expr());
+        } else if !terms.long.is_empty() {
             sql.push_str(&format!(" JOIN {fts} ON {fts}.rowid = {order_id}"));
             wheres.push(format!("{fts} MATCH ?{}", args.len() + 1));
             args.push(terms.match_expr());
-            order = format!("bm25({fts}), {order_id} DESC");
+            // Relevance ranks the few hundred collections and stacks; for photos it would sort every match of a common
+            // word like "cr3" (20 ms on 11k photos), so they come newest first (the index returns rowids in order).
+            order = if kind == SearchKind::Photo { format!("{order_id} DESC") } else { format!("bm25({fts}), {order_id} DESC") };
         }
         for t in &terms.short {
             wheres.push(format!("instr(lower({columns}), ?{}) > 0", args.len() + 1));
@@ -320,7 +327,7 @@ mod tests {
         assert!(near_words(&w, "lisb").is_empty(), "the start of a word is exact, not a typo");
         assert!(near_words(&w, "zoa").is_empty(), "too short");
         assert!(near_words(&w, "paris").is_empty());
-        assert_eq!(words_of("Caf\u00e9 au lait, 5811 e"), vec!["cafe", "lait", "5811"]);
+        assert_eq!(words_of("Caf\u{e9} au lait, 5811 e"), vec!["cafe", "lait", "5811"]);
     }
 
     #[test]
