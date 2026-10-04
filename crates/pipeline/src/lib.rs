@@ -3349,15 +3349,15 @@ impl Viewport {
         Ok(())
     }
 
-    /// Render with current params. Returns CPU-side encode+submit time in ms
-    /// (the latency the user feels between slider and screen, minus GPU time,
-    /// which at this resolution is negligible).
     /// Wait until the GPU has finished everything submitted so far. A frame's `render()` returns once its work is
     /// submitted; this is what makes a timing include the GPU (a measurement aid: the app never waits here).
     pub fn wait_gpu(&self) -> Result<()> {
         self.device.poll(wgpu::PollType::Wait).map(|_| ()).map_err(|e| anyhow!("gpu poll failed: {e:?}"))
     }
 
+    /// Render with current params. Returns CPU-side encode+submit time in ms
+    /// (the latency the user feels between slider and screen, minus GPU time,
+    /// which at this resolution is negligible).
     pub fn render(&mut self) -> Result<RenderStats> {
         let start = Instant::now();
 
