@@ -4646,7 +4646,7 @@
     try {
       ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");
       ok("Ctrl+P, Alt+P and Cmd+P are not", keyAction({ key: "p", ctrlKey: true }) === null && keyAction({ key: "p", altKey: true }) === null && keyAction({ key: "p", metaKey: true }) === null);
-      ok("...nor Ctrl+C for the cover or Ctrl+X for reject", keyAction({ key: "c", ctrlKey: true }) === null && keyAction({ key: "x", ctrlKey: true }) === null);
+      ok("...nor Ctrl+X for reject, and Ctrl+C is the photo copy (#682), not the cover key", keyAction({ key: "c", ctrlKey: true }) === "photoCopy" && keyAction({ key: "x", ctrlKey: true }) === null);
     } catch (e) {
       results.push({ name: "keyAction modifiers (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -5155,6 +5155,177 @@
     }
   } catch (e) {
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
+    try {
+      {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const body = document.getElementById("library-body");
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, focus: focusFile, sel: new Set(selectedGroupings), fsel: new Set(frameSelection), dev: currentDevelopPath, ctx: typeof developContext === "undefined" ? undefined : developContext, view: activeViewName(), lib: views.library.classList.contains("active"), dvw: views.develop.classList.contains("active"), anv: views.analysis.classList.contains("active") };
+        const mark = window.__SL_CALLS.length;
+        const copies = (n = mark) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "photo_clipboard_set").map((c) => c.args.path);
+        const press = (init = {}, target = document.body) => {
+          const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true, ...init });
+          target.dispatchEvent(ev);
+          return ev;
+        };
+        const hint = () => (document.querySelector(".key-hint") || {}).textContent || "";
+        const setViews = (name) => { for (const k of ["library", "develop", "analysis"]) views[k].classList.toggle("active", k === name); };
+        try {
+          setViews("library");
+          openCollection = openCollection || { name: "c", path: "E:/x" };
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+          const stack = { key: "cp", uuid: "u-cp", is_stack: true, count: 3, start: 0, end: 0, frames, name: "CP", seed: 3 };
+          const single = { key: "cp1", uuid: "u-cp1", is_stack: false, count: 1, start: 1, end: 1, frames: [{ filename: "z.cr3", path: "E:/x/z.cr3", captured: "11:00" }], seed: 5 };
+          const other = { key: "cp2", uuid: "u-cp2", is_stack: true, count: 2, start: 2, end: 2, frames: [{ filename: "y1.cr3", path: "E:/x/y1.cr3" }, { filename: "y2.cr3", path: "E:/x/y2.cr3" }], seed: 7 };
+          groupings = [stack, single, other];
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          selectedGroupings.clear();
+          frameSelection.clear();
+          ok("the keymap has Copy photo to clipboard on Ctrl+C, with a name", KEYMAP.photoCopy.includes("ctrl+c") && /clipboard/i.test(KEYMAP_LABELS.photoCopy));
+          ok("Ctrl+Shift+C is still Copy settings", keyAction(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true })) === "copySettings");
+
+          // the collection grid
+          press();
+          ok("with nothing selected in the collection Ctrl+C copies nothing", copies().length === 0);
+          selectedGroupings.add("cp1");
+          let n = window.__SL_CALLS.length;
+          const ev = press();
+          await wait(20);
+          ok("one selected single photo is copied", copies(n).join() === "E:/x/z.cr3" && ev.defaultPrevented, copies(n).join());
+          selectedGroupings.clear();
+          selectedGroupings.add("cp");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          const topSheet = document.querySelector('.grouping[data-key="cp"] .sheet:last-child img').dataset.path;
+          ok("one selected stack copies its cover, the picture on its tile", copies(n).length === 1 && copies(n)[0] === topSheet, `${copies(n)} vs ${topSheet}`);
+          selectedGroupings.add("cp2");
+          n = window.__SL_CALLS.length;
+          const many = press();
+          await wait(20);
+          ok("two selected: nothing is copied, and the hint says why", copies(n).length === 0 && /Select one photo/.test(hint()) && many.defaultPrevented, hint());
+          selectedGroupings.clear();
+
+          // a text field and a text selection keep the browser's copy
+          const input = document.createElement("input");
+          document.body.appendChild(input);
+          selectedGroupings.add("cp1");
+          n = window.__SL_CALLS.length;
+          const inField = press({}, input);
+          await wait(20);
+          ok("focus in a text field leaves Ctrl+C to the browser", copies(n).length === 0 && !inField.defaultPrevented);
+          input.remove();
+          const para = document.createElement("p");
+          para.id = "cp-sel";
+          para.style.userSelect = "text"; // the page itself does not let text be selected
+          para.textContent = "some words";
+          document.body.appendChild(para);
+          const range = document.createRange();
+          range.selectNodeContents(para);
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+          n = window.__SL_CALLS.length;
+          const withText = press();
+          await wait(20);
+          ok("selected text on the page keeps Ctrl+C for the text", copies(n).length === 0 && !withText.defaultPrevented);
+          window.getSelection().removeAllRanges();
+          para.remove();
+          selectedGroupings.clear();
+
+          // the drawer
+          expandStack(stack, null);
+          focusFile = "b.cr3";
+          frameSelection.clear();
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("in the drawer with nothing selected the cursor's frame is copied", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          frameSelection.add("c.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with one frame selected, that frame", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          frameSelection.add("a.cr3");
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("...with two selected, nothing and the hint", copies(n).length === 0 && /Select one photo/.test(hint()));
+          frameSelection.clear();
+
+          // preview-view and full-view show a photo of their own
+          previewViewOpen("E:/x/a.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("preview-view copies the photo it shows", copies(n).join() === "E:/x/a.cr3", copies(n).join());
+          previewViewClose();
+          fullViewOpen("E:/x/b.cr3", stack);
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("full-view copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+          fullViewClose(false);
+          removeLoupe();
+
+          // Develop and Analysis
+          setViews("develop");
+          currentDevelopPath = "E:/x/c.cr3";
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("Develop copies the open photo", copies(n).join() === "E:/x/c.cr3", copies(n).join());
+          ok("...and says it is copying, then that it copied", /Copied to the clipboard \(2560 px, with edits\)/.test(hint()), hint());
+          setViews("analysis");
+          developContext = { collection: openCollection, frames, index: 1, g: stack };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(20);
+          ok("Analysis copies the photo it shows", copies(n).join() === "E:/x/b.cr3", copies(n).join());
+
+          // a failure says so in plain words
+          window.__SL_INVOKE_FAIL = { photo_clipboard_set: "another program is using the clipboard" };
+          n = window.__SL_CALLS.length;
+          press();
+          await wait(40);
+          ok("a failed copy says why", /Couldn't copy: another program is using the clipboard/.test(hint()), hint());
+          delete window.__SL_INVOKE_FAIL;
+
+          // other screens: the key is the page's
+          setViews("none");
+          n = window.__SL_CALLS.length;
+          const elsewhere = press();
+          await wait(20);
+          ok("on a screen with no photo Ctrl+C is left alone", copies(n).length === 0 && !elsewhere.defaultPrevented);
+        } finally {
+          delete window.__SL_INVOKE_FAIL;
+          window.getSelection().removeAllRanges();
+          removeLoupe();
+          previewViewClose();
+          document.querySelectorAll(".key-hint").forEach((x) => x.remove());
+          body.innerHTML = saved.html;
+          openCollection = saved.coll;
+          groupings = saved.groupings;
+          focusFile = saved.focus;
+          selectedGroupings.clear();
+          saved.sel.forEach((k) => selectedGroupings.add(k));
+          frameSelection.clear();
+          saved.fsel.forEach((k) => frameSelection.add(k));
+          currentDevelopPath = saved.dev;
+          if (saved.ctx !== undefined) developContext = saved.ctx;
+          views.library.classList.toggle("active", saved.lib);
+          views.develop.classList.toggle("active", saved.dvw);
+          views.analysis.classList.toggle("active", saved.anv);
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, saved.flags);
+          window.__SL_CALLS.splice(mark);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "copy the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- naming a draft is ONE held request, filed under the collection it was typed in (#321) ----
@@ -5899,7 +6070,7 @@
         ok("the palette has the words copy and paste, for the two commands", PALETTE_WORDS.some((w) => w.words.includes("copy") && w.command === "develop.copy.open") && PALETTE_WORDS.some((w) => w.words.includes("paste") && w.command === "develop.paste.run"));
         ok("they have names in the keymap editor", KEYMAP_LABELS.copySettings === "Copy settings" && KEYMAP_LABELS.pasteSettings === "Paste settings");
         ok("Ctrl+Shift+C reads as the copy action, Ctrl+Shift+V as paste", keyAction(ev("C", { ctrlKey: true, shiftKey: true })) === "copySettings" && keyAction(ev("v", { ctrlKey: true, shiftKey: true })) === "pasteSettings");
-        ok("Ctrl+C alone is nobody's, and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === null && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
+        ok("Ctrl+C alone is the photo copy (#682), and the bare keys are as they were (C covers, Shift+P picks)", keyAction(ev("c", { ctrlKey: true })) === "photoCopy" && keyAction(ev("c")) === "cover" && keyAction(ev("P", { shiftKey: true })) === "pick");
         ok("a combo reads on screen as words", keyLabel("ctrl+shift+c") === "Ctrl+Shift+C" && keyLabel("p") === "P");
         // rebinding: the old combo goes, the new one works
         setKeyBinding("copySettings", ["ctrl+alt+k"]);
@@ -9793,14 +9964,17 @@
       ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
       ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
-      ok("an ungraded value shows a dash for its grade", cell("near_white", ".an-grade") === "\u2014");
+      ok("a graded measure that could not be measured shows a dash for its grade", cell("blown_share", ".an-grade") === "\u2014");
+      ok("an ungraded row has no grade cell, in a mixed subsection too", !rowOf("near_white").querySelector(".an-grade") && !!rowOf("blown_largest").querySelector(".an-grade"));
+      ok("a section with no graded row has no grade cells at all, nor a Grade header", !document.querySelector('#analysis-panel [data-section="library"] .an-grade, #analysis-panel [data-section="library"] .an-gradehead'));
+      ok("a block with graded rows has one Grade header over them, and the global column header is gone", document.querySelectorAll('#analysis-panel [data-section="light"] .an-gradehead').length === 1 && !document.querySelector("#analysis-panel .an-head"));
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
       ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
       ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
       const tagsCard = document.querySelector('#analysis-panel [data-section="tags"]');
       const chipEls = () => [...tagsCard.querySelectorAll(".an-chip")];
       ok("the Tags card is one line of chips in the report's order, escaped", chipEls().map((c) => c.textContent).join("|") === "underexposed|person|face|dog|<b>|muted|wide" && !tagsCard.querySelector("b"), chipEls().map((c) => c.textContent).join("|"));
-      ok("...with no name, value or grade cells, and the column header comes after it", !tagsCard.querySelector(".an-name, .an-grade, .an-row") && !!document.querySelector("#analysis-panel .an-head") && tagsCard.compareDocumentPosition(document.querySelector("#analysis-panel .an-head")) & Node.DOCUMENT_POSITION_FOLLOWING);
+      ok("...with no name, value or grade cells, and no column header", !tagsCard.querySelector(".an-name, .an-grade, .an-row, .an-gradehead"));
       const colour = (tag) => getComputedStyle(chipEls().find((c) => c.textContent === tag)).color;
       const four = ["underexposed", "person", "muted", "wide"].map(colour);
       ok("problem, detected, look and camera chips are four different colours", new Set(four).size === 4, four.join(" | "));
@@ -10120,12 +10294,12 @@
         views.library.classList.remove("active");
         views.develop.classList.add("active");
         r.open("pick");
-        ok("hover: in Develop the strip stays in the flow, so the photo's window follows it down", getComputedStyle(el).position !== "fixed" && el.classList.contains("push"), getComputedStyle(el).position);
+        ok("hover: in Develop the strip hovers too", getComputedStyle(el).position === "fixed", getComputedStyle(el).position);
         r.key("Escape");
         views.develop.classList.remove("active");
         views.library.classList.add("active");
         r.open("pick");
-        ok("hover: back in Library it hovers again", getComputedStyle(el).position === "fixed" && !el.classList.contains("push") && pageTop() === before);
+        ok("hover: back in Library it hovers, and no hole is cut in the photo", getComputedStyle(el).position === "fixed" && pageTop() === before);
         r.key("Escape");
       } finally {
         sel.value = "top";
@@ -10182,7 +10356,7 @@
       results.push({ name: "palette grid (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- in Develop the strip pushes the page down, and a command means the open photo (#528 B) ---
+    // --- in Develop the strip hovers over the photo through a hole in its window, and a command means the open photo (#528 B, #683) ---
     try {
       const r = paletteRig();
       const savedPath = currentDevelopPath;
@@ -10193,13 +10367,21 @@
         viewportOverlays.clear(); // an earlier check's overlay would hold the photo hidden (all zeros)
         await wait(50);
         const h0 = viewportEl.getBoundingClientRect().height;
+        const cuts = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_cutout").map((c) => c.args);
+        const c0 = cuts().length;
         r.slash();
         await wait(100);
         const h1 = viewportEl.getBoundingClientRect().height;
-        ok("develop: opening the strip shrinks the viewport placeholder", r.isOpen() && h1 < h0, `${h0} -> ${h1}`);
-        // The native photo follows by main.js's own ResizeObserver on the placeholder (the plan asserts on the
-        // placeholder's rect, not the native window; the observer needs rendered frames, which a loaded
-        // machine does not always give a headless page).
+        ok("develop: opening the strip does not move or shrink the photo", r.isOpen() && h1 === h0, `${h0} -> ${h1}`);
+        // The native window cannot be painted over, so the strip's rectangle is cut out of it (#683).
+        const pr = document.getElementById("palette").getBoundingClientRect();
+        const last = cuts().slice(c0).pop();
+        ok("develop: the strip's rectangle is sent as the hole in the photo's window", !!last && last.x === pr.x && last.y === pr.y && last.w === pr.width && last.h === pr.height, JSON.stringify([last, pr]));
+        r.type("pick");
+        await wait(100);
+        const grown = document.getElementById("palette").getBoundingClientRect();
+        const last2 = cuts().slice(c0).pop();
+        ok("develop: the hole follows the list as it changes", grown.height !== pr.height && last2.h === grown.height, `${pr.height} -> ${grown.height} / ${last2 && last2.h}`);
         r.type("pick 5812");
         ok("develop: only the open photo can be named", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
         const n0 = sent("photo.flag.set").length;
@@ -10208,7 +10390,8 @@
         const s = sent("photo.flag.set").slice(n0);
         ok("develop: . is the open photo", s.length === 1 && JSON.stringify(s[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "reject" }), JSON.stringify(s.map((x) => x.args.payload)));
         await wait(100);
-        ok("develop: closing the strip gives the page back", !r.isOpen() && Math.abs(viewportEl.getBoundingClientRect().height - h0) < 1, `${viewportEl.getBoundingClientRect().height} vs ${h0}`);
+        const closed = cuts().slice(c0).pop();
+        ok("develop: closing the strip closes the hole", !r.isOpen() && !!closed && closed.x === null && closed.w === null, JSON.stringify(closed));
       } finally {
         currentDevelopPath = savedPath;
         r.done();

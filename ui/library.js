@@ -322,6 +322,8 @@ const KEYMAP = {
   // From the stack drawer, preview-view and full-view: the next stack (its first photo) and the previous one (its last).
   nextStack: ["ctrl+ArrowRight"],
   prevStack: ["ctrl+ArrowLeft"],
+  // The photo on the screen, with its edits, to the clipboard (#682). Text still copies as text: see photoCopyKey.
+  photoCopy: ["ctrl+c"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -439,6 +441,7 @@ const KEYMAP_LABELS = {
   eyedropper: "White balance eyedropper",
   nextStack: "Next stack",
   prevStack: "Previous stack",
+  photoCopy: "Copy photo to clipboard",
 };
 
 /// The drawer's flag legend, "P pick  X reject  U clear", from the keymap so it says what the keys really are.
@@ -3453,6 +3456,79 @@ window.addEventListener(
     e.preventDefault();
     e.stopImmediatePropagation();
     goToStack(act === "nextStack" ? 1 : -1);
+  },
+  true
+);
+
+// ------------------------------------------------------------------ copy the photo (#682)
+// Ctrl+C on the photo that is on the screen puts it on the clipboard, as Storylight shows it (edits and crop), 2560 px
+// on the long edge, as a bitmap and a PNG: `photo_clipboard_set`. One photo only; text keeps its own copy.
+
+/// The photo Ctrl+C means on the screen that is showing: `{ path }`, `{ many: true }` for several selected, or `{}`
+/// when nothing is there to copy.
+function photoToCopy() {
+  if (views.develop.classList.contains("active")) return currentDevelopPath ? { path: currentDevelopPath, develop: true } : {};
+  if (views.analysis.classList.contains("active")) {
+    const f = typeof developContext !== "undefined" && developContext ? developContext.frames[developContext.index] : null;
+    return f ? { path: f.path } : {};
+  }
+  if (!views.library.classList.contains("active")) return {};
+  if (fullViewIsOpen()) return { path: fullView.frames[fullView.index].path };
+  if (previewViewIsOpen()) return { path: previewView.path };
+  if (document.querySelector(".stack-loupe:not(.leaving)")) {
+    // the drawer: the one selected frame, or the cursor's when nothing is selected
+    const sel = [...frameSelection];
+    if (sel.length > 1) return { many: true };
+    const frame = loupeFrames.find((f) => f.filename === (sel[0] || focusFile));
+    return frame ? { path: frame.path } : {};
+  }
+  // the collection: one selected photo, or one selected stack (the picture on its tile)
+  const keys = [...selectedGroupings];
+  if (keys.length > 1) return { many: true };
+  const g = keys.length ? groupings.find((x) => x.key === keys[0]) : null;
+  if (!g || !g.frames.length) return {};
+  const sheets = stackCardSheets(g);
+  return sheets.length ? { path: sheets[sheets.length - 1] } : {};
+}
+
+/// Copy `path`'s picture to the clipboard, with a toast for each stage.
+async function copyPhotoToClipboard({ path, develop }) {
+  showKeyHint("Copying\u2026");
+  try {
+    // an edit still waiting for its save (the 400 ms delay) belongs in the copy
+    if (develop && typeof flushDevelopSave === "function") {
+      flushDevelopSave();
+      await writesSettled(path);
+    }
+    const r = await invoke("photo_clipboard_set", { path });
+    showKeyHint(`Copied to the clipboard (${Math.max(r.width, r.height)} px, with edits)`);
+  } catch (e) {
+    showKeyHint(`Couldn't copy: ${String(e).replace(/^Error: /, "")}`);
+    slog(`copy to the clipboard failed: ${e}`, "warn");
+  }
+}
+
+/// Is Ctrl+C meant for text? In a field, or with some text selected on the page, the browser's copy keeps the key.
+function textOwnsCopy(e) {
+  if (e.target && e.target.matches && e.target.matches("input, textarea, select, [contenteditable]")) return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!sel && !sel.isCollapsed && String(sel).length > 0;
+}
+
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (keymapCapture) return; // the keyboard editor is listening for a key: it takes this one
+    if (keyAction(e) !== "photoCopy") return;
+    if (textOwnsCopy(e)) return;
+    const what = photoToCopy();
+    if (what.many) {
+      e.preventDefault();
+      return void showKeyHint("Select one photo to copy");
+    }
+    if (!what.path) return; // nothing here to copy: the key is the page's
+    e.preventDefault();
+    copyPhotoToClipboard(what);
   },
   true
 );

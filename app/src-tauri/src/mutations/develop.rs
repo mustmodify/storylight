@@ -142,7 +142,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 /// one of them. Geometry (the crop and the turns) is not on unless asked for: the same crop on another photo is rarely wanted.
 pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("light", "Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"]),
-    ("colour", "Colour", &["temp", "tint", "vibrance", "saturation", "profile"]),
+    ("colour", "Color", &["temp", "tint", "vibrance", "saturation", "profile"]),
     ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"]),
@@ -345,7 +345,7 @@ fn label_preset(name: &str, n: usize, actor: Actor) -> String {
     }
 }
 
-/// "Paste Light, Colour on 8 photos".
+/// "Paste Light, Color on 8 photos".
 fn label_paste(groups: &[&str], n: usize, actor: Actor) -> String {
     let what = format!("Paste {} on {} photo{}", groups.join(", "), n, if n == 1 { "" } else { "s" });
     match actor {

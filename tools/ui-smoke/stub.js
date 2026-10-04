@@ -61,6 +61,7 @@ const CANNED = {
     is_raw: true,
   },
   set_params: { latency_ms: 1 },
+  photo_clipboard_set: { width: 2560, height: 1707 },
   ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   // A scan of the card (the Import screen re-reads an event's record with it once
   // the background verify ends): no events. A check sets CANNED.ingest_scan to
@@ -80,7 +81,7 @@ const CANNED = {
     sections: [
       {
         id: "tags", title: "Tags", subsections: [], chips: true, rows: [
-          { id: "tags", name: "Tags", unit: null, grade: null, note: null, value: [
+          { id: "tags", name: "Tags", unit: null, graded: false, grade: null, note: null, value: [
             { tag: "underexposed", group: "problems", tip: "Underexposed: mean brightness below 60 of 255, measured on the camera's embedded preview, not on your edit.", boxes: null },
             { tag: "person", group: "detected", tip: "Person: the person detector found at least one.", boxes: "person" },
             { tag: "face", group: "detected", tip: "Face: the face detector found at least one.", boxes: "face" },
@@ -95,15 +96,16 @@ const CANNED = {
         id: "light", title: "Light", rows: [],
         subsections: [
           { id: "light-blown", title: "Blown out", subsections: [], rows: [
-            { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", grade: 2.1, note: "on the preview" },
-            { id: "near_white", name: "Near-white pixels", value: 6, unit: "% of frame", grade: null, note: null },
+            { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", graded: true, grade: 2.1, note: "on the preview" },
+            { id: "blown_share", name: "Blown pixels", value: null, unit: "% of frame", graded: true, grade: null, note: null },
+            { id: "near_white", name: "Near-white pixels", value: 6, unit: "% of frame", graded: false, grade: null, note: null },
           ] },
         ],
       },
       {
         id: "library", title: "In your library", subsections: [], rows: [
-          { id: "flag", name: "Flag", value: "pick", unit: null, grade: null, note: null },
-          { id: "lens", name: "Lens", value: null, unit: null, grade: null, note: null },
+          { id: "flag", name: "Flag", value: "pick", unit: null, graded: false, grade: null, note: null },
+          { id: "lens", name: "Lens", value: null, unit: null, graded: false, grade: null, note: null },
         ],
       },
     ],

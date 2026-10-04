@@ -1,20 +1,21 @@
 # One Lightroom session: every export the calibration work needs
 
-**For JW.** Tech Lead, 2026-09-20. This replaces question 170 (the Blacks
+**For JW.** (What we do with the files: [lightroom-calibration.md](lightroom-calibration.md).) Tech Lead, 2026-09-20. This replaces question 170 (the Blacks
 batch), so you sit down in Lightroom once instead of five times. It collects:
 
 | Batch | For | Exports | Needed |
 |---|---|---|---|
 | A | #543 slider calibration, Blacks | 6 | yes |
 | A+ | #543, the other five Light sliders | 30 | if you have time |
-| B | #604 lens corrections, one photo per lens | 8 | yes |
+| B | #604 lens corrections, one photo per lens | 10 (12) | yes |
 | C | #71 Auto, Lightroom's Auto on 28 photos | 28 | yes |
 | D | #78 sharpening and noise reduction | 11 | yes |
 | E | #76 demosaic, 1:1 comparison | 3 | yes |
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 | G | #544 baseline exposure at four ISOs | 4 | yes |
+| H | #543 the slider ends, -100 and +100 | 28 | yes (small, quick) |
 
-61 exports are needed, 91 with A+. Nothing here is urgent: the builds that use
+91 exports are needed, 121 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
@@ -112,14 +113,18 @@ Thirty files. Skipping them costs a later session, nothing else.
 
 ## B. Lens corrections (#604)
 
-One photo per lens you shoot most, each at the lens's widest focal length:
+JW's own 2026 shots use two lenses (the safari rentals are already processed
+and Biltmore is not in the catalog), so three photos, plus an optional fourth for
+vignetting:
 
 | Lens | Raw |
 |---|---|
-| RF15-35mm F2.8 L IS USM, at 15 mm | `E:\Photography\2026\Maple Morning 25\_T1A8651.CR3` |
-| Canon EF 70-200mm f/4L, at 70 mm | `E:\Photography\2026\Maple Morning 25\_T1A8255.CR3` |
-| RF24-105mm F4 L IS USM, at 24 mm | `E:\Photography\2025\Safari\BH1A2824.CR3` |
-| RF100-500mm F4.5-7.1 L IS USM, at 100 mm | `E:\Photography\2025\Safari\BH1A0950.CR3` |
+| RF15-35mm F2.8 L IS USM, at 15 mm | `E:\Photography6\Clover Fair 26\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
+| RF15-35mm F2.8 L IS USM, at 35 mm | `E:\Photography6\Clover Fair 26\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
+| RF15-35mm F2.8 L IS USM, at 25 mm | `E:\Photography\2026\Clover Fair 26\_T1A7420.CR3` (plank wall across the top, wall edge at the right) |
+| Canon EF 70-200mm f/4L, at 70 mm | `E:\Photography6\Pisgah Walk, Oct 11, 2026\_T1A1176.CR3` (tree trunks at the right edge) |
+| Canon EF 70-200mm f/4L, at 200 mm | `E:\Photography\2026\Pisgah Walk, Oct 11, 2026\_T1A0983.CR3` (a monarch on clover against an even blurred background; for vignetting and CA, there is no straight line and the distortion is small) |
+| optional: RF15-35 at 15 mm, f/16 | `E:\Photography6\Juniper Picnic 91, 2026\_T1A5907.CR3` (even sky, for vignetting) |
 
 **Swap any of these** for another photo from the same lens at the same focal
 length if it has no straight line near the edge of the frame (a roofline, a
@@ -133,42 +138,52 @@ Two exports each, from zeroed. Folder `B-lens`:
 | Profile Corrections **on** and Remove Chromatic Aberration **on** (the profile Lightroom picks) | `<raw> lens on.jpg` |
 | Both off | `<raw> lens off.jpg` |
 
-Eight files.
+Ten files, twelve with the optional photo.
 
 ## C. Lightroom's Auto (#71)
 
 28 raws from different kinds of shoot: sunrise, night, fireworks, indoor
-concerts and ceremonies, portraits, prom, waterfalls, snow, birds, safari,
-flowers, sunset. For each one: start from zeroed **with Profile Corrections on**
-(as JW's own zeroed export of _T1A7407 had it; Storylight's lens correction,
-#604, matches it), then press **Auto** in the Basic panel once. Nothing else.
-If it's easy, also export a second copy with Auto White Balance and then Auto,
-as `<raw> auto wb auto.jpg`: data for the separate Auto WB button. JW's own
-names `<raw> auto slider.jpg` and `<raw> auto wb auto slider.jpg` (his
-_T1A7407 example, 2026-09-20) are fine too. Export as `<raw> auto.jpg` to `C-auto`.
+concerts and ceremonies, portraits, prom, waterfalls, snow, birds, flowers,
+sunset. All are from folders that are in your Lightroom catalog (the lent
+Safari lenses are left out).
+
+For each one: start from zeroed **with Profile Corrections ON** (and Remove
+Chromatic Aberration on), the opposite of the other batches. Lens correction is
+Storylight's default (JW's ruling #688), Storylight's Auto runs after it, and
+the #71 plan scores each export by its own `crs:LensProfileEnable`. Then press
+**Auto** in the Basic panel once. Nothing else. Export as `<raw> auto.jpg` to
+the one export folder (no subfolder).
+
+If it's easy, also export a second copy, **in this order: Auto White Balance
+first, then Auto**, as `<raw> auto wb auto.jpg` (data for the separate Auto WB
+button). The order matters, you found: Auto then Auto WB gives a different
+result from Auto WB then Auto, because the white balance changes the pixels
+Auto optimises on. Storylight's Auto-tone (#71) runs on white-balanced pixels in
+that same order, Auto WB first. Your own names `<raw> auto slider.jpg` and
+`<raw> auto wb auto slider.jpg` are fine too.
 
 | Folder under E:\Photography | Raws |
 |---|---|
 | 2026\Juniper Picnic 91, 2026 | _T1A5864, _T1A5917 |
 | 2026\Willow Rally 71 | _T1A7295, _T1A7299 |
-| 2025\Willow Ramble 46 | _T1A7747, _T1A7791 |
+| 2026\Blue Ridge Ruby Conf 2026 | _T1A3443, _T1A3547 |
 | 2026\July Fourth Fireworks | _T1A5365, _T1A5377 |
-| 2026\Asheville Oak Chorus March 2026 | _T1A0517, _T1A0748 |
+| 2026\Clover Fair 26 | _T1A7620, _T1A7846 |
 | 2026\Gertrude Award Ceremony | _T1A3152, _T1A3247 |
-| 2026\Witchy Photo Shoot with Jo | _T1A0600, _T1A9401 |
+| 2026\Lighting Class March 21 2026 | _T1A1037, _T1A1147 |
 | 2026\PRHS Prom 2026 | _T1A3865, _T1A4053 |
-| 2025\Elk Falls | _T1A7673, _T1A7686 |
-| 2026\Maple Morning 25 | _T1A8263, _T1A8461 |
+| 2026\Estatoe Falls with Meadow Wardens | _T1A9034, _T1A9048 |
+| 2026\DuPond Frozen January 2026 | _T1A8748, _T1A8838 |
 | 2026\Alderbrook Beach Bird Sanctuary | _T1A4883-2, _T1A5053 |
-| 2025\Safari | BH1A2541, BH1A5088 |
+| 2026\Beach Trip June 2026 | _T1A4357, _T1A5230 |
 | 2026\Roadside Flowers | _T1A8270, _T1A8339 |
 | 2026\Craggy Sunset June 23, 2026 | _T1A5273, _T1A5300 |
 
-All are `.CR3`. These were picked by position in each folder, not by looking
-at them. **Swap any that's a test shot, a duplicate or a near-black frame**
-for a neighbour from the same shoot, and keep its own file name. The "All
-Metadata" setting puts Lightroom's Auto values in each JPEG, so nothing else
-needs saving.
+All are `.CR3` and exist on the drive. They were picked by position in each
+folder, not by looking at them. **Swap any that's a test shot, a duplicate or a
+near-black frame** for a neighbour from the same shoot, and keep its own file
+name. The "All Metadata" setting puts Lightroom's Auto values in each JPEG, so
+nothing else needs saving.
 
 ## D. Sharpening and noise reduction (#78)
 
@@ -259,6 +274,32 @@ your folders. Before you export, glance at the virtual copy's Basic panel: every
 slider at 0 (an earlier "zeroed" turned out not to be).
 
 Four files.
+
+## H. Slider ends: -100 and +100 (#543)
+
+The Lightroom slider tables are measured at -60 to +80 and extend to the ends
+by a guess from the last two points, so the ends are the least certain part.
+Two raws that are already in your Lightroom catalog (the sunrise and the bird),
+the same zeroed start as batch A (their `zeroed` / base exports are in the
+folder). One slider at a time, the others at 0, and each slider at **-100 and
++100**:
+
+- `E:\Photography6\Meadow Rally 55, 2026\_T1A4597-2.CR3`
+- `E:\Photography6\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+
+| Slider | Values | File name |
+|---|---|---|
+| Blacks | -100, +100 | `<raw> end blacks -100.jpg` |
+| Whites | -100, +100 | `<raw> end whites +100.jpg` |
+| Shadows | -100, +100 | `<raw> end shadows -100.jpg` |
+| Highlights | -100, +100 | `<raw> end highlights +100.jpg` |
+| Contrast | -100, +100 | `<raw> end contrast -100.jpg` |
+| Vibrance | -100, +100 | `<raw> end vibrance +100.jpg` |
+| Saturation | -100, +100 | `<raw> end saturation -100.jpg` |
+
+Fourteen files per raw, 28 in all, into the one folder; the `end <slider>
+<value>` text in the name is what the builder reads (the embedded settings
+confirm the value). Virtual copies, same export preset as every batch.
 
 ## When you're done
 

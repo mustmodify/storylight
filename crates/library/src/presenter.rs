@@ -9,10 +9,16 @@
 //! knowing any section, so a new section or row is a change here only.
 //!
 //! The report shows every number we produce, graded or not. A grade is on the
-//! 0 (worst) to 4 (best) scale of the rest of the app, and is `None` for a value
-//! nothing grades; the view shows a dash. A value that could not be measured is
-//! also `None` (a frame that won't decode has a report full of dashes, not an
-//! error).
+//! 0 (worst) to 4 (best) scale of the rest of the app. Whether a measure is graded at all is a property of the row
+//! ([`Row::graded`], set by the presenter, #678), separate from the grade's value: a graded measure that could not
+//! be measured has `graded: true` and no grade (the view shows a dash); a measure nothing grades has `graded: false`
+//! and no grade cell. A value that could not be measured is `None` (a frame that won't decode has a report full of
+//! dashes, not an error).
+//!
+//! ORDER (#678): in every section and subsection the graded rows come first, as one block, then the ungraded ones,
+//! each block in the presenter's own order. [`section`] does it for every section a presenter builds, so a new one
+//! follows the rule without thinking about it. A presenter that must keep an order for a reason would say so here
+//! with the reason; none does yet.
 //!
 //! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
 //! which rubric scores which value.
@@ -126,7 +132,10 @@ pub struct Row {
     pub name: String,
     pub value: Option<Value>,
     pub unit: Option<String>,
-    /// 0 (worst) .. 4 (best), or `None` when nothing grades this value.
+    /// Whether this measure is graded at all (#678). The view draws a grade cell only for a graded row; a graded row
+    /// whose grade is `None` could not be measured, and shows a dash.
+    pub graded: bool,
+    /// 0 (worst) .. 4 (best), or `None` when nothing grades this value or it could not be measured.
     pub grade: Option<f32>,
     /// What it measures and how, for a tooltip.
     pub note: Option<String>,
@@ -380,13 +389,40 @@ pub fn photo_report(path: &str, stored: Stored) -> Report {
 // ---------------------------------------------------------------- row helpers
 
 
-fn row(id: &str, name: &str, value: Option<f64>, unit: &str, grade: Option<f32>, note: &str) -> Row {
+/// A row's grade and whether the measure is graded at all (#678): what [`graded`] makes, or `None` for a measure
+/// nothing grades.
+#[derive(Clone, Copy)]
+struct Grade {
+    graded: bool,
+    value: Option<f32>,
+}
+
+trait IntoGrade {
+    fn into_grade(self) -> Grade;
+}
+
+impl IntoGrade for Grade {
+    fn into_grade(self) -> Grade {
+        self
+    }
+}
+
+/// `None`: nothing grades this measure. (`Some` is a grade already worked out.)
+impl IntoGrade for Option<f32> {
+    fn into_grade(self) -> Grade {
+        Grade { graded: self.is_some(), value: self }
+    }
+}
+
+fn row(id: &str, name: &str, value: Option<f64>, unit: &str, grade: impl IntoGrade, note: &str) -> Row {
+    let grade = grade.into_grade();
     Row {
         id: id.into(),
         name: name.into(),
         value: value.map(Value::Num),
         unit: (!unit.is_empty()).then(|| unit.to_string()),
-        grade,
+        graded: grade.graded,
+        grade: grade.value,
         note: (!note.is_empty()).then(|| note.to_string()),
     }
 }
@@ -403,13 +439,15 @@ fn objects_text(s: &crate::subjects::Subjects) -> String {
         .join("; ")
 }
 
-fn text_row(id: &str, name: &str, value: Option<String>, grade: Option<f32>, note: &str) -> Row {
+fn text_row(id: &str, name: &str, value: Option<String>, grade: impl IntoGrade, note: &str) -> Row {
+    let grade = grade.into_grade();
     Row {
         id: id.into(),
         name: name.into(),
         value: value.map(Value::Text),
         unit: None,
-        grade,
+        graded: grade.graded,
+        grade: grade.value,
         note: (!note.is_empty()).then(|| note.to_string()),
     }
 }
@@ -423,14 +461,18 @@ fn round(v: f64, places: i32) -> f64 {
     (v * k).round() / k
 }
 
-/// A row's grade: what `rubric` scores the value, `None` when there is no value.
-/// Every grade in the report comes through here.
-fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Option<f32> {
-    rubric.score(Quantity::new(value?, rubric.unit())).map(Score::get)
+/// A row's grade: what `rubric` scores the value, with no value when there is nothing to score. The row is graded
+/// either way (#678). Every grade in the report comes through here.
+fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Grade {
+    Grade { graded: true, value: value.and_then(|v| rubric.score(Quantity::new(v, rubric.unit()))).map(Score::get) }
 }
 
-fn section(id: &str, title: &str, rows: Vec<Row>, subsections: Vec<Section>) -> Section {
-    Section { id: id.into(), title: title.into(), rows, subsections, chips: false }
+/// A section, its rows with the graded ones first as one block (a stable split: each block keeps the presenter's
+/// order), and the same inside every subsection (#678).
+fn section(id: &str, title: &str, mut rows: Vec<Row>, subsections: Vec<Section>) -> Section {
+    let (mut first, rest): (Vec<Row>, Vec<Row>) = rows.drain(..).partition(|r| r.graded);
+    first.extend(rest);
+    Section { id: id.into(), title: title.into(), rows: first, subsections, chips: false }
 }
 
 // ------------------------------------------------------------------- sections
@@ -1149,6 +1191,7 @@ impl SectionPresenter for Tags {
             name: "Tags".into(),
             value: (!chips.is_empty()).then_some(Value::Chips(chips)),
             unit: None,
+            graded: false,
             grade: None,
             note: None,
         };
@@ -1265,6 +1308,50 @@ mod tests {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
             }
         }
+    }
+
+    /// #678: in every section and subsection of a fully measured frame, no ungraded row comes before a graded one
+    /// (no presenter documents an override), and the order inside each block is the presenter's.
+    #[test]
+    fn graded_rows_come_first_in_every_section_and_subsection() {
+        fn check(s: &Section, frame: &str) {
+            let first_ungraded = s.rows.iter().position(|r| !r.graded);
+            if let Some(i) = first_ungraded {
+                assert!(s.rows[i..].iter().all(|r| !r.graded), "{frame}: {} has a graded row after an ungraded one: {:?}", s.id, s.rows.iter().map(|r| (r.id.as_str(), r.graded)).collect::<Vec<_>>());
+            }
+            for sub in &s.subsections {
+                check(sub, frame);
+            }
+        }
+        let with_people = with_subjects(vec![person(0.9, 0.0)], vec![]);
+        for (name, m) in [("plain", measured()), ("with a person", with_people)] {
+            let r = report(m);
+            for s in &r.sections {
+                check(s, name);
+            }
+        }
+        // and the split is stable: Light's graded rows keep their relative order
+        let r = report(measured());
+        let light: Vec<&str> = sec(&r, "light").rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(light.first().copied(), Some("exposure_score"), "{light:?}");
+    }
+
+    /// #678: whether a measure is graded is the row's own property. A graded measure that could not be measured
+    /// keeps `graded` with no grade (the view shows a dash); a measure nothing grades is not graded.
+    #[test]
+    fn a_graded_measure_that_could_not_be_measured_stays_graded_with_no_grade() {
+        let r = report(Measured::default());
+        let light = sec(&r, "light");
+        let largest = find(light, "blown_largest").unwrap();
+        assert!(largest.graded && largest.grade.is_none() && largest.value.is_none(), "{largest:?}");
+        let exposure = find(light, "exposure_score").unwrap();
+        assert!(exposure.graded && exposure.grade.is_none());
+        let near_white = find(light, "near_white").unwrap();
+        assert!(!near_white.graded && near_white.grade.is_none(), "nothing grades near-white: {near_white:?}");
+        let r = report(measured());
+        assert!(find(sec(&r, "light"), "exposure_score").unwrap().graded);
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(json["sections"][1]["rows"][0]["graded"].is_boolean(), "the view reads the flag: {json}");
     }
 
     #[test]
@@ -1567,7 +1654,7 @@ mod tests {
         assert_eq!(order.iter().position(|s| *s == "tone"), Some(order.iter().position(|s| *s == "light").unwrap() + 1), "{order:?}");
         let tone = sec(&r, "tone");
         let ids: Vec<_> = tone.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["tone_hi_clip", "tone_lo_clip", "tone_mean", "tone_spread", "tone_std", "tone_bright", "tone_dark", "tone_colourfulness"]);
+        assert_eq!(ids, ["tone_hi_clip", "tone_lo_clip", "tone_mean", "tone_spread", "tone_colourfulness", "tone_std", "tone_bright", "tone_dark"], "graded rows first (#678), each block in the presenter's order");
         let get = |id: &str| find(tone, id).unwrap().clone();
         let num = |r: &Row| match &r.value {
             Some(Value::Num(n)) => *n,
