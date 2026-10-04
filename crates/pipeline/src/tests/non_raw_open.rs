@@ -571,13 +571,14 @@ fn non_raw_open_timing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A Lightroom HDR DNG's samples (#545): Rec.2020 light times the gain, taken to the working primaries, nothing below
-/// zero, and shrunk by whole factors with the light averaged. The arithmetic only, no GPU.
+/// A Lightroom HDR DNG's samples (#545): camera light through the matrix and times the gain, nothing below zero, and
+/// shrunk by whole factors with the light averaged. The arithmetic only, no GPU.
 #[test]
 fn linear_light_is_taken_to_the_working_primaries_and_shrunk_by_averaging() {
     let f = |b: u16| half::f16::from_bits(b).to_f32();
-    // Rec.2020's white is sRGB's white: equal channels stay equal, times the gain.
-    let (bits, w, h) = linear_f16(&[0.5, 0.5, 0.5, 0.25, 0.25, 0.25], 2, 1, 2.0, 100);
+    // A matrix whose rows sum to 1 keeps grey grey: equal channels stay equal, times the gain.
+    let m = [[1.66, -0.587_641, -0.072_359], [-0.124_55, 1.1329, -0.008_35], [-0.018_151, -0.100_579, 1.118_73]];
+    let (bits, w, h) = linear_f16(&[0.5, 0.5, 0.5, 0.25, 0.25, 0.25], 2, 1, &m, 2.0, 100);
     assert_eq!((w, h), (2, 1));
     for (px, want) in [(&bits[0..4], 1.0), (&bits[4..8], 0.5)] {
         for c in 0..3 {
@@ -585,15 +586,15 @@ fn linear_light_is_taken_to_the_working_primaries_and_shrunk_by_averaging() {
         }
         assert_eq!(f(px[3]), 1.0, "alpha");
     }
-    // A pure Rec.2020 green is more saturated than sRGB can hold: its red and blue go below zero and are cut.
-    let (bits, ..) = linear_f16(&[0.0, 1.0, 0.0], 1, 1, 1.0, 100);
+    // A pure green this matrix takes outside sRGB has red and blue below zero, and they are cut.
+    let (bits, ..) = linear_f16(&[0.0, 1.0, 0.0], 1, 1, &m, 1.0, 100);
     assert_eq!(f(bits[0]), 0.0);
     assert_eq!(f(bits[2]), 0.0);
     assert!((f(bits[1]) - 1.132_9).abs() < 2e-3, "green {}", f(bits[1]));
     // Wider than the limit by a factor of 2: each output pixel is the mean of a 2 x 2 block, and an odd edge keeps its
     // own (smaller) block.
     let grey: Vec<f32> = (0..3 * 3).flat_map(|i| [i as f32; 3]).collect();
-    let (bits, w, h) = linear_f16(&grey, 3, 3, 1.0, 2);
+    let (bits, w, h) = linear_f16(&grey, 3, 3, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0, 2);
     assert_eq!((w, h), (2, 2));
     assert!((f(bits[0]) - 2.0).abs() < 1e-2, "mean of 0,1,3,4 is {}", f(bits[0]));
     assert!((f(bits[4]) - 3.5).abs() < 1e-2, "the edge column of 2 and 5 is its own block: {}", f(bits[4]));

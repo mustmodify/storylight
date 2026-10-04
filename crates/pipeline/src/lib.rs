@@ -3843,27 +3843,35 @@ fn demosaic_uniform(
 }
 
 /// A raw that is already a picture: three float samples a pixel of linear light, no mosaic. A Lightroom HDR DNG
-/// (#545); rawler delivers it in Rec.2020, the colour space such a file declares.
+/// (#545). Its numbers are the camera's own RGB (the file only labels them Rec.2020: the white balance and the camera's
+/// matrix are still to apply), so it takes the same path to the working primaries as a demosaiced raw does.
 fn is_linear_rgb(raw: &rawler::RawImage) -> bool {
     raw.cpp == 3
         && matches!(raw.data, rawler::RawImageData::Float(_))
         && matches!(raw.photometric, rawler::rawimage::RawPhotometricInterpretation::LinearRaw)
 }
 
-/// Linear Rec.2020 to linear sRGB, the working primaries (the inverse of BT.2087's matrix).
-const REC2020_TO_SRGB: [[f32; 3]; 3] =
-    [[1.660_491, -0.587_641, -0.072_850], [-0.124_550, 1.132_900, -0.008_349], [-0.018_151, -0.100_579, 1.118_730]];
-
-/// The picture of a linear RGB raw: its samples in the working primaries as half floats, in the DNG's own scale, then
-/// shrunk to `max_side` if it is wider.
+/// The picture of a linear RGB raw: its samples white-balanced as shot and taken through the camera's matrix to the
+/// working primaries, as half floats, then shrunk to `max_side` if it is wider.
 fn linear_image(raw: rawler::RawImage, orientation: u32, max_side: u32, cancel: &CancelFlag) -> Result<DecodedImage> {
     let (w, h) = (raw.width, raw.height);
     let white = raw.whitelevel.0.first().copied().unwrap_or(1).max(1) as f32;
     let gain = baseline_gain(&raw) / white;
+    // The as-shot white balance (as `demosaic_uniform` reads it), then camera RGB to linear sRGB.
+    let wb = raw.wb_coeffs;
+    let g = if wb[1].is_finite() && wb[1] > 0.0 { wb[1] } else { 1.0 };
+    let mult = |c: f32| if c.is_finite() && c > 0.0 { c / g } else { 1.0 };
+    let (wr, wb_) = (mult(wb[0]), mult(wb[2]));
+    let cam = color::camera_neutral(&raw).cam_to_srgb;
+    let m = [
+        [cam[0][0] * wr, cam[0][1], cam[0][2] * wb_],
+        [cam[1][0] * wr, cam[1][1], cam[1][2] * wb_],
+        [cam[2][0] * wr, cam[2][1], cam[2][2] * wb_],
+    ];
     let rawler::RawImageData::Float(px) = raw.data else { unreachable!("is_linear_rgb checked") };
     anyhow::ensure!(px.len() == w * h * 3, "a {w}x{h} linear picture has {} samples, not {}", px.len(), w * h * 3);
     cancel.check()?;
-    let (bits, ow, oh) = linear_f16(&px, w, h, gain, max_side as usize);
+    let (bits, ow, oh) = linear_f16(&px, w, h, &m, gain, max_side as usize);
     Ok(DecodedImage {
         samples: Samples::LinearF16(bits),
         w: ow as u32,
@@ -3875,14 +3883,13 @@ fn linear_image(raw: rawler::RawImage, orientation: u32, max_side: u32, cancel: 
     })
 }
 
-/// `px` (RGB floats, Rec.2020, `w` x `h`) times `gain`, taken to the working primaries and written as RGBA half floats.
+/// `px` (RGB floats, `w` x `h`) through the matrix `m` and times `gain`, written as RGBA half floats.
 /// Light below zero (a lossy codec's ringing) is cut to zero. A side over `max_side` is shrunk by a whole factor, each
 /// output pixel the mean of the light under it. Returns the bits and the size.
-fn linear_f16(px: &[f32], w: usize, h: usize, gain: f32, max_side: usize) -> (Vec<u16>, usize, usize) {
+fn linear_f16(px: &[f32], w: usize, h: usize, m: &[[f32; 3]; 3], gain: f32, max_side: usize) -> (Vec<u16>, usize, usize) {
     use rayon::prelude::*;
     let k = w.max(h).div_ceil(max_side.max(1)).max(1);
     let (ow, oh) = (w.div_ceil(k), h.div_ceil(k));
-    let m = REC2020_TO_SRGB;
     let mut out = vec![0u16; ow * oh * 4];
     out.par_chunks_mut(ow * 4).enumerate().for_each(|(oy, row)| {
         for (ox, o) in row.chunks_exact_mut(4).enumerate() {
