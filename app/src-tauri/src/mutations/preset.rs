@@ -188,8 +188,17 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
     // The look of the photo the preset is saved from (`from`, or `look_from` beside the screen's values): measured
     // on its developed 512 px picture, kept so an apply can match it.
     let look_src = from.or_else(|| p.get("look_from").and_then(Value::as_str).filter(|s| !s.is_empty()));
+    // A look that cannot be measured (an unreadable file) does not stop the save: the preset then copies its values,
+    // and the reply says why.
+    let mut look_error = None;
     let targets = match look_src.filter(|_| MATCHED.iter().any(|(g, _)| groups.iter().any(|x| x == g))) {
-        Some(src) => Some(targets_to_json(&crate::export::measure_look(c.cat, src, &CancelFlag::default(), None).map_err(|f| format!("Not saved: the look of {src} could not be measured: {}", f.message()))?)),
+        Some(src) => match crate::export::measure_look(c.cat, src, &CancelFlag::default(), None) {
+            Ok(t) => Some(targets_to_json(&t)),
+            Err(f) => {
+                look_error = Some(f.message());
+                None
+            }
+        },
         None => None,
     };
     let preset = Preset { name: name.clone(), groups, settings, targets };
@@ -199,7 +208,7 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
     all.push(preset.clone());
     store(c.cat, &all)?;
     crate::bus_bridge::publish(CHANGED, json!({}));
-    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": preset.groups, "settings": preset.settings.len(), "matches_look": preset.look().is_some() })))
+    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": preset.groups, "settings": preset.settings.len(), "matches_look": preset.look().is_some(), "look_error": look_error })))
 }
 
 /// Apply the preset to the paths: the same change `develop.set` makes for several photos, labelled with the

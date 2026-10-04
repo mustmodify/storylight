@@ -2487,7 +2487,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 reply.get("settings").and_then(Value::as_u64).unwrap_or(0),
                 groups.join(", "),
                 if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a preset of that name)" } else { "" }
-            )))
+            ) + &match (reply.get("matches_look").and_then(Value::as_bool), reply.get("look_error").and_then(Value::as_str)) {
+                (Some(true), _) => " It matches the photo's look when applied, not its slider positions.".to_string(),
+                (_, Some(why)) => format!(" The photo's look could not be measured ({why}), so it copies the values."),
+                _ => String::new(),
+            }))
         }
         "develop.preset.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
