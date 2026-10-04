@@ -3358,12 +3358,6 @@ impl Viewport {
         self.device.poll(wgpu::PollType::Wait).map(|_| ()).map_err(|e| anyhow!("gpu poll failed: {e:?}"))
     }
 
-    /// Wait until the GPU has finished everything submitted so far. A frame's `render()` returns once its work is
-    /// submitted; this is what makes a timing include the GPU (a measurement aid: the app never waits here).
-    pub fn wait_gpu(&self) -> Result<()> {
-        self.device.poll(wgpu::PollType::Wait).map(|_| ()).map_err(|e| anyhow!("gpu poll failed: {e:?}"))
-    }
-
     pub fn render(&mut self) -> Result<RenderStats> {
         let start = Instant::now();
 
