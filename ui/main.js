@@ -1470,6 +1470,7 @@ function fillSettingsForm() {
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
+  $("lens-correction-default").checked = settings.lens_correction_default !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
 }
@@ -1693,6 +1694,7 @@ function settingsFromForm() {
     show_flag_in_preview: $("show-flag-in-preview").checked,
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
+    lens_correction_default: $("lens-correction-default").checked,
   };
 }
 
@@ -1730,7 +1732,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

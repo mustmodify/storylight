@@ -20,6 +20,40 @@ use storylight_ingest as ing;
 
 mod migrate;
 mod sync;
+
+/// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
+fn lens_default(conn: &Connection) -> bool {
+    conn.query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<ing::Settings>(&s).ok())
+        .map_or(true, |s| s.lens_correction_default)
+}
+
+/// The edit to store (#688): the first time a photo gets an edit, the lens-correction setting is written into it
+/// as the photo's own choice (`lens_correction`), so a later change of the setting leaves the photo as it was. With
+/// `carry` (a whole edit replaced by a caller that does not know the field, the Develop screen's save) the photo's
+/// stored choice is kept when the new edit names none. Anything that is not a JSON object is stored as it came.
+fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: bool) -> String {
+    use serde_json::Value;
+    let Ok(Value::Object(mut new)) = serde_json::from_str::<Value>(new_json) else {
+        return new_json.to_string();
+    };
+    if new.get("lens_correction").is_some_and(|v| !v.is_null()) {
+        return new_json.to_string();
+    }
+    let kept = existing
+        .and_then(|e| serde_json::from_str::<Value>(e).ok())
+        .and_then(|e| e.get("lens_correction").filter(|v| !v.is_null()).cloned());
+    let value = match (carry, kept) {
+        (true, Some(v)) => v,
+        _ if existing.is_none() => Value::Bool(setting),
+        _ => return new_json.to_string(),
+    };
+    new.insert("lens_correction".into(), value);
+    serde_json::to_string(&Value::Object(new)).unwrap_or_else(|_| new_json.to_string())
+}
 pub use sync::SyncReport;
 pub mod ops;
 pub mod timing;
@@ -874,6 +908,11 @@ impl CatalogTx<'_> {
             .tx
             .query_row("SELECT params FROM develop_edits WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))
             .optional()?)
+    }
+
+    /// The setting "Apply lens corrections to new photos" (#688), for a change that gives a photo its first edit.
+    pub fn lens_correction_default(&self) -> bool {
+        lens_default(&self.tx)
     }
 
     /// Store one photo's develop edit and mark its sidecar dirty — the same
@@ -3570,6 +3609,7 @@ impl Catalog {
         let existing: Option<String> = conn
             .query_row("SELECT params FROM develop_edits WHERE path=?1", [path], |r| r.get(0))
             .optional()?;
+        let params_json = &lens_snapshot(existing.as_deref(), params_json, lens_default(&conn), true);
         if let Some(prev) = &existing {
             if serde_json::from_str::<serde_json::Value>(prev).is_err() {
                 conn.execute(

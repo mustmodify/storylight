@@ -352,7 +352,7 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
                 Decoded::Image(d) => vp.load_decoded_image(d)?,
             };
             // As Develop shows it: a raw's lens correction goes on too.
-            vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
+            vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
             crate::apply_edit(&mut vp, &edit);
         }
         vp.export_window_rgb8(win)
@@ -445,6 +445,7 @@ fn develop_patch_as(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFla
         flip_v: stored.flip_v,
         rotate_quarters: stored.rotate_quarters,
         profile: stored.profile.clone(),
+        lens_correction: stored.lens_correction,
         sharpen_amount: Some(0.0),
         noise_color: Some(0.0),
         ..Default::default()
@@ -533,7 +534,7 @@ fn with_photo<T>(
             Decoded::Image(d) => vp.load_decoded_image(d)?,
         };
         // As Develop shows it: a raw's lens correction goes on too.
-        vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
+        vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
         crate::apply_edit(&mut vp, &edit);
         work(&mut vp)
     })();

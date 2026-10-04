@@ -59,6 +59,16 @@ pub fn profile_for(cat: &Catalog, path: &str) -> Option<LensProfile> {
     profile_from(&db, &facts)
 }
 
+/// Whether the correction is on for a photo whose edit chose `own` (None: follow the setting, #688).
+pub fn wanted(cat: &Catalog, own: Option<bool>) -> bool {
+    own.unwrap_or_else(|| cat.settings().lens_correction_default)
+}
+
+/// [`profile_for`] when the correction is on for the photo, else none.
+pub fn profile_for_choice(cat: &Catalog, path: &str, own: Option<bool>) -> Option<LensProfile> {
+    if wanted(cat, own) { profile_for(cat, path) } else { None }
+}
+
 fn profile_from(db: &LensDb, f: &ExifFacts) -> Option<LensProfile> {
     db.profile_for(f.model.as_deref()?, f.lens.as_deref()?, f.focal_mm?, f.aperture?)
 }

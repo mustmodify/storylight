@@ -2080,6 +2080,11 @@ pub struct Settings {
     /// lens corrections (#604). Empty until chosen; none of the database is bundled.
     #[serde(default)]
     pub lensfun_folder: String,
+    /// Apply the lens correction to raws that have no choice of their own (#688; JW: "we want to see images
+    /// with lens correction applied"). A photo's edit stores its own choice (`lens_correction`) the first time
+    /// it is edited, so changing this later leaves edited photos as they were.
+    #[serde(default = "yes")]
+    pub lens_correction_default: bool,
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -2100,6 +2105,7 @@ impl Default for Settings {
             show_flag_in_preview: true,
             export_folder: String::new(),
             lensfun_folder: String::new(),
+            lens_correction_default: true,
         }
     }
 }

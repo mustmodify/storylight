@@ -88,7 +88,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     xmp::write_sidecar(
         &media,
-        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1, caption: None },
+        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5,"lens_correction":true}"#.into()), params_version: 1, caption: None },
     )
     .unwrap();
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();

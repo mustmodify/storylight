@@ -104,6 +104,10 @@ fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
         e.sharpen_radius = None;
         e.sharpen_masking = 0.0;
     }
+    // The default is on (#688): a photo that follows the setting, or kept it on, is what Develop shows.
+    if e.lens_correction == Some(true) {
+        e.lens_correction = None;
+    }
     if e.vignette_amount == 0.0 {
         (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
     }
@@ -145,7 +149,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("colour", "Color", &["temp", "tint", "vibrance", "saturation", "profile"]),
     ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
-    ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"]),
+    ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
 ];
 
@@ -324,7 +328,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 if !tx.photo_exists(path)? {
                     anyhow::bail!("Not applied: {path} is not in the catalog.");
                 }
-                let stored = tx.develop_params(path)?.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
+                let row = tx.develop_params(path)?;
+                let first = row.is_none();
+                let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
                 let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
                 let mut keys = Map::new();
                 let own = per.get(&key);
@@ -338,6 +344,10 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     };
                     // Through DevelopEdit, so the stored number has the f32 rounding every other edit has.
                     keys.insert(k.clone(), normalize(&json!({ k: given })).get(k).cloned().unwrap_or(Value::Null));
+                }
+                // A photo's first edit takes the lens-correction setting as its own choice (#688); its undo removes it.
+                if first && !keys.contains_key("lens_correction") && keys.iter().any(|(k, v)| stored.get(k).unwrap_or(&Value::Null) != v) {
+                    keys.insert("lens_correction".into(), json!(tx.lens_correction_default()));
                 }
                 ops.push(Op::SetDevelop { path: key, keys });
             }
@@ -498,7 +508,28 @@ pub fn set(
     after: &Map<String, Value>,
     actor: Actor,
 ) -> anyhow::Result<Vec<String>> {
-    let keys: Vec<String> = after.keys().filter(|k| before.get(*k) != after.get(*k)).cloned().collect();
+    let mut keys: Vec<String> = after.keys().filter(|k| before.get(*k) != after.get(*k)).cloned().collect();
+    // The photo's lens-correction choice (#688) is its own: an edit that names none keeps the stored one (the
+    // Develop screen sends the whole edit), and a photo's first edit takes the setting as its choice. The reply does
+    // not list it.
+    let mut after = after.clone();
+    let mut lens_added = false;
+    if after.get("lens_correction").map_or(true, Value::is_null) {
+        let row = cat.develop_get(path)?;
+        let kept = row.as_ref().and_then(|(j, _)| serde_json::from_str::<Value>(j).ok()).and_then(|v| v.get("lens_correction").cloned()).filter(|v| !v.is_null());
+        match kept {
+            Some(v) => {
+                after.insert("lens_correction".into(), v);
+            }
+            None if row.is_none() && !keys.is_empty() => {
+                after.insert("lens_correction".into(), json!(cat.settings().lens_correction_default));
+                keys.push("lens_correction".into());
+                lens_added = true;
+            }
+            None => {}
+        }
+    }
+    let after = &after;
     cat.transaction(|tx| {
         tx.develop_write(path, &serde_json::to_string(after)?)?;
         if keys.is_empty() {
@@ -519,6 +550,9 @@ pub fn set(
         )?;
         Ok(())
     })?;
+    if lens_added {
+        keys.retain(|k| k != "lens_correction");
+    }
     Ok(keys)
 }
 
@@ -531,6 +565,9 @@ fn label(keys: &[String]) -> String {
         }
         s
     };
+    // The lens choice a first edit carries along is not what the user changed (#688).
+    let named: Vec<String> = keys.iter().filter(|k| k.as_str() != "lens_correction").cloned().collect();
+    let keys = if named.is_empty() { keys } else { &named[..] };
     let shown: Vec<String> = keys.iter().take(2).map(|k| nice(k)).collect();
     match keys.len() {
         0 => "Develop edit".into(),

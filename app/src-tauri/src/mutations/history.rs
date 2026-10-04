@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(develop::set(&c, "d1", IMG, &s0, &s1, Actor::User).unwrap(), vec!["exposure".to_string()]);
         develop::set(&c, "d2", IMG, &s1, &s2, Actor::User).unwrap();
         // The profile changes outside the history (it is saved, not undoable).
-        let mut with_profile = s2.clone();
+        let mut with_profile = stored(&c); // (the first edit also stored the photo's lens choice)
         with_profile.insert("profile".into(), Value::String("Canon EOS R5".into()));
         c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&with_profile).unwrap())).unwrap();
 
@@ -808,7 +808,8 @@ mod tests {
         assert_eq!(now.get("exposure"), s1.get("exposure"), "exposure untouched");
         assert_eq!(now.get("profile"), Some(&Value::String("Canon EOS R5".into())), "profile kept");
 
-        undo_img(&c, false);
+        let second = undo_img(&c, false);
+        assert!(matches!(second, Outcome::Applied { .. }), "{second:?}");
         assert_eq!(stored(&c).get("exposure"), s0.get("exposure"));
         assert_eq!(undo_img(&c, false), Outcome::Nothing);
         undo_img(&c, true);

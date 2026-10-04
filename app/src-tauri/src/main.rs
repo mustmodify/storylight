@@ -945,7 +945,8 @@ async fn open_image(
     // database from the user's lensfun folder.
     let lens = if is_raw {
         let (cat, p) = (cat.clone(), path.clone());
-        tokio::task::spawn_blocking(move || lens::profile_for(&cat, &p)).await.ok().flatten()
+        let own = edit.as_ref().and_then(|e| e.lens_correction);
+        tokio::task::spawn_blocking(move || lens::profile_for_choice(&cat, &p, own)).await.ok().flatten()
     } else {
         None
     };
@@ -1116,6 +1117,11 @@ pub(crate) struct DevelopEdit {
     /// pipeline parameter: `apply_edit` ignores it, because a profile is
     /// applied inside the demosaic and changing one re-decodes the file.
     profile: Option<String>,
+    /// Whether this photo's lens correction (#604) is on: the photo's own choice (#688). `None` follows the
+    /// setting "Apply lens corrections to new photos"; a photo's first stored edit writes the setting's value
+    /// here (catalog `lens_snapshot`). Like `profile`, `apply_edit` ignores it: the correction is a lens
+    /// profile given to the viewport on load, not a slider.
+    lens_correction: Option<bool>,
     /// Local adjustments (#147): masks, each a selection and a set of local sliders. They ride in
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.

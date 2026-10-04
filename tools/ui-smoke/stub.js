@@ -121,6 +121,7 @@ const CANNED = {
     store_lightroom_sidecars: true,
     export_folder: "",
     lensfun_folder: "",
+    lens_correction_default: true,
     show_flag_in_preview: true,
   },
   library_collections: [],

@@ -7003,6 +7003,16 @@
         await wait(60);
         ok("a change that is accepted takes the new settings and clears the message", settings !== before && settings.library_root === "E:/Changed" && problem.hidden, JSON.stringify(settings));
         ok("...including the lensfun folder, trimmed", settings.lensfun_folder === "E:/Lens/db", JSON.stringify(settings));
+        ok("lens corrections are applied to new photos unless turned off (#688)", $("lens-correction-default").checked === true && settings.lens_correction_default !== false);
+        $("lens-correction-default").checked = false;
+        $("lens-correction-default").dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(60);
+        ok("...and turning it off is saved", settings.lens_correction_default === false, JSON.stringify(settings));
+        ok("lens corrections are applied to new photos unless turned off (#688)", $("lens-correction-default").checked === true && settings.lens_correction_default !== false);
+        $("lens-correction-default").checked = false;
+        $("lens-correction-default").dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(60);
+        ok("...and turning it off is saved", settings.lens_correction_default === false, JSON.stringify(settings));
       } finally {
         window.__SL_BUS_FAIL = failWas;
         if (viewBefore32 && viewBefore32 !== "settings") showView(viewBefore32);

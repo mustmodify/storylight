@@ -108,7 +108,14 @@ pub(crate) fn put_current_for_test(cat: &Catalog, path: &str, jpeg: &[u8]) {
 
 /// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
 fn stored_text(cat: &Catalog, path: &str) -> String {
-    cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default()
+    let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
+    if !storylight_ingest::is_raw_path(std::path::Path::new(path)) {
+        return json;
+    }
+    // A raw's picture depends on whether its lens correction is on (#688): an unedited photo follows the setting,
+    // so flipping the setting must not find the old picture.
+    let own = serde_json::from_str::<crate::DevelopEdit>(&json).ok().and_then(|e| e.lens_correction);
+    format!("{json}|lens={}", crate::lens::wanted(cat, own))
 }
 
 /// A rendered picture's key for `path` as it is now (its file and its stored edit).
