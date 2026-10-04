@@ -1270,8 +1270,16 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
         .map(|(name, p)| {
             let path = p.to_string_lossy().into_owned();
             let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
-            let (settings, changed) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
-            json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed })
+            let (mut settings, changed) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
+            // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
+            let own = settings.get("lens_correction").and_then(Value::as_bool);
+            settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
+            let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
+            if storylight_ingest::is_raw_path(&p) {
+                photo["lens_correction_is"] = json!(if own.is_some() { "the photo's own choice" } else { "the default (Settings: Apply lens corrections to new photos)" });
+                photo["lens_profile"] = json!(crate::lens::matched(cat, &path).map(|(_, n)| n));
+            }
+            photo
         })
         .collect();
     serde_json::to_string_pretty(&json!({ "photos": photos })).map(text_reply).map_err(|e| e.to_string())

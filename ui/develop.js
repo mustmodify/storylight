@@ -182,6 +182,11 @@ function isRawPath(path) {
   return RAW_EXTS.includes(ext);
 }
 
+/// The lens profile the open photo's lens has (its name, or null) and whether the correction is on for it now (#688).
+/// Set from the open reply; the viewport shows `lensOn`.
+let lensProfile = null;
+let lensOn = false;
+
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
@@ -196,6 +201,9 @@ developState.masks = [];
 // changing a profile re-decodes the file, so an undo that silently reverted it
 // would leave the dropdown disagreeing with what is on screen.
 developState.profile = null;
+// The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
+// Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
+developState.lens_correction = null;
 
 // Aspect presets for the crop. `null` = free (drag whatever shape you like);
 // "orig" = whatever the photo's own aspect is.
@@ -389,6 +397,10 @@ function noteProfile(res) {
   // improves. Read from the stored edit on every open so it can never carry
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;
+  developState.lens_correction = res?.edit?.lens_correction ?? null;
+  lensProfile = res?.lens_profile ?? null;
+  lensOn = !!res?.lens_on;
+  paintLensRow();
   // The Detail defaults are per photo: Lightroom's for a raw, 0 for a
   // JPEG/TIFF/PNG — the same rule as `per_file` in main.rs, which already
   // rendered with it. resetDevelop guessed from the extension; the reply is
@@ -454,6 +466,11 @@ function geometryExtrasHtml() {
       <button class="geo-btn" data-geo="fliph" title="Flip left-to-right">⇄</button>
       <button class="geo-btn" data-geo="flipv" title="Flip top-to-bottom">⇅</button>
       <button class="geo-btn" data-geo="reset" title="Undo all cropping and rotation">↺ all</button>
+    </div>
+    <div class="geo-row lens-row">
+      <label title="${esc(lensProfile ? "Correct the distortion, dark corners and colour fringes this lens is known for" : "There is no profile for this lens in the lensfun database")}">
+        <input type="checkbox" id="lens-correction"${lensOn ? " checked" : ""}${lensProfile ? "" : " disabled"}> Lens corrections</label>
+      <span class="geo-readout" id="lens-profile">${esc(lensProfile || "No profile for this lens")}</span>
     </div>`;
 }
 
@@ -691,7 +708,36 @@ function updateCropPreview() {
   }
 }
 
+/// The lens correction the picture should show for the choice in `developState` (#688): the photo's own, else the
+/// setting. Tells the viewport when that is not what it shows (an undo, a redo).
+function paintLensRow() {
+  const box = document.getElementById("lens-correction");
+  if (box) {
+    box.checked = lensOn;
+    box.disabled = !lensProfile;
+  }
+  const name = document.getElementById("lens-profile");
+  if (name) name.textContent = lensProfile || "No profile for this lens";
+}
+
+function syncLens() {
+  const want = developState.lens_correction ?? (typeof settings === "undefined" || !settings ? true : settings.lens_correction_default !== false);
+  if (!lensProfile || want === lensOn) return;
+  lensOn = want;
+  invoke("set_lens_correction", { path: currentDevelopPath, on: want }).catch((e) => slog(`set_lens_correction failed: ${e}`, "warn"));
+  paintLensRow();
+}
+
 function wireGeometry(host) {
+  const lens = host.querySelector("#lens-correction");
+  if (lens) {
+    lens.onchange = () => {
+      commitUndoSnapshot({ ...developState });
+      developState.lens_correction = lens.checked;
+      syncLens();
+      saveDevelop();
+    };
+  }
   const btn = host.querySelector("#crop-tool");
   if (btn) btn.onclick = () => setCropTool(!cropToolOn);
   const sel = host.querySelector("#crop-aspect");
@@ -2111,6 +2157,8 @@ function applyDevelop(edit) {
   Object.keys(DEVELOP_EXTRA_DEFAULTS).forEach((k) => {
     developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
   });
+  developState.lens_correction = edit && edit.lens_correction != null ? edit.lens_correction : null;
+  syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
   if (developTab === "masks" && document.getElementById("develop-controls")) buildDevelopPanel();

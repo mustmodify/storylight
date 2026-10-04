@@ -59,6 +59,8 @@ const CANNED = {
     profile: "Camera",
     profiles: ["Camera", "Adobe Standard"],
     is_raw: true,
+    lens_profile: null,
+    lens_on: true,
   },
   set_params: { latency_ms: 1 },
   photo_clipboard_set: { width: 2560, height: 1707 },

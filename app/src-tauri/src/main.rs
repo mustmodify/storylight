@@ -620,6 +620,10 @@ struct OpenResult {
     /// less than the file asked: a non-raw wider than the GPU takes is shown
     /// shrunk.
     notice: Option<String>,
+    /// The lens profile this photo's lens has in the database ("Canon RF 15-35mm f/2.8L IS USM, lensfun"), or none
+    /// (#604), and whether the correction is on for it now (#688). The Shape tab's checkbox shows both.
+    lens_profile: Option<String>,
+    lens_on: bool,
 }
 
 /// The Info tab's Technical card: how the shot was taken (aperture, shutter,
@@ -943,12 +947,18 @@ async fn open_image(
     // The lens correction, for a raw only: a JPEG or TIFF is often corrected in
     // camera already. Off the async thread, since the first one reads the
     // database from the user's lensfun folder.
-    let lens = if is_raw {
+    let (lens, lens_profile, lens_on) = if is_raw {
         let (cat, p) = (cat.clone(), path.clone());
         let own = edit.as_ref().and_then(|e| e.lens_correction);
-        tokio::task::spawn_blocking(move || lens::profile_for_choice(&cat, &p, own)).await.ok().flatten()
+        tokio::task::spawn_blocking(move || {
+            let on = lens::wanted(&cat, own);
+            let matched = lens::matched(&cat, &p);
+            (matched.as_ref().filter(|_| on).map(|(profile, _)| *profile), matched.map(|(_, name)| name), on)
+        })
+        .await
+        .unwrap_or((None, None, false))
     } else {
-        None
+        (None, None, false)
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Load {
@@ -1017,6 +1027,8 @@ async fn open_image(
         camera_model: stats.camera_model.clone(),
         is_raw,
         notice: shrink_notice(is_raw, width, height, stats.full_width, stats.full_height),
+        lens_profile,
+        lens_on,
     })
 }
 
@@ -1438,6 +1450,16 @@ async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderRe
     app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
     let latency_ms = render::await_reply("set_params", rx).await?;
     Ok(RenderResult { latency_ms })
+}
+
+/// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
+/// not. Only the picture changes here; the choice is saved with the edit (`lens_correction`) by the Develop screen.
+#[tauri::command]
+async fn set_lens_correction(app: tauri::AppHandle, path: String, on: bool) -> Result<(), String> {
+    let cat = app.state::<CatalogState>().0.clone();
+    let lens = tokio::task::spawn_blocking(move || lens::matched(&cat, &path).map(|(profile, _)| profile)).await.map_err(|e| e.to_string())?;
+    app.state::<AppState>().render.send(render::Msg::Lens { lens: lens.filter(|_| on) });
+    Ok(())
 }
 
 /// Set the OS window title.
@@ -2508,6 +2530,7 @@ fn main() {
             develop_peek,
             open_image,
             set_params,
+            set_lens_correction,
             set_crop_tool,
             set_mask_overlay,
             set_zoom_panes,

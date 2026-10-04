@@ -154,6 +154,11 @@ impl LensDb {
         self.find(camera_model, lens_model).map(|(_, lens)| lens)
     }
 
+    /// The database's name for the lens a photo's EXIF names ("Canon RF 15-35mm f/2.8L IS USM"), when it has one.
+    pub fn lens_name(&self, camera_model: &str, lens_model: &str) -> Option<String> {
+        self.find_lens(camera_model, lens_model).map(|l| if l.model.starts_with(&l.maker) || l.maker.is_empty() { l.model.clone() } else { format!("{} {}", l.maker, l.model) })
+    }
+
     /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
     pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
         let cam_key = name_key(camera_model);

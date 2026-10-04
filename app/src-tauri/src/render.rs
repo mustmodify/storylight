@@ -191,6 +191,8 @@ pub enum Msg<T: Target> {
     /// A slider edit; answered with the render's milliseconds.
     Params { edit: DevelopEdit, reply: Reply<f32> },
     CropTool { active: bool, guide: Option<u32> },
+    /// The photo's lens correction on or off (#688): the profile to correct with, or none.
+    Lens { lens: Option<LensProfile> },
     /// The mask to draw red over the photo, counting from 1 (0 = none).
     MaskOverlay(u32),
     Panes(Vec<Pane>),
@@ -688,6 +690,12 @@ fn apply_batch<T, P>(
                 p.params.push(reply);
                 if Some(i) == last_params {
                     t.apply(&edit);
+                    p.dirty = true;
+                }
+            }
+            Msg::Lens { lens } => {
+                if let Some(t) = target.as_mut() {
+                    t.set_lens(lens);
                     p.dirty = true;
                 }
             }

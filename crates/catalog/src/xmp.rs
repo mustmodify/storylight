@@ -156,6 +156,12 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             }
         }
 
+        // The photo's own lens-correction choice (#688) is Lightroom's "Enable Profile Corrections". Claimed only
+        // when the edit has one (a photo that follows the setting claims nothing and leaves Lightroom's alone).
+        if let Some(on) = v.get("lens_correction").and_then(|x| x.as_bool()) {
+            out.push(("crs", "LensProfileEnable", Some(if on { "1" } else { "0" }.into())));
+        }
+
         // Crop and straighten. Lightroom stores the crop as *coordinates* of the
         // kept rectangle (0..1 of the oriented frame), where ours are insets
         // from each edge, so Right/Bottom are `1 - inset`.
@@ -743,6 +749,13 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                         (NS_CRS, "HasCrop") => {
                             has_crop = val().map(|v| v.eq_ignore_ascii_case("true") || v == "1");
                         }
+                        // "Enable Profile Corrections": our photo's own lens choice (#688).
+                        (NS_CRS, "LensProfileEnable") => {
+                            let on = val().map(|v| v.eq_ignore_ascii_case("true") || v.trim() == "1");
+                            if let Some(on) = on {
+                                crs.insert("lens_correction", if on { 1.0 } else { 0.0 });
+                            }
+                        }
                         (NS_CRS, name) => {
                             if let Some(key) = crs_to_json_key(name) {
                                 if let Some(v) = val().and_then(|v| parse_crs_number(&v)) {
@@ -775,7 +788,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     if out.params_json.is_none() && !crs.is_empty() {
         let body = crs
             .iter()
-            .map(|(k, v)| format!("\"{k}\":{v}"))
+            .map(|(k, v)| if *k == "lens_correction" { format!("\"{k}\":{}", *v != 0.0) } else { format!("\"{k}\":{v}") })
             .collect::<Vec<_>>()
             .join(",");
         out.crs_params = Some(format!("{{{body}}}"));
@@ -1370,5 +1383,38 @@ mod crop_interop_tests {
         assert!(!crs.contains_key("crop_left"), "{crs:?}");
         assert!(!crs.contains_key("straighten"), "{crs:?}");
         assert!(crs.contains_key("exposure"), "other settings must survive: {crs:?}");
+    }
+
+    /// #688: Lightroom's "Enable Profile Corrections" (`crs:LensProfileEnable`) is a photo's own lens choice. A
+    /// sidecar that has it seeds `lens_correction` (so Lightroom's choice is kept), and our own choice is written back.
+    #[test]
+    fn the_lens_choice_goes_to_and_comes_from_crs_lens_profile_enable() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-lens-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0009.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Exposure2012="+0.50"
+    crs:LensProfileEnable="0"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+        let got = read_sidecar(&media).and_then(|r| r.crs_params).expect("crs settings");
+        assert!(got.contains(r#""lens_correction":false"#), "{got}");
+
+        let mut s = state();
+        s.params_json = Some(r#"{"exposure":0.5,"lens_correction":true}"#.into());
+        let out = fresh_sidecar(&s);
+        assert!(out.contains(r#"crs:LensProfileEnable="1""#), "{out}");
+        s.params_json = Some(r#"{"exposure":0.5,"lens_correction":false}"#.into());
+        assert!(fresh_sidecar(&s).contains(r#"crs:LensProfileEnable="0""#));
+        s.params_json = Some(r#"{"exposure":0.5,"lens_correction":null}"#.into());
+        assert!(!fresh_sidecar(&s).contains("LensProfileEnable"), "a photo that follows the setting claims nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

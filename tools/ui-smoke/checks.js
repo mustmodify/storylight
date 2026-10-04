@@ -74,6 +74,47 @@
     ok("leaving Info shows Reset and Before / After again", !document.getElementById("util-reset").disabled && !!document.getElementById("group-bypass"));
   });
 
+  // --- lens corrections: the Shape tab's checkbox (#604, #688) ------------------
+  section("lens correction checkbox", () => {
+    const sent = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    const mark = window.__SL_CALLS.length;
+    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab };
+    const box = () => document.getElementById("lens-correction");
+    try {
+      lensProfile = null;
+      lensOn = false;
+      setDevelopTab("shape");
+      ok("with no profile for the lens the box is off and disabled, and says so", box().disabled && !box().checked && /No profile for this lens/.test(document.getElementById("lens-profile").textContent));
+      lensProfile = "Canon RF 15-35mm f/2.8L IS USM, lensfun";
+      lensOn = true;
+      setDevelopTab("light");
+      setDevelopTab("shape");
+      ok("with one it is on and names the profile", !box().disabled && box().checked && /Canon RF 15-35mm/.test(document.getElementById("lens-profile").textContent));
+      currentDevelopPath = "E:/x/a.cr3";
+      developEditLoaded = true;
+      developState.lens_correction = null;
+      const n0 = sent("set_lens_correction").length;
+      box().checked = false;
+      box().dispatchEvent(new Event("change", { bubbles: true }));
+      const flip = sent("set_lens_correction").slice(n0);
+      ok("unchecking tells the viewport and keeps the photo's own choice", flip.length === 1 && flip[0].args.on === false && flip[0].args.path === "E:/x/a.cr3" && developState.lens_correction === false, JSON.stringify(flip));
+      developState.lens_correction = null; // an undo back to "follows the setting" (on)
+      syncLens();
+      const back = sent("set_lens_correction").slice(n0 + 1);
+      ok("...and an undo to 'follow the setting' puts the correction back on", back.length === 1 && back[0].args.on === true && box().checked, JSON.stringify(back));
+      syncLens();
+      ok("...but asks nothing when the picture already shows the right one", sent("set_lens_correction").length === n0 + 2);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      lensProfile = saved.profile;
+      lensOn = saved.on;
+      developState.lens_correction = saved.own;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      setDevelopTab(saved.tab);
+    }
+  });
+
   // --- switching groups must not forget the photo (#206) ------------------
   section("tab switch keeps the photo's values", () => {
     applyDevelop({ exposure: 1, saturation: 40 });
@@ -7003,11 +7044,8 @@
         await wait(60);
         ok("a change that is accepted takes the new settings and clears the message", settings !== before && settings.library_root === "E:/Changed" && problem.hidden, JSON.stringify(settings));
         ok("...including the lensfun folder, trimmed", settings.lensfun_folder === "E:/Lens/db", JSON.stringify(settings));
-        ok("lens corrections are applied to new photos unless turned off (#688)", $("lens-correction-default").checked === true && settings.lens_correction_default !== false);
-        $("lens-correction-default").checked = false;
-        $("lens-correction-default").dispatchEvent(new Event("change", { bubbles: true }));
-        await wait(60);
-        ok("...and turning it off is saved", settings.lens_correction_default === false, JSON.stringify(settings));
+        settings = { ...settings, lens_correction_default: undefined }; // never saved: on
+        fillSettingsForm();
         ok("lens corrections are applied to new photos unless turned off (#688)", $("lens-correction-default").checked === true && settings.lens_correction_default !== false);
         $("lens-correction-default").checked = false;
         $("lens-correction-default").dispatchEvent(new Event("change", { bubbles: true }));
