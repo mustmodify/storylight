@@ -931,21 +931,48 @@ pub fn read_exif_under_with(
     total: &(dyn Fn(usize) + Sync),
     after: &(dyn Fn(usize) + Sync),
 ) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
+    read_exif_under_stoppable(dir, skip, total, after, &|| false).0
+}
+
+/// As [`read_exif_under_with`], and `stop` is asked before each file: once it says yes no further file is read and
+/// what was read so far comes back, with `false` for "not all of them" (#692). A stopped pass loses nothing: the caller
+/// stores what came back, and the next pass skips those files (they have dimensions by then) and reads the rest.
+pub fn read_exif_under_stoppable(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+    total: &(dyn Fn(usize) + Sync),
+    after: &(dyn Fn(usize) + Sync),
+    stop: &(dyn Fn() -> bool + Sync),
+) -> (Vec<(String, storylight_ingest::capture::ExifFacts)>, bool) {
     let todo = media_under(dir, skip);
     total(todo.len());
+    read_exif_paths(&todo, &|p: &Path| storylight_ingest::capture::read_exif(p), stop, after)
+}
+
+/// The reading loop of [`read_exif_under_stoppable`], with the reader passed in so a test can make it slow.
+fn read_exif_paths(
+    todo: &[PathBuf],
+    read: &(dyn Fn(&Path) -> Option<storylight_ingest::capture::ExifFacts> + Sync),
+    stop: &(dyn Fn() -> bool + Sync),
+    after: &(dyn Fn(usize) + Sync),
+) -> (Vec<(String, storylight_ingest::capture::ExifFacts)>, bool) {
     if todo.is_empty() {
-        return Vec::new();
+        return (Vec::new(), true);
     }
     let done = std::sync::atomic::AtomicUsize::new(0);
-    index_pool().install(|| {
+    let rows = index_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
-                let facts = storylight_ingest::capture::read_exif(p);
+                if stop() {
+                    return None;
+                }
+                let facts = read(p);
                 after(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                 Some((storylight_ingest::pathkey::key_from_path(p), facts?))
             })
             .collect()
-    })
+    });
+    (rows, done.load(std::sync::atomic::Ordering::Relaxed) == todo.len())
 }
 
 /// Fingerprint a single frame: identity from fs metadata, signature from the
@@ -3249,3 +3276,47 @@ mod shared_downscale_tests {
     }
 }
 
+
+#[cfg(test)]
+mod exif_stop_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    /// A stopped pass reads no further file, hands back what it read, and a second pass over the files that are left
+    /// reads each of them once: no file is read twice, none is lost (#692).
+    #[test]
+    fn a_stopped_exif_pass_keeps_what_it_read_and_the_next_one_reads_only_the_rest() {
+        let files: Vec<PathBuf> = (0..60).map(|i| PathBuf::from(format!("E:/stop/{i:02}.cr3"))).collect();
+        let reads = Mutex::new(Vec::<PathBuf>::new());
+        let slow = |p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            reads.lock().unwrap().push(p.to_path_buf());
+            Some(storylight_ingest::capture::ExifFacts::default())
+        };
+        let stop = AtomicBool::new(false);
+        // the open collection is switched to once five files have been read
+        let stop_after_five = || {
+            if reads.lock().unwrap().len() >= 5 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            stop.load(Ordering::Relaxed)
+        };
+        let (first, complete) = read_exif_paths(&files, &slow, &stop_after_five, &|_| {});
+        let read_first = reads.lock().unwrap().len();
+        assert!(!complete, "it stopped");
+        assert_eq!(first.len(), read_first, "everything read came back");
+        assert!(read_first >= 5 && read_first < 5 + 2 * index_pool().current_num_threads(), "it stopped within one file per worker: {read_first}");
+
+        let have: std::collections::HashSet<String> = first.iter().map(|(k, _)| k.clone()).collect();
+        let rest: Vec<PathBuf> = files.iter().filter(|p| !have.contains(&storylight_ingest::pathkey::key_from_path(p))).cloned().collect();
+        let (second, complete) = read_exif_paths(&rest, &slow, &|| false, &|_| {});
+        assert!(complete);
+        assert_eq!(first.len() + second.len(), files.len(), "every file has its facts");
+        let mut all: Vec<PathBuf> = reads.lock().unwrap().clone();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), files.len(), "and no file was read twice");
+        assert_eq!(reads.lock().unwrap().len(), files.len());
+    }
+}

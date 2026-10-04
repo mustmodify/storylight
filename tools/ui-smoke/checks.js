@@ -1863,8 +1863,8 @@
       };
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
-      // Opening may log the view change, move the window title and park the Develop viewport, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
+      // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",

@@ -21,6 +21,7 @@ mod rendered;
 mod fill;
 mod pause;
 mod resume;
+mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod lens;
@@ -2566,6 +2567,7 @@ fn main() {
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
+            library_cmds::library_exif_idle,
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
