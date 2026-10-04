@@ -87,6 +87,10 @@ fn main() {
         bands[((s.corner_dark * 10.0) as usize).min(9)] += 1;
         if s.corner_dark >= show {
             println!("{:.2}\t{}\t{path}", s.corner_dark, patches(&path));
+            if let (Ok(dir), Ok(t)) = (std::env::var("CORNER_DUMP"), storylight_ingest::thumbnail_jpeg(&path, 320)) {
+                let name = p.file_stem().unwrap().to_string_lossy();
+                let _ = std::fs::write(Path::new(&dir).join(format!("{:.0}_{name}.jpg", s.corner_dark * 100.0)), t);
+            }
         }
     }
     println!("{measured} frames measured; corner_dark by tenth:");
