@@ -114,6 +114,9 @@ impl LensDb {
     /// maker and mount). A file that does not parse is skipped and named in the
     /// second return value; the rest still load.
     pub fn load_dir(dir: &Path) -> Result<(LensDb, Vec<String>)> {
+        // The lensfun repository keeps its files in `data/db`: pointing at the repository itself works too.
+        let nested = dir.join("data").join("db");
+        let dir = if nested.is_dir() { nested.as_path() } else { dir };
         let mut db = LensDb::default();
         let mut skipped = Vec::new();
         let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -654,6 +657,17 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].contains("b.xml"), "{skipped:?}");
         assert!(db.find_lens("Canon EOS R5", "RF15-35mm F2.8 L IS USM").is_some());
+    }
+
+    #[test]
+    fn the_repository_folder_loads_its_data_db() {
+        let dir = std::env::temp_dir().join(format!("sl-lensfun-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data").join("db")).unwrap();
+        std::fs::write(dir.join("data").join("db").join("a.xml"), XML).unwrap();
+        let (db, _) = LensDb::load_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(db.lens_count(), 3);
     }
 
     #[test]

@@ -178,5 +178,13 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
   ISO we have not separated from the scene. Batch G is the ISO-by-ISO measurement.
 - Only one photo and one value of negative Dehaze, Clarity and positive Dehaze
   were exported.
+- **Lens corrections (#604), vignetting**: `examples/lens_vs_lr.rs` on five batch B raws (Lightroom
+  exports with every slider zero, lens corrections off against on) shows the lensfun distortion matching
+  Lightroom's (edge patches within 0.7 px at 1024 px on the three RF 15-35 shots, 1.2 px on the 70 mm EF
+  shot) but the vignette lift stronger than Lightroom's. Corner-to-centre brightness, on over off: 2.51
+  against Lightroom's 1.98 (15 mm f/2.8), 2.07 against 1.74 (25 mm f/2.8), 1.53 against 1.38 (15 mm f/16);
+  EF 70-200 f/4L 1.01 against 1.05 (70 mm) and 1.01 against 1.46 (200 mm f/4, where lensfun may have no
+  vignetting entry). Left as lensfun gives it: one factor from three photos is too thin. The fringe
+  measure did not separate the corrections (Lightroom's own export barely changes), so no verdict.
 - The tables are measured on Canon R5 raws with Adobe Standard. Another camera or
   profile is untested.
