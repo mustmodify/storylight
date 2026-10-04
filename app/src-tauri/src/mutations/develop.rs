@@ -219,6 +219,8 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 }
 
 /// Several photos, one change. `preset` (a name, set by `develop.preset.run`) only labels the history entry.
+/// `per_photo` (`{ path: { key: value } }`, set by a preset that matches a look, #685) puts values on single photos
+/// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
     let paths: Vec<String> = payload
         .get("paths")
@@ -239,13 +241,25 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         if payload.get("groups").is_some() {
             return Err("groups goes with from (a photo to copy the settings of).".into());
         }
-        payload
-            .get("settings")
-            .and_then(Value::as_object)
-            .filter(|m| !m.is_empty())
-            .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?
-            .clone()
+        let given = payload.get("settings").and_then(Value::as_object);
+        if payload.get("per_photo").is_some() {
+            given.cloned().unwrap_or_default()
+        } else {
+            given.filter(|m| !m.is_empty()).ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?.clone()
+        }
     };
+    // Values for single photos, by canonical path.
+    let mut per: std::collections::HashMap<String, Map<String, Value>> = std::collections::HashMap::new();
+    if let Some(each) = payload.get("per_photo") {
+        if from.is_some() {
+            return Err("per_photo goes with settings, not with from.".into());
+        }
+        for (path, vals) in each.as_object().ok_or("per_photo is an object of path: settings.")? {
+            let vals = vals.as_object().ok_or("per_photo: each photo's settings are an object.")?;
+            check_settings(vals)?;
+            per.insert(pathkey::canon(path), vals.clone());
+        }
+    }
     let add = match payload.get("mode").and_then(Value::as_str) {
         None | Some("set") => false,
         Some("add") if from.is_none() => true,
@@ -268,7 +282,14 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     let actor = super::actor_of(payload);
     let seq = SeqId::or_new(payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
     let n = paths.len();
-    let names: Vec<String> = settings.keys().cloned().collect();
+    let mut names: Vec<String> = settings.keys().cloned().collect();
+    for vals in per.values() {
+        for k in vals.keys() {
+            if !names.contains(k) {
+                names.push(k.clone());
+            }
+        }
+    }
     let label_names = names.clone();
     let group_labels: Vec<&'static str> = if from.is_some() {
         let chosen: Vec<&str> = if groups.is_empty() { DEFAULT_GROUPS.to_vec() } else { groups.iter().map(String::as_str).collect() };
@@ -305,7 +326,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 let stored = tx.develop_params(path)?.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
                 let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
                 let mut keys = Map::new();
-                for (k, v) in &settings {
+                let own = per.get(&key);
+                let shared = settings.iter().filter(|(k, _)| own.map_or(true, |o| !o.contains_key(*k)));
+                for (k, v) in shared.chain(own.into_iter().flatten()) {
                     let given = if add {
                         let (lo, hi) = range_of(k).expect("checked above");
                         json!((current_number(&stored, k, is_raw) + v.as_f64().unwrap_or(0.0)).clamp(lo, hi))

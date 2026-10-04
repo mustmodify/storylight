@@ -498,6 +498,23 @@ fn develop_with(
     edit_override: Option<crate::DevelopEdit>,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
+    let image = with_photo(cat, src, cancel, edit_override, draw)?;
+    let meta = ExportMeta {
+        facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
+        flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
+    };
+    Ok(Developed { image, meta })
+}
+
+/// `work` on the engine with `src` decoded, loaded and developed as Develop shows it (`edit_override`, else the
+/// stored edit; a raw's lens correction on). The engine goes back to the pool after.
+fn with_photo<T>(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    work: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<T>,
+) -> Result<T, Failure> {
     let edit = match edit_override {
         Some(e) => e,
         None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default(),
@@ -510,7 +527,7 @@ fn develop_with(
         None => failed(format!("{e:#}")),
     })?;
     let mut vp = take_engine().map_err(Failure::Failed)?;
-    let drawn = (|| -> anyhow::Result<storylight_pipeline::ExportImage> {
+    let done = (|| -> anyhow::Result<T> {
         match &decoded {
             Decoded::Raw(d) => vp.load_decoded(d)?,
             Decoded::Image(d) => vp.load_decoded_image(d)?,
@@ -518,18 +535,40 @@ fn develop_with(
         // As Develop shows it: a raw's lens correction goes on too.
         vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for(cat, src)).flatten());
         crate::apply_edit(&mut vp, &edit);
-        draw(&mut vp)
+        work(&mut vp)
     })();
     park(vp);
-    let image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
+    done.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
-    })?;
-    let meta = ExportMeta {
-        facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
-        flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
-    };
-    Ok(Developed { image, meta })
+    })
+}
+
+/// The long edge the look is measured and solved at (#685): 256 px, so a solve's ~140 renders and measures take
+/// about half a second (512 px took 1.5 s; the measure, not the render, is the cost). Targets and solves use the same size.
+const LOOK_EDGE: u32 = 256;
+
+/// A photo's look as numbers (`look::measure` on its developed 512 px picture), developed with `edit_override` or
+/// its stored edit.
+pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override: Option<crate::DevelopEdit>) -> Result<storylight_pipeline::look::LookTargets, Failure> {
+    with_photo(cat, src, cancel, edit_override, &mut |vp| {
+        let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+        Ok(storylight_pipeline::look::measure(&img.rgb, img.w, img.h, None))
+    })
+}
+
+/// The Light and Colour sliders that make `src` measure like `targets`: its stored edit with the matched groups
+/// reset, solved on the 512 px render (`look::solve`). One decode and one upload for all the renders.
+pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let start = vp.params;
+        let mut render = |p: &storylight_pipeline::PipelineParams| {
+            vp.params = *p;
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            Ok((img.rgb, img.w, img.h))
+        };
+        storylight_pipeline::look::solve(&mut render, &start, targets, None)
+    })
 }
 
 /// `image` scaled down (Lanczos) so its long side is `long_edge`.

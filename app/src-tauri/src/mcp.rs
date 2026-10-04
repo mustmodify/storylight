@@ -2501,8 +2501,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
             }
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
-            let reply = bus_request(crate::mutations::preset::RUN, json!({ "name": name, "paths": paths, "actor": Actor::Assistant }))?;
+            let mut payload = json!({ "name": name, "paths": paths, "actor": Actor::Assistant });
+            if let Some(strength) = args.and_then(|a| a.get("strength")).and_then(Value::as_f64) {
+                payload["strength"] = json!(strength);
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::preset::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+            // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
+            if let Some(results) = reply.get("results").and_then(Value::as_array) {
+                let weak = reply.get("couldnt_match").and_then(Value::as_u64).unwrap_or(0);
+                let head = if dry_run {
+                    format!("Dry run of the preset \"{name}\" (it matches a look; nothing was written): {} photo(s), {weak} could not fully match.", results.len())
+                } else {
+                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s), matching its look; {weak} could not fully match. ONE undoable step in the library history (history_undo, no scope).", names.len())
+                };
+                let body = serde_json::to_string_pretty(results).map_err(|e| e.to_string())?;
+                return Ok(text_reply(format!("{head} Per photo: the settings put on it, the residual (mean colour difference from the look; under 5 is a match) and whether it matched:\n{body}")));
+            }
             Ok(text_reply(if changed == 0 {
                 format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())
             } else {

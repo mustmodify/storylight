@@ -60,8 +60,9 @@ async function applyPreset(name, paths) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.run", { name, paths: targets });
-    showKeyHint(PRESET_WORDS.applied(name, targets.length));
+    const r = await Bus.request("develop.preset.run", { name, paths: targets });
+    const weak = (r && r.couldnt_match) || 0;
+    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (weak ? `; ${weak} couldn't fully match` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -81,7 +82,8 @@ async function savePreset(name, ids) {
     return false;
   }
   try {
-    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState) });
+    // look_from: the photo whose look (colour cast, brightness spread, colour strength) the preset will match (#685).
+    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState), look_from: currentDevelopPath || undefined });
     showKeyHint(PRESET_WORDS.saved(clean));
     await loadPresets();
     return true;

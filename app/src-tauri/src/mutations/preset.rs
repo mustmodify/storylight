@@ -14,13 +14,22 @@
 //! - [`LIST`]: every preset.
 //! - [`REMOVE`] `{ name }`.
 //!
+//! A preset that carries Light or Colour also stores the **look** of its source photo (`targets`, #685, measured by
+//! `look::measure` on the developed picture): applying it solves each photo's Light and Colour sliders to reach that
+//! look (`look::solve`) instead of copying the source's slider positions. The other groups copy their values.
+//! `docs/design/presets-match-the-look.md`.
+//!
 //! Naming (naming.md): "preset" is a stored look. The crop tool's aspect choices are not presets.
 
 use serde_json::{json, Map, Value};
 use storylight_catalog::Catalog;
 
+use storylight_pipeline::look::{ColourTargets, LightTargets, LookTargets, Solved, MEASURE_VERSION};
+use storylight_pipeline::CancelFlag;
+
 use super::develop;
 use crate::commands::{Ctx, Run};
+use crate::export::Failure;
 
 pub const SET: &str = "develop.preset.set";
 pub const RUN: &str = "develop.preset.run";
@@ -41,11 +50,54 @@ pub struct Preset {
     /// The group names saved (`light`, `colour`, ...), in `develop::GROUPS` order.
     pub groups: Vec<String>,
     pub settings: Map<String, Value>,
+    /// The look of the source photo, when the preset carries Light or Colour and was saved from a photo.
+    pub targets: Option<Value>,
+}
+
+/// The sliders a look is matched by, per group; a preset that has `targets` does not copy these.
+const MATCHED: &[(&str, &[&str])] = &[("light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]), ("colour", &["temp", "tint", "vibrance", "saturation"])];
+/// A photo whose solve ends with a residual (mean dE76) above this "couldn't fully match".
+const MATCH_OK: f32 = 5.0;
+
+fn targets_to_json(t: &LookTargets) -> Value {
+    json!({
+        "version": MEASURE_VERSION,
+        "colour": { "cast_a": t.colour.cast_a, "cast_b": t.colour.cast_b, "chroma_mean": t.colour.chroma_mean, "chroma_p90": t.colour.chroma_p90 },
+        "light": { "lstar_p": t.light.lstar_p, "clip_white": t.light.clip_white, "face_lstar": t.light.face_lstar },
+    })
+}
+
+fn targets_from_json(v: &Value) -> Option<LookTargets> {
+    let f = |o: &Value, k: &str| o.get(k).and_then(Value::as_f64).map(|x| x as f32);
+    let (c, l) = (v.get("colour")?, v.get("light")?);
+    let mut lstar_p = [0.0f32; 9];
+    let arr = l.get("lstar_p")?.as_array()?;
+    if arr.len() != 9 {
+        return None;
+    }
+    for (slot, x) in lstar_p.iter_mut().zip(arr) {
+        *slot = x.as_f64()? as f32;
+    }
+    Some(LookTargets {
+        colour: ColourTargets { cast_a: f(c, "cast_a")?, cast_b: f(c, "cast_b")?, chroma_mean: f(c, "chroma_mean")?, chroma_p90: f(c, "chroma_p90")? },
+        light: LightTargets { lstar_p, clip_white: f(l, "clip_white")?, face_lstar: f(l, "face_lstar") },
+    })
 }
 
 impl Preset {
+    /// The look this preset matches, when it has one and carries a group that is matched by it.
+    fn look(&self) -> Option<LookTargets> {
+        let carries = MATCHED.iter().any(|(g, _)| self.groups.iter().any(|x| x == g));
+        self.targets.as_ref().filter(|_| carries).and_then(targets_from_json)
+    }
+
     fn to_json(&self) -> Value {
-        json!({ "name": self.name, "groups": self.groups, "settings": self.settings })
+        let mut v = json!({ "name": self.name, "groups": self.groups, "settings": self.settings });
+        if let Some(t) = &self.targets {
+            v["targets"] = t.clone();
+            v["matches_look"] = json!(self.look().is_some());
+        }
+        v
     }
 
     fn from_json(v: &Value) -> Option<Preset> {
@@ -53,6 +105,7 @@ impl Preset {
             name: v.get("name")?.as_str()?.to_string(),
             groups: v.get("groups")?.as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).collect(),
             settings: v.get("settings")?.as_object()?.clone(),
+            targets: v.get("targets").filter(|t| t.is_object()).cloned(),
         })
     }
 }
@@ -131,14 +184,22 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
     if settings.is_empty() {
         return Err("Not saved: none of the chosen groups has a setting to keep.".into());
     }
-    let preset = Preset { name: name.clone(), groups: resolved_groups(&groups), settings };
+    let groups = resolved_groups(&groups);
+    // The look of the photo the preset is saved from (`from`, or `look_from` beside the screen's values): measured
+    // on its developed 512 px picture, kept so an apply can match it.
+    let look_src = from.or_else(|| p.get("look_from").and_then(Value::as_str).filter(|s| !s.is_empty()));
+    let targets = match look_src.filter(|_| MATCHED.iter().any(|(g, _)| groups.iter().any(|x| x == g))) {
+        Some(src) => Some(targets_to_json(&crate::export::measure_look(c.cat, src, &CancelFlag::default(), None).map_err(|f| format!("Not saved: the look of {src} could not be measured: {}", f.message()))?)),
+        None => None,
+    };
+    let preset = Preset { name: name.clone(), groups, settings, targets };
     let mut all = load(c.cat);
     let replaced = all.iter().any(|x| x.name.eq_ignore_ascii_case(&name));
     all.retain(|x| !x.name.eq_ignore_ascii_case(&name));
     all.push(preset.clone());
     store(c.cat, &all)?;
     crate::bus_bridge::publish(CHANGED, json!({}));
-    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": preset.groups, "settings": preset.settings.len() })))
+    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": preset.groups, "settings": preset.settings.len(), "matches_look": preset.look().is_some() })))
 }
 
 /// Apply the preset to the paths: the same change `develop.set` makes for several photos, labelled with the
@@ -155,6 +216,9 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
         }
     })?;
     let paths = p.get("paths").cloned().ok_or("paths is required (a list of photo paths)")?;
+    if let Some(look) = preset.look() {
+        return apply_matching(c, &preset, &look, &paths);
+    }
     let mut payload = json!({ "paths": paths, "settings": preset.settings, "mode": "set", "preset": preset.name });
     if let Some(actor) = p.get("actor") {
         payload["actor"] = actor.clone();
@@ -163,6 +227,91 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
         payload["seq"] = seq.clone();
     }
     develop::many(&payload)
+}
+
+/// The slider values of a solve as Develop shows them (the sliders -100..100, Exposure in stops), each blended
+/// from neutral by `strength` (0..1), for the groups the preset carries.
+fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<String, Value> {
+    let p = &solved.params;
+    let tenth = |x: f32| json!((f64::from(x) * 100.0 * f64::from(strength) * 10.0).round() / 10.0);
+    let mut out = Map::new();
+    if groups.iter().any(|g| g == "light") {
+        out.insert("exposure".into(), json!((f64::from(p.exposure_ev) * f64::from(strength) * 100.0).round() / 100.0));
+        out.insert("contrast".into(), tenth(p.contrast));
+        out.insert("highlights".into(), tenth(p.highlights));
+        out.insert("shadows".into(), tenth(p.shadows));
+        out.insert("whites".into(), tenth(p.whites));
+        out.insert("blacks".into(), tenth(p.blacks));
+    }
+    if groups.iter().any(|g| g == "colour") {
+        out.insert("temp".into(), tenth(p.temp));
+        out.insert("tint".into(), tenth(p.tint));
+        out.insert("vibrance".into(), tenth(p.vibrance));
+        out.insert("saturation".into(), tenth(p.saturation));
+    }
+    out
+}
+
+/// Apply a preset that matches a look (#685): each photo's Light and Colour sliders are solved to reach the
+/// preset's look, the other saved settings are copied, and all of it is ONE change in the library history.
+/// `strength` (0..100, default 100) blends each solved slider from neutral; `dry_run` answers with what would be
+/// put on each photo and writes nothing. The reply lists, per photo, the values, the residual (mean dE76 from the
+/// look; how far it still is) and whether it matched.
+fn apply_matching(c: &Ctx, preset: &Preset, look: &LookTargets, paths: &Value) -> Result<Run, String> {
+    let p = &c.msg.payload;
+    let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
+    let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let list: Vec<String> = paths.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if list.is_empty() {
+        return Err("paths is required (a list of photo paths)".into());
+    }
+    let cancel = CancelFlag::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut per = Map::new();
+    let mut results = Vec::new();
+    let mut weak = 0usize;
+    for path in &list {
+        if !seen.insert(storylight_catalog::pathkey::canon(path)) {
+            continue;
+        }
+        let solved = crate::export::solve_look(c.cat, path, &cancel, look).map_err(|f| match f {
+            Failure::Cancelled => "Not applied: cancelled.".to_string(),
+            Failure::Failed(e) => format!("Not applied: {path}: {e}"),
+        })?;
+        let values = solved_settings(&solved, &preset.groups, strength);
+        let matched = solved.residual <= MATCH_OK;
+        weak += usize::from(!matched);
+        results.push(json!({ "path": path, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
+        per.insert(path.clone(), Value::Object(values));
+    }
+    let n = results.len();
+    if dry {
+        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "strength": strength * 100.0, "results": results })));
+    }
+    // What is copied: the saved values, less the sliders the look decides.
+    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
+    let absolute: Map<String, Value> = preset.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "preset": preset.name });
+    for key in ["actor", "seq"] {
+        if let Some(v) = p.get(key) {
+            payload[key] = v.clone();
+        }
+    }
+    match develop::many(&payload)? {
+        Run::Ops(mut change) => {
+            let inner = change.reply;
+            change.reply = Box::new(move |cat, done| {
+                let mut reply = inner(cat, done)?;
+                reply["matched_look"] = json!(true);
+                reply["couldnt_match"] = json!(weak);
+                reply["strength"] = json!(strength * 100.0);
+                reply["results"] = Value::Array(results);
+                Ok(reply)
+            });
+            Ok(Run::Ops(change))
+        }
+        done => Ok(done),
+    }
 }
 
 pub fn list(c: &Ctx) -> Result<Run, String> {
@@ -209,8 +358,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("t.slcat");
-        let moody = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone() };
-        let airy = Preset { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone() };
+        let moody = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None };
+        let airy = Preset { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None };
         {
             let cat = Catalog::open_at(&file, None, None).unwrap().0;
             assert!(load(&cat).is_empty());
@@ -226,8 +375,60 @@ mod tests {
 
     #[test]
     fn a_preset_round_trips_through_json() {
-        let p = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone() };
+        let p = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone(), targets: None };
         assert_eq!(Preset::from_json(&p.to_json()), Some(p));
         assert_eq!(Preset::from_json(&json!({ "name": "x" })), None, "an entry that does not read is skipped");
+    }
+
+    fn sample_look() -> LookTargets {
+        LookTargets {
+            colour: ColourTargets { cast_a: 1.5, cast_b: 6.0, chroma_mean: 22.0, chroma_p90: 48.0 },
+            light: LightTargets { lstar_p: [4.0, 10.0, 16.0, 30.0, 52.0, 70.0, 84.0, 90.0, 96.0], clip_white: 0.01, face_lstar: Some(61.0) },
+        }
+    }
+
+    #[test]
+    fn a_look_survives_the_preset_json_and_a_bad_one_is_dropped() {
+        let t = sample_look();
+        assert_eq!(targets_from_json(&targets_to_json(&t)), Some(t));
+        let mut broken = targets_to_json(&t);
+        broken["light"]["lstar_p"] = json!([1.0, 2.0]);
+        assert_eq!(targets_from_json(&broken), None, "nine percentiles or nothing");
+        let mut faceless = targets_to_json(&t);
+        faceless["light"]["face_lstar"] = Value::Null;
+        assert_eq!(targets_from_json(&faceless).unwrap().light.face_lstar, None);
+    }
+
+    /// A preset matches its look only when it carries Light or Colour; Detail alone copies.
+    #[test]
+    fn a_preset_matches_a_look_only_for_light_and_colour() {
+        let mk = |groups: &[&str], targets: Option<Value>| Preset { name: "p".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: Map::new(), targets };
+        let t = Some(targets_to_json(&sample_look()));
+        assert!(mk(&["light"], t.clone()).look().is_some() && mk(&["colour", "detail"], t.clone()).look().is_some());
+        assert!(mk(&["detail", "effects"], t.clone()).look().is_none(), "nothing to match: it copies");
+        assert!(mk(&["light"], None).look().is_none(), "no stored look: the old copy");
+        let json = mk(&["light"], t).to_json();
+        assert_eq!(json["matches_look"], json!(true));
+        assert_eq!(Preset::from_json(&json).unwrap().targets, Some(targets_to_json(&sample_look())), "the look is read back");
+    }
+
+    /// The solve's values are put on the photo in Develop's units, blended from neutral by the strength, for the
+    /// groups the preset carries only.
+    #[test]
+    fn solved_values_are_shown_in_develop_units_and_scaled_by_strength() {
+        let mut params = storylight_pipeline::PipelineParams::default();
+        params.exposure_ev = 0.8;
+        params.contrast = 0.25;
+        params.temp = -0.4;
+        params.vibrance = 0.123;
+        let solved = Solved { params, residual: 1.0, renders: 10 };
+        let all = ["light".to_string(), "colour".to_string()];
+        let full = solved_settings(&solved, &all, 1.0);
+        assert_eq!((full["exposure"].as_f64(), full["contrast"].as_f64(), full["temp"].as_f64(), full["vibrance"].as_f64()), (Some(0.8), Some(25.0), Some(-40.0), Some(12.3)));
+        let half = solved_settings(&solved, &all, 0.5);
+        assert_eq!((half["exposure"].as_f64(), half["contrast"].as_f64(), half["temp"].as_f64()), (Some(0.4), Some(12.5), Some(-20.0)));
+        let light_only = solved_settings(&solved, &["light".to_string()], 1.0);
+        assert!(light_only.contains_key("whites") && !light_only.contains_key("temp"), "colour is not carried, so not set");
+        assert!(solved_settings(&solved, &all, 0.0).values().all(|v| v.as_f64() == Some(0.0)), "strength 0 is neutral");
     }
 }

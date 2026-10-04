@@ -67,32 +67,83 @@ pub struct LookTargets {
     pub light: LightTargets,
 }
 
+/// Lookup tables for the conversion: sRGB byte to linear light, and the Lab companding function f(t) for t in
+/// 0..=F_MAX (4096 steps, interpolated). The solve measures about 140 renders a photo, so this is the hot loop.
+struct Tables {
+    lin: [f32; 256],
+    f: Vec<f32>,
+}
+const F_MAX: f32 = 1.2;
+const F_STEPS: usize = 4096;
+
+fn lab_f(t: f32) -> f32 {
+    const D: f32 = 6.0 / 29.0;
+    if t > D * D * D { t.cbrt() } else { t / (3.0 * D * D) + 4.0 / 29.0 }
+}
+
+fn tables() -> &'static Tables {
+    static T: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut lin = [0.0f32; 256];
+        for (v, slot) in lin.iter_mut().enumerate() {
+            let c = v as f32 / 255.0;
+            *slot = if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        }
+        let f = (0..=F_STEPS).map(|i| lab_f(i as f32 * F_MAX / F_STEPS as f32)).collect();
+        Tables { lin, f }
+    })
+}
+
 /// sRGB (8 bits per channel) to CIELAB, D65.
 pub fn srgb8_to_lab(r: u8, g: u8, b: u8) -> [f32; 3] {
-    let lin = |v: u8| -> f32 {
-        let c = v as f32 / 255.0;
-        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    let (r, g, b) = (lin(r), lin(g), lin(b));
+    let t = tables();
+    let (r, g, b) = (t.lin[r as usize], t.lin[g as usize], t.lin[b as usize]);
     let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
     let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
     let z = 0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b;
-    let f = |t: f32| -> f32 {
-        const D: f32 = 6.0 / 29.0;
-        if t > D * D * D { t.cbrt() } else { t / (3.0 * D * D) + 4.0 / 29.0 }
+    let f = |v: f32| -> f32 {
+        let at = v.clamp(0.0, F_MAX) * (F_STEPS as f32 / F_MAX);
+        let i = (at as usize).min(F_STEPS - 1);
+        let w = at - i as f32;
+        t.f[i] + (t.f[i + 1] - t.f[i]) * w
     };
     let (fx, fy, fz) = (f(x / 0.950_47), f(y), f(z / 1.088_83));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
-/// The `p`th percentile (0..100) of `sorted`, linear between neighbours.
-fn percentile(sorted: &[f32], p: f32) -> f32 {
-    if sorted.is_empty() {
-        return 0.0;
+/// A histogram of values in `0..max` in equal bins, for percentiles in one pass instead of a sort.
+struct Hist {
+    bins: Vec<u32>,
+    max: f32,
+    n: usize,
+}
+
+impl Hist {
+    fn new(bins: usize, max: f32) -> Hist {
+        Hist { bins: vec![0; bins], max, n: 0 }
     }
-    let at = (p / 100.0) * (sorted.len() - 1) as f32;
-    let (lo, hi) = (at.floor() as usize, at.ceil() as usize);
-    sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo as f32)
+    fn add(&mut self, v: f32) {
+        let last = self.bins.len() - 1;
+        let i = ((v.max(0.0) / self.max) * self.bins.len() as f32) as usize;
+        self.bins[i.min(last)] += 1;
+        self.n += 1;
+    }
+    /// The `p`th percentile (0..100), linear inside the bin it falls in.
+    fn percentile(&self, p: f32) -> f32 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        let want = (p / 100.0) * (self.n - 1) as f32 + 0.5;
+        let width = self.max / self.bins.len() as f32;
+        let mut below = 0.0f32;
+        for (i, &c) in self.bins.iter().enumerate() {
+            if c > 0 && below + c as f32 >= want {
+                return (i as f32 + ((want - below) / c as f32).clamp(0.0, 1.0)) * width;
+            }
+            below += c as f32;
+        }
+        self.max
+    }
 }
 
 /// Measure a picture: `rgb` is `w * h` pixels of sRGB, 3 bytes each, row by row. `face` is the judged face as a
@@ -100,8 +151,9 @@ fn percentile(sorted: &[f32], p: f32) -> f32 {
 pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -> LookTargets {
     let n = (w as usize) * (h as usize);
     assert!(rgb.len() >= n * 3, "{} bytes for {w} x {h}", rgb.len());
-    let mut l_all: Vec<f32> = Vec::with_capacity(n);
-    let mut chroma: Vec<f32> = Vec::with_capacity(n);
+    let mut l_hist = Hist::new(5000, 100.01);
+    let mut c_hist = Hist::new(6000, 300.0);
+    let (mut c_sum, mut c_n) = (0.0f64, 0usize);
     let (mut neutral_a, mut neutral_b, mut neutral_w) = (0.0f64, 0.0f64, 0.0f64);
     let (mut mid_a, mut mid_b, mut mid_w) = (0.0f64, 0.0f64, 0.0f64);
     let mut neutral_count = 0usize;
@@ -120,7 +172,7 @@ pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -
                 clipped += 1;
             }
             let [l, a, bb] = srgb8_to_lab(r, g, b);
-            l_all.push(l);
+            l_hist.add(l);
             if let Some((x0, y0, x1, y1)) = face_px {
                 if x >= x0 && x < x1 && y >= y0 && y < y1 {
                     face_sum += l as f64;
@@ -129,7 +181,9 @@ pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -
             }
             let c = (a * a + bb * bb).sqrt();
             if l >= COLOUR_MIN_L {
-                chroma.push(c);
+                c_hist.add(c);
+                c_sum += c as f64;
+                c_n += 1;
             }
             if (MID_L_LO..=MID_L_HI).contains(&l) {
                 // how mid: 1 at L* 55, falling to 0 at the bounds
@@ -156,15 +210,13 @@ pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -
     } else {
         (0.0, 0.0)
     };
-    l_all.sort_unstable_by(|a, b| a.total_cmp(b));
-    chroma.sort_unstable_by(|a, b| a.total_cmp(b));
     let mut lstar_p = [0.0f32; 9];
     for (slot, p) in lstar_p.iter_mut().zip(L_PERCENTILES) {
-        *slot = percentile(&l_all, p);
+        *slot = l_hist.percentile(p);
     }
-    let chroma_mean = if chroma.is_empty() { 0.0 } else { (chroma.iter().map(|&c| c as f64).sum::<f64>() / chroma.len() as f64) as f32 };
+    let chroma_mean = if c_n == 0 { 0.0 } else { (c_sum / c_n as f64) as f32 };
     LookTargets {
-        colour: ColourTargets { cast_a, cast_b, chroma_mean, chroma_p90: percentile(&chroma, 90.0) },
+        colour: ColourTargets { cast_a, cast_b, chroma_mean, chroma_p90: c_hist.percentile(90.0) },
         light: LightTargets {
             lstar_p,
             clip_white: if n == 0 { 0.0 } else { clipped as f32 / n as f32 },
@@ -539,7 +591,13 @@ mod tests {
     fn size_does_not_change_the_measure() {
         let a = measure(&flat(8, 8, [150, 120, 100]), 8, 8, None);
         let b = measure(&flat(64, 40, [150, 120, 100]), 64, 40, None);
-        assert_eq!(a, b);
+        for (x, y) in a.light.lstar_p.iter().zip(b.light.lstar_p) {
+            near(*x, y, 0.05, "L* percentile");
+        }
+        near(a.colour.cast_a, b.colour.cast_a, 0.01, "cast a*");
+        near(a.colour.cast_b, b.colour.cast_b, 0.01, "cast b*");
+        near(a.colour.chroma_mean, b.colour.chroma_mean, 0.01, "chroma");
+        near(a.colour.chroma_p90, b.colour.chroma_p90, 0.1, "chroma p90");
     }
 
     /// A picture with a spread of tones and some colour: neutral ramps above and below, coloured bands between.
