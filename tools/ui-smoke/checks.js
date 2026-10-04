@@ -7245,6 +7245,14 @@
         enterCollection({ path: "E:/Title/New", name: "TitleNew", count: 115 });
         await wait(40);
         ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
+        // #692 part 2: a scan that has counted nothing for a while says it is waiting behind other work
+        const label = () => (document.getElementById("scan-label") || {}).textContent || "";
+        ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
+        await wait(1700);
+        ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
+        window.__SL_EMIT("library://scan-progress", [scanGen, 3, 115]);
+        await wait(30);
+        ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
       } finally {
         openCollection = saved.coll;
         groupings = saved.groupings;
