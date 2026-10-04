@@ -148,6 +148,17 @@ function previewViewOpen(path, g) {
   return true;
 }
 
+/// The photo's own file name, as stored (`_T1A4272.CR3`): the path the focus holds may be the lowercase canonical key,
+/// so the name is read from the frame, and only falls back to the path's last part (#699).
+function frameNameOf(path) {
+  const key = pathKey(path);
+  for (const g of typeof groupings !== "undefined" ? groupings : []) {
+    const f = (g.frames || []).find((x) => pathKey(x.path) === key);
+    if (f && f.filename) return f.filename;
+  }
+  return String(path).split(/[\\/]/).pop();
+}
+
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.
 function previewViewShow(path) {
   if (!previewView) return;
@@ -157,7 +168,7 @@ function previewViewShow(path) {
   pic.classList.remove("shown");
   el.querySelector(".pv-thumb").src = thumbSrc(path, 1024);
   pic.src = renderedSrc(path);
-  el.querySelector(".pv-name").textContent = path.split(/[\\/]/).pop();
+  el.querySelector(".pv-name").textContent = frameNameOf(path);
   previewViewPaintFlag();
   prefetchEdits([path]);
 }

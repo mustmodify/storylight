@@ -796,6 +796,22 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Opt
     stored_edit(&cat.0, &path)
 }
 
+/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
+/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
+#[tauri::command(async)]
+fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    for p in paths {
+        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
+        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
+        if !tags.is_empty() {
+            out.insert(storylight_catalog::pathkey::canon(&p), tags);
+        }
+    }
+    out
+}
+
 /// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
 #[tauri::command(async)]
 fn tag_vocabulary() -> Vec<String> {
@@ -2505,6 +2521,7 @@ fn main() {
             fullview_release,
             photo_caption_get,
             tag_vocabulary,
+            frames_tags,
             wb_sample,
             winnow_points,
             develop_peek,
