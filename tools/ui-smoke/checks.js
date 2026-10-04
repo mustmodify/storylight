@@ -7619,6 +7619,27 @@
       results.push({ name: "histogram retry (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- during a drag the histogram is read on every third render, and once more when it settles (unmeasured #8) ---
+    try {
+      const pathWas = currentDevelopPath;
+      currentDevelopPath = "E:/a.cr3";
+      await wait(400); // nothing left over from the check above
+      const count = () => window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      const n0 = count();
+      for (let i = 0; i < 6; i++) {
+        scheduleHistogram();
+        await wait(20);
+      }
+      const during = count() - n0;
+      await wait(400);
+      const after = count() - n0;
+      ok("a drag reads the histogram on every third render, before it settles", during === 2, `${during} requests during six renders`);
+      ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
+      currentDevelopPath = pathWas;
+    } catch (e) {
+      results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the UI says where it is; the backend decides what to decode (#533) --
     // A step publishes the Develop position (the photo, its stack, where it sits in
     // it) before it opens the photo, and asks for no decode of a neighbour: which
