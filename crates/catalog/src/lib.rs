@@ -19,6 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+mod search;
 mod sync;
 pub use sync::SyncReport;
 pub mod ops;
@@ -1734,64 +1735,6 @@ impl Catalog {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    /// The palette's "elsewhere" search (#528): at most `limit` hits for `text`
-    /// over catalog columns only — collection names, stack names, photo filenames
-    /// and captions (#529) — collections first, then stacks, then photos. Case-insensitive; `%`, `_`
-    /// and `\` in `text` are literal. Never reads an analysis record (the
-    /// auto-tags are not in the catalog). Blank text matches nothing.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let text = text.trim();
-        if text.is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut pat = String::from("%");
-        for c in text.chars() {
-            if matches!(c, '%' | '_' | '\\') {
-                pat.push('\\');
-            }
-            pat.push(c);
-        }
-        pat.push('%');
-        let conn = self.reader();
-        let mut out = Vec::new();
-        let run = |sql: &str, kind: SearchKind, out: &mut Vec<SearchHit>| -> Result<()> {
-            let room = limit - out.len();
-            if room == 0 {
-                return Ok(());
-            }
-            let mut st = conn.prepare_cached(sql)?;
-            let rows = st.query_map(params![pat, room as i64], |r| {
-                Ok(SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)? })
-            })?;
-            for hit in rows {
-                out.push(hit?);
-            }
-            Ok(())
-        };
-        run(
-            "SELECT name, path, path, NULL FROM collections WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2",
-            SearchKind::Collection,
-            &mut out,
-        )?;
-        run(
-            "SELECT p.name, c.path, c.path, \
-                    (SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id \
-                     WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo' \
-                     ORDER BY e.position, e.rowid LIMIT 1) \
-             FROM stacks p JOIN collections c ON c.id = p.collection_id \
-             WHERE p.name LIKE ?1 ESCAPE '\\' ORDER BY p.id LIMIT ?2",
-            SearchKind::Stack,
-            &mut out,
-        )?;
-        run(
-            "SELECT ph.filename, ph.path, c.path, NULL FROM photos ph JOIN collections c ON c.id = ph.collection_id \
-             WHERE (ph.filename LIKE ?1 ESCAPE '\\' OR ph.caption LIKE ?1 ESCAPE '\\') ORDER BY ph.id LIMIT ?2",
-            SearchKind::Photo,
-            &mut out,
-        )?;
-        Ok(out)
     }
 
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
