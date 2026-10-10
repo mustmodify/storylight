@@ -581,11 +581,9 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
     })
 }
 
-/// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_match`
-/// will use: look like another picture). Not what a preset does: see [`solve_for_preset`].
-#[allow(dead_code)]
-/// The Light and Colour sliders that make `src` measure like `targets`: its stored edit with the matched groups
-/// reset, solved on the 512 px render (`look::solve`). One decode and one upload for all the renders.
+/// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_run`
+/// uses: look like another picture; a preset does not, see [`solve_for_preset`]): its stored edit with the matched groups
+/// reset, solved on the small render (`look::solve`). One decode and one upload for all the renders.
 pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
     with_photo(cat, src, cancel, None, &mut |vp| {
         let start = vp.params;

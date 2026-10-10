@@ -2762,6 +2762,44 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 )
             }))
         }
+        "develop.look.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let from_name = text("from_filename").ok_or("from_filename is required: the photo to look like (see frame_list).")?;
+            let from = frame_file(&dir, from_name).ok_or_else(|| format!("Not applied: {from_name} (the photo to look like) is not in this collection. Use frame_list."))?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "from": from.to_string_lossy(), "paths": paths, "actor": Actor::Assistant });
+            if let Some(strength) = args.and_then(|a| a.get("strength")).and_then(Value::as_f64) {
+                payload["strength"] = json!(strength);
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::look_match::RUN, payload)?;
+            if let Some(task) = reply.get("task").and_then(Value::as_u64) {
+                return Ok(text_reply(format!(
+                    "Started matching {} photos to the look of {from_name} (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
+                    reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
+                )));
+            }
+            let line = reply.get("line").and_then(Value::as_str).unwrap_or("");
+            let results = reply.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+            let body = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+            let head = if dry_run {
+                format!("Dry run of matching the look of {from_name} (nothing was written), {} photo(s): {line}.", results.len())
+            } else {
+                format!("Matched the look of {from_name} on {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.", results.len())
+            };
+            Ok(text_reply(format!("{head} Per photo: the Light and Colour settings put on it and the residual (mean colour difference from the look; under 5 is a match):\n{body}")))
+        }
         "develop.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             // Copy and paste (#647): the settings of one photo, by group, onto a list of photos, as one change.
@@ -4876,8 +4914,20 @@ mod tests {
         let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
+        // look like another photo (#685): refusals name what is wrong and change nothing
+        let steps_before = library();
+        let (t, e) = call(&ctx, "develop_look_run", json!({"collection_id": cid, "from_filename": "nope.jpg", "filenames": ["c.jpg"]}));
+        assert!(e && t.contains("nope.jpg"), "a photo to look like that is not there is named: {t}");
+        let (t, e) = call(&ctx, "develop_look_run", json!({"collection_id": cid, "from_filename": "b.jpg", "filenames": ["c.jpg", "nope.jpg"]}));
+        assert!(e && t.contains("nope.jpg"), "a missing target refuses the whole call: {t}");
+        let (t, e) = call(&ctx, "develop_look_run", json!({"collection_id": cid, "from_filename": "b.jpg", "filenames": []}));
+        assert!(e && t.contains("filenames"), "it needs somewhere to go: {t}");
+        let (t, e) = call(&ctx, "develop_look_run", json!({"collection_id": cid, "from_filename": "b.jpg", "filenames": ["b.jpg"]}));
+        assert!(e && t.contains("Nothing to match"), "a photo cannot be matched to itself: {t}");
+        assert_eq!(library(), steps_before, "none of those changed anything");
+
         // masks (#147): Claude sets a photo's masks with develop_set; they are stored in the edit, one undo step
-        let masks_of = |name: &str| -> Vec<Value> {
+        let masks_of =|name: &str| -> Vec<Value> {
             let p = coll.join(name).to_string_lossy().into_owned();
             let j = cat.develop_get(&p).unwrap().map(|(j, _)| j).unwrap_or_default();
             serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("masks").and_then(Value::as_array).cloned()).unwrap_or_default()

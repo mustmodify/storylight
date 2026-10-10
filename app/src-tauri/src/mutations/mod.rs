@@ -24,6 +24,7 @@ pub mod sync;
 pub mod hdr_mosaic;
 pub mod hdr_region;
 pub mod history;
+pub mod look_match;
 pub mod mask;
 pub mod models;
 pub mod name;
