@@ -67,6 +67,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("usage: trickle_bench <folder> [--n 40] [--workers W] [--load N] [--probes 8]");
     let (mut n, mut workers, mut load, mut probes, mut max_secs) = (40usize, lib::work::default_workers(), 0usize, 8usize, 600u64);
+    let (mut sleeps, mut reps) = (vec![0u64, 50, 200, 500], 1usize);
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
@@ -75,6 +76,8 @@ fn main() {
             "--load" => load = next().parse().unwrap(),
             "--probes" => probes = next().parse().unwrap(),
             "--max-secs" => max_secs = next().parse().unwrap(),
+            "--reps" => reps = next().parse().unwrap(),
+            "--sleeps" => sleeps = next().split(',').map(|v| v.parse().unwrap()).collect(),
             _ => panic!("unknown argument {a}"),
         }
     }
@@ -85,11 +88,12 @@ fn main() {
     });
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && lib::is_media_path(p)).collect();
     files.sort();
-    files.truncate(n + 5 * 8);
+    let sets = 1 + sleeps.len() * reps;
+    files.truncate(n + sets * probes);
     // the pass takes the first `pass_n` frames; the foreground probes of each run take frames after them, a different
     // set for each run (the alone baseline and the four sleeps), so that nothing is measured twice
-    let pass_n = n.min(files.len().saturating_sub(5 * probes)).max(1);
-    let probe_sets: Vec<Vec<PathBuf>> = (0..5).map(|k| files[pass_n + k * probes..pass_n + (k + 1) * probes].to_vec()).collect();
+    let pass_n = n.min(files.len().saturating_sub(sets * probes)).max(1);
+    let probe_sets: Vec<Vec<PathBuf>> = (0..sets).map(|k| files[pass_n + k * probes..pass_n + (k + 1) * probes].to_vec()).collect();
     let pass: Vec<PathBuf> = files[..pass_n].to_vec();
     let root = std::env::temp_dir().join(format!("sl-trickle-bench-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -126,12 +130,29 @@ fn main() {
     let base = median(&mut alone);
     println!("\nforeground probe alone: median {base:.0} ms\n");
     println!("{:>9} {:>12} {:>14} {:>16} {:>14}", "sleep ms", "pass s", "frames/s", "foreground ms", "vs alone");
-    for (k, sleep_ms) in [0u64, 50, 200, 500].into_iter().enumerate() {
-        let c = cache(k + 1);
-        let (secs, mut fg) = run(&pass, workers, sleep_ms, &probe_sets[k + 1]);
-        drop(c);
-        let m = median(&mut fg);
-        println!("{:>9} {:>12.1} {:>14.2} {:>16.0} {:>13.0}%", sleep_ms, secs, pass.len() as f64 / secs, m, (m / base - 1.0) * 100.0);
+    let mut results: Vec<(u64, Vec<f64>, Vec<f64>)> = sleeps.iter().map(|&sl| (sl, vec![], vec![])).collect();
+    let mut k = 0;
+    for _rep in 0..reps {
+        for (idx, &sleep_ms) in sleeps.iter().enumerate() {
+            k += 1;
+            let c = cache(k);
+            let (secs, mut fg) = run(&pass, workers, sleep_ms, &probe_sets[k]);
+            drop(c);
+            let m = median(&mut fg);
+            println!("{:>9} {:>12.1} {:>14.2} {:>16.0} {:>13.0}%", sleep_ms, secs, pass.len() as f64 / secs, m, (m / base - 1.0) * 100.0);
+            results[idx].1.push(secs);
+            results[idx].2.push(m);
+        }
+    }
+    if reps > 1 {
+        println!("
+over {reps} runs each: median (min-max)");
+        println!("{:>9} {:>26} {:>30}", "sleep ms", "pass s", "foreground ms");
+        for (sl, mut pass_s, mut fg_ms) in results {
+            let (lo_p, hi_p) = (pass_s.iter().cloned().fold(f64::MAX, f64::min), pass_s.iter().cloned().fold(0.0, f64::max));
+            let (lo_f, hi_f) = (fg_ms.iter().cloned().fold(f64::MAX, f64::min), fg_ms.iter().cloned().fold(0.0, f64::max));
+            println!("{:>9} {:>10.1} ({:.1}-{:.1}) {:>14.0} ({:.0}-{:.0})", sl, median(&mut pass_s), lo_p, hi_p, median(&mut fg_ms), lo_f, hi_f);
+        }
     }
     stop.store(true, Relaxed);
     for s in spinners {
