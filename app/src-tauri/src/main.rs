@@ -3039,7 +3039,9 @@ mod exit_work_tests {
     /// event loop's closure asks for it on `ExitRequested`.
     #[test]
     fn the_exit_work_is_asked_for_before_the_plugin_releases_its_lock() {
-        let src = include_str!("main.rs");
+        let src = include_str!("main.rs").replace("
+", "
+");
         let handler = src.split("fn exit_work(").next().unwrap();
         assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 exit_work(app);"), "the closure starts the exit work at ExitRequested");
