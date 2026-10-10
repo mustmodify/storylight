@@ -1005,7 +1005,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 15, "pick, reject, unflag, the six color label actions, cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+        assert_eq!(seen, 20, "pick, reject, unflag, the six color label actions, the five score actions (#710), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
