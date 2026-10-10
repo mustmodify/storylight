@@ -6808,7 +6808,7 @@ mod tests {
             camera_model: String::new(),
             decode_ms: 0.0,
             profile_ms: 0.0,
-            white: 4000,
+            white: [4000; 3],
             crop: [0, 0, full_w as usize, full_h as usize],
             pattern: Some([[0, 1], [1, 2]]),
         }
