@@ -129,6 +129,13 @@ fn main() -> anyhow::Result<()> {
         spots.push((c.0, c.1, "flat"));
     }
 
+    // `--plain`: no capture sharpening and no colour noise reduction, to see the demosaics alone; `--nomatch`: RCD
+    // without its matched sharpening
+    if std::env::args().any(|a| a == "--plain") {
+        vp.params.sharpen_amount = 0.0;
+        vp.params.noise_color = 0.0;
+        println!("plain: sharpening 0, colour noise reduction 0");
+    }
     println!("\nratios RCD / MHC at each Luminance (sharp: higher is sharper; false colour, maze, noise: lower is cleaner)");
     println!("{:<8} {:>12} {:>5} | {:>7} {:>11} {:>7} {:>7}", "window", "at", "lum", "sharp", "false col.", "maze", "noise");
     for (x, y, kind) in &spots {
@@ -145,8 +152,10 @@ fn main() -> anyhow::Result<()> {
         for &lum in &LUMINANCE {
             vp.params.noise_luminance = lum;
             let mut both = Vec::new();
-            for (k, method) in [DemosaicMethod::Mhc, DemosaicMethod::Rcd].into_iter().enumerate() {
+            let nomatch = std::env::args().any(|a| a == "--nomatch");
+            for (k, (method, amount)) in [(DemosaicMethod::Mhc, 0.5), (DemosaicMethod::Rcd, if nomatch { 0.0 } else { 0.5 })].into_iter().enumerate() {
                 vp.demosaic_method = method;
+                vp.rcd_match_amount = amount;
                 let n = measure(&window(&mut vp, fw, fh, *x, *y)?, &edge);
                 both.push(n.sharp);
                 both.push(n.false_colour);
