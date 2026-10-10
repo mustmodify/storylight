@@ -809,6 +809,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     hdr::init(cat.clone());
     sync::init(cat.clone());
     crate::exif_queue::init(cat.clone());
+    crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info
     crate::tag_index::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {

@@ -120,6 +120,19 @@ impl Queue {
     pub fn paused(&self) -> Vec<String> {
         self.paused.clone()
     }
+
+    /// Collections that have raws without camera info and nobody has opened (#724): put them LAST on the paused list, behind
+    /// every pass that was stopped for the one on screen, so they run when nothing else wants the pool. A collection that is
+    /// running, on screen or already listed is left as it is.
+    pub fn seed(&mut self, paths: &[String]) {
+        for p in paths {
+            let k = key(p);
+            if self.running.iter().any(|r| r.key == k) || self.open.as_deref() == Some(k.as_str()) || self.resuming.as_deref() == Some(k.as_str()) || self.paused.iter().any(|x| key(x) == k) {
+                continue;
+            }
+            self.paused.push(p.clone());
+        }
+    }
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue {
@@ -139,6 +152,23 @@ pub fn init(cat: Arc<Catalog>) {
 fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     f(&mut q)
+}
+
+/// Queue the passes of every collection with raws that have no camera info (#724), then run them when it is time: at
+/// startup, and after an import. Without this a collection nobody opens never gets its camera info (no lens correction, no
+/// capture times, no brackets): 5,023 of JW's raws were in that state. Reads the catalog off the caller's thread.
+pub fn seed_from_catalog() {
+    let Some(cat) = CATALOG.get().cloned() else { return };
+    std::thread::spawn(move || match cat.collections_lacking_camera_info() {
+        Ok(paths) => {
+            if !paths.is_empty() {
+                crate::applog::proc(&format!("exif pass queue: {} collection(s) have raws without camera info", paths.len()));
+            }
+            with(|q| q.seed(&paths));
+            resume_next();
+        }
+        Err(e) => crate::applog::warn("proc", &format!("exif pass queue: could not list the collections: {e:#}")),
+    });
 }
 
 /// The collection at `path` is on screen and starts its pass.
@@ -254,6 +284,27 @@ mod tests {
     }
 
     /// With nothing open (Home, Develop) the paused passes run at once; a pass still finishing its last file is waited for.
+    #[test]
+    fn collections_nobody_opened_are_queued_last_and_never_twice() {
+        let mut q = Queue::default();
+        let open = q.opened("E:/x/Open");
+        let other = q.opened("E:/x/Other");
+        assert!(stopped(&open));
+        // Open was stopped for Other: it is on the list. The seed adds the rest behind it.
+        q.seed(&["E:/x/Never1".to_string(), "E:/x/Open".to_string(), "E:/x/OTHER".to_string(), "e:/x/never1".to_string(), "E:/x/Never2".to_string()]);
+        assert_eq!(q.paused(), vec!["E:/x/Open", "E:/x/Never1", "E:/x/Never2"], "the one on screen and the listed ones are not added again, each new one once, at the end");
+        q.finished("E:/x/Open", &open, false);
+        q.finished("E:/x/Other", &other, true);
+        q.scan_done("E:/x/Other");
+        let (first, f1) = q.next_resume().expect("the stopped pass first");
+        assert_eq!(first, "E:/x/Open");
+        q.finished(&first, &f1, true);
+        let (second, f2) = q.next_resume().expect("then the seeded ones, in order");
+        assert_eq!(second, "E:/x/Never1");
+        q.finished(&second, &f2, true);
+        assert_eq!(q.next_resume().map(|r| r.0), Some("E:/x/Never2".to_string()));
+    }
+
     #[test]
     fn with_nothing_open_the_list_runs_but_not_while_another_pass_is_finishing() {
         let mut q = Queue::default();

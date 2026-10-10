@@ -300,6 +300,7 @@ fn finish_import(
         import_record_for(outcome, content_hash, copies, imported_at)
     };
     cat.import_put(key, &record).map_err(err)?;
+    crate::exif_queue::seed_from_catalog(); // #724: the new photos' camera info is read without anyone opening the folder
     // Nothing to verify when no file was copied: the ones found there were
     // compared with the source.
     let job = (verify_after_copy && !outcome.copied_files.is_empty()).then(|| VerifyJob {

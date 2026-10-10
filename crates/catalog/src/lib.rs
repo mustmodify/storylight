@@ -1827,6 +1827,26 @@ impl Catalog {
         Ok(rows)
     }
 
+    /// The collections that hold a raw photo whose camera info (the EXIF the library reads when a collection is opened) was
+    /// never stored: the paths a startup or an import should queue for their camera-info pass (#724). Raws only (a JPEG's
+    /// facts are not read, by design), and not a photo that failed to decode (it would be tried again every start for
+    /// nothing). In collection order, each once.
+    pub fn collections_lacking_camera_info(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT c.path, p.filename FROM photos p JOIN collections c ON c.id = p.collection_id
+             WHERE p.exif IS NULL AND p.decode_error IS NULL ORDER BY c.id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out: Vec<String> = Vec::new();
+        for (path, filename) in rows {
+            if ing::is_raw_path(Path::new(&filename)) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
+    }
+
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
     /// otherwise it's the earliest-modified frame in the folder, recomputed
     /// live on every describe. Matched by path (NOCASE, like the table's own
