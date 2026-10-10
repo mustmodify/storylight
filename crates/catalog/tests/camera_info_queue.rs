@@ -14,7 +14,7 @@ fn row(path: &str) -> ExifRow {
 fn a_collection_with_a_raw_lacking_camera_info_is_listed_once_and_the_others_are_not() {
     let (cat, _) = Catalog::open_at(&tmp("camera-info-queue"), None, None).unwrap();
     for (path, name) in [("e:/p/never", "Never"), ("e:/p/done", "Done"), ("e:/p/jpegs", "Jpegs"), ("e:/p/broken", "Broken"), ("e:/p/mixed", "Mixed")] {
-        cat.collection_add(path, name, "library").unwrap();
+        cat.collection_add(path, name, "registered").unwrap();
     }
     let rows = |dir: &str, names: &[&str]| names.iter().map(|n| (format!("E:/P/{dir}/{n}"), 1000)).collect::<Vec<_>>();
     cat.photo_add(&rows("never", &["a.CR3", "b.CR3"])).unwrap(); // two raws, none read: listed (once)
