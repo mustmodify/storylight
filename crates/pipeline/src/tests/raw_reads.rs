@@ -453,13 +453,13 @@ fn a_blended_multiple_exposure_decodes_with_the_sensors_own_channel_ratios() {
     }
     let d = Viewport::decode_raw(&path, None, &CancelFlag::default(), true).expect("decode");
     let black = d.uniform.black_range[0];
-    // The median of each channel's sites above black, over a spread of the plane (every 7th quad row and column).
+    // The median of each channel's sites above black, over a spread of the plane (every 13th row and column, so every colour is met).
     let pattern = d.pattern.expect("a plain 2x2 mosaic");
     let mut by_colour: [Vec<f32>; 3] = Default::default();
     let w = d.full_w as usize;
     let (x0, y0) = (d.crop[0], d.crop[1]);
-    for y in (y0..y0 + d.crop[3] - 1).step_by(14) {
-        for x in (x0..x0 + d.crop[2] - 1).step_by(14) {
+    for y in (y0..y0 + d.crop[3] - 1).step_by(13) {
+        for x in (x0..x0 + d.crop[2] - 1).step_by(13) {
             let c = pattern[y % 2][x % 2];
             let slot = match c {
                 0 => 0,
