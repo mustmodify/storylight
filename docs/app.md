@@ -426,8 +426,8 @@ step, is the deliberate way to reverse any step. All hosted in the running app (
 RCD instead of the standard demosaic (Malvar-He-Cutler) for the 100% view only: at 100% zoom and above in preview-view and
 full-view (`rcd_preview_view`), in Develop (`rcd_develop`), and in full-size exports and larger (`rcd_export`). Thumbnails,
 fit views and exports smaller than full size never change. A change takes effect on the next window build or export; an open
-100% window in Develop is rebuilt at once. RCD is followed by a small matched sharpening, so with every slider equal it looks as
-sharp as the standard method. See docs/architecture/pipeline.md.
+100% window in Develop is rebuilt at once. With every slider equal it looks as sharp as the standard method (measured through the real pipeline; the matched
+sharpening that was fitted to the gate is off). See docs/architecture/pipeline.md.
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
