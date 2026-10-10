@@ -30,7 +30,7 @@ pub mod ai_mask;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 mod rawclip;
-pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub use rawclip::{channel_whites, count_clipped, count_clipped_by_channel, raw_clip_probe, RawClip};
 pub mod brackets;
 pub mod work;
 pub mod histogram;

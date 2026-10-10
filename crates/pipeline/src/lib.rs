@@ -655,10 +655,10 @@ pub struct DecodedRaw {
     decode_ms: f32,
     profile_ms: f32,
     /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
-    /// the white level, the image's crop `[x, y, w, h]` on the plane, and the
+    /// the clip point of red, green and blue, the image's crop `[x, y, w, h]` on the plane, and the
     /// 2 x 2 colour pattern, `None` for an integer plane that isn't a 2 x 2
     /// mosaic or a float raw.
-    white: u32,
+    white: [u32; 3],
     crop: [usize; 4],
     pattern: Option<[[usize; 2]; 2]>,
 }
@@ -689,7 +689,7 @@ impl DecodedRaw {
     /// `count_clipped`): `(plane, width, height, crop [x, y, w, h], white
     /// level, 2 x 2 colour pattern)`. `None` when it isn't an integer 2 x 2
     /// Bayer plane.
-    pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], u32, [[usize; 2]; 2])> {
+    pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], [u32; 3], [[usize; 2]; 2])> {
         Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
     }
 
@@ -2880,7 +2880,7 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
-        let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32);
+        let white = storylight_library::channel_whites(&raw);
         let crop = raw
             .crop_area
             .or(raw.active_area)

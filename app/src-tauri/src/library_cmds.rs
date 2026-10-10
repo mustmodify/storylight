@@ -1566,7 +1566,7 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
                         continue;
                     }
                     let Some((plane, w, h, crop, white, pattern)) = d.clip_inputs() else { continue };
-                    let clip = lib::count_clipped(plane, w, h, crop, white, pattern);
+                    let clip = lib::count_clipped_by_channel(plane, w, h, crop, white, pattern);
                     drop(d);
                     if let Some(clip) = clip {
                         if lib::store_raw_clip(&path, clip) {
