@@ -2706,28 +2706,31 @@ impl Catalog {
     /// missing; a row not in `photos` at all is discovered by the caller from the
     /// scan's frame list (this only prunes already-done ones).
     pub fn paths_with_exif(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "exif")
+        self.paths_with_nonnull(dir, "exif IS NOT NULL")
     }
 
     /// The skip list for the EXIF pass (v12+): canonical paths that already
     /// have stored dimensions (skip these). Skipping on `width` rather than `exif`
     /// is what backfills dimensions for images indexed before v12 — their `exif`
     /// is present but `width` is null, so they get re-read once.
+    ///
+    /// A photo also has to carry the in-camera multiple-exposure fact (#716), which an EXIF read stores whether it is on or
+    /// not: one indexed before then is read once more, headers only, and is skipped from then on.
     pub fn paths_with_dims(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "width")
+        self.paths_with_nonnull(dir, "width IS NOT NULL AND exif LIKE '%\"multi_exposure\"%'")
     }
 
 
-    /// Canonical paths under `dir` whose `<col>` is non-null. `col` is a fixed
-    /// internal column name (never user input), interpolated into the SQL.
-    fn paths_with_nonnull(&self, dir: &str, col: &str) -> Result<std::collections::HashSet<String>> {
+    /// Canonical paths under `dir` where `cond` holds. `cond` is a fixed internal SQL condition (never user input),
+    /// interpolated into the SQL.
+    fn paths_with_nonnull(&self, dir: &str, cond: &str) -> Result<std::collections::HashSet<String>> {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
         // Sargable prefix range on UNIQUE(path), like `flags_under` (finding #23).
         let rows: Vec<String> = match prefix_upper(&prefix) {
             Some(upper) => {
                 let mut st = conn.prepare(&format!(
-                    "SELECT path FROM photos WHERE {col} IS NOT NULL AND path >= ?1 AND path < ?2"
+                    "SELECT path FROM photos WHERE {cond} AND path >= ?1 AND path < ?2"
                 ))?;
                 let v = st
                     .query_map([prefix.as_str(), upper.as_str()], |r| r.get(0))?
@@ -2735,12 +2738,20 @@ impl Catalog {
                 v
             }
             None => {
-                let mut st = conn.prepare(&format!("SELECT path FROM photos WHERE {col} IS NOT NULL"))?;
+                let mut st = conn.prepare(&format!("SELECT path FROM photos WHERE {cond}"))?;
                 let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
         };
         Ok(rows.into_iter().map(|p| pathkey::canon(&p)).collect())
+    }
+
+    /// Every photo whose stored camera facts say it is an in-camera multiple exposure (#716), canonical paths.
+    pub fn multi_exposure_paths(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM photos WHERE exif LIKE '%\"multi_exposure\":true%'")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.into_iter().map(|p| pathkey::canon(&p)).collect())
     }
 
     /// The stored analysis blobs for each photo under `dir` that has either — as
@@ -4621,6 +4632,26 @@ mod tests {
         let stored = cat.images_of("c:/bench/shoot").unwrap();
         assert_eq!(stored.len(), n);
         assert!(stored.iter().all(|s| s.mtime == Some(1_600_000_000 + s.path.trim_start_matches("c:/bench/shoot/img_").trim_end_matches(".cr3").parse::<i64>().unwrap())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #716: the EXIF pass skips a photo only once its stored camera facts say whether it is a multiple exposure; one
+    /// read before that fact existed is read once more, and the catalog lists the blended ones.
+    #[test]
+    fn the_exif_skip_list_waits_for_the_multiple_exposure_fact() {
+        let (cat, dir) = bulk_catalog("multiexp", 3);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let row = |i: usize, json: &str| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some(json.into()), captured_at: Some(1_700_000_000), width: Some(4), height: Some(3) };
+        cat.set_exif_rows(&[
+            row(0, r#"{"iso":100}"#),
+            row(1, r#"{"iso":100,"multi_exposure":false}"#),
+            row(2, r#"{"iso":100,"multi_exposure":true}"#),
+        ])
+        .unwrap();
+        let skip = cat.paths_with_dims("c:/bench/shoot").unwrap();
+        assert!(!skip.contains(&path(0)), "read before the fact existed: read again");
+        assert!(skip.contains(&path(1)) && skip.contains(&path(2)), "the fact is stored either way: skipped");
+        assert_eq!(cat.multi_exposure_paths().unwrap(), vec![path(2)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

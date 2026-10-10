@@ -7,6 +7,7 @@ pub mod capture;
 pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
+pub mod multiexp;
 pub mod pathkey;
 pub mod rendered;
 
@@ -940,6 +941,9 @@ fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     h.update(&mtime.as_secs().to_le_bytes());
     h.update(&md.len().to_le_bytes());
     h.update(&max_px.to_le_bytes());
+    if let Some(m) = multiexp::marker(path) {
+        h.update(&m);
+    }
     Some(h.finalize().to_hex().to_string())
 }
 

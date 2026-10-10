@@ -75,6 +75,9 @@ pub struct Shot {
     /// The caller checked the file and Storylight cannot read its pixels (see
     /// [`is_unreadable_output`]). Only meaningful for a derived `.dng`.
     pub unreadable: bool,
+    /// The camera blended several exposures into this frame (#716): it is not one exposure of a bracket, so detection
+    /// leaves it out of every run and gives it no tag.
+    pub multi: bool,
 }
 
 /// A merged or edited output that sits beside its inputs by name
@@ -107,13 +110,16 @@ pub const MIN_SPAN_EV: f64 = 1.0;
 
 /// A `Shot` from the facts the catalog or the fingerprint cache holds.
 pub fn shot_of(filename: &str, epoch: i64, raw: bool, ev: Option<f64>, unreadable: bool) -> Shot {
-    Shot { filename: filename.to_string(), epoch, raw, ev, unreadable }
+    Shot { filename: filename.to_string(), epoch, raw, ev, unreadable, multi: false }
 }
 
 /// The `Shot`s of a scan's frames (capture time, raw flag and metered EV come
 /// from the fingerprint).
 pub fn shots_of_frames(frames: &[crate::Frame]) -> Vec<Shot> {
-    frames.iter().map(|f| shot_of(&f.filename, f.epoch, f.raw, f.ev, f.unreadable)).collect()
+    frames
+        .iter()
+        .map(|f| Shot { multi: storylight_ingest::multiexp::marker(&f.path).is_some(), ..shot_of(&f.filename, f.epoch, f.raw, f.ev, f.unreadable) })
+        .collect()
 }
 
 /// Tag every bracket among `shots`. Frames in no bracket are absent from the
@@ -122,6 +128,10 @@ pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, Bra
     let mut out = HashMap::new();
     let mut sorted: Vec<&Shot> = Vec::new();
     for s in shots {
+        if s.multi {
+            // A blend of several exposures is one picture, not a bracket's exposure (#716); it must not bridge or pad a run.
+            continue;
+        }
         if is_unreadable_output(s) {
             // Ignored, and not part of any run: it must not bridge or pad a set.
             out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0, ev: None });
@@ -191,7 +201,7 @@ mod tests {
     use super::*;
 
     fn shot(name: &str, epoch: i64, raw: bool, ev: Option<f64>) -> Shot {
-        Shot { filename: name.into(), epoch, raw, ev, unreadable: false }
+        Shot { filename: name.into(), epoch, raw, ev, unreadable: false, multi: false }
     }
 
     /// The merge screen labels each source by its offset from the Base, so a tag carries
@@ -264,6 +274,22 @@ mod tests {
         assert!(!tags["_T1A5937-HDR.dng"].mergeable());
         assert_eq!(tags["_T1A5937.CR3"].size, 4, "the set is the three raws and the JPG: the DNG is not in it");
         assert_eq!(tags.values().filter(|t| t.mergeable()).count(), 3);
+    }
+
+    /// #716: an in-camera multiple exposure sitting among a bracket's frames is in no run and carries no tag, and the
+    /// bracket is what it was without it.
+    #[test]
+    fn a_multiple_exposure_is_never_taken_into_a_bracket() {
+        let mut shots = r5_set(5937, 1000, 8.0);
+        let without = detect(&shots, 2, 1.0);
+        shots.push(Shot { multi: true, ..shot("_T1A5940.CR3", 1002, true, Some(8.0)) });
+        let with = detect(&shots, 2, 1.0);
+        assert!(!with.contains_key("_T1A5940.CR3"), "no tag at all");
+        assert_eq!(with.len(), without.len());
+        assert_eq!(with["_T1A5937.CR3"].size, without["_T1A5937.CR3"].size, "it does not pad the set");
+        // Alone, or beside a lone neighbour it would otherwise have made a pair with, it makes nothing.
+        let pair = [shot("a.cr3", 100, true, Some(8.0)), Shot { multi: true, ..shot("b.cr3", 101, true, Some(11.0)) }];
+        assert!(detect(&pair, 2, 1.0).is_empty());
     }
 
     #[test]

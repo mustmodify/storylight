@@ -2521,6 +2521,8 @@ fn main() {
                         lens::warm(&catalog);
                     });
                 }
+                // the photos the camera blended from several exposures: their picture keys carry a marker (#716)
+                storylight_ingest::multiexp::mark(catalog.multi_exposure_paths().unwrap_or_default());
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
                 mutations::stack::recover_resets(&catalog);

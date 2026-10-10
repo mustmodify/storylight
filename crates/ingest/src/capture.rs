@@ -186,6 +186,29 @@ pub struct ExifFacts {
     /// a pixel decode. Promoted to the `photos.width`/`height` columns (v12).
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// The camera blended several exposures into this frame (a Canon CR3 whose maker note's MultiExp, 0x4021, says on).
+    /// Its data carries the white balance already (#712), so the decode takes it out again and a cached picture made
+    /// before that is stale: the thumbnail and rendered-picture keys of such a photo carry a marker (#716). Always
+    /// written by an EXIF read, so a photo without the key has not been read since the fact existed.
+    #[serde(default)]
+    pub multi_exposure: bool,
+}
+
+/// Whether a CR3's maker note says a multiple exposure is on: MultiExp (0x4021) reads `[size, on, control, shots, shot]`,
+/// `[20, 0, 0, 0, 1]` for a normal frame. Header only. Any other format is no.
+fn multi_exposure_on(decoder: &dyn rawler::decoders::Decoder) -> bool {
+    use rawler::analyze::FormatDump;
+    use rawler::formats::tiff::reader::TiffReader;
+    if decoder.format_hint() != rawler::decoders::FormatHint::CR3 {
+        return false;
+    }
+    let FormatDump::Cr3(dump) = decoder.format_dump() else { return false };
+    dump.filebox
+        .moov
+        .cr3desc
+        .as_ref()
+        .and_then(|d| d.cmt3.tiff.root_ifd().get_entry(0x4021u16))
+        .is_some_and(|e| e.value.count() > 1 && e.value.force_u16(1) != 0)
 }
 
 /// A raw's sensor width and height without decoding its pixels. A DNG's size
@@ -249,7 +272,7 @@ pub fn dng_pixels_readable(p: &Path) -> Option<bool> {
 /// header alone — the shared front half of [`read_exif`] and [`read_shot_info`].
 /// Raws only; `catch_unwind`-guarded because rawler can *panic* on an unusual
 /// file.
-fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32, u32)>)> {
+fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32, u32)>, bool)> {
     if !is_raw_path(p) {
         return None;
     }
@@ -273,7 +296,7 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
         let dims = sensor_dims(decoder.as_ref(), &rawfile)
             .filter(|&(w, h)| w > 0 && h > 0)
             .map(|(w, h)| if matches!(meta.exif.orientation, Some(5 | 6 | 7 | 8)) { (h, w) } else { (w, h) });
-        Some((meta, dims))
+        Some((meta, dims, multi_exposure_on(decoder.as_ref())))
     }))
     .ok()
     .flatten()
@@ -284,7 +307,7 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
 /// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
 /// as the other rawler calls here: rawler can *panic* on an unusual file.
 pub fn read_exif(p: &Path) -> Option<ExifFacts> {
-    let (meta, dims) = raw_metadata(p)?;
+    let (meta, dims, multi_exposure) = raw_metadata(p)?;
     let ex = &meta.exif;
     Some(ExifFacts {
         make: clean_str(&meta.make),
@@ -299,6 +322,7 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
         captured_at: ex.date_time_original.as_deref().and_then(parse_exif_datetime),
         width: dims.map(|d| d.0),
         height: dims.map(|d| d.1),
+        multi_exposure,
     })
 }
 
@@ -319,7 +343,7 @@ pub const SHOT_INFO_LABELS: [&str; 18] = [
 /// catalog's stored `ExifFacts`, because it shows more than the index needs to
 /// store. Raws only, like [`read_exif`].
 pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
-    let (meta, dims) = raw_metadata(p)?;
+    let (meta, dims, _) = raw_metadata(p)?;
     let ex = &meta.exif;
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, v: Option<String>| {

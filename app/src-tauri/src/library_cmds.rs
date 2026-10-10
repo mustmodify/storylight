@@ -1096,13 +1096,10 @@ pub(crate) fn brackets_of(
         // file that has no readable header counts as unreadable (JW, 2026-09-06).
         let unreadable =
             lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
-        shots.push(lib::brackets::shot_of(
-            rest,
-            epoch,
-            ing::is_raw_path(Path::new(rest)),
-            lib::rawcheck::ev100(&facts),
-            unreadable,
-        ));
+        shots.push(lib::brackets::Shot {
+            multi: facts.multi_exposure,
+            ..lib::brackets::shot_of(rest, epoch, ing::is_raw_path(Path::new(rest)), lib::rawcheck::ev100(&facts), unreadable)
+        });
     }
     Ok(lib::brackets::detect(&shots, lib::brackets::WINDOW_SECS, lib::brackets::MIN_SPAN_EV)
         .into_iter()
@@ -1620,6 +1617,8 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
             let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
+            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
+            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
             let rows: Vec<storylight_catalog::ExifRow> = read
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {

@@ -123,8 +123,21 @@ pub fn check(req: &Request, tags: &std::collections::BTreeMap<String, storylight
     Ok(())
 }
 
+/// Refuse a frame the camera blended from several exposures (#716): its white balance is already in its data, so it is
+/// not one exposure of a bracket, and detection never offers it. A hand-started merge naming one is told why.
+pub fn refuse_blended(files: &[PathBuf]) -> Result<(), String> {
+    match files.iter().find(|f| storylight_ingest::multiexp::marker(&f.to_string_lossy()).is_some()) {
+        Some(f) => Err(format!(
+            "{} is a multiple exposure the camera blended itself, not one exposure of a bracket, so a merge cannot use it",
+            base_name(f)
+        )),
+        None => Ok(()),
+    }
+}
+
 pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
     let req = parse(&ctx.msg.payload)?;
+    refuse_blended(&req.files)?;
     let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
     check(&req, &tags)?;
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -173,6 +186,9 @@ pub(super) fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMet
     use anyhow::Context;
     let name = base_name(path);
     let facts = storylight_ingest::capture::read_exif(path).with_context(|| format!("{name}: no header facts"))?;
+    if facts.multi_exposure {
+        anyhow::bail!("{name}: a multiple exposure the camera blended itself is not one exposure of a bracket");
+    }
     let ev = storylight_library::rawcheck::ev100(&facts).with_context(|| format!("{name}: no exposure in the header"))?;
     let raw = rawler::decode_file(path).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     if raw.cpp != 1 {
@@ -639,6 +655,18 @@ mod tests {
 
     fn payload(files: &[&str], base: &str) -> Value {
         json!({ "collection": "E:/shoot", "bracket": "a.cr3", "files": files, "base": base })
+    }
+
+    /// #716: a merge started by hand on a frame the camera blended is refused, with the reason and the frame's name.
+    #[test]
+    fn a_merge_refuses_a_multiple_exposure_the_camera_blended() {
+        let blended = PathBuf::from("E:/sl-hdr-refuse/_T1A1177.CR3");
+        let normal = PathBuf::from("E:/sl-hdr-refuse/_T1A1176.CR3");
+        assert!(refuse_blended(&[normal.clone(), blended.clone()]).is_ok(), "nothing is marked yet");
+        storylight_ingest::multiexp::mark([blended.to_string_lossy()]);
+        let e = refuse_blended(&[normal.clone(), blended]).unwrap_err();
+        assert!(e.contains("_T1A1177.CR3") && e.contains("blended"), "{e}");
+        assert!(refuse_blended(&[normal]).is_ok(), "its neighbour is not refused");
     }
 
     #[test]
