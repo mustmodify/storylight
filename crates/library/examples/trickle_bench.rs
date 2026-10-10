@@ -27,19 +27,21 @@ fn median(v: &mut Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-/// The foreground task: `probes` measures of `frame`, one after the other, at normal priority, each timed.
-fn foreground(frame: &Path, probes: usize) -> Vec<f64> {
-    (0..probes)
-        .map(|_| {
+/// The foreground task: one measure of each of `frames`, one after the other, at normal priority, each timed. Every
+/// frame is one the run has not measured, so none comes from a cache.
+fn foreground(frames: &[PathBuf]) -> Vec<f64> {
+    frames
+        .iter()
+        .map(|f| {
             let t = Instant::now();
-            lib::measure_probe(frame);
+            lib::measure_probe(f);
             t.elapsed().as_secs_f64() * 1000.0
         })
         .collect()
 }
 
 /// One pass over `files` with `sleep_ms` before each job. Returns (pass seconds, foreground ms per probe).
-fn run(files: &[PathBuf], workers: usize, sleep_ms: u64, frame: &Path, probes: usize) -> (f64, Vec<f64>) {
+fn run(files: &[PathBuf], workers: usize, sleep_ms: u64, probe_frames: &[PathBuf]) -> (f64, Vec<f64>) {
     let q = WorkQueue::new();
     let want = Want { sharp: true, stats: true, blown: true, ..Default::default() };
     for (i, p) in files.iter().enumerate() {
@@ -53,7 +55,7 @@ fn run(files: &[PathBuf], workers: usize, sleep_ms: u64, frame: &Path, probes: u
         lib::measure_probe(Path::new(&j.photo));
     });
     std::thread::sleep(Duration::from_millis(500)); // the pass is under way
-    let fg = foreground(frame, probes);
+    let fg = foreground(probe_frames);
     while !q.is_empty() {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -83,12 +85,15 @@ fn main() {
     });
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && lib::is_media_path(p)).collect();
     files.sort();
-    files.truncate(n);
-    let frame = files[files.len() / 2].clone();
+    files.truncate(n + 5 * 8);
+    // the pass takes the first `pass_n` frames; the foreground probes of each run take frames after them, a different
+    // set for each run (the alone baseline and the four sleeps), so that nothing is measured twice
+    let pass_n = n.min(files.len().saturating_sub(5 * probes)).max(1);
+    let probe_sets: Vec<Vec<PathBuf>> = (0..5).map(|k| files[pass_n + k * probes..pass_n + (k + 1) * probes].to_vec()).collect();
+    let pass: Vec<PathBuf> = files[..pass_n].to_vec();
     let root = std::env::temp_dir().join(format!("sl-trickle-bench-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let _cache = storylight_ingest::localdata::redirect_local_data(&root); // cold, and never JW's
-    println!("{} frames from {dir}; {workers} workers at the lowest priority; foreground probe = one measure of {}, {probes} times", files.len(), frame.file_name().unwrap().to_string_lossy());
+    println!("{} frames in the pass from {dir}; {workers} workers at the lowest priority; foreground probe = {probes} frames not in the pass, measured one after the other", pass.len());
 
     let stop = Arc::new(AtomicBool::new(false));
     let spinners: Vec<_> = (0..load)
@@ -106,15 +111,27 @@ fn main() {
         println!("with {load} normal-priority busy threads running beside everything");
     }
 
-    let _ = foreground(&frame, 2); // warm the file cache
-    let mut alone = foreground(&frame, probes);
+    let cache = |k: usize| {
+        let c = root.join(format!("cache{k}"));
+        std::fs::create_dir_all(&c).unwrap();
+        storylight_ingest::localdata::redirect_local_data(&c) // cold, and never JW's
+    };
+    // the file cache is warmed by reading each frame once; the analysis cache starts empty for every run
+    for f in probe_sets.iter().flatten().chain(pass.iter()) {
+        let _ = std::fs::read(f);
+    }
+    let c0 = cache(0);
+    let mut alone = foreground(&probe_sets[0]);
+    drop(c0);
     let base = median(&mut alone);
     println!("\nforeground probe alone: median {base:.0} ms\n");
     println!("{:>9} {:>12} {:>14} {:>16} {:>14}", "sleep ms", "pass s", "frames/s", "foreground ms", "vs alone");
-    for sleep_ms in [0u64, 50, 200, 500] {
-        let (secs, mut fg) = run(&files, workers, sleep_ms, &frame, probes);
+    for (k, sleep_ms) in [0u64, 50, 200, 500].into_iter().enumerate() {
+        let c = cache(k + 1);
+        let (secs, mut fg) = run(&pass, workers, sleep_ms, &probe_sets[k + 1]);
+        drop(c);
         let m = median(&mut fg);
-        println!("{:>9} {:>12.1} {:>14.2} {:>16.0} {:>13.0}%", sleep_ms, secs, files.len() as f64 / secs, m, (m / base - 1.0) * 100.0);
+        println!("{:>9} {:>12.1} {:>14.2} {:>16.0} {:>13.0}%", sleep_ms, secs, pass.len() as f64 / secs, m, (m / base - 1.0) * 100.0);
     }
     stop.store(true, Relaxed);
     for s in spinners {
