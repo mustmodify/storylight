@@ -853,7 +853,8 @@ function wireAddCollection() {
     const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
     if (!dir) return;
     try {
-      await invoke("library_add_collection", { path: dir });
+      // the same request Claude's collection_add sends: one undoable step in the library history (#55)
+      await Bus.request("collection.add", { path: dir, actor: "user" });
       await renderLibraryRoot();
     } catch (e) {
       alert(`Could not add collection: ${e}`);
@@ -1268,6 +1269,12 @@ async function enterImporting(c) {
   loadScores(c.path, here);
   scheduleRegroup(c.path);
 }
+
+// A collection added, renamed or removed from anywhere (the list's own button, Claude, an undo): the Library list, if it is
+// what is showing, reads again (#55). Inside a collection nothing moves under the user; the list is read when it is next shown.
+if (window.Bus) window.Bus.on("collection.changed", () => {
+  if (views.library.classList.contains("active") && !openCollection && $("add-collection")) renderLibraryRoot();
+});
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.

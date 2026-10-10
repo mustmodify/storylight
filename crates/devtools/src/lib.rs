@@ -60,6 +60,9 @@ pub const DEFAULT_HOLD_COLD_MIN: i64 = 40;
 /// (the same code `timeout` uses).
 pub const LEASE_CAP_EXIT: i32 = 124;
 
+/// What `lease-run` exits with when it stopped its command because the lease yielded to JW's build (#721).
+pub const LEASE_YIELD_EXIT: i32 = 125;
+
 /// The dev-mode settings, stored as one JSON row in the catalog's `meta`.
 /// Empty paths mean "work it out" (see [`resolve`]).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -594,6 +597,11 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     upgrade_leases(&conn)?;
     add_lease_column(&conn, "cold", "INTEGER NOT NULL DEFAULT 1")?;
     add_lease_column(&conn, "capped", "INTEGER NOT NULL DEFAULT 0")?;
+    // #721: a JW lease (the green worktree's, or asked for with `for_jw`) goes first and the dev holders in its way yield;
+    // a yielded lease's replacement keeps its old place in line (`order_id`), and the old row says which one replaced it.
+    add_lease_column(&conn, "jw", "INTEGER NOT NULL DEFAULT 0")?;
+    add_lease_column(&conn, "order_id", "INTEGER")?;
+    add_lease_column(&conn, "yielded_to", "INTEGER")?;
     conn.execute_batch(COLD_ALONE_TRIGGER).map_err(|e| e.to_string())?;
     // The hold caps are rows of meta, so they can be seen and tuned there.
     conn.execute(
@@ -1803,6 +1811,42 @@ fn post_cap_status(conn: &Connection, id: i64, warm: i64, cold: i64, at: i64) ->
     Ok(())
 }
 
+/// The text the dev sees on a lease that yielded.
+const YIELD_WHY: &str = "yielded to JW's build";
+
+/// Every holding lease that is not JW's yields to the JW lease waiting at the head of the queue (#721): it ends `released`
+/// with `yielded_to` naming its replacement, a new waiting lease for the same agent, worktree and command, which sorts by
+/// the yielded lease's own place (`order_id`), so it sits right after the JW lease(s) and ahead of later arrivals. A
+/// `lease-run` under the yielded lease sees it end and stops its command; a holder not under lease-run is told on its next
+/// check-in, and its place is free now. Returns how many yielded.
+fn yield_to_jw(conn: &Connection, at: i64) -> Result<usize, String> {
+    let rows: Vec<i64> = {
+        let mut st = conn
+            .prepare("SELECT id FROM leases WHERE state='holding' AND jw=0 ORDER BY COALESCE(order_id, id), id")
+            .map_err(|e| e.to_string())?;
+        let ids = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        ids
+    };
+    let t = at.max(now());
+    for id in &rows {
+        conn.execute(
+            "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at, cold, jw, order_id)
+             SELECT agent, worktree_path, command, estimate_min, 'waiting', ?2, ?2, cold, 0, COALESCE(order_id, id) FROM leases WHERE id=?1",
+            params![id, t],
+        )
+        .map_err(|e| e.to_string())?;
+        let new = conn.last_insert_rowid();
+        conn.execute("UPDATE leases SET state='released', ended_at=?2, yielded_to=?3 WHERE id=?1", params![id, t, new])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(rows.len())
+}
+
+/// The leaf of a worktree path: `green` is JW's build worktree (the same test build.ps1 uses).
+fn worktree_leaf(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("")
+}
+
 /// Fill free places at time `at`, first come first served, from the waiters
 /// that existed and were still live then. A `timed_out` lease is not waiting,
 /// so it is never promoted. A promoted lease starts holding, and its estimate
@@ -1816,14 +1860,26 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
             .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         if holding >= max as i64 {
+            // Every place is taken: a live JW lease waiting is the head, and the dev leases that hold yield to it (#721).
+            let jw_waiting: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM leases WHERE state='waiting' AND jw=1 AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1",
+                    params![at, WAIT_TIMEOUT_SECS],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if jw_waiting > 0 && yield_to_jw(conn, at)? > 0 {
+                continue;
+            }
             return Ok(());
         }
-        // The live waiters, in order: first come, first served.
-        let waiting = "SELECT id, estimate_min, cold FROM leases
+        // The live waiters, in order: JW's leases first (#721), then first come, first served; a lease that yielded and was
+        // queued again counts from its first place.
+        let waiting = "SELECT id, estimate_min, cold, jw FROM leases
                  WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1";
-        let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0));
-        let next: Option<(i64, i64, bool)> = conn
-            .query_row(&format!("{waiting} ORDER BY id LIMIT 1"), params![at, WAIT_TIMEOUT_SECS], row)
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)? != 0));
+        let next: Option<(i64, i64, bool, bool)> = conn
+            .query_row(&format!("{waiting} ORDER BY jw DESC, COALESCE(order_id, id), id LIMIT 1"), params![at, WAIT_TIMEOUT_SECS], row)
             .optional()
             .map_err(|e| e.to_string())?;
         let Some(head) = next else { return Ok(()) };
@@ -1841,9 +1897,15 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let blocked = if head.2 { holding > 0 } else { cold_holder > 0 };
         if blocked {
+            // JW's build never waits behind a dev's (#721): while a JW lease is the head and cannot start, every dev lease
+            // that holds yields (it ends, and an identical one is queued in its old place). Never to another JW lease, and
+            // only for a lease that is waiting (the head is a live waiter). Then look again: the places are free now.
+            if head.3 && yield_to_jw(conn, at)? > 0 {
+                continue;
+            }
             return Ok(());
         }
-        let (id, est, _) = head;
+        let (id, est, _, _) = head;
         // Conditional on a free place, checked in the same statement, so the
         // count above can never be acted on stale.
         let promoted = conn
@@ -1885,6 +1947,18 @@ fn check_in(conn: &Connection, agent: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How many live waiting leases come before lease `id` in the queue: JW's first, then by place (#721).
+fn waiting_ahead(conn: &Connection, id: i64) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM leases o, leases me WHERE me.id=?1 AND o.state='waiting' AND o.id <> me.id AND
+           (o.jw > me.jw OR (o.jw = me.jw AND (COALESCE(o.order_id, o.id) < COALESCE(me.order_id, me.id)
+                                               OR (COALESCE(o.order_id, o.id) = COALESCE(me.order_id, me.id) AND o.id < me.id))))",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn estimate(args: &Args) -> Result<Option<i64>, String> {
     match args.int("estimate_min") {
         None => Ok(None),
@@ -1912,8 +1986,10 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(|e| e.to_string())?;
-    let (cold, capped): (bool, bool) = conn
-        .query_row("SELECT cold, capped FROM leases WHERE id=?1", [id], |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)))
+    let (cold, capped, jw, yielded_to): (bool, bool, bool, Option<i64>) = conn
+        .query_row("SELECT cold, capped, jw, yielded_to FROM leases WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? != 0, r.get(3)?))
+        })
         .map_err(|e| e.to_string())?;
     let (warm_cap, cold_cap) = hold_caps(conn);
     let cap = if cold { cold_cap } else { warm_cap };
@@ -1945,15 +2021,18 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
             )
         }
         "waiting" => {
-            let ahead: i64 = conn
-                .query_row("SELECT COUNT(*) FROM leases WHERE state='waiting' AND id < ?1", [id], |r| r.get(0))
-                .map_err(|e| e.to_string())?;
+            let ahead = waiting_ahead(conn, id)?;
             format!(
                 "position {} in the queue; times out {} unless {agent} checks in",
                 ahead + 1,
                 hhmm(seen + WAIT_TIMEOUT_SECS)
             )
         }
+        "released" if yielded_to.is_some() => format!(
+            "released {}: {YIELD_WHY}; lease {} is queued in its place (run again once it holds)",
+            ended.map(hhmm).unwrap_or_default(),
+            yielded_to.unwrap_or(0)
+        ),
         "timed_out" => format!(
             "timed out {}: no check-in for {} min while waiting",
             ended.map(hhmm).unwrap_or_default(),
@@ -1979,7 +2058,7 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
         _ => String::new(),
     };
     let when = if state == "holding" || state == "waiting" {
-        format!("{when} [{}]", if cold { "cold" } else { "warm" })
+        format!("{when} [{}{}]", if cold { "cold" } else { "warm" }, if jw { ", JW" } else { "" })
     } else {
         when
     };
@@ -2015,9 +2094,11 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
             "Refused: {agent} already has lease {id} ({state}). Renew it with build_lease_set {{id:{id}, agent, estimate_min}}, or release it first."
         ));
     }
+    // JW's build (#721): the green worktree's lease, or one asked for with `for_jw` (the Code Reviewer's call), goes first.
+    let jw = args.bool("for_jw").unwrap_or(false) || worktree_leaf(wt).eq_ignore_ascii_case("green");
     tx.execute(
-        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at, cold) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5, ?6)",
-        params![agent, wt, cmd, est, now(), args.bool("cold").unwrap_or(true) as i64],
+        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at, cold, jw) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5, ?6, ?7)",
+        params![agent, wt, cmd, est, now(), args.bool("cold").unwrap_or(true) as i64, jw as i64],
     )
     .map_err(|e| e.to_string())?;
     let id = tx.last_insert_rowid();
@@ -2354,9 +2435,7 @@ pub fn lease_step(s: &DevSettings, agent: &str) -> Result<LeaseStep, String> {
         None => LeaseStep::None,
         Some((id, state)) if state == "holding" => LeaseStep::Holding { id },
         Some((id, state)) if state == "waiting" => {
-            let ahead: i64 = conn
-                .query_row("SELECT COUNT(*) FROM leases WHERE state='waiting' AND id < ?1", [id], |r| r.get(0))
-                .map_err(|e| e.to_string())?;
+            let ahead = waiting_ahead(&conn, id)?;
             LeaseStep::Waiting { position: ahead + 1 }
         }
         Some((id, state)) => LeaseStep::Ended { id, state },
@@ -2422,6 +2501,7 @@ pub fn run_with_lease(
         }
     };
     let mut last = std::time::Instant::now();
+    let mut polled = std::time::Instant::now();
     let mut warned = false;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -2454,6 +2534,23 @@ pub fn run_with_lease(
                 if cold { "cold" } else { "warm" },
                 if cold { " A cold build this long can be avoided: seed the worktree first (scripts\\worktree.cmd seed), so its first build compiles only our crates." } else { "" }
             );
+        }
+        // The lease yielded to JW's build (#721): the place is gone, so stop the command and say what to do.
+        if polled.elapsed() >= std::time::Duration::from_secs(2) {
+            polled = std::time::Instant::now();
+            let yielded: Option<i64> = conn
+                .query_row("SELECT yielded_to FROM leases WHERE id=?1 AND state='released'", [id], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+                .flatten();
+            if let Some(new) = yielded {
+                kill_tree(&mut child);
+                let _ = child.wait();
+                end_run(None, false);
+                eprintln!("lease {id} {YIELD_WHY}; lease {new} is queued in its place: re-run once it holds");
+                return Ok(LEASE_YIELD_EXIT);
+            }
         }
         if last.elapsed() >= every {
             // A store that is briefly busy must not stop the build.
@@ -3395,6 +3492,148 @@ mod tests {
 
     fn store(w: &World) -> Connection {
         Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap()
+    }
+
+    // ---- #721: JW's build goes first -------------------------------------------------------------------------
+
+    /// One lease's line of the full listing.
+    fn line_of(w: &World, id: i64) -> String {
+        let t = w.ok("build_lease_list", json!({"all": true}));
+        t.lines().find(|l| l.starts_with(&format!("{id} | "))).map(str::to_string).unwrap_or_else(|| panic!("lease {id} not listed: {t}"))
+    }
+
+    /// The lease an agent has now (its newest), as (id, state).
+    fn newest_of(w: &World, agent: &str) -> (i64, String) {
+        let t = w.ok("build_lease_list", json!({"all": true}));
+        t.lines()
+            .filter(|l| l.split(" | ").nth(1) == Some(agent))
+            .filter_map(|l| Some((l.split(" | ").next()?.trim().parse::<i64>().ok()?, l.split(" | ").nth(2)?.to_string())))
+            .max_by_key(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("{agent} has no lease: {t}"))
+    }
+
+    fn jw_lease(w: &World, agent: &str, wt: &str, cold: bool, extra: Value) -> i64 {
+        let mut args = json!({"agent": agent, "worktree_path": wt, "command": format!("cargo test ({agent})"), "estimate_min": 120, "cold": cold});
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            args[k] = v;
+        }
+        lease_id(&w.ok("build_lease_add", args))
+    }
+
+    fn position_of(w: &World, id: i64) -> i64 {
+        let l = line_of(w, id);
+        l.split("position ").nth(1).and_then(|s| s.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no position in {l}"))
+    }
+
+    /// A green lease queued behind three dev waiters holds next: the dev that holds yields at once, and the waiters it
+    /// was ahead of stay behind it, in their order.
+    #[test]
+    fn a_green_lease_goes_first_and_the_dev_holder_yields() {
+        let w = World::new("jw-first");
+        w.set(true, 1);
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
+        assert_eq!(lease_state(&w, a), "holding");
+        let (b, c, d) = (jw_lease(&w, "b", "C:/wt/b", false, json!({})), jw_lease(&w, "c", "C:/wt/c", false, json!({})), jw_lease(&w, "d", "C:/wt/d", false, json!({})));
+        let g = jw_lease(&w, "jw", "C:/wt/green", false, json!({}));
+        assert_eq!(lease_state(&w, g), "holding", "the green lease holds next, ahead of the three that were waiting");
+        assert!(line_of(&w, g).contains("JW"), "the board marks it: {}", line_of(&w, g));
+        assert_eq!(lease_state(&w, a), "released", "the dev that held yielded");
+        let a2 = newest_of(&w, "a").0;
+        assert!(a2 > d && lease_state(&w, a2) == "waiting", "an identical lease is queued in its place");
+        assert!(line_of(&w, a).contains("yielded to JW's build") && line_of(&w, a).contains(&format!("lease {a2} is queued")), "{}", line_of(&w, a));
+        assert_eq!(position_of(&w, a2), 1, "right after the JW lease: ahead of b, c and d, which waited as long");
+        assert_eq!((position_of(&w, b), position_of(&w, c), position_of(&w, d)), (2, 3, 4));
+        // the replacement keeps what the dev asked for
+        assert!(line_of(&w, a2).contains("cargo test (a)") && line_of(&w, a2).contains("C:/wt/a"), "{}", line_of(&w, a2));
+        // JW's build ends: the dev's lease is the one that holds
+        w.ok("build_lease_set", json!({"id": g, "agent": "jw", "state": "released"}));
+        assert_eq!(lease_state(&w, a2), "holding");
+        assert_eq!(lease_state(&w, b), "waiting");
+    }
+
+    /// Two warm dev leases hold; a green lease queues: both yield, the green lease holds, and the two re-queued leases are
+    /// next in their old order, ahead of a dev that queued meanwhile.
+    #[test]
+    fn two_warm_dev_holders_both_yield_and_come_back_in_their_old_order() {
+        let w = World::new("jw-two");
+        w.set(true, 2);
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
+        let b = jw_lease(&w, "b", "C:/wt/b", false, json!({}));
+        let late = jw_lease(&w, "late", "C:/wt/late", false, json!({}));
+        assert_eq!((lease_state(&w, a), lease_state(&w, b), lease_state(&w, late)), ("holding".into(), "holding".into(), "waiting".into()));
+        let g = jw_lease(&w, "jw", "C:/wt/green", false, json!({}));
+        assert_eq!(lease_state(&w, g), "holding");
+        assert_eq!((lease_state(&w, a), lease_state(&w, b)), ("released".to_string(), "released".to_string()), "both yielded");
+        let (a2, b2) = (newest_of(&w, "a").0, newest_of(&w, "b").0);
+        assert_eq!((lease_state(&w, a2), lease_state(&w, b2)), ("holding".to_string(), "waiting".to_string()), "the second place went to a's replacement, b's is next");
+        assert_eq!(position_of(&w, b2), 1);
+        assert_eq!(position_of(&w, late), 2, "the dev that queued meanwhile is behind both");
+        // what the dev sees on its next poll
+        let polled = w.ok("build_lease_list", json!({"agent": "a"}));
+        assert!(polled.contains("yielded to JW's build") || polled.contains(&format!("{a2} |")), "{polled}");
+    }
+
+    /// A cold green lease with one warm dev holder: the holder yields (a cold build runs alone).
+    #[test]
+    fn a_cold_green_lease_makes_a_warm_holder_yield() {
+        let w = World::new("jw-cold");
+        w.set(true, 2);
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
+        let g = jw_lease(&w, "jw", "C:/wt/green", true, json!({}));
+        assert_eq!(lease_state(&w, g), "holding", "it holds alone");
+        assert_eq!(lease_state(&w, a), "released");
+        assert_eq!(lease_state(&w, newest_of(&w, "a").0), "waiting", "and the dev is queued behind it");
+        assert!(line_of(&w, g).contains("cold") && line_of(&w, g).contains("JW"));
+    }
+
+    /// JW leases run first in, first out, and one never pre-empts another; nothing yields to a lease that is not waiting.
+    #[test]
+    fn jw_leases_run_in_order_and_never_preempt_each_other() {
+        let w = World::new("jw-fifo");
+        w.set(true, 1);
+        let g1 = jw_lease(&w, "jw1", "C:/wt/green", false, json!({}));
+        let g2 = jw_lease(&w, "jw2", "C:/wt/other", false, json!({"for_jw": true}));
+        let dev = jw_lease(&w, "dev", "C:/wt/dev", false, json!({}));
+        assert_eq!(lease_state(&w, g1), "holding");
+        assert_eq!(lease_state(&w, g2), "waiting", "the second JW lease waits for the first: no pre-emption");
+        assert_eq!(lease_state(&w, dev), "waiting");
+        assert_eq!((position_of(&w, g2), position_of(&w, dev)), (1, 2), "the JW lease is ahead of the dev that was there first");
+        w.ok("build_lease_set", json!({"id": g1, "agent": "jw1", "state": "released"}));
+        assert_eq!(lease_state(&w, g2), "holding", "first in, first out among JW leases");
+        assert_eq!(lease_state(&w, dev), "waiting");
+        // nothing yields to a lease that is not waiting: a dev holding while a JW lease has timed out stays
+        w.ok("build_lease_set", json!({"id": g2, "agent": "jw2", "state": "released"}));
+        assert_eq!(lease_state(&w, dev), "holding");
+        let late_jw = jw_lease(&w, "jw3", "C:/wt/green", false, json!({}));
+        assert_eq!(lease_state(&w, dev), "released", "the dev yields to a live waiting JW lease");
+        assert_eq!(lease_state(&w, late_jw), "holding", "and the JW lease holds");
+    }
+
+    /// `for_jw` behaves like the green worktree: the lease is JW's wherever it builds, and a lease on `green` needs no flag.
+    #[test]
+    fn the_for_jw_flag_behaves_like_the_green_worktree() {
+        let w = World::new("jw-flag");
+        w.set(true, 1);
+        let dev = jw_lease(&w, "dev", "C:/wt/dev", false, json!({}));
+        let flagged = jw_lease(&w, "cr", "C:/wt/somewhere", false, json!({"for_jw": true}));
+        assert_eq!(lease_state(&w, flagged), "holding", "a flagged lease goes first and the dev yields");
+        assert_eq!(lease_state(&w, dev), "released");
+        assert!(line_of(&w, flagged).contains("JW"));
+        let plain = jw_lease(&w, "other", "C:/wt/somewhere-else", false, json!({}));
+        assert!(!line_of(&w, plain).contains("JW"), "an ordinary lease is not JW's: {}", line_of(&w, plain));
+        // the leaf test is the one build.ps1 uses: a folder merely containing 'green' is not it
+        let greenish = jw_lease(&w, "greenish", "C:/wt/greenhouse", false, json!({}));
+        assert!(!line_of(&w, greenish).contains("JW"));
+        let backslashes = jw_lease(&w, "bs", "C:\\Users\\jw\\storylight-wt\\green\\", false, json!({}));
+        assert!(line_of(&w, backslashes).contains("JW"), "backslashes and a trailing slash still end in green");
+    }
+
+    /// The worktree's leaf, either slash.
+    #[test]
+    fn the_worktree_leaf_is_read_either_way() {
+        assert_eq!(worktree_leaf("C:\\Users\\jw\\storylight-wt\\green"), "green");
+        assert_eq!(worktree_leaf("C:/Users/jw/storylight-wt/green/"), "green");
+        assert_eq!(worktree_leaf("green"), "green");
     }
 
     /// #578: no lease holds past its cap, 20 min warm and 40 cold, however it is

@@ -40,10 +40,10 @@ function fullViewStepTarget(index, delta, count) {
 }
 
 /// The rendered picture's address: the same origin form as `thumbSrc`, long edge by `px`.
-const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
+const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}`;
 
 /// The full-resolution window `win` (x, y, w, h as fractions of the picture) of a photo, at 1:1.
-const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
+const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
 
 const fullViewIsOpen = () => !!fullView;
 

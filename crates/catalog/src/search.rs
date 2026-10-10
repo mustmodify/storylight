@@ -191,6 +191,8 @@ impl Catalog {
             // word like "cr3" (20 ms on 11k photos), so they come newest first (the index returns rowids in order).
             order = if kind == SearchKind::Photo { format!("{order_id} DESC") } else { format!("bm25({fts}), {order_id} DESC") };
         }
+        // a removed collection (#55) and what is in it are not found
+        wheres.push("c.removed_at IS NULL".to_string());
         for t in &terms.short {
             wheres.push(format!("instr(lower({columns}), ?{}) > 0", args.len() + 1));
             args.push(t.clone());

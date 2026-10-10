@@ -84,7 +84,7 @@ function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
     const v = f && (f.mtime || f.epoch);
-    if (v != null && f.path) thumbVersions.set(f.path, v);
+    if (v != null && f.path) thumbVersions.set(pathKey(f.path), v);
   }
 }
 
@@ -101,9 +101,11 @@ function noteThumbVersions(frames) {
 /// Backend side the extra parameter is ignored, so an unversioned URL still
 /// works.
 const thumbSrc = (path, px = tileDefaultPx()) => {
-  const v = thumbVersions.get(path);
+  const v = thumbVersions.get(pathKey(path));
   const r = renderTicks.get(renderTickKey(path));
-  return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
+  // the path in its one spelling (the backend's canon): the same photo from the catalog or from a scan is one address, so one
+  // cache entry (#264)
+  return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
 };
 
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
