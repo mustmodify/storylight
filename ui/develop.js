@@ -1729,7 +1729,7 @@ function renderGroupActions() {
     wireDevelopUtilities(card);
   }, true);
   wireDevelopUtilities(card);
-  new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities")).observe(card, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities", card)).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   if ($("group-bypass")) $("group-bypass").onclick = toggleBypass;
 }
 

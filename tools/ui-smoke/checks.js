@@ -10833,6 +10833,56 @@
     } catch (e) {
       results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- only an overlay that overlaps the photo hides it, and a still stands in (#718) ---
+    try {
+      const wasDevelop = views.develop.classList.contains("active");
+      const prev = activeViewName();
+      showView("develop");
+      viewportOverlays.clear();
+      const rect = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").slice(-1)[0]?.args;
+      const stills = () => window.__SL_CALLS.filter((c) => c.cmd === "develop_still").length;
+      const v = viewportEl.getBoundingClientRect();
+      ok("(the photo has room in this page)", v.width > 50 && v.height > 50, JSON.stringify(v));
+      const box = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h });
+      ok("boxes that overlap are found, boxes that only touch are not", rectsOverlap(box(0, 0, 10, 10), box(5, 5, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(10, 0, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(0, 10, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(20, 20, 5, 5)));
+      const card = document.createElement("div");
+      card.style.cssText = "position:fixed;width:120px;height:80px;background:#222;z-index:50";
+      document.body.appendChild(card);
+      try {
+        // clear of the photo (to the right of it, touching): the photo stays and no still is asked for
+        card.style.left = `${v.right}px`;
+        card.style.top = `${v.top}px`;
+        const n0 = stills();
+        suspendViewportForOverlay(true, "t718", card);
+        await wait(30);
+        ok("an overlay clear of the photo (touching it at the edge) leaves the photo where it is", !!rect() && rect().w === v.width && rect().h === v.height && stills() === n0, JSON.stringify(rect()));
+        // moved over the photo: the photo steps aside and a still stands in
+        card.style.left = `${v.left + 10}px`;
+        card.style.top = `${v.top + 10}px`;
+        await wait(60);
+        syncViewportRect();
+        await wait(60);
+        ok("the same overlay over the photo moves it out of the way", rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("...and a still of the photo is shown where it was", stills() === n0 + 1 && !$("viewport-still").hidden && !!$("viewport-still").src, `${stills() - n0} requests, hidden ${$("viewport-still").hidden}`);
+        suspendViewportForOverlay(false, "t718");
+        await wait(30);
+        ok("closing it brings the photo back and removes the still", rect().w === v.width && $("viewport-still").hidden);
+        // an overlay that names no element is taken to cover it
+        suspendViewportForOverlay(true, "t718-blind");
+        await wait(30);
+        ok("an overlay with no element still moves the photo out of the way", rect().w === 0);
+        suspendViewportForOverlay(false, "t718-blind");
+      } finally {
+        card.remove();
+        viewportOverlays.clear();
+        syncViewportRect();
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) views.develop.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Develop's Utilities card is an overlay over the photo (#681) ---
     try {
       const savedPath = currentDevelopPath;
