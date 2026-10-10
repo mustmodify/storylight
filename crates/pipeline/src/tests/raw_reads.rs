@@ -394,8 +394,8 @@ fn a_crx_decode_cancelled_early_returns_within_a_line() {
     let flag = CancelFlag::default();
     let (result, latency) = std::thread::scope(|s| {
         let decode = s.spawn(|| decode_source(&source, &flag));
-        // A third of the way in, or 60 ms if that is later: the other tests of this
-        // module decode at the same time, so `full` can be measured under load.
+        // 60 ms in, or a third of the way in if that is sooner (the `min`): the other tests of
+        // this module decode at the same time, so `full` can be measured under load.
         std::thread::sleep((full / 3).min(std::time::Duration::from_millis(60)));
         let set_at = std::time::Instant::now();
         flag.set();
