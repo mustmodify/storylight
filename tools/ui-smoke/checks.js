@@ -423,7 +423,7 @@
       ok("2 scores the focused frame 2, as the undoable photo.score.set request", handScores[k("b")] === 2 && sent().length === 1 && sent()[0].score === 2 && sent()[0].paths.length === 1, JSON.stringify(sent()));
       const badge = () => fig("b").querySelector(".q-badge");
       ok("...the badge shows the score with a pencil, though 2 is no bad score", !!badge() && badge().classList.contains("hand") && badge().textContent === "2", badge() ? badge().className + "|" + badge().textContent : "none");
-      ok("...and says what was measured", /Your score 2 \(measured 2\)/.test(badge().title), badge() && badge().title);
+      ok("...and says what was measured", /Your score 2 \(measured 3\)/.test(badge().title), badge() && badge().title);
       press("4");
       ok("4 on a low frame gives it the trophy", handScores[k("b")] === 4 && rankFrames(fr).winner === "b.cr3" && !!fig("b") && fig("b").classList.contains("trophy"), JSON.stringify(handScores));
       ok("...and a hand 4 shows on the badge at any value", !!badge() && badge().textContent === "4");
@@ -3766,13 +3766,13 @@
       ok("a pick that makes a frame pass puts it in", shown() === "a.cr3,c.cr3", shown());
       closeLoupe();
 
-      // The ranked winner is rejected: under Hide rejects the cover is a frame that passes.
+      // The ranked winner is rejected: it is not the cover, filter or no filter (#710): the best frame that is not rejected is.
       qualityScores = { "a.cr3": { rank_score: 1 }, "b.cr3": { rank_score: 2 }, "c.cr3": { rank_score: 9 } };
       flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 };
       flagFilter = "all";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       const cover = () => { const imgs = [...body.querySelectorAll(".stack .sheet img")]; return imgs.length ? imgs[imgs.length - 1].dataset.path : ""; };
-      ok("filter off: the cover is the ranked winner, rejected or not", cover() === "E:/x/c.cr3", cover());
+      ok("filter off: a rejected top-ranked frame is not the cover either, the best unrejected frame is (#710)", cover() === "E:/x/b.cr3", cover());
       flagFilter = "keep";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       ok("Hide rejects: a rejected winner is not the cover, the best frame that passes is", cover() === "E:/x/b.cr3", cover());

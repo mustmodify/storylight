@@ -154,6 +154,7 @@ const CANNED = {
         { action: "unflag", label: "Clear flag", keys: ["u"], params: { flag: 0 } },
       ],
     },
+    { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
   ],
   ui_location_get: null,
   startup_error: null,
