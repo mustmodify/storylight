@@ -718,6 +718,18 @@ pub fn pace() {
     }
 }
 
+/// Run a blocking body off the async workers (#260): a command that reads a folder or the catalog is an `async fn` that
+/// hands its body to this. `#[tauri::command(async)]` on a plain `fn` would run the body ON an async worker, and a few
+/// slow ones (a folder scan, the Home screen) starve every other command waiting for a worker. Not a task: nothing shows
+/// in the panel; use [`run_job`] for work the user should see.
+pub async fn blocking<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
 /// Run a blocking unit of work on the standard executor and register it.
 ///
 /// The closure returns `anyhow::Result<T>` — every task is fallible, and its

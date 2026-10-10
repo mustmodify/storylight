@@ -618,13 +618,14 @@ pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) 
 
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
-#[tauri::command(async)]
-pub fn library_scan(
+#[tauri::command]
+pub async fn library_scan(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    scan_now(&cat.0, &path, params)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || scan_now(&cat, &path, params)).await
 }
 
 /// The synchronous full scan behind `library_scan`, callable without a Tauri
@@ -1277,8 +1278,13 @@ fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
 /// Everything the home screen shows: recent collections, a few random manual
 /// stacks, and recently-viewed photos. Read-only; missing files/folders are
 /// skipped so the home screen never shows dead tiles.
-#[tauri::command(async)]
-pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
+#[tauri::command]
+pub async fn home_data(cat: tauri::State<'_, CatalogState>) -> Result<HomeData, String> {
+    let cat = CatalogState(cat.0.clone());
+    crate::tasks::blocking(move || Ok(home_data_now(&cat))).await
+}
+
+fn home_data_now(cat: &CatalogState) -> HomeData {
     let colls = cat.0.collections().unwrap_or_default();
     let known: std::collections::HashMap<String, String> = colls
         .iter()
@@ -1400,18 +1406,20 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
 /// reliable proxy: a folder registered (or rebuilt) but not fully imported has
 /// few or no rows, which would collapse nearly every tile to the smallest size.
 /// Non-recursive: a folder's own direct media only, not its child collections'.
-/// Read-only, and a *sync* command so the directory reads run on Tauri's
-/// blocking pool rather than the async runtime. The Welcome screen builds a
+/// Read-only; the directory reads run on the blocking pool (`tasks::blocking`), not on an async worker (#260). The
+/// Welcome screen builds a
 /// 10-bin histogram of these counts (top and bottom 5% trimmed) and sizes each
 /// tile by its bin. Paths are canonical, matching `CollCard.path`, so the
 /// frontend can look up a shown collection in the same population.
-#[tauri::command(async)]
-pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Vec<(String, u32)>, String> {
-    // Async (a folder read per collection; off the main thread), and Tauri
-    // wants a Result from an async command that borrows State.
-    Ok(cat
-        .0
-        .collections()
+#[tauri::command]
+pub async fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Vec<(String, u32)>, String> {
+    // A folder read per collection: off the async workers. (Tauri wants a Result from an async command that borrows State.)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || Ok(image_counts_now(&cat))).await
+}
+
+fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
+    cat.collections()
         .unwrap_or_default()
         .into_iter()
         .map(|(path, ..)| {
@@ -1419,7 +1427,7 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
             // collection on each Home visit (#299).
             (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
         })
-        .collect())
+        .collect()
 }
 
 /// Queue the quality pass for a collection and return its task id at once (#45
@@ -1706,8 +1714,8 @@ pub async fn library_image_stats(cat: tauri::State<'_, CatalogState>, path: Stri
 }
 
 /// Carve a set of frames into a new stack within the same collection.
-#[tauri::command(async)]
-pub fn library_new_stack(
+#[tauri::command]
+pub async fn library_new_stack(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
@@ -1717,35 +1725,41 @@ pub fn library_new_stack(
     if files.is_empty() {
         return Err("No photos selected.".into());
     }
-    // Make sure the collection is registered (a no-op when it already is) so
-    // the stack has a row to hang off.
-    let folder_name = ing::pathkey::display_name(&path);
-    cat.0.collection_add(&path, &folder_name, "registered").map_err(err)?;
-    cat.0
-        .stack_create(&path, &files, name.as_deref())
-        .map_err(err)?;
-    crate::bus_bridge::publish(
-        "stack/created",
-        serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
-    );
-    library_scan(cat, path, params)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        // Make sure the collection is registered (a no-op when it already is) so
+        // the stack has a row to hang off.
+        let folder_name = ing::pathkey::display_name(&path);
+        cat.collection_add(&path, &folder_name, "registered").map_err(err)?;
+        cat.stack_create(&path, &files, name.as_deref()).map_err(err)?;
+        crate::bus_bridge::publish(
+            "stack/created",
+            serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
+        );
+        scan_now(&cat, &path, params)
+    })
+    .await
 }
 
 /// Dissolve a manual stack back into automatic clustering. `files` identifies it
 /// (any of its frames); the stack containing them for this collection is removed.
-#[tauri::command(async)]
-pub fn library_dissolve_stack(
+#[tauri::command]
+pub async fn library_dissolve_stack(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    cat.0.stack_dissolve_containing(&path, &files).map_err(err)?;
-    crate::bus_bridge::publish(
-        "stack/dissolved",
-        serde_json::json!({ "path": path.clone(), "count": files.len() }),
-    );
-    library_scan(cat, path, params)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        cat.stack_dissolve_containing(&path, &files).map_err(err)?;
+        crate::bus_bridge::publish(
+            "stack/dissolved",
+            serde_json::json!({ "path": path.clone(), "count": files.len() }),
+        );
+        scan_now(&cat, &path, params)
+    })
+    .await
 }
 
 /// The name a folder is registered under: its last component, or the whole path for a drive
