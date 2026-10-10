@@ -21,13 +21,11 @@
 //!                 minus its own neutral look): the edit's change carried over, not its absolute picture
 //! Photos whose median lightness differs by 8 L* or more from their source's are called "light changed".
 //! Reads the raws and the exports only. No lens correction is applied here, while a Lightroom export has it on.
-use storylight_pipeline::look::{measure, residual, solve, srgb8_to_lab, LookTargets};
+use storylight_pipeline::look::{cast_gap, measure, relative_targets, residual, solve, srgb8_to_lab, LookTargets, SAME_LIGHT_CAST_GAP};
 use storylight_pipeline::{CancelFlag, PipelineParams, Viewport};
 
 const EDGE: u32 = 256;
 const CHANGED: f32 = 8.0;
-/// The hybrid's gate: the gap between the two neutral renders' casts (a*, b*) under which the look is carried over.
-const HYBRID_CAST: f32 = 1.0;
 
 struct Row {
     raw: String,
@@ -117,24 +115,6 @@ fn median(mut v: Vec<f32>) -> f32 {
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
-/// The target's neutral look moved by what the source's edit changed: `neutral_t + (developed_s - neutral_s)`, kept in range.
-fn relative(neutral_t: &LookTargets, neutral_s: &LookTargets, developed_s: &LookTargets) -> LookTargets {
-    let mut t = *neutral_t;
-    t.colour.cast_a += developed_s.colour.cast_a - neutral_s.colour.cast_a;
-    t.colour.cast_b += developed_s.colour.cast_b - neutral_s.colour.cast_b;
-    t.colour.chroma_mean = (t.colour.chroma_mean + developed_s.colour.chroma_mean - neutral_s.colour.chroma_mean).max(0.0);
-    t.colour.chroma_p90 = (t.colour.chroma_p90 + developed_s.colour.chroma_p90 - neutral_s.colour.chroma_p90).max(0.0);
-    for k in 0..9 {
-        t.light.lstar_p[k] = (t.light.lstar_p[k] + developed_s.light.lstar_p[k] - neutral_s.light.lstar_p[k]).clamp(0.0, 100.0);
-    }
-    for k in 1..9 {
-        t.light.lstar_p[k] = t.light.lstar_p[k].max(t.light.lstar_p[k - 1]);
-    }
-    t.light.clip_white = (t.light.clip_white + developed_s.light.clip_white - neutral_s.light.clip_white).clamp(0.0, 1.0);
-    t.light.face_lstar = None;
-    t
-}
-
 struct Line {
     changed: bool,
     /// What exists at apply time, from the two neutral renders: the median-lightness gap, and the gap in cast.
@@ -201,18 +181,18 @@ fn main() -> anyhow::Result<()> {
             let s = &rows[si];
             let matched = solve(&mut render, &neutral, &looks[si], None)?.params;
             let copied = params_of(&s.nums);
-            let rel = relative(&neutrals[ti], &neutrals[si], &looks[si]);
+            let rel = relative_targets(&neutrals[ti], &neutrals[si], &looks[si]);
             let relative_solve = solve(&mut render, &neutral, &rel, None)?.params;
             if let Some(dir) = &page_dir {
                 if page_pairs.iter().any(|(a, b)| *a == stem(t) && *b == stem(s)) {
                     let tag = format!("{}_from_{}", stem(t), stem(s));
                     let aligned_crop = t.crop.filter(|c| c[4].abs() < 0.01);
                     // The hybrid (Tech Lead's ruling): the relative match when the two neutral renders have nearly the same cast
-                    // (gap under HYBRID_CAST), else the copied numbers. Fixed on the Camille set, run unchanged on the Pisgah set.
-                    let gap = ((neutrals[ti].colour.cast_a - neutrals[si].colour.cast_a).powi(2) + (neutrals[ti].colour.cast_b - neutrals[si].colour.cast_b).powi(2)).sqrt();
-                    let way = if gap < HYBRID_CAST { "relative" } else { "copy" };
+                    // (gap under SAME_LIGHT_CAST_GAP), else the copied numbers. Fixed on the Camille set, run unchanged on the Pisgah set.
+                    let gap = cast_gap(&neutrals[ti], &neutrals[si]);
+                    let way = if gap < SAME_LIGHT_CAST_GAP { "relative" } else { "copy" };
                     std::fs::write(dir.join(format!("{tag}.how")), format!("{way} (cast gap {gap:.1})"))?;
-                    for (label, p) in [("copy", copied), ("match", if gap < HYBRID_CAST { relative_solve } else { copied })] {
+                    for (label, p) in [("copy", copied), ("match", if gap < SAME_LIGHT_CAST_GAP { relative_solve } else { copied })] {
                         edge.set(640);
                         let (big, bw, bh) = render(&p)?;
                         edge.set(EDGE);
@@ -240,6 +220,11 @@ fn main() -> anyhow::Result<()> {
                 }
                 res[k] = residual(&measure(&rgb, rw0, rh0, None), &own);
             }
+            // How far the hybrid's result is from this photo's own neutral render, and how far JW's own edit is.
+            let hk = if cast_gap(&neutrals[ti], &neutrals[si]) < SAME_LIGHT_CAST_GAP { 4 } else { 1 };
+            let (hrgb, _, _) = render(&variants[hk])?;
+            let away = mean_de(&hrgb, &base.rgb);
+            let his_away = if aligned { Some(mean_de(&theirs, &region(&base.rgb).0)) } else { None };
             let dl = (looks[si].light.lstar_p[4] - own.light.lstar_p[4]).abs();
             let name = stem;
             println!(
@@ -253,7 +238,8 @@ fn main() -> anyhow::Result<()> {
             );
             let (nt, ns) = (&neutrals[ti], &neutrals[si]);
             let gate_dl = (nt.light.lstar_p[4] - ns.light.lstar_p[4]).abs();
-            let gate_dc = ((nt.colour.cast_a - ns.colour.cast_a).powi(2) + (nt.colour.cast_b - ns.colour.cast_b).powi(2)).sqrt();
+            let gate_dc = cast_gap(nt, ns);
+            println!("{:<14} {:<14} away from its neutral render: hybrid {:.1}, his edit {}", name(t), name(s), away, his_away.map_or("(rotated crop)".to_string(), |v| format!("{v:.1}")));
             lines.push(Line { changed: dl >= CHANGED, gate_dl, gate_dc, de: aligned.then_some(de), res });
         }
     }

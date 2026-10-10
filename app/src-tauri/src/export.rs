@@ -558,6 +558,9 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
     })
 }
 
+/// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_match`
+/// will use: look like another picture). Not what a preset does: see [`solve_for_preset`].
+#[allow(dead_code)]
 /// The Light and Colour sliders that make `src` measure like `targets`: its stored edit with the matched groups
 /// reset, solved on the 512 px render (`look::solve`). One decode and one upload for all the renders.
 pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
@@ -569,6 +572,66 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
             Ok((img.rgb, img.w, img.h))
         };
         storylight_pipeline::look::solve(&mut render, &start, targets, None)
+    })
+}
+
+/// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
+/// balance is as shot and nothing of the edit's tone is in it. What a preset keeps of its source beside the developed
+/// look, and what applying it measures on each target to decide how to treat it (#685).
+pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<storylight_pipeline::look::LookTargets, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, temp: 0.0, tint: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
+    measure_look(cat, src, cancel, Some(flat))
+}
+
+/// How one photo was treated when a preset with a look was applied (#685, the Tech Lead's ruling).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    /// In the source's light: Light and Colour were solved to reach what the source's edit changed.
+    Matched,
+    /// In other light: the preset's saved values are copied (scaled by the strength).
+    Copied,
+}
+
+/// What [`solve_for_preset`] decided for a photo.
+#[derive(Clone, Copy, Debug)]
+pub struct Treatment {
+    pub how: How,
+    /// The gap between this photo's neutral cast and the source's, which decided it.
+    pub gap: f32,
+    /// The solve, when it matched.
+    pub solved: Option<storylight_pipeline::look::Solved>,
+}
+
+/// Decide how to treat `src` for a preset made from a photo whose neutral and developed looks are given, and solve it
+/// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
+/// edit. One decode and one upload for the neutral render and every solve render.
+pub fn solve_for_preset(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    source_neutral: &storylight_pipeline::look::LookTargets,
+    source_developed: &storylight_pipeline::look::LookTargets,
+) -> Result<Treatment, Failure> {
+    use storylight_pipeline::look;
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let start = vp.params;
+        let mut render = |p: &storylight_pipeline::PipelineParams| {
+            vp.params = *p;
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            Ok((img.rgb, img.w, img.h))
+        };
+        let mut flat = start;
+        look::reset_matched(&mut flat);
+        let (rgb, w, h) = render(&flat)?;
+        let neutral = look::measure(&rgb, w, h, None);
+        let gap = look::cast_gap(&neutral, source_neutral);
+        if gap >= look::SAME_LIGHT_CAST_GAP {
+            return Ok(Treatment { how: How::Copied, gap, solved: None });
+        }
+        let target = look::relative_targets(&neutral, source_neutral, source_developed);
+        let solved = look::solve(&mut render, &start, &target, None)?;
+        Ok(Treatment { how: How::Matched, gap, solved: Some(solved) })
     })
 }
 
