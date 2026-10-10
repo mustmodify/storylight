@@ -118,9 +118,12 @@ and which copy.
 
 ## What a preset stores
 
-`{ name, groups, version, targets: { colour: {cast_a, cast_b, chroma_mean,
-chroma_p90}, light: {lstar_p: [9], clip_white, face_lstar?} }, absolute: {
-key: value }, source: { path, settings } }`
+`{ name, groups, version, looks: { neutral, developed } (each: colour: {cast_a,
+cast_b, chroma_mean, chroma_p90}, light: {lstar_p: [9], clip_white,
+face_lstar?}), absolute: { key: value }, source: { path, settings } }`
+
+The source's neutral look is kept so applying can derive relative targets and
+judge whether a photo is in the same light (see the 2026-10-04 ruling below).
 
 - `version` is the measure's version. A preset saved under an older measure is
   re-measured from its `source` photo and settings when that photo is still in the
@@ -143,6 +146,75 @@ batches in `lr-export`):
   Report it per photo.
 - Then JW judges a side-by-side page (source, copy-the-numbers, match-the-look)
   on a few scenes he picks, as for #71. His pick decides.
+
+## What the measure found (step 4, Dev-2, 2026-10-04) and the ruling
+
+Measured on JW's own 15 Camille edits (his Lightroom exports and his XMP
+sliders): 30 pairs, the source being the 2 nearest-in-time photos, ΔE76 at
+256 px to his export of the target. Median ΔE to his edit:
+
+| | all 30 | same light (n=15) | light changed (n=15) |
+|---|---|---|---|
+| neutral | 19.6 | | |
+| copy the numbers | 14.4 | 14.1 | 19.3 |
+| match, absolute targets (as designed above) | 19.7 | 7.8 | 23.2 |
+| match, **relative** targets | | 6.5 | 22.3 |
+| ceiling (match against the photo's own look) | 5.3 | | |
+
+"Same light" here is |ΔL* median| < 8. On the 3 near-duplicates, matching
+reached 4.4-5.2 (the ceiling) against copy's 13-15.
+
+What it means:
+
+- **Inside one light, matching wins by a lot**, and relative targets beat
+  absolute ones. A relative target is the target photo's own neutral look plus
+  the source edit's change (the source's developed look minus its neutral look).
+- **Where the light changed, nothing beat copying the numbers.** JW sets exposure
+  per frame. An absolute target pulls a frame toward the source's picture, which
+  isn't what he does. Matching colour only and copying tone didn't help either
+  (22.6). The pass criterion ("clearly lower where the light changed") failed,
+  so the design changes.
+
+**Ruling (Tech Lead):**
+
+1. A preset stores **both looks of its source**, the neutral one and the
+   developed one, as well as the source's slider values. The relative offsets and
+   the absolute targets both follow from those.
+2. **Applying chooses per photo.** When the target's neutral look is in the
+   source's light, it solves to the relative targets (target neutral + offset).
+   Otherwise it copies the numbers.
+   - "In the source's light" is decided only from what exists at apply time:
+     the two photos' **neutral** renders (ΔL* median, and the cast difference
+     if that separates better). Never from JW's edit.
+3. **The result line says which way each photo went**, e.g. "Matched 18, copied
+   the values on 6 (different light)". The MCP result has a per-photo `how`.
+   `dry_run` shows the same without writing.
+4. **Strength** scales whichever happened: the solved sliders, or the copied
+   values measured from neutral.
+5. Stack use is the main case. "One set for the stack" stays.
+6. **`develop_look_match {from, to}` keeps absolute targets.** Its job is to look
+   like another picture (the album agent's Match Exposure and Colour), not to
+   predict JW's per-frame choice. It's built on the same solver, and it isn't the
+   preset default.
+
+**Before JW's page:**
+
+- Pick the gate's threshold on the Camille pairs.
+- Then test the gate **unchanged** on a second set JW edited (the Witchy chapters
+  or an `lr-export` batch). The threshold was chosen on these same 30 pairs, so
+  this second set is the honest test.
+- Pass: on both sets, the per-photo choice (the hybrid) has a median ΔE no higher
+  than copy's overall, and a clearly lower one on same-light pairs.
+- Then the side-by-side page goes to JW: source, copy, and the hybrid. His pick
+  decides.
+
+Caveats carried forward:
+
+- 15 photos is a small set.
+- Copy leaves white balance as shot, because Lightroom's Kelvin isn't in the
+  numbers.
+- Nearest-in-time isn't always the same scene, which is one more reason the gate
+  must look at the pictures.
 
 ## Build order
 
