@@ -967,6 +967,15 @@ impl CatalogTx<'_> {
     /// Store one photo's develop edit and mark its sidecar dirty — the same
     /// write as [`Catalog::develop_set`], inside this transaction.
     pub fn develop_write(&self, path: &str, params_json: &str) -> Result<()> {
+        // A row the app cannot read is kept before this write replaces it (#267): the gestures and undo write through here,
+        // and by the time `develop_set` ran the row was already gone.
+        let old: Option<String> = self.tx.query_row("SELECT params FROM develop_edits WHERE path=?1", [pathkey::canon(path)], |r| r.get(0)).optional()?;
+        if let Some(old) = old.filter(|o| !develop_row_readable(o)) {
+            self.tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![format!("develop_corrupt_backup:{}", pathkey::canon(path)), old],
+            )?;
+        }
         self.tx.execute(
             "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
              VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
@@ -1393,6 +1402,20 @@ impl Drop for ReadHandle<'_> {
 pub struct SidecarStamps {
     pub photo_edited_at: Option<f64>,
     pub develop_edited_at: Option<f64>,
+}
+
+/// What the app says an edit it can read looks like (a parse as its `DevelopEdit`), installed once at startup: the catalog
+/// does not know that type. Until it is installed any JSON is readable.
+static DEVELOP_VALIDATOR: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Install the check that a stored develop edit is one the app can read (#267): a row that fails it, like one that is not
+/// JSON at all, is stashed under `meta` `develop_corrupt_backup:<path>` by the next write instead of being overwritten.
+pub fn set_develop_validator(check: fn(&str) -> bool) {
+    let _ = DEVELOP_VALIDATOR.set(check);
+}
+
+fn develop_row_readable(s: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(s).is_ok() && DEVELOP_VALIDATOR.get().map_or(true, |check| check(s))
 }
 
 fn now_ms() -> i64 {
@@ -3670,7 +3693,7 @@ impl Catalog {
             .optional()?;
         let params_json = &lens_snapshot(existing.as_deref(), params_json, lens_default(&conn), true);
         if let Some(prev) = &existing {
-            if serde_json::from_str::<serde_json::Value>(prev).is_err() {
+            if !develop_row_readable(prev) {
                 conn.execute(
                     "INSERT INTO meta(key,value) VALUES(?1,?2)
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value",

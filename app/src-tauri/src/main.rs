@@ -729,8 +729,9 @@ fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
 const SUPERSEDED: &str = "superseded";
 
 /// A photo's stored Develop edit: `Ok(None)` when it has none or the row is
-/// corrupt (logged: develop_set backs the raw value up before a slider move
-/// overwrites it), `Err` when the read itself failed. A failed read is not "no
+/// corrupt (logged: every write of an edit, `develop_set` and the transaction's
+/// `develop_write` that gestures and undo use, backs the unreadable row up under meta
+/// `develop_corrupt_backup:<path>` before it overwrites it, #267), `Err` when the read itself failed. A failed read is not "no
 /// edit": an open that took it for one would show the defaults and the next slider
 /// move would overwrite the stored edit (#341).
 fn stored_edit(cat: &storylight_catalog::Catalog, path: &str) -> Result<Option<DevelopEdit>, String> {
@@ -2527,6 +2528,8 @@ fn main() {
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
                 mutations::stack::recover_resets(&catalog);
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
+                // an edit the app cannot read is kept, not overwritten, by the next write (#267)
+                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
