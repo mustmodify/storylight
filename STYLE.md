@@ -25,7 +25,6 @@ that traps them. These are fine as-is and independent of the global stack:
 | 6 / 7 | pick/reject flag (`.flag-badge`) / best-of-stack trophy (`.trophy-badge`) |
 | 20 | stack count bubble (`.stack .count`), decode warning (`.decode-warn`) |
 | 30 | drag/drop overlay + "stacking" glow (`.stack.drop-target::after`, `.stack.stacking::after`) |
-| 42 | drawer resize grab-bar (`.loupe-resize`) |
 
 ### 2. Global overlays (fixed, escape their parent)
 
@@ -37,7 +36,7 @@ gaps, pick the tier by *role*, not by "bigger than the thing it covers":
 | tier | z | members |
 |---|--:|---|
 | sticky chrome | 100 | condensed collection header (`.coll-compact`, now 30) |
-| drawers / bottom sheets | 200 | stack drawer (`.stack-loupe`, now 40), stack-merge action bar (`#gmerge-bar`, now 50) |
+| drawers / sheets | 200 | stack drawer (`.stack-loupe`, now 40), stack-merge action bar (`#gmerge-bar`, now 50) |
 | popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
 | context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
 | transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
@@ -124,11 +123,13 @@ pagination
   one on the right, each setting saved when it changes, a refusal said under its field. A small question the app must
   ask (the HDR undo) is still a real `<dialog>` — use `.showModal()`/`.close()` and the browser's top layer +
   `::backdrop`; don't hand-roll a modal for those.
-- **The stack drawer** (`.stack-loupe`) is a *bottom sheet*, deliberately **not** a
-  full-screen swap: the collection grid stays visible, scrollable, and a live
-  drop target above it (dragging a frame out onto a stack is the point). It
-  animates in/out via an `.entering`/`.leaving` opacity+translate class, and its
-  height is drag-resizable + remembered per stack in `localStorage`.
+- **The stack drawer** (`.stack-loupe`) is the right of two columns, deliberately **not** a
+  full-screen swap: the stacks shrink into the **stack column** down the left (scrollable,
+  and a live drop target: dragging a frame out onto a stack is the point) and the drawer
+  takes the rest, full height (#705). It slides in from, and out to, the right via an
+  `.entering`/`.leaving` opacity+translate class. With preview-view open it narrows to the
+  **frame column**, one shrunk stack card wide. There is no bottom or side dock, grab bar
+  or remembered height.
 
 ---
 

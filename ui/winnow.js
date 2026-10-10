@@ -186,6 +186,7 @@ function winnowMount(loupe, g) {
 
 function winnowToggle(on = !winnowState.on) {
   if (!document.querySelector(".stack-loupe")) return;
+  if (on && previewViewIsOpen()) previewViewClose(); // Winnow is level 2's: W from preview-view goes back there first (#705)
   winnowState.on = !!on;
   if (!winnowState.on) winnowRelease();
   winnowState.page = 0;

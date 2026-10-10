@@ -974,16 +974,11 @@
     .preview-view .pv-flag[data-flag="pick"], .preview-view .pv-flag[data-flag="reject"] { display: inline-flex; }
     .preview-view .pv-flag[data-flag="pick"] { color: var(--good); }
     .preview-view .pv-flag[data-flag="reject"] { color: var(--bad); }
-    .preview-view .pv-flip, .preview-view .pv-close { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; padding: 5px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
-    .preview-view .pv-flip svg, .preview-view .pv-close svg { width: 16px; height: 16px; display: block; }
-    .preview-view .pv-flip:hover, .preview-view .pv-close:hover { background: rgba(0,0,0,.75); }
+    .preview-view .pv-close { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; padding: 5px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
+    .preview-view .pv-close svg { width: 16px; height: 16px; display: block; }
+    .preview-view .pv-close:hover { background: rgba(0,0,0,.75); }
     .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
-    /* The drawer down the left side while preview-view is open and the rule says side. */
-    .stack-loupe.pv-side { top: var(--pv-top, 0px); right: auto; width: 30vw; height: auto !important; min-height: 0; border-radius: 0 14px 0 0; }
-    .stack-loupe.pv-side .loupe-resize { display: none; }
-    /* Docked at the side the drawer is already full height: its size button makes it full width (#672). */
-    .stack-loupe.pv-side.full { right: 0; width: auto; height: auto !important; border-radius: 0; }
     .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
     .grouping.all-rejected { opacity: .4; }
@@ -1213,14 +1208,11 @@
     .task-empty { color: var(--dim); padding: 16px; text-align: center; }
 
     /* ---- collection: stack drawer (an opened stack) ----
-       A bottom drawer, not a full-screen swap, so the collection grid stays
-       visible (dimmed, but NOT blurred or inert) above it. The grid must stay
-       scrollable and a real drop target the whole time, since dragging frames
-       out of the drawer onto a stack up there is the point (wireFrameDrag's
-       document.elementFromPoint finds any .stack on screen, drawer or not, as
-       long as pointer-events aren't disabled). Opening a stack should feel like
-       pulling something up, not changing screens or losing access to the rest
-       of the collection. */
+       Not a full-screen swap: the stacks shrink into the stack column on the left (dimmed, but NOT blurred or
+       inert) and the drawer slides in from the right (#705). The column must stay scrollable and a real drop
+       target the whole time, since dragging frames out of the drawer onto a stack there is the point
+       (wireFrameDrag's document.elementFromPoint finds any .stack on screen, drawer or not, as long as
+       pointer-events aren't disabled). */
     .groupings { transition: opacity .22s ease; }
     /* With a stack open the others are dimmed, not the whole grid, and the open one is outlined (#655); the rule
        naming the open stack is written by markOpenStack (library.js) so it survives the grid being drawn again. */
@@ -1260,15 +1252,31 @@
       50% { filter: drop-shadow(0 0 9px rgba(217,164,65,.75)); }
     }
 
+    /* The drawer (#705): everything right of the stack column, full height under the crumbs; at level 3 (preview-view
+       open) it narrows to the frame column, one shrunk card wide. */
     .stack-loupe {
-      position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 40;
-      height: min(40vh, 420px); min-height: 260px;
+      position: fixed; left: var(--sc-w, 0px); right: 0; top: var(--sc-top, 0px); bottom: 0; z-index: 40;
       display: flex; flex-direction: column; background: var(--panel);
-      border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
-      box-shadow: 0 -16px 40px rgba(0,0,0,.45);
-      opacity: 1; transform: translateY(0);
-      transition: opacity .24s ease, transform .28s cubic-bezier(.22,.7,.3,1);
+      border-left: 1px solid var(--line); border-radius: 14px 0 0 0;
+      box-shadow: -16px 0 40px rgba(0,0,0,.45);
+      opacity: 1; transform: translateX(0);
+      transition: opacity .25s ease, transform .25s cubic-bezier(.22,.7,.3,1);
     }
+    /* Level 2: the stacks are a column down the left, each card half as wide and half as tall; the collection's own
+       header and the child-collection strip step aside. The column scrolls on its own. */
+    body.stack-col #library-body { position: fixed; left: 0; top: var(--sc-top, 0px); bottom: 0; width: var(--sc-w); box-sizing: border-box; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; padding: 8px var(--sc-pad) 40px; z-index: 1; }
+    body.stack-col #library-body .collection-head, body.stack-col #library-body .child-colls, body.stack-col #library-body .scan-strip { display: none; }
+    body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
+    body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
+    body.stack-col .grouping-cap { margin-top: 6px; }
+    body.stack-col .grouping-name { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    body.stack-col .stack .count { transform: scale(.8); transform-origin: top right; }
+    /* Level 3: the frames are a column, each one shrunk-card wide; only the stack's name and its close button stay. */
+    body.preview-view-open .stack-loupe { right: auto; width: calc(var(--sc-card) + 32px); }
+    body.preview-view-open .stack-loupe .loupe-meta, body.preview-view-open .stack-loupe .loupe-actions,
+    body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }
+    body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 10px; }
+    body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px; scrollbar-gutter: auto; }
     /* The labels on a frame's tile (the HDR badge and the DNG label), centred at its
        top, side by side. */
     .badge-row { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 6; display: flex; gap: 4px; }
@@ -1415,8 +1423,7 @@
     .size-btn[data-size="l"] i { width: 16px; height: 16px; }
     .size-btn.on i { border-color: var(--accent); background: var(--accent); }
     .loupe-rename { margin-left: -8px; color: var(--dim); }
-    .stack-loupe.full { height: 100vh !important; border-radius: 0; }
-    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateY(24px); }
+    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
        --chrome-inset is how far the right-most photo ends from the drawer's edge (alignDrawerChrome): the name row's
        buttons and Winnow's pages end there, not at the edge. */
@@ -1479,17 +1486,6 @@
     .stack-loupe .frame-grid figure:hover { outline: 2px solid var(--dim); outline-offset: -2px; }
     .stack-loupe .frame-grid figure.selected { outline: 3px solid var(--accent); outline-offset: -3px; }
     .stack-loupe .frame-grid figure.focus { box-shadow: inset 0 0 0 3px rgba(217,164,65,.55); }
-
-    /* drag handle on the drawer's top edge — resize taller/shorter; size persists per stack */
-    .loupe-resize {
-      position: absolute; top: 0; left: 0; right: 0; height: 12px; cursor: ns-resize;
-      z-index: 42; display: flex; align-items: center; justify-content: center; touch-action: none;
-    }
-    .loupe-resize::before {
-      content: ""; width: 46px; height: 4px; border-radius: 2px;
-      background: var(--line); transition: background .12s;
-    }
-    .loupe-resize:hover::before { background: var(--dim); }
 
     /* focus cursor + pick/reject flags */
     .frame-grid figure.focus { box-shadow: 0 0 0 2px rgba(217,164,65,.4); border-radius: 6px; }

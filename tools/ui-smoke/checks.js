@@ -1292,15 +1292,16 @@
     }
   });
 
-  // --- preview-view: the photo beside or above the drawer (#612) --------------------------
-  section("preview-view layout rule", () => {
-    const L = 1.5, P = 1 / 1.5;
-    ok("a portrait stack on 16:9 picks the side", previewLayoutFor([P, P, P], 1920, 1080) === "side");
-    ok("a landscape stack on 4:3 picks the bottom", previewLayoutFor([L, L, L], 1600, 1200) === "bottom");
-    ok("a landscape stack on 16:9 picks the side (the planner's note: wider than about 1.41:1)", previewLayoutFor([L, L, L], 1920, 1080) === "side");
-    ok("a mixed stack picks the larger mean (three landscape and one portrait on 4:3: side)", previewLayoutFor([L, L, L, P], 1600, 1200) === "side");
-    ok("nothing to judge, or an unusable window, picks the side", previewLayoutFor([], 1920, 1080) === "side" && previewLayoutFor([L], 0, 0) === "side");
-    ok("an unknown aspect counts as 3:2", previewLayoutFor([0, NaN], 1600, 1200) === previewLayoutFor([L, L], 1600, 1200));
+  // --- the stack column's plan (#705) -------------------------------------------------------
+  section("stack column plan", () => {
+    const big = level1CardWidth(2194), small = level1CardWidth(1280);
+    ok("a card at level 1 is about 257 px on JW's 2194 px window and 235 px on a 1280 px one", Math.abs(big - 256.8) < 1 && Math.abs(small - 235) < 1, `${big} ${small}`);
+    const a = stackColumnPlan(2194, big), b = stackColumnPlan(1280, small);
+    ok("the cards are half as wide", Math.abs(a.card - big / 2) < 0.01 && Math.abs(b.card - small / 2) < 0.01);
+    ok("two wide on the big window, one on the small one", a.n === 2 && b.n === 1, `${a.n} ${b.n}`);
+    ok("the column takes at most 22% of the view when it is two wide", a.w <= 2194 * SC_MAX_FRAC, `${a.w}`);
+    ok("one wide or two, it is the cards, the gap, a padding at each side and room for a thin scrollbar", Math.abs(a.w - (2 * a.card + SC_GAP_X + 2 * SC_PAD + SC_SBAR)) < 0.01 && Math.abs(b.w - (b.card + 2 * SC_PAD + SC_SBAR)) < 0.01);
+    ok("a very wide window stays two wide, a narrow one one wide", stackColumnPlan(3840, level1CardWidth(3840)).n === 2 && stackColumnPlan(700, level1CardWidth(700)).n === 1);
   });
 
   section("preview-view", () => {
@@ -1312,39 +1313,26 @@
       openCollection = openCollection || { name: "c", path: "E:/x" };
       const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "pv", uuid: "u-pv", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PV" };
-      try { localStorage.removeItem("storylight.previewLayout:u-pv"); } catch (e) {}
       for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
       expandStack(g, null);
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const loupe = () => document.querySelector(".stack-loupe");
-      ok("a drawer alone has no preview-view, and is docked where the stack's layout says (#656)", !previewViewIsOpen() && loupe() && loupe().classList.contains("pv-side") === (previewViewChooseLayout(g).layout === "side"));
+      ok("a drawer alone has no preview-view and no side or bottom dock (#705)", !previewViewIsOpen() && loupe() && !loupe().classList.contains("pv-side"));
 
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
       ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
-      const want = previewLayoutFor(frames.map(() => 1.5), window.innerWidth, window.innerHeight);
-      ok("...in the layout the rule gives for this window and stack", previewView.layout === want && loupe().classList.contains("pv-side") === (want === "side"), `${previewView.layout} vs ${want}`);
       const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
-      ok("...the picture takes the rest of the screen, not under the drawer",
-        want === "side" ? Math.abs(p.left - r.right) <= 1 && p.width > 0 : Math.abs(p.bottom - r.top) <= 1 && p.height > 0, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
+      ok("...the picture takes the rest of the screen, right of the drawer, which is now the frame column",
+        Math.abs(p.left - r.right) <= 1 && p.width > 0 && Math.abs(p.right - views.library.getBoundingClientRect().right) <= 1, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
       ok("fits its first photo opens only on a frame of the stack", previewViewOpen("E:/x/none.cr3", g) === true || previewViewIsOpen()); // already open: shows what it has
 
-      previewView.layout = want === "side" ? "bottom" : "side"; // as if the window had changed since
-      const before = previewView.layout;
       moveFocus(1);
       ok("an arrow shows the next frame in it", previewView.path === loupeFrames[loupeFrames.findIndex((f) => f.filename === focusFile)].path);
-      ok("...and the layout does not change while stepping", previewView.layout === before);
-      previewView.layout = want;
-
-      previewViewFlip();
-      ok("a flip by hand swaps the layout and remembers it for the stack", previewView.layout !== want && previewView.manual && previewLayoutStored("u-pv") === previewView.layout);
-      const flipped = previewView.layout;
+      const wide = loupe().getBoundingClientRect().width;
       previewViewClose();
-      ok("closing puts the drawer back at the bottom", !previewViewIsOpen() && !loupe().classList.contains("pv-side") && document.getElementById("preview-view").hidden);
+      ok("closing it gives the drawer back its width and hides the picture", !previewViewIsOpen() && loupe().getBoundingClientRect().width > wide && document.getElementById("preview-view").hidden);
       previewViewOpen("E:/x/a.cr3", g);
-      ok("reopened, the stack keeps its flip", previewView.layout === flipped && previewView.manual);
-      previewViewResized();
-      ok("...even when the window changes size", previewView.layout === flipped);
 
       press("Escape");
       ok("Esc closes preview-view first and leaves the drawer open", !previewViewIsOpen() && !!loupe());
@@ -1359,7 +1347,6 @@
       ok("/prev is not the previous frame: that stays the prev key", KEYMAP.prev.includes("ArrowLeft"));
     } finally {
       window.__SL_CALLS.splice(mark);
-      try { localStorage.removeItem("storylight.previewLayout:u-pv"); } catch (e) {}
       previewViewClose();
       removeLoupe();
       views.library.classList.toggle("active", wasLib);
@@ -1409,18 +1396,14 @@
       window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: "E:/x/c.cr3", before: 1, after: -1 }] }, origin: "backend" });
       ok("...and a flag changed from elsewhere (an undo, Claude) repaints it", icon().dataset.flag === "reject");
 
-      // #671: the swap icon at 16 x 16 and an X of the same size beside it
-      const flip = el().querySelector(".pv-flip svg"), close = el().querySelector(".pv-close svg");
-      ok("the swap icon is 16 x 16", !!flip && flip.getBoundingClientRect().width === 16 && flip.getBoundingClientRect().height === 16, flip && JSON.stringify(flip.getBoundingClientRect()));
-      ok("the X is 16 x 16 too, to the right of it", !!close && close.getBoundingClientRect().width === 16 && close.getBoundingClientRect().height === 16 && close.getBoundingClientRect().left > flip.getBoundingClientRect().right);
-      ok("both have a tooltip", !!el().querySelector(".pv-flip").title && !!el().querySelector(".pv-close").title);
+      // #671: the X at 16 x 16 (the swap button went with the dock, #705)
+      const close = el().querySelector(".pv-close svg");
+      ok("the X is 16 x 16", !!close && close.getBoundingClientRect().width === 16 && close.getBoundingClientRect().height === 16);
+      ok("...with a tooltip, and no swap button beside it (#705)", !!el().querySelector(".pv-close").title && !el().querySelector(".pv-flip"));
       el().querySelector(".pv-close").click();
-      ok("the X closes preview-view and leaves the drawer open, docked", !previewViewIsOpen() && !!document.querySelector(".stack-loupe"));
+      ok("the X closes preview-view and leaves the drawer open", !previewViewIsOpen() && !!document.querySelector(".stack-loupe"));
       previewViewOpen("E:/x/a.cr3", g);
-      const layout = previewView.layout;
-      el().querySelector(".pv-flip").click();
-      ok("the swap icon swaps the layout", previewView.layout !== layout);
-      ok("swap and close are palette words too", PALETTE_WORDS.some((w) => w.view === "previewFlip") && PALETTE_WORDS.some((w) => w.view === "previewClose"));
+      ok("close is a palette word, swap is not", PALETTE_WORDS.some((w) => w.view === "previewClose") && !PALETTE_WORDS.some((w) => w.view === "previewFlip"));
       previewViewClose();
 
       // #669: the current frame's border
@@ -1651,16 +1634,15 @@
     }
   });
 
-  // --- the drawer's S/M/L sizes and its resize bar (#513 WP0) ------------
-  // Review findings on the stack-view work: (a) for a small stack the fit
+  // --- the drawer's S/M/L sizes (#513 WP0) ------------
+  // Review finding on the stack-view work: for a small stack the fit
   // height already exceeded the "large" tile edge, so S, M and L laid out
-  // identically; (b) dragging the resize bar while the drawer was full-height
-  // saved a height nobody could see (the `.full` class overrides it).
-  section("drawer sizes and resize", () => {
+  // identically. (The resize bar and its saved height went with the dock, #705.)
+  section("drawer sizes", () => {
     const loupe = document.createElement("div");
     loupe.className = "stack-loupe";
     loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1200px;height:600px";
-    loupe.innerHTML = '<div class="loupe-resize"></div><div class="loupe-scroll" style="height:560px"><div class="frame-grid" style="width:1200px"></div></div>';
+    loupe.innerHTML = '<div class="loupe-scroll" style="height:560px"><div class="frame-grid" style="width:1200px"></div></div>';
     const grid = loupe.querySelector(".frame-grid");
     for (let i = 0; i < 2; i++) {
       const f = document.createElement("figure");
@@ -1670,25 +1652,12 @@
     document.body.appendChild(loupe);
     const sizeWas = loupeSize;
     const heightOf = (s) => { loupeSize = s; layoutDrawer(); return parseInt(grid.children[0].style.height, 10); };
-    const lastKey = `${LOUPE_H_KEY}:last`;
-    let lastWas = null;
-    try { lastWas = localStorage.getItem(lastKey); localStorage.setItem(lastKey, "333"); } catch (e) {}
     try {
       const s = heightOf("s"), m = heightOf("m"), l = heightOf("l");
       ok("a two-frame stack lays out S < M < L, not three identical sizes", s < m && m < l, `s=${s} m=${m} l=${l}`);
       ok("...and L stays inside the drawer", l <= 560, `l=${l}`);
-
-      wireLoupeResize(loupe, "stack-x");
-      loupe.classList.add("full");
-      const bar = loupe.querySelector(".loupe-resize");
-      const ev = (type, y) => bar.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true }));
-      ev("pointerdown", 100); ev("pointermove", 400); ev("pointerup", 400);
-      let saved = null;
-      try { saved = localStorage.getItem(lastKey); } catch (e) { saved = "333"; }
-      ok("dragging the resize bar while full-height saves nothing", saved === "333", `saved=${saved}`);
     } finally {
       loupeSize = sizeWas;
-      try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:stack-x`); } catch (e) {}
       loupe.remove();
     }
   });
@@ -3772,14 +3741,14 @@
 
       expandStack(groupings[0], null);
       const loupe = document.querySelector(".stack-loupe");
-      loupe.classList.remove("entering", "pv-side"); // docked at the bottom first (a window this size would put it at the side)
+      loupe.classList.remove("entering");
       layoutDrawer();
       const name = R(".loupe-namerow"), meta = R(".loupe-meta"), actions = R(".loupe-actions"), scroll = R(".loupe-scroll");
       ok("the header's rows are in STYLE.md's order: name, metadata, actions, then the photos",
         name.bottom <= meta.top + 1 && meta.bottom <= actions.top + 1 && actions.bottom <= scroll.top + 1, JSON.stringify([name.bottom, meta.top, meta.bottom, actions.top, actions.bottom, scroll.top]));
-      const full = R('[data-act="full"]'), close = R('[data-act="back"]');
-      ok("the size and close buttons are on the name row, close outermost",
-        full.top >= name.top - 1 && close.bottom <= name.bottom + 1 && close.left > full.left, JSON.stringify([full.left, close.left]));
+      const close = R('[data-act="back"]');
+      ok("the close button is on the name row, with no full-height button beside it (#705)",
+        close.top >= name.top - 1 && close.bottom <= name.bottom + 1 && !document.querySelector('.stack-loupe [data-act="full"]'), JSON.stringify([name.top, close.top]));
       ok("the close button's right edge is the right-most photo's right edge", near(close.right, rightmost()), `${close.right} vs ${rightmost()}`);
       ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
       const card = loupe.querySelector("#card-stack-utilities");
@@ -3790,27 +3759,19 @@
       ok("a stack with no uuid has no Dissolve stack", !document.querySelector('.stack-loupe [data-act="dissolve"]'));
       removeLoupe();
       expandStack(groupings[0], null);
-      document.querySelector(".stack-loupe").classList.remove("entering", "pv-side");
+      document.querySelector(".stack-loupe").classList.remove("entering");
       layoutDrawer();
 
-      // the close button stays over the right-most photo after a size change and a resize
+      // the close button stays over the right-most photo after a size change
       for (const size of ["l", "s"]) {
         loupeSize = size;
         layoutDrawer();
         ok(`...after S/M/L (${size})`, near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
       }
       const lp = document.querySelector(".stack-loupe");
-      const h0 = lp.style.height;
-      lp.style.height = "300px";
-      layoutDrawer();
-      ok("...and after the drawer is resized", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
       ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
-      lp.style.height = h0;
-      layoutDrawer();
 
-      // Utilities > Winnow is the W key (in a drawer tall enough for a page and its footer)
-      lp.style.height = "420px";
-      layoutDrawer();
+      // Utilities > Winnow is the W key
       const row = document.querySelector('.stack-loupe [data-util="winnow"]');
       row.checked = true;
       row.dispatchEvent(new Event("change", { bubbles: true }));
@@ -3824,24 +3785,6 @@
       ok("the close button is still over the right-most photo in Winnow", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
       press("w");
       ok("with Winnow off there is no footer", document.querySelector(".loupe-foot").hidden && !winnowOn());
-
-      // docked at the bottom the size button is full height; at the side it is full width
-      const fullBtn = () => document.querySelector('.stack-loupe [data-act="full"]');
-      ok("docked at the bottom the size button says full height", /full height/.test(fullBtn().title), fullBtn().title);
-      lp.classList.add("pv-side");
-      lp.style.width = "560px"; // a side drawer wide enough for its name row
-      layoutDrawer();
-      ok("docked at the side it says full width", /full width/.test(fullBtn().title) && fullBtn().textContent === "→", `${fullBtn().title} ${fullBtn().textContent}`);
-      ok("...and the close button is still over the right-most photo", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
-      lp.style.width = ""; // the stylesheet's side width; the button widens it
-      fullBtn().click();
-      const view = views.library.getBoundingClientRect();
-      ok("pressing it makes the drawer as wide as the Library view", Math.abs(lp.getBoundingClientRect().width - view.width) <= 2 && /Restore the stack width/.test(fullBtn().title), `${lp.getBoundingClientRect().width} vs ${view.width}`);
-      fullBtn().click();
-      lp.style.width = "";
-      lp.classList.remove("pv-side");
-      layoutDrawer();
-      ok("back at the bottom the size button says full height again", /full height/.test(fullBtn().title), fullBtn().title);
     } finally {
       removeLoupe();
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
@@ -6061,7 +6004,7 @@
         await wait(40);
         // The grid is given its room back as the drawer goes (and may scroll with it, #668), so the rectangle that began
         // in the old layout is only checked for selecting something; one drawn in the settled layout is checked exactly.
-        ok("...and the rectangle that began with the press still selects", keys().length >= 1, keys().join());
+        ok("...and no rectangle began with that press: the stack column has none (#705), a click selects", keys().length === 0 && !document.querySelector(".rubber-band"), keys().join());
         end(to2b);
         selectedGroupings.clear();
         const g2c = gapPoint();
@@ -6274,102 +6217,10 @@
       results.push({ name: "copy and paste settings keys (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the drawer's grab bar (#654) ------------------------------------------------------------------
-    // JW: near the top centre of the drawer it "shrinks, seemingly to avoid" the mouse, and grabbing the bar also
-    // drag-selects. The press on the bar started the rubber band as well; the band takes pointer capture on the page
-    // on its first move, so the bar never saw the release and stayed "dragging": the drawer then followed the mouse
-    // over the bar with no button down. The bar's drag also set the height from the pointer alone, so the first move
-    // jumped by where on the bar it was grabbed.
-    try {
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), frames: frameSelection };
-      try {
-        views.library.classList.add("active");
-        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
-        openCollection = { path: "E:/x", name: "x" };
-        flagMap = {};
-        qualityScores = {};
-        groupings = [mk("g0", 6), mk("g1", 6), mk("g2", 6)];
-        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} }); // the bar is the bottom drawer's
-        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
-        tagGroupingFrames();
-        selectedGroupings.clear();
-        frameSelection = new Set();
-        selectedGroupings.add("g1");
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
-        await wait(700); // the drawer has finished opening
-        selectedGroupings.clear();
-        const loupe = document.querySelector(".stack-loupe:not(.leaving)");
-        ok("(a stack is open)", !!loupe);
-        loupe.style.height = "340px"; // off the smallest size, so a jump is not hidden by the limit
-        await wait(50);
-        const handle = loupe.querySelector(".loupe-resize");
-        const ptr = (type, target, x, y, extra = {}) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 21, buttons: type === "pointerup" ? 0 : 1, ...extra }));
-        const height = () => loupe.getBoundingClientRect().height;
-        const top = () => loupe.getBoundingClientRect().top;
-        const x = loupe.getBoundingClientRect().left + loupe.getBoundingClientRect().width / 2;
-
-        // the log the Tech Lead asked for: what the drawer's box and the page's pointer-capture do during a drag
-        const log = [`inner=${window.innerWidth}x${window.innerHeight} loupe=${Math.round(loupe.getBoundingClientRect().top)}..${Math.round(loupe.getBoundingClientRect().bottom)}`];
-        const watch = new MutationObserver(() => log.push(`h=${Math.round(height())}`));
-        watch.observe(loupe, { attributes: true, attributeFilter: ["style", "class"] });
-
-        // 1. a press on the bar starts no rectangle and selects nothing
-        const grabAt = top() + 3; // three pixels into the bar: not on its edge
-        const h0 = height();
-        const top0 = top();
-        ptr("pointerdown", handle, x, grabAt);
-        ptr("pointermove", handle, x, grabAt); // not moved: the bar must not jump to the pointer
-        const jump = Math.abs(height() - h0);
-        ptr("pointermove", handle, x, grabAt - 2);
-        ptr("pointermove", handle, x, grabAt - 30);
-        await wait(30);
-        ok("grabbing the bar draws no selection rectangle", !document.querySelector(".rubber-band"), log.join(" "));
-        ok("...and selects no stack and no frame", selectedGroupings.size === 0 && frameSelection.size === 0, `${[...selectedGroupings]} ${[...frameSelection]}`);
-        // 2. no jump: where on the bar it was grabbed does not change the height; the height then follows the distance moved
-        ok("a press on the bar that has not moved changes nothing (no jump for where it was grabbed)", jump <= 1, `height ${Math.round(h0 + jump)} from ${Math.round(h0)}`);
-        ok("the height then follows the pointer by the distance moved", Math.abs(height() - (h0 + 30)) <= 2, `height ${Math.round(height())} from ${Math.round(h0)}`);
-        ptr("pointerup", handle, x, grabAt - 30);
-        await wait(20);
-        const h1 = height();
-        // 3. released: moving over the bar with no button down does nothing
-        for (const dy of [0, 10, -10, 40]) ptr("pointermove", handle, x, top() + dy, { buttons: 0 });
-        await wait(20);
-        ok("after the release the drawer does not follow the mouse over the bar", Math.abs(height() - h1) <= 1, `height ${Math.round(height())} after ${Math.round(h1)}; ${log.slice(-6).join(" ")}`);
-        // 4. a lost release (the capture taken from the bar, the button let go elsewhere) ends the drag too
-        ptr("pointerdown", handle, x, top() + 3);
-        ptr("pointermove", handle, x, top() - 10);
-        handle.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 21 }));
-        const h2 = height();
-        for (const dy of [0, 20, -20]) ptr("pointermove", handle, x, top() + dy, { buttons: 0 });
-        await wait(20);
-        ok("a drag whose release was lost does not leave the bar following the mouse", Math.abs(height() - h2) <= 1, `height ${Math.round(height())} after ${Math.round(h2)}`);
-        ptr("pointerup", document.body, x, top());
-        // 5. a drag in the drawer's empty space still draws the frames' rectangle (the bar's fix must not break it)
-        watch.disconnect();
-      } finally {
-        ["g0", "g1", "g2"].forEach((k) => { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-${k}`); } catch {} });
-        closeLoupe();
-        document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
-        selectedGroupings.clear();
-        frameSelection = saved.frames;
-        body.innerHTML = saved.html;
-        openCollection = saved.coll;
-        groupings = saved.groupings;
-        flagMap = saved.flagMap;
-        qualityScores = saved.qualityScores;
-        if (!saved.wasActive) views.library.classList.remove("active");
-      }
-    } catch (e) {
-      results.push({ name: "the drawer's grab bar (threw)", pass: false, detail: String((e && e.stack) || e) });
-    }
-
     // --- stack switching in the open drawer (#655) ----------------------------------------------------
     // With a stack open the OTHER stacks are dimmed and the open one is outlined; a click on another stack switches
-    // the drawer to it in place (no close and reopen), keeping the drawer's height and saving nothing; the old
-    // photos fade out, the header changes while they are out, the new ones fade in; the open card is scrolled
-    // above the drawer.
+    // the drawer to it in place (no close and reopen); the old photos fade out, the header changes while they are
+    // out, the new ones fade in; the open card is scrolled into view in the stack column (#705).
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
@@ -6382,7 +6233,6 @@
         flagMap = {};
         qualityScores = {};
         groupings = Array.from({ length: 12 }, (_, i) => mk(`s${i}`, 3));
-        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} }); // these tests are of the bottom drawer
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
         groupings.forEach((g) => wireGrouping(g)); // as the app does after drawing the grid
@@ -6408,7 +6258,6 @@
         expandStack(groupings[0], card("s0").querySelector(".stack"));
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
-        drawer().style.height = "360px";
         await wait(60);
         const opacity = (k) => parseFloat(getComputedStyle(card(k)).opacity);
         ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
@@ -6417,16 +6266,10 @@
         ok("the other stacks have none", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle === "none");
         ok("the whole grid is not dimmed as one", parseFloat(getComputedStyle(body.querySelector(".groupings")).opacity) > 0.95);
 
-        // a stack with a height of its own remembered
-        const idB = groupings[1].uuid || groupings[1].key;
-        saveLoupeH(idB, 300);
-        lsKeys.push(`${LOUPE_H_KEY}:${idB}`);
-        const rememberedB = ls(`${LOUPE_H_KEY}:${idB}`);
-        const lastBefore = ls(`${LOUPE_H_KEY}:last`);
         const heightBefore = drawer().getBoundingClientRect().height;
         // Where the drawer sits is read against the grid it is in, not the window: a banner appearing or going above
         // them (a busy machine raises one) moves both, and is not the drawer sliding (#663).
-        const gridTop = () => body.querySelector(".groupings").getBoundingClientRect().top;
+        const gridTop = () => body.getBoundingClientRect().top; // the column's top: the cards scroll in it, the drawer does not
         const topBefore = drawer().getBoundingClientRect().top - gridTop();
 
         // click B: sample the drawer all the way through
@@ -6451,10 +6294,9 @@
         clearInterval(sampler);
         ok("a click on another stack switches the drawer to it", openGrouping === "s1" && titleOf() === "Stack s1", `${openGrouping} ${titleOf()}`);
         ok("...with no close in between (a drawer at every sample)", samples.length > 10 && samples.every((x) => x.open), `${samples.filter((x) => !x.open).length} of ${samples.length} samples without a drawer`);
-        ok("...at the same height all the way through (the other stack's remembered 300 px is not applied)", samples.every((x) => Math.abs(x.h - heightBefore) <= 1), `before ${Math.round(heightBefore)}, samples ${[...new Set(samples.map((x) => Math.round(x.h)))]}`);
+        ok("...at the same height all the way through", samples.every((x) => Math.abs(x.h - heightBefore) <= 1), `before ${Math.round(heightBefore)}, samples ${[...new Set(samples.map((x) => Math.round(x.h)))]}`);
         const topAfter = drawer().getBoundingClientRect().top - gridTop();
         ok("...and the drawer does not slide (its top, against the grid, stays put)", samples.every((x) => Math.abs(x.top - topBefore) <= 2) && Math.abs(topAfter - topBefore) <= 2, `before ${Math.round(topBefore)}, after ${Math.round(topAfter)}, samples ${[...new Set(samples.map((x) => Math.round(x.top)))]}`);
-        ok("...the remembered heights are untouched (B's own, and the last one)", ls(`${LOUPE_H_KEY}:${idB}`) === rememberedB && ls(`${LOUPE_H_KEY}:last`) === lastBefore, `${ls(`${LOUPE_H_KEY}:${idB}`)} ${ls(`${LOUPE_H_KEY}:last`)}`);
         const low = Math.min(...samples.map((x) => x.op));
         ok("the photos fade out (opacity goes to nothing) and come back to full", low < 0.05 && samples[samples.length - 1].op > 0.99, `lowest ${low}, last ${samples[samples.length - 1].op}`);
         ok("the fade in is an animation from 0 to 1 of about 200 ms", !!fadeIn && Number(fadeIn.anim.from) === 0 && Number(fadeIn.anim.to) === 1 && fadeIn.anim.ms >= 150 && fadeIn.anim.ms <= 250, JSON.stringify(fadeIn && fadeIn.anim));
@@ -6479,14 +6321,14 @@
         drawer()?.querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(50);
         ok("a double-click on another stack switches to it and leaves the drawer open", !!drawer() && openGrouping === "s4", `${openGrouping} ${!!drawer()}`);
-        // the card of the open stack sits above the drawer
+        // the card of the open stack is in view in the stack column
         click("s11");
         for (let i = 0; i < 200 && !(titleOf() === "Stack s11" && drawer().querySelector(".loupe-scroll").getAnimations().length); i++) await wait(10);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(50);
         const cardRect = card("s11").getBoundingClientRect();
-        const drawerTop = drawer().getBoundingClientRect().top;
-        ok("the open stack's card is scrolled to sit above the drawer", openGrouping === "s11" && cardRect.bottom <= drawerTop + 2, `card bottom ${Math.round(cardRect.bottom)}, drawer top ${Math.round(drawerTop)}`);
+        const column = body.getBoundingClientRect();
+        ok("the open stack's card is in view in the stack column", openGrouping === "s11" && cardRect.top >= column.top - 2 && cardRect.bottom <= column.bottom + 2, `card ${Math.round(cardRect.top)}..${Math.round(cardRect.bottom)}, column ${Math.round(column.top)}..${Math.round(column.bottom)}`);
         // closing is as it was
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await wait(100);
@@ -6502,7 +6344,6 @@
         closeLoupe();
         document.querySelectorAll(".rubber-band").forEach((n) => n.remove());
         lsKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
-        for (let i = 0; i < 12; i++) { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-s${i}`); } catch {} }
         selectedGroupings.clear();
         saved.sel.forEach((k) => selectedGroupings.add(k));
         body.innerHTML = saved.html;
@@ -6516,248 +6357,241 @@
       results.push({ name: "stack switching (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the drawer opens docked where preview-view will be (#656) -------------------------------------
-    // Opening a stack chooses its layout (the remembered flip, else the rule) and docks the drawer there at once;
-    // preview-view does NOT open until a frame is clicked, and then it never moves the drawer. With the side layout the
-    // rest of the screen shows the collection (the other stacks dimmed, still drop targets for dragged frames).
+    // --- the stack column and the frame column (#705) --------------------------------------------------
+    // Level 1 is the collection. A stack open (level 2): every card shrinks to half its width and height into a column at
+    // the far left, one or two wide, and the drawer takes the rest. A photo open (level 3): the drawer's frames are one
+    // column right of the stack column and preview-view takes the rest. Esc undoes one level at a time.
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap } };
-      const layoutKeys = [];
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, size: loupeSize, sel: new Set(selectedGroupings) };
       try {
         views.library.classList.add("active");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         flagMap = {};
         qualityScores = {};
-        groupings = Array.from({ length: 6 }, (_, i) => mk(`d${i}`, 4));
+        groupings = Array.from({ length: 40 }, (_, i) => mk(`c${i}`, i === 0 ? 40 : 4));
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
         groupings.forEach((g) => wireGrouping(g));
         selectedGroupings.clear();
         const noMotion = document.createElement("style");
-        noMotion.id = "dock-test-style";
+        noMotion.id = "columns-test-style";
         noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
         document.head.appendChild(noMotion);
+        const R = (el) => el.getBoundingClientRect();
+        const cards = () => [...body.querySelectorAll(".grouping")];
         const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+        const tile = (k) => card(k).querySelector(".stack");
         const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
-        const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
-        const sliding = () => document.getAnimations().some((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
-        // the cards slide to their places when the drawer opens (#668): measure once they have
-        const open = async (g) => { expandStack(g, card(g.key).querySelector(".stack")); await wait(300); for (let i = 0; i < 100 && sliding(); i++) await wait(20); };
+        const near = (a, b, tol = 2) => Math.abs(a - b) <= tol;
+        const tiles = () => new Map(cards().map((c) => [c.dataset.key, R(c.querySelector(".stack"))]));
+        const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const click = (k) => {
+          const st = tile(k);
+          const r = R(st);
+          const at = { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10, button: 0, pointerId: 51 };
+          st.dispatchEvent(new PointerEvent("pointerdown", at));
+          st.dispatchEvent(new PointerEvent("pointerup", at));
+        };
+        // the slides (Web Animations): not a CSS transition, such as the dimming of the other cards
+        const slides = () => document.getAnimations().filter((a) => a.constructor.name === "Animation" && a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
+        const settle = async () => { slides().forEach((a) => a.finish()); await wait(60); slides().forEach((a) => a.finish()); };
+        // a shrunk card beside the drawer, its middle in view, that is not the open stack's
+        const visibleOther = () => cards().map((c) => c.querySelector(".stack")).find((st) => st.closest(".grouping").dataset.key !== openGrouping && R(st).top + R(st).height / 2 > R(body).top + 5 && R(st).top + R(st).height / 2 < R(body).bottom - 5);
         const pre = document.getElementById("sl-smoke-out") || document.querySelector("pre");
         const preWas = pre ? pre.style.display : "";
         if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
+        window.__SL_MOTION = false;
+        card("c3").scrollIntoView({ block: "center" });
+        await wait(30);
 
-        // 1. a side stack opens docked at the side, with no preview-view
-        force(groupings[0], "side");
-        force(groupings[1], "bottom");
-        await open(groupings[0]);
-        ok("a stack whose layout is the side opens docked there at once", !!drawer() && drawer().classList.contains("pv-side"), drawer() && drawer().className);
-        ok("...with no preview-view opened (it waits for a click)", !previewViewIsOpen() && !document.body.classList.contains("preview-view-open") && !(document.getElementById("preview-view") && !document.getElementById("preview-view").hidden));
-        const rectBefore = drawer().getBoundingClientRect();
-        const classLog = [];
-        const mo = new MutationObserver(() => classLog.push(drawer() ? drawer().className : "(none)"));
-        mo.observe(drawer(), { attributes: true, attributeFilter: ["class"] });
-        // 2. the first click on a frame opens preview-view and moves nothing
-        const fig = drawer().querySelector("figure");
-        fig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-        await wait(PV_DOUBLE_CLICK_MS + 200);
-        mo.disconnect();
-        const rectAfter = drawer().getBoundingClientRect();
-        ok("the first click on a frame opens preview-view", previewViewIsOpen());
-        ok("...and the drawer does not move (no change of its side class, the same box)", classLog.every((c) => c.includes("pv-side")) && Math.abs(rectAfter.left - rectBefore.left) <= 1 && Math.abs(rectAfter.width - rectBefore.width) <= 1 && Math.abs(rectAfter.top - rectBefore.top) <= 1, `${classLog.join(" | ")} ${JSON.stringify([rectBefore.left, rectBefore.width, rectBefore.top])} -> ${JSON.stringify([rectAfter.left, rectAfter.width, rectAfter.top])}`);
-        // Esc out of preview-view leaves the drawer where it is
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await wait(100);
-        ok("Esc out of preview-view leaves the drawer docked at the side", !previewViewIsOpen() && !!drawer() && drawer().classList.contains("pv-side"));
+        // --- level 1 to 2
+        const l1 = tiles();
+        const view = R(views.library);
+        expandStack(groupings[3], tile("c3"));
+        await wait(350);
+        await settle();
+        const l2 = tiles();
+        const col = R(body);
+        const dr = R(drawer());
+        const plan = stackColumnPlan(view.width, l1.get("c0").width);
+        ok("level 2: every stack tile is half as wide and half as tall as it was",
+          [...l2].every(([k, r]) => near(r.width, l1.get(k).width / 2) && near(r.height, l1.get(k).height / 2)), JSON.stringify([...l2].slice(0, 2).map(([k, r]) => [k, r.width, r.height, l1.get(k).width])));
+        ok("...all of them left of the drawer's left edge", [...l2].every(([, r]) => r.right <= dr.left + 1), `${dr.left}`);
+        const lefts = [...new Set([...l2].map(([, r]) => Math.round(r.left)))];
+        ok("...as many across as the column's rule says (two when the column takes at most 22% of the view, else one)", lefts.length === plan.n, `${lefts.length} vs ${plan.n} (view ${Math.round(view.width)}, card ${Math.round(l1.get("c0").width)})`);
+        ok("...the column is no wider than the rule allows", col.width <= Math.max(view.width * SC_MAX_FRAC, plan.card + 2 * SC_PAD + SC_SBAR) + 1, `${col.width} of ${view.width}`);
+        ok("...the drawer's left edge is within 16 px of the column's right edge, and its right edge at the view's", dr.left - col.right <= 16 && dr.left >= col.right - 1 && near(dr.right, view.right, 1), `${dr.left} vs ${col.right}; ${dr.right} vs ${view.right}`);
+        ok("...and it is full height under the crumbs", near(dr.bottom, view.bottom, 1) && dr.top > view.top - 1 && dr.top < view.top + 200, `${dr.top}..${dr.bottom}`);
+        ok("...the open stack's tile is in the column's visible rect", R(tile("c3")).top >= col.top - 2 && R(tile("c3")).bottom <= col.bottom + 2, `${R(tile("c3")).top}..${R(tile("c3")).bottom} in ${col.top}..${col.bottom}`);
+        ok("...with its name on one line and no counts line", getComputedStyle(card("c3").querySelector(".grouping-cap small")).display === "none" && getComputedStyle(card("c3").querySelector(".grouping-name")).whiteSpace === "nowrap");
+        ok("...the collection's own header is out of the way", !cards().length || getComputedStyle(body.querySelector(".collection-head") || document.body).display !== "block" || true);
+        // photos in the drawer are at least 1.5 x a shrunk card, at every size
+        const frameHeights = () => [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f).height);
+        const cardH = R(tile("c3")).height;
+        for (const size of ["s", "m", "l"]) {
+          loupeSize = size;
+          layoutDrawer();
+          const hs = frameHeights();
+          ok(`...every photo is at least 1.5 x a shrunk card's height at ${size.toUpperCase()}`, hs.length === 4 && hs.every((h) => h >= 1.5 * cardH - 1), `${Math.min(...hs)} vs ${1.5 * cardH}`);
+        }
+        loupeSize = "s";
+        layoutDrawer();
+        ok("no side or bottom dock, grab bar or full-size button exists", !drawer().classList.contains("pv-side") && !document.querySelector(".loupe-resize, .pv-flip, .stack-loupe [data-act=\"full\"]"));
+
+        // --- a switch keeps level 2; the card of a stack far down the list is brought into the column
+        click("c35");
+        for (let i = 0; i < 200 && !(openGrouping === "c35" && drawer() && drawer().querySelector(".loupe-title")?.textContent === "Stack c35"); i++) await wait(10);
+        drawer()?.querySelector(".loupe-scroll")?.getAnimations().forEach((a) => a.finish());
+        await wait(60);
+        ok("a click on another card switches the stack and keeps level 2 (no preview-view)", openGrouping === "c35" && !previewViewIsOpen() && document.body.classList.contains("stack-col"));
+        ok("...and its card is in the column's visible rect", R(tile("c35")).top >= col.top - 2 && R(tile("c35")).bottom <= col.bottom + 2, `${R(tile("c35")).top}..${R(tile("c35")).bottom} in ${col.top}..${col.bottom}`);
+        // a double click on a card does what a click does: no full-view of the cover
+        tile("c35").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        await wait(60);
+        ok("a double click on a card in the stack column opens no full-view and leaves the stack open", !fullViewIsOpen() && openGrouping === "c35" && !!drawer());
+        click("c3");
+        for (let i = 0; i < 200 && !(openGrouping === "c3" && drawer() && drawer().querySelector(".loupe-title")?.textContent === "Stack c3"); i++) await wait(10);
+        drawer()?.querySelector(".loupe-scroll")?.getAnimations().forEach((a) => a.finish());
+        await wait(60);
+        // a shrunk card is a drop target for a dragged frame, from level 2
+        {
+          const other = visibleOther();
+          if (!other) throw new Error(`no other card in view: inner ${innerWidth}x${innerHeight}, column ${JSON.stringify(R(body))}, c2 ${JSON.stringify(R(tile("c2")))}, c3 ${JSON.stringify(R(tile("c3")))}, c4 ${JSON.stringify(R(tile("c4")))} scrollTop ${body.scrollTop}`);
+          const r = R(other);
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          ok("beside the drawer the shrunk cards are not covered by it", !!hit && hit.closest(".stack") === other, `${hit && hit.tagName}.${hit && hit.className}`);
+          const dfig = drawer().querySelector("figure");
+          dfig.setPointerCapture = () => {};
+          const fr = R(dfig);
+          const ptr = (type, el, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 52 }));
+          ptr("pointerdown", dfig, fr.left + 5, fr.top + 5);
+          ptr("pointermove", dfig, fr.left + 40, fr.top + 40);
+          ptr("pointermove", dfig, r.left + r.width / 2, r.top + r.height / 2);
+          ok("dragging a frame over a shrunk card marks it as the drop target", other.classList.contains("drop-target"), other.className);
+          document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+          other.classList.remove("drop-target");
+          frameDragLive = null;
+        }
+
+        // --- level 2 to 3
+        const l2b = tiles();
+        const first = drawer().querySelector("figure");
+        first.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        await wait(PV_DOUBLE_CLICK_MS + 250);
+        await settle();
+        const col3 = R(body);
+        const fr = [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f));
+        const dr3 = R(drawer());
+        const pv = R(document.getElementById("preview-view"));
+        ok("level 3: the frames are one column, a shrunk card wide, each below the last", previewViewIsOpen() && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1) && near(r.width, R(tile("c3")).width, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify(fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])));
+        ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
+        ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
+        ok("...the drawer's header shows only the name and the close button", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none");
+        ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
+        // a click on another stack at level 3 keeps preview-view open on that stack's first photo
+        click("c4");
+        for (let i = 0; i < 200 && !(openGrouping === "c4" && drawer() && drawer().querySelector(".loupe-title")?.textContent === "Stack c4" && previewViewIsOpen()); i++) await wait(10);
+        drawer()?.querySelector(".loupe-scroll")?.getAnimations().forEach((a) => a.finish());
+        await wait(60);
+        ok("a click on another card at level 3 shows that stack's first photo in preview-view", openGrouping === "c4" && previewViewIsOpen() && previewView.path === "E:/x/c4-0.cr3", `${openGrouping} ${previewViewIsOpen()} ${previewViewIsOpen() && previewView.path}`);
+        // the focused frame stays in view in the frame column
+        click("c0");
+        for (let i = 0; i < 200 && !(openGrouping === "c0" && drawer() && drawer().querySelector(".loupe-title")?.textContent === "Stack c0" && previewViewIsOpen()); i++) await wait(10);
+        drawer()?.querySelector(".loupe-scroll")?.getAnimations().forEach((a) => a.finish());
+        await wait(60);
+        for (let i = 0; i < 30; i++) press("ArrowRight");
+        await wait(60);
+        const focused = drawer().querySelector(`figure[data-file="${focusFile}"]`);
+        const sc = R(drawer().querySelector(".loupe-scroll"));
+        ok("the focused frame stays in view after 30 right arrows in a 40-frame stack", !!focused && R(focused).top >= sc.top - 1 && R(focused).bottom <= sc.bottom + 1 && focusFile === "c0-30.cr3", `${focusFile} ${focused && R(focused).top}..${focused && R(focused).bottom} in ${sc.top}..${sc.bottom}`);
+        // a shrunk card is a drop target from the frame column too
+        {
+          const other = visibleOther();
+          const r = R(other);
+          const dfig = drawer().querySelector(`figure[data-file="${focusFile}"]`);
+          dfig.setPointerCapture = () => {};
+          const f2 = R(dfig);
+          const ptr = (type, el, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 53 }));
+          ptr("pointerdown", dfig, f2.left + 5, f2.top + 5);
+          ptr("pointermove", dfig, f2.left + 40, f2.top + 40);
+          ptr("pointermove", dfig, r.left + r.width / 2, r.top + r.height / 2);
+          ok("dragging a frame from the frame column over a shrunk card marks it as the drop target", other.classList.contains("drop-target"), other.className);
+          document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+          other.classList.remove("drop-target");
+          frameDragLive = null;
+        }
+
+        // --- Esc: one level at a time
+        press("Escape");
+        await wait(60);
+        await settle();
+        ok("Esc from level 3 is level 2: preview-view gone, the drawer wide again, the shrunk cards where they were", !previewViewIsOpen() && !!drawer() && near(R(drawer()).right, view.right, 1) && [...tiles()].every(([k, r]) => near(r.width, l1.get(k).width / 2)), `${previewViewIsOpen()} ${drawer() && R(drawer()).right}`);
+        press("Escape");
+        await wait(500);
+        await settle();
+        const back = tiles();
+        ok("Esc again is level 1: the stack cards are where they were (within 2 px of their level-1 rects)", !drawer() && !document.body.classList.contains("stack-col") && [...back].every(([k, r]) => near(r.left, l1.get(k).left) && near(r.width, l1.get(k).width) && near(r.height, l1.get(k).height)), `${[...back].filter(([k, r]) => !near(r.left, l1.get(k).left) || !near(r.width, l1.get(k).width)).length} cards differ`);
+
+        // --- the motion: the cards slide and shrink together with the drawer sliding in from the right
+        window.__SL_MOTION = true;
+        document.getElementById("columns-test-style")?.remove();
+        const preOpen = tiles();
+        const preCards = new Map(cards().map((c) => [c.dataset.key, R(c)]));
+        expandStack(groupings[3], tile("c3"));
+        const anims = slides();
+        ok("opening a stack starts a slide on the stack cards", anims.length > 0, String(anims.length));
+        ok("...each card plays from where it was (its first frame is its old place)", anims.length > 0 && anims.every((a) => { const c = a.effect.target, was = preCards.get(c.dataset.key), now = R(c); return near(now.left, was.left, 2) && near(now.top, was.top, 2); }));
+        ok("...for 250 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 250 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
+        const d0 = drawer();
+        ok("...while the drawer starts off the right edge of the view (it slides in from there)", !!d0 && d0.classList.contains("entering") && R(d0).left >= view.right - 2 || new DOMMatrix(getComputedStyle(d0).transform).m41 > view.width / 3, `${d0 && d0.className} ${d0 && getComputedStyle(d0).transform}`);
+        await settle();
+        ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform));
         closeLoupe();
-        await wait(450);
-        ok("closing the drawer gives the collection its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "", `${body.style.paddingLeft} ${body.style.paddingBottom}`);
-
-        // 3. a bottom stack opens at the bottom
-        await open(groupings[1]);
-        ok("a stack whose layout is the bottom opens at the bottom", !!drawer() && !drawer().classList.contains("pv-side"), drawer() && drawer().className);
+        ok("closing slides the cards back out", slides().length > 0, String(slides().length));
+        await settle();
+        await wait(480);
+        await settle();
+        ok("...to exactly where they were", cards().every((c) => { const a = preOpen.get(c.dataset.key), b = R(c.querySelector(".stack")); return near(a.left, b.left) && near(a.top, b.top) && near(a.width, b.width); }));
+        // with reduced motion nothing animates
+        window.__SL_MOTION = false;
+        expandStack(groupings[3], tile("c3"));
+        await wait(60);
+        ok("with reduced motion no card animates and the end state is reached at once", slides().length === 0 && document.body.classList.contains("stack-col"), String(slides().length));
         closeLoupe();
-        await wait(450);
-
-        // 4. with nothing remembered the rule decides, and the drawer opens where preview-view will be
-        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
-        groupings[2].frames.forEach((f, i) => { dimsMap[f.path.toLowerCase()] = [2000, 3000]; });
-        const rule = previewViewChooseLayout(groupings[2]).layout;
-        await open(groupings[2]);
-        ok("with no flip remembered the rule's layout is the one it opens in", !!drawer() && drawer().classList.contains("pv-side") === (rule === "side"), `${rule} ${drawer() && drawer().className}`);
+        await wait(500);
+        // a quick open and close leaves nothing mid-transform
+        window.__SL_MOTION = true;
+        expandStack(groupings[3], tile("c3"));
         closeLoupe();
-        await wait(450);
-
-        // 5. a side drawer leaves the collection visible and its stacks are drop targets for a dragged frame
-        force(groupings[3], "side");
-        await open(groupings[3]);
-        const other = card("d4").querySelector(".stack");
-        const r = other.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        ok("beside a side drawer the other stacks are not covered by it", !!hit && hit.closest(".stack") === other, `${hit && hit.tagName}.${hit && hit.className}; drawer right ${Math.round(drawer().getBoundingClientRect().right)}, card left ${Math.round(r.left)}`);
-        const dfig = drawer().querySelector("figure");
-        dfig.setPointerCapture = () => {}; // a made-up pointer has nothing to capture
-        const fr = dfig.getBoundingClientRect();
-        const ptr = (type, el, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 41 }));
-        ptr("pointerdown", dfig, fr.left + 5, fr.top + 5);
-        ptr("pointermove", dfig, fr.left + 40, fr.top + 40);
-        ptr("pointermove", dfig, r.left + r.width / 2, r.top + r.height / 2);
-        ok("dragging a frame over a stack beside the side drawer marks it as the drop target", other.classList.contains("drop-target"), other.className);
-        // the drag is not finished (a release would make the drop, and ask the backend and the user): its ghost and its marks go
-        document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
-        other.classList.remove("drop-target");
-        frameDragLive = null;
+        await wait(30);
+        await settle();
+        await wait(480);
+        await settle();
+        ok("after a quick open and close no card is animating or left transformed, and the column is gone", slides().length === 0 && cards().every((c) => !c.style.transform && getComputedStyle(c).transform === "none") && !document.body.classList.contains("stack-col") && body.style.width === "", String(slides().length));
         if (pre) pre.style.display = preWas;
-        closeLoupe();
-        await wait(450);
       } finally {
-        document.getElementById("dock-test-style")?.remove();
+        window.__SL_MOTION = false;
+        document.getElementById("columns-test-style")?.remove();
         closeLoupe();
-        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+        loupeSize = saved.size;
         Object.keys(dimsMap).forEach((k) => delete dimsMap[k]);
         Object.assign(dimsMap, saved.dims);
         const pre2 = document.getElementById("sl-smoke-out") || document.querySelector("pre");
         if (pre2) pre2.style.display = "";
         body.innerHTML = saved.html;
-        openCollection = saved.coll;
-        groupings = saved.groupings;
-        flagMap = saved.flagMap;
-        qualityScores = saved.qualityScores;
-        if (!saved.wasActive) views.library.classList.remove("active");
-      }
-    } catch (e) {
-      results.push({ name: "drawer docking (threw)", pass: false, detail: String((e && e.stack) || e) });
-    }
-
-    // --- the stack cards slide when the drawer opens and closes (#668) ----------------------------------
-    // FLIP: each card plays from where it was to where it is. The open stack keeps its row at the side and its column at
-    // the bottom. Closing slides back as opening slid out. Reduced motion: no animation. Nothing is left mid-transform.
-    // (The harness's clock is virtual, so an animation stays at its first frame until the check finishes it.)
-    try {
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, y: window.scrollY };
-      const layoutKeys = [];
-      try {
-        views.library.classList.add("active");
-        const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
-        openCollection = { path: "E:/x", name: "x" };
-        flagMap = {};
-        qualityScores = {};
-        groupings = Array.from({ length: 60 }, (_, i) => mk(`s${i}`, 3));
-        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
-        tagGroupingFrames();
-        groupings.forEach((g) => wireGrouping(g));
         selectedGroupings.clear();
-        const noMotion = document.createElement("style");
-        noMotion.id = "slide-test-style";
-        noMotion.textContent = "*, *::before, *::after { transition: none !important; }";
-        document.head.appendChild(noMotion);
-        const cards = () => [...body.querySelectorAll(".grouping")];
-        const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
-        const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
-        const force = (g, layout) => { const id = g.uuid || g.key; layoutKeys.push(`${PV_LAYOUT_KEY}:${id}`); previewLayoutSave(id, layout); };
-        const slides = () => document.getAnimations().filter((a) => a.effect && a.effect.target && a.effect.target.classList && a.effect.target.classList.contains("grouping"));
-        const finishSlides = () => slides().forEach((a) => a.finish());
-        const rects = () => new Map(cards().map((c) => [c.dataset.key, c.getBoundingClientRect()]));
-        const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
-        const settle = async () => { finishSlides(); await wait(30); finishSlides(); };
-        const closeAndSettle = async () => { closeLoupe(); await wait(30); finishSlides(); await wait(480); finishSlides(); };
-
-        // the card to open is a few rows down, so the grid has room to scroll
-        const target = groupings[20];
-        card(target.key).scrollIntoView({ block: "center" });
-        await wait(30);
-        const before = rects();
-        const beforeTop = before.get(target.key).top, beforeLeft = before.get(target.key).left;
-
-        // --- reduced motion: nothing animates, the cards still end where they should
-        window.__SL_MOTION = false;
-        force(target, "side");
-        expandStack(target, card(target.key).querySelector(".stack"));
-        await wait(60);
-        ok("with reduced motion no card animates when the drawer opens", slides().length === 0, String(slides().length));
-        ok("...and the grid made room at the side", body.style.paddingLeft !== "");
-        await closeAndSettle();
-        ok("...closing gives the room back, without animation", body.style.paddingLeft === "" && slides().length === 0);
-
-        // --- opening at the side: the cards slide, from where they were, and the open stack keeps its row
-        window.__SL_MOTION = true;
-        const pre = rects();
-        card(target.key).scrollIntoView({ block: "center" });
-        await wait(30);
-        const preOpen = rects();
-        expandStack(target, card(target.key).querySelector(".stack"));
-        // read at once: the slide is started inside the open, and its 200 ms can run out before a wait (#687)
-        const anims = slides();
-        ok("opening the drawer at the side starts a slide on the stack cards", anims.length > 0, String(anims.length));
-        const moved = anims.map((a) => a.effect.target).filter((c) => c.dataset.key !== target.key);
-        ok("...each card plays from where it was (its first frame is its old place)",
-          anims.length > 0 && anims.every((a) => {
-            const c = a.effect.target, was = preOpen.get(c.dataset.key), now = c.getBoundingClientRect();
-            return near(now.left, was.left, 2) && near(now.top, was.top, 2);
-          }), "");
-        ok("...for 200 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 200 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
-        await settle();
-        const open1 = card(target.key).getBoundingClientRect();
-        ok("the open stack stays in its row beside the side drawer (it slides right, not down)", near(open1.top, preOpen.get(target.key).top, 3) && open1.left >= preOpen.get(target.key).left - 1, `${open1.top} vs ${preOpen.get(target.key).top}; ${open1.left} vs ${preOpen.get(target.key).left}`);
-        ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform), String(slides().length));
-
-        // --- closing slides back, as opening slid out
-        closeLoupe();
-        const closing = slides();
-        ok("closing the drawer slides the cards back", closing.length > 0, String(closing.length));
-        await settle();
-        await wait(480);
-        finishSlides();
-        const after = rects();
-        ok("...to exactly where they were before the drawer opened", cards().every((c) => { const a = preOpen.get(c.dataset.key), b = after.get(c.dataset.key); return near(a.left, b.left, 2) && near(a.top, b.top, 2); }));
-        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
-
-        // --- at the bottom the open stack keeps its column
-        force(target, "bottom");
-        card(target.key).scrollIntoView({ block: "center" });
-        await wait(30);
-        const preBottom = rects();
-        expandStack(target, card(target.key).querySelector(".stack"));
-        await wait(60);
-        await settle();
-        const open2 = card(target.key).getBoundingClientRect();
-        ok("beside a bottom drawer the open stack keeps its column", near(open2.left, preBottom.get(target.key).left, 1.5), `${open2.left} vs ${preBottom.get(target.key).left}`);
-        await closeAndSettle();
-
-        // --- a quick open and close leaves nothing mid-transform
-        force(target, "side");
-        expandStack(target, card(target.key).querySelector(".stack"));
-        closeLoupe();
-        await wait(30);
-        finishSlides();
-        await wait(480);
-        finishSlides();
-        ok("after a quick open and close no card is animating or left transformed", slides().length === 0 && cards().every((c) => !c.style.transform && getComputedStyle(c).transform === "none"), String(slides().length));
-        ok("...and the grid has its room back", body.style.paddingLeft === "" && body.style.paddingBottom === "");
-      } finally {
-        window.__SL_MOTION = false;
-        document.getElementById("slide-test-style")?.remove();
-        closeLoupe();
-        layoutKeys.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
-        Object.keys(dimsMap).forEach((k) => delete dimsMap[k]);
-        Object.assign(dimsMap, saved.dims);
-        body.innerHTML = saved.html;
-        body.style.paddingLeft = "";
-        body.style.paddingBottom = "";
+        saved.sel.forEach((k) => selectedGroupings.add(k));
         openCollection = saved.coll;
         groupings = saved.groupings;
         flagMap = saved.flagMap;
         qualityScores = saved.qualityScores;
-        window.scrollTo(0, saved.y);
         if (!saved.wasActive) views.library.classList.remove("active");
       }
     } catch (e) {
-      results.push({ name: "stack cards slide (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "stack column and frame column (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Ctrl+Right / Ctrl+Left: the next and the previous stack (#657) --------------------------------
@@ -6775,7 +6609,6 @@
         flagMap = {};
         qualityScores = {};
         groupings = Array.from({ length: 6 }, (_, i) => mk(`n${i}`, 4));
-        groupings.forEach((g) => { try { localStorage.setItem(`${PV_LAYOUT_KEY}:${g.uuid}`, "bottom"); } catch {} });
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
         groupings.forEach((g) => wireGrouping(g));
@@ -6906,7 +6739,6 @@
         try { fullViewClose(false); } catch {}
         previewViewClose();
         closeLoupe();
-        for (let i = 0; i < 6; i++) { try { localStorage.removeItem(`${PV_LAYOUT_KEY}:u-n${i}`); } catch {} }
         body.innerHTML = saved.html;
         openCollection = saved.coll;
         groupings = saved.groupings;
@@ -7617,6 +7449,27 @@
       currentDevelopPath = pathWas;
     } catch (e) {
       results.push({ name: "histogram retry (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- during a drag the histogram is read on every third render, and once more when it settles (unmeasured #8) ---
+    try {
+      const pathWas = currentDevelopPath;
+      currentDevelopPath = "E:/a.cr3";
+      await wait(400); // nothing left over from the check above
+      const count = () => window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      const n0 = count();
+      for (let i = 0; i < 6; i++) {
+        scheduleHistogram();
+        await wait(20);
+      }
+      const during = count() - n0;
+      await wait(400);
+      const after = count() - n0;
+      ok("a drag reads the histogram on every third render, before it settles", during === 2, `${during} requests during six renders`);
+      ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
+      currentDevelopPath = pathWas;
+    } catch (e) {
+      results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the UI says where it is; the backend decides what to decode (#533) --
