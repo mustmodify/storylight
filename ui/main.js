@@ -1425,7 +1425,7 @@ function deleteSummary(r) {
 async function loadSettings() {
   settings = await invoke("ingest_settings");
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
@@ -1433,6 +1433,7 @@ const SETTINGS_ICONS = {
   organize: '<path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/>',
   culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
   develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
+  quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
   export: '<path d="M12 4v11"/><path d="M8 8l4 -4l4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-4"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
@@ -1475,6 +1476,9 @@ function fillSettingsForm() {
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
   $("lens-correction-default").checked = settings.lens_correction_default !== false;
+  $("rcd-preview-view").checked = settings.rcd_preview_view !== false;
+  $("rcd-develop").checked = settings.rcd_develop !== false;
+  $("rcd-export").checked = settings.rcd_export !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
 }
@@ -1700,6 +1704,9 @@ function settingsFromForm() {
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
     lens_correction_default: $("lens-correction-default").checked,
+    rcd_preview_view: $("rcd-preview-view").checked,
+    rcd_develop: $("rcd-develop").checked,
+    rcd_export: $("rcd-export").checked,
   };
 }
 
@@ -1737,7 +1744,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

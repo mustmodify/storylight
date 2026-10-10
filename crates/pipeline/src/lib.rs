@@ -18,6 +18,7 @@ pub mod lens;
 pub mod lensfun;
 pub mod look;
 pub mod masks;
+pub mod rcd;
 mod cancel;
 pub mod rawread;
 
@@ -338,10 +339,12 @@ impl FrameGeometry {
 
 /// Photosites past the visible area that any pixel shown can reach: the
 /// colour noise reduction's widest ring (two taps 5 apart), sharpening's
-/// largest radius (3) and a bilinear tap. A window always keeps this much
-/// beyond what is visible, however deep the zoom, so no tap is clamped at the
-/// window's own edge.
-const WINDOW_PAD: f32 = 16.0;
+/// largest radius (3) and a bilinear tap (16 in all), and RCD's own reach
+/// (`rcd::FOOTPRINT`), because the window's outermost RCD-footprint rim is
+/// Malvar-He-Cutler. A window always keeps this much beyond what is visible,
+/// however deep the zoom, so no tap is clamped at the window's own edge and none
+/// reads the rim.
+const WINDOW_PAD: f32 = 16.0 + rcd::FOOTPRINT as f32;
 
 /// `r` (origin + size, 0..1) in photosites over `extent`, grown by `margin`
 /// of its size on each side plus `WINDOW_PAD`, and clipped to the sensor.
@@ -774,6 +777,170 @@ pub fn profile_names(available: std::collections::HashMap<String, std::path::Pat
     names
 }
 
+/// How the full-resolution window (the 100% view, and a full-size export) turns the mosaic into colour (#711, #76).
+/// `Rcd` is cleaner at fine detail and edges with less false colour, and a little slower; both are one dispatch chain on
+/// the GPU. A float mosaic (an HDR merge) is always `Mhc`: it holds scene light past 1.0, which RCD's 0..1 maths would clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DemosaicMethod {
+    #[default]
+    Mhc,
+    Rcd,
+}
+
+/// Uniform for one band of the RCD passes — must match `RcdParams` in demosaic.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RcdUniform {
+    band: [u32; 4], // the band's first row (window-relative), its height, the window's width and height
+    own: [u32; 4],  // the first band row written, one past the last
+    scale: [f32; 4],
+}
+
+/// The matched sharpening after RCD (`rcd::match_sharpen`, radius `MATCH_SIGMA` 0.6 in the shader): RCD measured 3-6% softer
+/// than Malvar-He-Cutler on JW's frames (#76), and this puts the sharpness back. Fitted with `rcd_gate` on the #76 gate
+/// frames (_T1A7296 at ISO 10000, _T1A4849-2 at ISO 160; ratios RCD + match to MHC, on the three detail crops of each):
+/// at 0.5 the sharp measure is 0.988 to 0.998 at ISO 10000 and 1.002 to 1.011 at ISO 160; false colour stays 0.83-0.91 of
+/// MHC's; the maze measure is 0.91 at ISO 10000 and 1.01-1.04 at ISO 160; the noise spread 1.000-1.001.
+pub const RCD_MATCH_AMOUNT: f32 = 0.5;
+
+/// Floats of intermediate storage a band of RCD may use: five f32 buffers of `RCD_BAND_PX` photosites each (about 40 MB).
+const RCD_BAND_PX: u64 = 2_000_000;
+
+/// RCD's reach in photosites (`rcd::FOOTPRINT`): a band is cut with this many rows more at each side so its own rows are
+/// exact; a window's rim this wide is Malvar-He-Cutler.
+const RCD_FOOTPRINT: u32 = rcd::FOOTPRINT as u32;
+
+/// The compute pipelines of the RCD passes (group 0 as the demosaic's, group 1 the band's buffers). Built the first time
+/// a window asks for RCD, so a session that never does pays nothing.
+struct RcdPass {
+    layout: wgpu::BindGroupLayout,
+    prep: wgpu::ComputePipeline,
+    dir: wgpu::ComputePipeline,
+    green: wgpu::ComputePipeline,
+    diag: wgpu::ComputePipeline,
+    across: wgpu::ComputePipeline,
+    atgreen: wgpu::ComputePipeline,
+    assemble: wgpu::ComputePipeline,
+    matched: wgpu::ComputePipeline,
+}
+
+impl RcdPass {
+    fn new(device: &wgpu::Device, group0: &wgpu::BindGroupLayout) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("demosaic-rcd"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/demosaic.wgsl").into()),
+        });
+        let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("demosaic-rcd-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                storage(1),
+                storage(2),
+                storage(3),
+                storage(4),
+                storage(5),
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("demosaic-rcd-layout"),
+            bind_group_layouts: &[group0, &layout],
+            push_constant_ranges: &[],
+        });
+        let pipe = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Self {
+            layout,
+            prep: pipe("rcd_prep_cs"),
+            dir: pipe("rcd_dir_cs"),
+            green: pipe("rcd_green_cs"),
+            diag: pipe("rcd_diag_cs"),
+            across: pipe("rcd_across_cs"),
+            atgreen: pipe("rcd_atgreen_cs"),
+            assemble: pipe("rcd_assemble_cs"),
+            matched: pipe("rcd_match_cs"),
+        }
+    }
+}
+
+/// The window's bands: (first row, one past the last row) of the rows each band writes, so that a band with
+/// `RCD_FOOTPRINT` rows more each side fits `RCD_BAND_PX` photosites at a window `w` wide.
+fn rcd_bands(w: u32, h: u32, budget: u64) -> Vec<(u32, u32)> {
+    let rows = ((budget / w.max(1) as u64) as u32).saturating_sub(2 * RCD_FOOTPRINT).max(16);
+    (0..h).step_by(rows as usize).map(|y| (y, (y + rows).min(h))).collect()
+}
+
+/// The RCD passes over the window `rect`, a band of rows at a time (`rcd_bands`), into the window's texture (bound in
+/// `bind`, group 0). The intermediate buffers are made for this window and go with it.
+fn encode_rcd(device: &wgpu::Device, queue: &wgpu::Queue, demosaic: &DemosaicPass, encoder: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, u: &DemosaicUniform, rect: [u32; 4], budget: u64) {
+    let pass = demosaic.rcd.get_or_init(|| RcdPass::new(device, &demosaic.bind_layout));
+    let (w, h) = (rect[2], rect[3]);
+    let bands = rcd_bands(w, h, budget);
+    let rows = bands.iter().map(|&(a, b)| b - a).max().unwrap_or(0) + 2 * RCD_FOOTPRINT;
+    let bytes = (w as u64 * rows as u64 * 4).max(16);
+    let buf = |label: &str| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    };
+    let (cfa, vh, tmp, g, x) = (buf("rcd-cfa"), buf("rcd-vh"), buf("rcd-tmp"), buf("rcd-green"), buf("rcd-x"));
+    // the white balance gains over the largest, so the white balanced mosaic stays inside 0..1 (as RCD wants)
+    let k = u.wb[0].max(u.wb[1]).max(u.wb[2]).max(1e-6);
+    let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k, RCD_MATCH_AMOUNT];
+    for (r0, r1) in bands {
+        let y0 = r0.saturating_sub(RCD_FOOTPRINT);
+        let y1 = (r1 + RCD_FOOTPRINT).min(h);
+        let params = RcdUniform { band: [y0, y1 - y0, w, h], own: [r0 - y0, r1 - y0, 0, 0], scale };
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rcd-params"),
+            size: std::mem::size_of::<RcdUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&params_buf, 0, bytemuck::bytes_of(&params));
+        let band_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rcd-band"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: cfa.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: vh.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: tmp.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: g.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: x.as_entire_binding() },
+            ],
+        });
+        for pipeline in [&pass.prep, &pass.dir, &pass.green, &pass.diag, &pass.across, &pass.atgreen, &pass.assemble, &pass.matched] {
+            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demosaic-rcd"), timestamp_writes: None });
+            cp.set_pipeline(pipeline);
+            cp.set_bind_group(0, bind, &[]);
+            cp.set_bind_group(1, &band_bind, &[]);
+            cp.dispatch_workgroups(w.div_ceil(16), (y1 - y0).div_ceil(16), 1);
+        }
+    }
+}
+
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
 /// demosaic.wgsl (sixteen 16-byte rows, 256 bytes total).
 #[repr(C)]
@@ -945,6 +1112,7 @@ struct DemosaicPass {
     /// zero-sized storage binding is invalid.
     look_buf: wgpu::Buffer,
     look_len: usize,
+    rcd: std::cell::OnceCell<RcdPass>,
 }
 
 /// Flatten a profile's look into the buffer layout the shader indexes, and the
@@ -1097,7 +1265,7 @@ impl DemosaicPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, full_pipeline, bind_layout, params_buf, look_buf, look_len: 1 }
+        Self { pipeline, full_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
     }
 }
 
@@ -1745,6 +1913,8 @@ struct Detail {
     /// demosaiced, and the copy isn't tried again until the window is rebuilt.
     denoise_refused: bool,
     rect: [u32; 4],
+    /// How it was demosaiced: a change of the method builds it again.
+    method: DemosaicMethod,
 }
 
 impl Detail {
@@ -1927,6 +2097,9 @@ pub struct Viewport {
     /// this image. Windows at least this big are not tried again until a new
     /// image loads; smaller ones (zoomed further in) still are.
     detail_refused: Option<u64>,
+    /// How the full-resolution window is demosaiced (#711): the 100% view in Develop, and an export from this viewport
+    /// take it from the app's settings. A change builds the window again.
+    pub demosaic_method: DemosaicMethod,
     /// The GPU refused the working image's denoised copy for this photo: it
     /// shows without noise reduction, and the copy isn't tried again (every
     /// frame) until another photo loads.
@@ -2174,6 +2347,7 @@ impl Viewport {
             image: None,
             detail: None,
             detail_refused: None,
+            demosaic_method: DemosaicMethod::Mhc,
             denoise_refused: false,
             no_detail,
             no_base,
@@ -2635,7 +2809,8 @@ impl Viewport {
         let extent = [img.width * 2, img.height * 2];
         let needed = sensor_rect(need, extent, 0.0)?;
         let noise = [self.params.noise_luminance, self.params.noise_color];
-        let rect = if self.detail.as_ref().is_some_and(|d| reuse_window(d.rect, needed)) {
+        let method = self.demosaic_method;
+        let rect = if self.detail.as_ref().is_some_and(|d| reuse_window(d.rect, needed) && d.method == method) {
             self.denoise_window(noise);
             self.detail.as_ref().expect("checked above").rect
         } else {
@@ -2656,12 +2831,12 @@ impl Viewport {
             if self.detail_refused.is_some_and(|px| area(rect) >= px) {
                 return None;
             }
-            let Some(texture) = self.demosaic_window(&bayer, uniform, rect) else {
+            let Some(texture) = self.demosaic_window(&bayer, uniform, rect, method) else {
                 self.detail_refused = Some(area(rect));
                 return None;
             };
             let view = texture.create_view(&Default::default());
-            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect });
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -2686,7 +2861,7 @@ impl Viewport {
     /// it before the render pass that samples it. None if the GPU cannot
     /// allocate the texture; the caller shows the working image instead,
     /// rather than wgpu's default of panicking on an uncaptured error.
-    fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4]) -> Option<wgpu::Texture> {
+    fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod) -> Option<wgpu::Texture> {
         let texture = allocate_window(&self.device, rect[2], rect[3])?;
         let u = DemosaicUniform { window: rect, ..uniform };
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
@@ -2705,7 +2880,11 @@ impl Viewport {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("demosaic-full") });
-        {
+        let float_raw = u.black_range[2] > 0.5;
+        let min_side = 2 * RCD_FOOTPRINT + 1;
+        if method == DemosaicMethod::Rcd && !float_raw && rect[2] >= min_side && rect[3] >= min_side {
+            encode_rcd(&self.device, &self.queue, &self.demosaic, &mut encoder, &bind, &u, rect, RCD_BAND_PX);
+        } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("demosaic-full"),
                 timestamp_writes: None,
@@ -7139,6 +7318,37 @@ mod tests {
         look: &[f32],
         full: bool,
     ) -> Vec<f32> {
+        run_gpu_pass_m(device, queue, data, full_w, full_h, uniform, look, full, DemosaicMethod::Mhc)
+    }
+
+    /// `run_gpu_pass` with the full-resolution window demosaiced by `method`.
+    fn run_gpu_pass_m(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u16],
+        full_w: u32,
+        full_h: u32,
+        uniform: DemosaicUniform,
+        look: &[f32],
+        full: bool,
+        method: DemosaicMethod,
+    ) -> Vec<f32> {
+        run_gpu_pass_b(device, queue, data, full_w, full_h, uniform, look, full, method, RCD_BAND_PX)
+    }
+
+    /// `run_gpu_pass_m` with the RCD bands cut to a `budget` of photosites.
+    fn run_gpu_pass_b(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u16],
+        full_w: u32,
+        full_h: u32,
+        uniform: DemosaicUniform,
+        look: &[f32],
+        full: bool,
+        method: DemosaicMethod,
+        budget: u64,
+    ) -> Vec<f32> {
         let (w, h) = if full {
             (uniform.window[2], uniform.window[3])
         } else {
@@ -7214,7 +7424,9 @@ mod tests {
 
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("test") });
-        {
+        if full && method == DemosaicMethod::Rcd {
+            encode_rcd(device, queue, &pass, &mut encoder, &bind, &uniform, uniform.window, budget);
+        } else {
             let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("test-demosaic"),
                 timestamp_writes: None,
@@ -7417,6 +7629,103 @@ mod tests {
         }
     }
 
+    /// A mosaic with texture in it, in 0..65535 integer samples: smooth ramps, an edge and fine noise, so RCD's
+    /// direction choices differ from place to place.
+    fn rcd_test_mosaic(w: u32, h: u32) -> Vec<u16> {
+        let mut state = 12345u32;
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((state >> 16) as f32 / 65535.0 - 0.5) * 0.03;
+                let ramp = 0.15 + 0.5 * (x / w as f32) + 0.2 * (y / h as f32);
+                let edge = if (x * 0.7 + y) as i32 % 23 < 11 { 0.18 } else { 0.0 };
+                let tex = 0.08 * ((x * 0.9).sin() * (y * 0.6).cos());
+                (((ramp + edge + tex + noise).clamp(0.0, 1.0)) * 3900.0 + 100.0) as u16
+            })
+            .collect()
+    }
+
+    /// CPU RCD of `rect` of a mosaic through the same steps the GPU takes: normalise, white balance and scale, `rcd::rcd`,
+    /// unscale, then the white balance and the highlight reconstruction that `develop` applies. Returns the whole window.
+    fn cpu_rcd_window(data: &[u16], full_w: u32, u: &DemosaicUniform, rect: [u32; 4]) -> Vec<[f32; 3]> {
+        let (w, h) = (rect[2] as usize, rect[3] as usize);
+        let r_off = (u.cfa_dims[0] & 1, u.cfa_dims[0] >> 1);
+        let b_off = (u.cfa_dims[1] & 1, u.cfa_dims[1] >> 1);
+        // the pattern as the window sees it: its first photosite is the sensor's (rect[0], rect[1])
+        let flip = |o: (u32, u32)| ((o.0 ^ (rect[0] & 1)) as usize, (o.1 ^ (rect[1] & 1)) as usize);
+        let pattern = rcd::Cfa { red: flip(r_off), blue: flip(b_off) };
+        let k = u.wb[0].max(u.wb[1]).max(u.wb[2]);
+        let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k];
+        let norm = |x: u32, y: u32| ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0);
+        let mut cfa = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                cfa[y * w + x] = norm(rect[0] + x as u32, rect[1] + y as u32) * scale[pattern.fc(y, x)];
+            }
+        }
+        let mut out = rcd::rcd(&cfa, w, h, pattern);
+        rcd::match_sharpen(&mut out, w, h, RCD_MATCH_AMOUNT, 0.6);
+        out.into_iter()
+            .map(|v| {
+                let raw = [v[0] / scale[0], v[1] / scale[1], v[2] / scale[2]];
+                let wb = [raw[0] * u.wb[0], raw[1] * u.wb[1], raw[2] * u.wb[2]];
+                reconstruct_highlights(wb, raw)
+            })
+            .collect()
+    }
+
+    /// #711: the GPU's RCD passes give what `rcd::rcd` gives, for every CFA layout, a window at an odd origin (so the
+    /// pattern is shifted), and a window cut into bands (so the footprint rows between bands are right).
+    #[test]
+    fn gpu_rcd_matches_the_cpu_port() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (96u32, 80u32);
+        let data = rcd_test_mosaic(full_w, full_h);
+        for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+            for rect in [[0, 0, full_w, full_h], [5, 3, 70, 61]] {
+                let u = DemosaicUniform {
+                    window: rect,
+                    ..passthrough_uniform(pat, 100.0, 3900.0, [2.1, 1.0, 1.4], (full_w / 2, full_h / 2))
+                };
+                let cpu = cpu_rcd_window(&data, full_w, &u, rect);
+                // one band, and bands of 16 rows (a budget of 34 rows of the window)
+                for budget in [RCD_BAND_PX, rect[2] as u64 * 34] {
+                let gpu = run_gpu_pass_b(&device, &queue, &data, full_w, full_h, u, &[], true, DemosaicMethod::Rcd, budget);
+                let (w, h) = (rect[2] as usize, rect[3] as usize);
+                let rim = rcd::FOOTPRINT + 2; // the window's own rim is Malvar-He-Cutler, mirrored differently at the edge
+                // Float maths differs in the last bits between the two (a ratio of nearly equal numbers, a direction score
+                // near a tie), so a handful of photosites may sit further off than f16 storage alone allows: the test
+                // holds the count of those, and how far the worst is, to small numbers.
+                let (mut checked, mut over, mut worst, mut offenders) = (0usize, 0usize, 0f32, Vec::new());
+                for y in rim..h - rim {
+                    for x in rim..w - rim {
+                        for c in 0..3 {
+                            let got = gpu[(y * w + x) * 4 + c];
+                            let expect = cpu[y * w + x][c];
+                            let off = (got - expect).abs();
+                            worst = worst.max(off / (1.0 + expect.abs()));
+                            if off > 0.004 + 0.002 * expect.abs() {
+                                over += 1;
+                                if offenders.len() < 6 {
+                                    offenders.push(format!("({x},{y}) ch{c}: gpu {got} vs cpu {expect}"));
+                                }
+                            }
+                        }
+                        checked += 1;
+                    }
+                }
+                assert!(checked > 1000, "{pat} {rect:?}: only {checked} photosites compared");
+                assert!(over * 1000 <= checked * 3, "{pat} {rect:?} band budget {budget}: {over} of {} values off, worst {worst}: {offenders:?}", checked * 3);
+                assert!(worst < 0.05, "{pat} {rect:?} band budget {budget}: worst relative error {worst}: {offenders:?}");
+                }
+            }
+        }
+    }
+
     /// Zooming in must not change the picture, only its detail: on a mosaic
     /// with one flat level per colour, every full-resolution pixel equals the
     /// half-resolution pixel of its quad.
@@ -7508,7 +7817,7 @@ mod tests {
         // Eighths, so every product below is exact in f32.
         let visible = [0.5, 0.5, 0.125, 0.125];
         let exact = sensor_rect(visible, extent, 0.0).unwrap();
-        assert_eq!(exact, [3984, 2984, 1032, 782]);
+        assert_eq!(exact, [3975, 2975, 1050, 800], "1000 x 750 photosites visible, 25 more each side (WINDOW_PAD)");
         let roomy = sensor_rect(visible, extent, DETAIL_MARGIN).unwrap();
         assert!(contains(roomy, exact));
         // A small pan stays inside the window built with a margin.

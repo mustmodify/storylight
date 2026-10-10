@@ -21,3 +21,6 @@ chat.txt
 /trial-out/
 
 /crop_*.ppm
+
+# the RCD quality gate writes crops of real photos here (#76, #711); they are never committed
+gate-out/

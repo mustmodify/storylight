@@ -1871,6 +1871,7 @@
           <button type="button" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
           <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
           <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
+          <button type="button" data-section="quality"><span class="settings-icon"></span><span>Image quality</span></button>
           <button type="button" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
           <button type="button" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
           <button type="button" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
@@ -1966,6 +1967,27 @@
                   A row only shows when the photo carries it. Changes apply at once.</span>
                 <button type="button" class="btn" id="tech-order-reset">Reset to default</button>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="quality" hidden>
+            <h2>Image quality</h2>
+            <p class="hint">How the picture is made from the sensor's data, where it matters most.</p>
+            <div class="field">
+              <label>Demosaic</label>
+              <div class="dest">How the camera's single-colour sensor dots become full-colour pixels. RCD gives cleaner fine detail and less false colour at edges than the standard method. It is a little slower, and Storylight sharpens it slightly to match. Thumbnails, fit views and exports smaller than full size never change.</div>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="rcd-preview-view" />
+              <label for="rcd-preview-view" style="margin:0">Use RCD at 100% zoom and above in preview-view and full-view</label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="rcd-develop" />
+              <label for="rcd-develop" style="margin:0">Use RCD at 100% zoom and above in Develop</label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="rcd-export" />
+              <label for="rcd-export" style="margin:0">Use RCD in full-size exports, and exports larger than full size</label>
             </div>
           </section>
 
