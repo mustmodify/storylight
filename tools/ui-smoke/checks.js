@@ -1594,9 +1594,9 @@
       ok("...below the picture", foot().getBoundingClientRect().top >= pic().getBoundingClientRect().bottom - 1, `${foot().getBoundingClientRect().top} vs ${pic().getBoundingClientRect().bottom}`);
       const icon = () => el().querySelector(".pv-flag");
       const vis = (n) => getComputedStyle(n).display !== "none";
-      ok("a picked photo has a 16 x 16 pick icon", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 16 && icon().getBoundingClientRect().height === 16, JSON.stringify(icon().getBoundingClientRect()));
+      ok("a picked photo has a 14 x 14 pick icon (#719)", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 14 && icon().getBoundingClientRect().height === 14, JSON.stringify(icon().getBoundingClientRect()));
       previewViewShow("E:/x/b.cr3");
-      ok("...a rejected one a 16 x 16 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 16);
+      ok("...a rejected one a 14 x 14 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 14);
       previewViewShow("E:/x/c.cr3");
       ok("...an unflagged one none, and still its name", !vis(icon()) && el().querySelector(".pv-name").textContent === "c.cr3");
       focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
@@ -1639,6 +1639,24 @@
       delete flagMap["e:/x/b.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
       ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
+      // the real drawer tiles: the name, trophy and flag are in a line under the photo, and no figcaption or overlay badge is left
+      ok("a real drawer tile has its name in the line under the photo, no hover caption", fig("b").querySelector(".tile-line .tl-name").textContent === "b.cr3" && !fig("b").querySelector("figcaption"));
+      // preview-view (the shown photo is the active one): its border follows the flag, and the line under the picture is name left, icons right
+      const pvEl = document.getElementById("preview-view");
+      previewViewOpen("E:/x/b.cr3", g);
+      flagMap["e:/x/b.cr3"] = -1;
+      previewViewPaintFlag();
+      const pvBorder = () => { const cs = getComputedStyle(pvEl, "::before"); return `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
+      ok("preview-view: a rejected photo has a 2px red border", pvBorder() === `2 ${RED}`, pvBorder());
+      flagMap["e:/x/b.cr3"] = 1;
+      previewViewPaintFlag();
+      ok("...a picked one 2px green", pvBorder() === `2 ${GREEN}`, pvBorder());
+      delete flagMap["e:/x/b.cr3"];
+      previewViewPaintFlag();
+      ok("...an unflagged one 2px gold", pvBorder() === `2 ${GOLD}`, pvBorder());
+      const pvName = pvEl.querySelector(".pv-name").getBoundingClientRect(), pvMark = pvEl.querySelector(".pv-mark").getBoundingClientRect();
+      ok("preview-view: the name is on the left and the icons are on the right, under the picture", pvName.left < pvMark.left && pvMark.right > pvEl.getBoundingClientRect().right - 40, JSON.stringify([pvName, pvMark]));
+      previewViewClose();
     } finally {
       window.__SL_CALLS.splice(mark);
       previewViewClose();
@@ -1796,7 +1814,10 @@
       ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "1 green"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
-      states.map(([c]) => `<figure class="${c}" style="width:100px;height:80px"><img alt=""></figure>`).join("") + "</div>").join("");
+      states.map(([c], i) => {
+        const marks = (/trophy/.test(c) ? '<span class="trophy-badge">🏆</span>' : "") + (/pick/.test(c) ? '<span class="flag-badge">⚑</span>' : /reject/.test(c) ? '<span class="flag-badge">✕</span>' : "");
+        return `<figure class="${c}" style="width:100px;height:80px"><img alt=""><div class="tile-line"><span class="tl-name">_T1A${1000 + i}.CR3</span><span class="tl-mark">${marks}</span></div></figure>`;
+      }).join("") + "</div>").join("");
     document.body.appendChild(host);
     const col = { gold: "rgb(217, 164, 65)", green: "rgb(111, 174, 122)", red: "rgb(205, 90, 85)" };
     const read = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
@@ -1807,11 +1828,22 @@
           const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
           ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
-        // the gap: the photo is inset 3px in every tile; every border's inner edge is 2px from the tile, so 1px from the photo
+        // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
+        // box's edge, so 2px from the photo
         const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
-        ok(`every photo is inset 3px and one size, whatever its border ${where}`, insets.every((x) => x === "3,3,94,74"), [...new Set(insets)].join(" | "));
+        ok(`every photo is inset 4px and one size, whatever its border ${where}`, insets.every((x) => x === "4,4,92,50"), [...new Set(insets)].join(" | "));
         const inner = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? null : parseFloat(cs.top) + parseFloat(cs.borderTopWidth); }).filter((v) => v !== null);
-        ok(`...and a border's inner edge is always 2px from the tile: a 1px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        ok(`...and a border's inner edge is always 2px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        // the border's bottom edge sits above the line under the photo, with the same 2px gap
+        const bottoms = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); if (cs.content === "none") return null; const fh = f.getBoundingClientRect().height; const img = f.querySelector("img").getBoundingClientRect(), fr = f.getBoundingClientRect(); return Math.round((fr.bottom - parseFloat(cs.bottom) - parseFloat(cs.borderBottomWidth)) - img.bottom); }).filter((v) => v !== null);
+        ok(`...and at the bottom too ${where}`, bottoms.length > 0 && bottoms.every((v) => v === 2), bottoms.join(","));
+        // the line under the photo: the name on the left (the same left edge flagged or not), trophy and flag on the right, no badge over the photo
+        const lines = [...grid.children].map((f) => ({ f, name: f.querySelector(".tl-name").getBoundingClientRect(), mark: f.querySelector(".tl-mark").getBoundingClientRect(), img: f.querySelector("img").getBoundingClientRect(), fr: f.getBoundingClientRect() }));
+        ok(`the name's left edge is the same on every tile, flagged or not ${where}`, new Set(lines.map((l) => Math.round(l.name.left - l.fr.left))).size === 1, [...new Set(lines.map((l) => Math.round(l.name.left - l.fr.left)))].join(","));
+        ok(`the line is under the photo, not over it ${where}`, lines.every((l) => l.name.top >= l.img.bottom - 0.5), "");
+        const withMarks = [...grid.children].map((f, i) => [f, i]).filter(([f]) => f.classList.contains("trophy") || f.classList.contains("pick") || f.classList.contains("reject"));
+        ok(`the trophy and the flag icons sit right of the name ${where}`, withMarks.every(([f]) => { const n = f.querySelector(".tl-name").getBoundingClientRect(); return [...f.querySelectorAll(".tl-mark > *")].every((m) => m.getBoundingClientRect().left >= n.right - 0.5); }), "");
+        ok(`no badge is drawn over the photo ${where}`, [...grid.querySelectorAll(".flag-badge, .trophy-badge")].every((b) => !!b.closest(".tl-line, .tile-line")), "");
         // nothing else: no outline, ring or shadow on a tile or its photo, at rest
         const extras = [...grid.children].filter((f) => { const cs = getComputedStyle(f), ci = getComputedStyle(f.querySelector("img")); return (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== "none" || (ci.outlineStyle !== "none" && parseFloat(ci.outlineWidth) > 0); });
         ok(`no outline, ring or shadow beside the border ${where}`, extras.length === 0, extras.map((f) => f.className).join(" | "));

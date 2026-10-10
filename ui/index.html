@@ -921,7 +921,6 @@
     .stack-loupe .frame-grid.winnow.winnow-rows { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px; }
     .stack-loupe .frame-grid.winnow.winnow-rows figure { flex: 0 0 auto; }
     .stack-loupe .frame-grid.winnow img { object-fit: contain; }
-    .stack-loupe .frame-grid.winnow figcaption { opacity: 0; }
     .stack-loupe .frame-grid.winnow figure { position: relative; overflow: hidden; }
     .stack-loupe .frame-grid.winnow figure .winnow-zoom { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2; background: #000; }
     .stack-loupe .frame-grid.winnow figure .winnow-note { position: absolute; left: 6px; bottom: 6px; z-index: 3; background: rgba(0,0,0,.7); color: #ffd47a; font-size: 11px; padding: 2px 7px; border-radius: 5px; pointer-events: none; }
@@ -967,16 +966,26 @@
        16 x 16 icon. No glow here: the halo of #614 stays in full-view only. */
     .preview-view { --pv-foot: 34px; position: fixed; z-index: 39; background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
-    .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--pv-foot)); object-fit: contain; user-select: none; }
+    .preview-view img { position: absolute; left: 4px; top: 4px; width: calc(100% - 8px); height: calc(100% - var(--pv-foot) - 8px); object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
     .preview-view .pv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; font-size: 13px; color: var(--text); pointer-events: none; }
-    .preview-view .pv-foot { position: absolute; left: 0; right: 0; bottom: 0; height: var(--pv-foot); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; font-size: 13px; color: var(--text); pointer-events: none; }
-    .preview-view .pv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .preview-view .pv-flag { width: 16px; height: 16px; flex: 0 0 16px; display: none; align-items: center; justify-content: center; font-size: 14px; line-height: 16px; }
+    .preview-view .pv-foot { position: absolute; left: 0; right: 0; bottom: 0; height: var(--pv-foot); display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; font-size: 13px; color: var(--text); pointer-events: none; }
+    .preview-view .pv-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-view[data-flag="reject"] .pv-name { color: var(--bad); }
+    .preview-view .pv-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+    .preview-view .pv-trophy { width: 14px; height: 14px; display: none; align-items: center; justify-content: center; font-size: 14px; line-height: 14px; }
+    .preview-view[data-trophy="1"] .pv-trophy { display: inline-flex; }
+    .preview-view .pv-flag { width: 14px; height: 14px; flex: 0 0 14px; display: none; align-items: center; justify-content: center; font-size: 14px; line-height: 14px; }
     .preview-view .pv-flag[data-flag="pick"], .preview-view .pv-flag[data-flag="reject"] { display: inline-flex; }
     .preview-view .pv-flag[data-flag="pick"] { color: var(--good); }
     .preview-view .pv-flag[data-flag="reject"] { color: var(--bad); }
+    /* The shown photo is the active one (#719): a 2px border with a 2px gap, in its flag's colour (green for the trophy,
+       gold when unflagged), around the picture; the picture is inset 4px. */
+    .preview-view { --pv-border: var(--accent); }
+    .preview-view[data-flag="pick"], .preview-view[data-trophy="1"] { --pv-border: var(--good); }
+    .preview-view[data-flag="reject"] { --pv-border: var(--bad); }
+    .preview-view::before { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: var(--pv-foot); z-index: 3; pointer-events: none; border: 2px solid var(--pv-border); border-radius: 6px; }
     .preview-view .pv-close { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; padding: 5px; background: rgba(0,0,0,.55); color: var(--text); cursor: pointer; }
     .preview-view .pv-close svg { width: 16px; height: 16px; display: block; }
     .preview-view .pv-close:hover { background: rgba(0,0,0,.75); }
@@ -1024,7 +1033,6 @@
       /* Stop the browser's native image drag from preempting our pointer drag. */
       -webkit-user-drag: none; user-select: none;
     }
-    .frame-grid figcaption { color: var(--faint); font-size: 11px; margin-top: 3px; }
     .q-badge {
       position: absolute; top: 7px; right: 7px; z-index: 5;
       min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
@@ -1040,7 +1048,6 @@
     .q-badge.hand::after { content: "\270E"; margin-left: 3px; font-size: 0.85em; }
     /* A tile still showing the camera's picture, not Storylight's render (#645): a small dot. */
     .frame-grid figure.standin::after { content: ""; position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
-    .frame-grid figure.selected figcaption { color: var(--accent); }
     .frame-hint { color: var(--dim); margin-top: 8px; font-size: 12px; }
     .sel-count { font-variant-numeric: tabular-nums; }
     .frame-ghost {
@@ -1475,23 +1482,11 @@
       width: 100%; height: 100%; object-fit: cover; border-radius: 6px;
       content-visibility: visible; contain-intrinsic-size: auto;
     }
-    .stack-loupe .frame-grid figcaption {
-      position: absolute; left: 0; right: 0; bottom: 0; margin: 0;
-      padding: 14px 7px 4px; font-size: 10px; line-height: 1.2; color: #eaeaef;
-      text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      background: linear-gradient(transparent, rgba(0,0,0,.72));
-      opacity: 0; transition: opacity .12s; pointer-events: none;
-    }
-    .stack-loupe .frame-grid figure:hover figcaption,
-    .stack-loupe .frame-grid figure.selected figcaption,
-    .stack-loupe .frame-grid figure.focus figcaption { opacity: 1; }
     /* A photo's border (#719) is the ONLY mark of selection, focus, pick and reject on a tile: no outlines, rings or shadows
        besides it, and none on hover. See the rule below. */
 
     /* pick/reject flags */
     .frame-grid figure.reject img { opacity: .42; }
-    .frame-grid figure.reject figcaption { color: var(--bad); }
-    .frame-grid figure.pick figcaption { color: var(--good); }
     /* Color labels (#111): a coloured edge on a drawer frame, a grid tile, and the full-view photo. */
     :root { --label-red: #e0554f; --label-yellow: #e4c14a; --label-green: #5fb36a; --label-blue: #4f8fe0; --label-purple: #a566d6; }
     .frame-grid figure[data-label]::after, .stack[data-label]::after, #fullview[data-label]::after {
@@ -1504,51 +1499,53 @@
     [data-label="green"] { --label-color: var(--label-green); }
     [data-label="blue"] { --label-color: var(--label-blue); }
     [data-label="purple"] { --label-color: var(--label-purple); }
-    .flag-badge {
-      position: absolute; top: 6px; left: 7px; z-index: 6;
-      font-size: 15px; line-height: 1; pointer-events: none;
-      text-shadow: 0 1px 3px rgba(0,0,0,.85);
-    }
+    /* The pick or reject icon and the trophy are the right end of the line under a photo (#719), not overlays. */
+    .flag-badge { font-size: 14px; line-height: 14px; width: 14px; text-align: center; pointer-events: none; }
     .frame-grid figure.pick .flag-badge { color: var(--good); }
     .frame-grid figure.reject .flag-badge { color: var(--bad); }
-    /* best-of-stack winner: a trophy in the top-left corner, and a green border (#719). Shifts the pick/reject flag right
-       so both read. */
-    .trophy-badge {
-      position: absolute; top: 5px; left: 7px; z-index: 7;
-      font-size: 16px; line-height: 1; pointer-events: none;
-      filter: drop-shadow(0 1px 3px rgba(0,0,0,.95));
-    }
-    .frame-grid figure.trophy .flag-badge { left: 32px; }
+    .trophy-badge { font-size: 14px; line-height: 14px; width: 14px; text-align: center; pointer-events: none; }
 
     /* A photo's border (#719, JW 2026-10-04: "all borders should be red, green, gold, or not exist"; "active borders are 2px,
-       otherwise 1px"). It REPLACES #610's flag border and #669's thick current-frame borders.
+       otherwise 1px"; the third mockup, "YES! Perfect. Do it."). It REPLACES #610's flag border and #669's thick borders.
          colour: red (--bad) for a rejected photo; green (--good) for a picked photo and for the trophy, whatever its flag
                  (a reject never wins, #710, so there is no red trophy); gold (--accent) for a selected photo and for the
                  active one (the focus cursor) when it is unflagged; otherwise no border. A flagged photo is never gold.
          width:  2px on the ACTIVE photo (the focus cursor), whatever its colour, 1px on every other bordered photo.
                  Nothing thicker, no growth on hover, no outline, ring or shadow besides it.
-         gap:    always 1px between the photo and its border. The photo is inset 3px in its tile (the gap plus the
+         gap:    always 2px between the photo and its border. The photo is inset 4px in its tile (the gap plus the
                  widest border), the same for every tile, so nothing moves when a flag or the focus changes.
-       The border is a ::before whose INNER edge is fixed 2px from the tile's edge: inset 1px with a 1px border at rest,
-       inset 0 with a 2px border on the active photo. (::after is the colour label's edge, #111.) The badges and the caption move in with the photo. */
+       The border is a ::before whose INNER edge is fixed 2px from the photo box's edge: inset 1px with a 1px border at rest,
+       inset 0 with a 2px border on the active photo. (::after is the colour label's edge, #111.)
+       The LINE under the photo (.tile-line, --tile-line tall, the bottom of the tile): the file name on the left, ellipsized,
+       red when rejected, then on the right the trophy and the pick or reject icon, 14px; nothing for an unflagged photo.
+       The icons are on the right, so the names line up down a column. The photo box is the tile less the line. */
+    .stack-loupe { --tile-line: 22px; }
     .stack-loupe .frame-grid figure > img:not(.winnow-zoom) {
-      width: calc(100% - 6px); height: calc(100% - 6px); margin: 3px; border-radius: 4px;
+      width: calc(100% - 8px); height: calc(100% - 8px - var(--tile-line)); margin: 4px 4px 0; border-radius: 4px;
     }
-    .stack-loupe .frame-grid .flag-badge { top: 9px; left: 10px; }
-    .stack-loupe .frame-grid figure.trophy .flag-badge { left: 35px; }
-    .stack-loupe .frame-grid .trophy-badge { top: 8px; left: 10px; }
-    .stack-loupe .frame-grid .q-badge { top: 10px; right: 10px; }
-    .stack-loupe .frame-grid figcaption { left: 3px; right: 3px; bottom: 3px; border-radius: 0 0 4px 4px; }
+    .stack-loupe .frame-grid .q-badge { top: 12px; right: 12px; }
+    .stack-loupe .frame-grid .badge-row { top: 10px; }
+    .stack-loupe .frame-grid .decode-warn { bottom: calc(var(--tile-line) + 8px); right: 8px; }
+    .stack-loupe .frame-grid .verify-warn { bottom: calc(var(--tile-line) + 8px); left: 8px; }
+    .stack-loupe .frame-grid figure.standin::after { bottom: calc(var(--tile-line) + 8px); right: 8px; }
+    .stack-loupe .frame-grid .tile-line {
+      position: absolute; left: 4px; right: 4px; bottom: 0; height: var(--tile-line); z-index: 5;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; line-height: 14px; color: var(--faint); pointer-events: none;
+    }
+    .stack-loupe .frame-grid .tl-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .stack-loupe .frame-grid figure.reject .tl-name { color: var(--bad); }
+    .stack-loupe .frame-grid .tl-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
     .stack-loupe .frame-grid figure.selected, .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
     .stack-loupe .frame-grid figure.pick, .stack-loupe .frame-grid figure.trophy { --photo-border: var(--good); }
     .stack-loupe .frame-grid figure.reject { --photo-border: var(--bad); }
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
     .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before,
     .stack-loupe .frame-grid figure.trophy::before {
-      content: ""; position: absolute; inset: 1px; z-index: 4; pointer-events: none;
+      content: ""; position: absolute; left: 1px; top: 1px; right: 1px; bottom: calc(var(--tile-line) + 1px); z-index: 4; pointer-events: none;
       border: 1px solid var(--photo-border); border-radius: 5px;
     }
-    .stack-loupe .frame-grid figure.focus::before { inset: 0; border-width: 2px; border-radius: 6px; }
+    .stack-loupe .frame-grid figure.focus::before { left: 0; top: 0; right: 0; bottom: var(--tile-line); border-width: 2px; border-radius: 6px; }
 
     /* settings */
     dialog {

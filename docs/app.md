@@ -310,14 +310,17 @@ persists in the catalog and is re-applied on rescan — splits before merges,
 since a split can create the anchor a merge refers to. A dissolved stack or a
 frame dragged out stays apart: grouping never re-stacks a photo the user placed.
 
-**Photo borders** (#719, JW 2026-10-04): one rule for every photo tile (the stack drawer and Winnow, the grid's stack cards). The only
-colours are red (a rejected photo), green (a picked photo, and the trophy whatever its flag; rejects never win, so no red
-trophy) and gold (`--accent`: a selected or active photo that is unflagged); a plain photo has no border. The ACTIVE photo (the
-focus cursor, the open stack card) has a 2px border in its colour, every other bordered photo 1px; nothing thicker, no growth on
-hover, no outline, ring or shadow besides it. There is always a 1px gap between the photo and its border, and the photo is inset
-3px in its tile (the gap plus the widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy
-is never gold. This replaced #610's flag borders and #669's thick current-frame borders. The flag badges, the trophy badge and
-the colour-label edge (#111) are not borders and stay.
+**Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
+drawer, Winnow, preview-view, the grid's stack cards). The only colours are red (a rejected photo), green (a picked photo, and
+the trophy whatever its flag; rejects never win, so no red trophy) and gold (`--accent`: a selected or active photo that is
+unflagged); a plain photo has no border. The ACTIVE photo (the focus cursor, the photo preview-view shows, the open stack card)
+has a 2px border in its colour, every other bordered photo 1px; nothing thicker, no growth on hover, no outline, ring or shadow
+besides it. There is always a 2px gap between the photo and its border, and the photo is inset 4px in its tile (the gap plus the
+widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy is never gold. This replaced #610's
+flag borders and #669's thick current-frame borders. Under each photo in the drawer, Winnow and preview-view is ONE line: the
+file name on the left (ellipsized, red when rejected), then on the right the trophy and the pick or reject icon (14px; nothing for
+an unflagged photo), so the names line up down a column. The overlay badges and the hover caption are gone; the quality badge
+and the colour-label edge (#111) stay on the photo, and the grid's stack cards keep their own name and count line.
 
 **Selecting cards in the grid** (#717) follows the drawer's rules: a plain click selects one card and sets the anchor; Ctrl-click
 toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows

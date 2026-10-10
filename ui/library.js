@@ -2756,13 +2756,18 @@ function paintTrophy(panel) {
         t = document.createElement("span");
         t.className = "trophy-badge";
         t.textContent = "🏆";
-        fig.appendChild(t);
+        // the trophy is the first icon at the right end of the line under the photo (#719)
+        const mark = fig.querySelector(".tl-mark");
+        if (mark) mark.insertBefore(t, mark.firstChild);
+        else fig.appendChild(t);
       }
       t.title = bestHand ? `Best of this stack (your score ${scoreText(best)}/4)` : `Best of this stack (rank ${best.toFixed(2)}/4)`;
     } else if (t) {
       t.remove();
     }
   });
+  // preview-view shows one photo: its trophy and border follow the winner too (#719)
+  if (typeof previewViewPaintFlag === "function") previewViewPaintFlag();
 }
 
 // The grid of frames shown inside an open stack loupe. Chrome (title, back,
@@ -2812,10 +2817,10 @@ function framePanel(g) {
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
-                 <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
+                 ${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <figcaption>${esc(f.filename)}</figcaption>
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>
                </figure>`
           )
           .join("")}
@@ -3375,6 +3380,9 @@ function stackColumnCardWidth() {
   return w;
 }
 
+/// The line under every photo tile (name, trophy, flag; --tile-line in index.html, #719): a tile is the photo and this much.
+const TILE_LINE = 22;
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3388,7 +3396,7 @@ function layoutDrawer() {
     for (const fig of colFigs) {
       const ar = Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5));
       fig.style.width = Math.floor(cardW) + "px";
-      fig.style.height = Math.floor(cardW / ar) + "px";
+      fig.style.height = Math.floor(cardW / ar) + TILE_LINE + "px";
     }
     fitDrawerTiles(grid);
     alignDrawerChrome();
@@ -3414,7 +3422,8 @@ function layoutDrawer() {
   const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   if (W <= 0) return;
   const scroll = grid.closest(".loupe-scroll");
-  const availH = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
+  // the room for a tile, less the line under its photo (#719), so a row of tiles fits what is visible
+  const availH = scroll ? Math.max(160, scroll.clientHeight - 40 - TILE_LINE) : 400 - TILE_LINE;
   const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
   const N = figs.length;
   const avgAr = ars.reduce((a, b) => a + b, 0) / N || 1.5;
@@ -3464,7 +3473,7 @@ function layoutDrawer() {
       // Floored, not rounded: a justified row fills the width exactly, so one
       // tile rounded up overflows the grid and the row's last tile wraps into
       // the next row, keeping its own row's height (#531).
-      figs[k].style.height = Math.floor(h) + "px";
+      figs[k].style.height = Math.floor(h) + TILE_LINE + "px";
       figs[k].style.width = Math.floor(h * ars[k]) + "px";
     }
     i = j + 1;
@@ -3481,7 +3490,7 @@ function fitDrawerTiles(grid) {
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
-    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height);
+    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - TILE_LINE);
   }
 }
 
