@@ -196,10 +196,20 @@ first. The general lesson — verify before you delete — is the same disciplin
 
 ## Background execution
 
-The two heavy passes here — the grouping fingerprint scan and the sharpness
-pass — run on this crate's dedicated `index_pool` (rayon, cores/2−1 threads)
-via `install()`, so they never contend with foreground raw decode on the global
-pool. `scan_collection_into` streams each fingerprinted frame into a
+This crate has two dedicated rayon pools, so nothing here contends with
+foreground raw decode on the global pool, and the chores cannot hold up a scan:
+
+- `index_pool` (cores/2−1 threads, below-normal priority): the grouping
+  fingerprint scan, the EXIF pass and `load_captures`.
+- `chore_pool` (lowest priority, background mode): the analysis chores, the
+  sharpness pass, image stats and the post-import analysis, when the library
+  runs them itself (its own passes, the examples, the tests). In the app they run
+  as jobs on the work queue (@docs/async.md), whose workers are the same lowest-priority threads.
+
+**A new per-frame chore goes on `chore_pool` (or the work queue), never on
+`index_pool`.** Rayon workers finish their own queue before taking a new job, so a
+chore on the scan's pool kept a just-opened collection on "Grouping 0/N" until the
+chore was nearly done (the reason the pools were split, 2026-08-23). `scan_collection_into` streams each fingerprinted frame into a
 `ScanBuffer`, and `cluster_items` is a pure function over any snapshot of it —
 which is what lets the app cluster-and-show partial stacks live during a scan.
 The full model (and the Lightroom research behind it): @docs/async.md.

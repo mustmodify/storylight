@@ -264,7 +264,8 @@ fn end(id: u64, state: &str, detail: &str) {
 #[allow(dead_code)]
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resource {
-    /// CPU-bound indexing (fingerprint, sharpness) — runs on `library::index_pool`.
+    /// CPU-bound indexing and analysis (fingerprint, sharpness): the grouping scan on `library::index_pool`, the
+    /// analysis chores on `chore_pool` or the work queue (#263).
     IndexCpu,
     /// GPU / raw decode (thumbnail generation, demosaic).
     GpuDecode,

@@ -227,9 +227,9 @@ rescan.)
 
 > **Fixed 2026-08-16 (#43).** The UI's stack actions now call
 > `library_update_stack`, which writes membership and returns a cheap
-> `read_stacks` read-back — no clustering. The old welded commands
-> (`library_merge_groupings` / `library_split_grouping`) still exist and still
-> end in `library_scan`, but nothing in the UI calls them.
+> `read_stacks` read-back — no clustering. (Since then every stack edit is the
+> `stack.set` request, and the old welded commands `library_merge_groupings` /
+> `library_split_grouping` and `library_update_stack` are gone.)
 
 **SetBrightness is not a message.** It's a shader uniform → redraw in ~0.5 ms.
 Routing it through a queue would add latency to the one path the native
@@ -544,7 +544,8 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 > `health/sample` on the message bus on each band transition — so machine health
 > is visible in the Ctrl+Shift+M panel and the log. And the **throttle**
 > exists: `tasks::run_job` passes every chore through `tasks::throttle_for_job` before
-> it runs — actions skip it, chores read the per-resource score
+> it runs — actions skip it (a heavy action is paced, not held: **a heavy action
+> gives up its speed, not its turn**; README principles), chores read the per-resource score
 > (`min(resource, memory)`, unknowns excluded — O1/O5), run at green/yellow,
 > trickle at orange, and wait at red with no time limit (the C5/O4 floor was
 > removed by JW 2026-08-23; a 15-minute banner explains the hold instead),
@@ -845,5 +846,5 @@ local fixes and a first real collection cycle — not the scheduler.**
 pool (#42, 2026-08-15), one-transaction `set_flag` (#44, 2026-08-15), and the
 merge weld (#43, 2026-08-16: the UI's stack actions go through
 `library_update_stack`, a write plus a cheap `read_stacks`, no clustering; the old
-`library_merge_groupings` / `library_split_grouping` commands still end in a full
-`library_scan` but have no UI caller).
+`library_merge_groupings` / `library_split_grouping` commands ended in a full
+`library_scan`; all of them are gone now, replaced by the `stack.set` request).

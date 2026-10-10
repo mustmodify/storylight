@@ -36,7 +36,7 @@ for the one rectangle that shows the photo. The web UI is where configurability
 and iteration speed live; the native DirectX surface is where colour fidelity
 and latency live. The seam between them — a native child window composited
 inside the webview — is the hardest and most important piece of the shell, and
-it is proven working (0.5 ms core render vs a 50 ms budget). The reasoning
+it is proven working (a slider-drag render ~3 ms vs a 50 ms budget). The reasoning
 behind choosing this over a pure browser app or a pure native app is in
 @docs/SPEC.md §2.
 

@@ -165,7 +165,11 @@ It is a ranking, not a list of goals — the point is what yields to what.
 2. **Then being a good neighbour.** Storylight does not use up the machine.
    Someone else's build, browser and video call are still running.
 3. **Then the user's actions.** What the photographer is doing *right now* and
-   waiting on: merging two stacks, flagging a frame, opening a drawer.
+   waiting on: merging two stacks, flagging a frame, opening a drawer. Rank 2
+   over rank 3 does not hold an action back: **a heavy action gives up its
+   speed, not its turn.** The health gate never holds an action (it returns at
+   once for one); a heavy one, like an import, is paced instead (a pause
+   between files, longer as the machine gets worse).
 4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
    drains, thumbnail warming — **including the ones an action set off**.
    Opening a collection starts a scan; the scan is a by-product, so it is a
@@ -237,7 +241,7 @@ touches it; skip it unless you're building an album.
 ## What's done, and what works well
 
 - The **native-viewport seam** — the highest-risk architectural bet — is proven:
-  **0.5 ms core render, 2.4 ms round-trip** against a 50 ms budget.
+  a slider-drag render of ~3 ms and a viewport move of ~4.5 ms against a 50 ms budget.
 - **Verified import**: copies off a card hashing every byte as it comes off
   (blake3), checks each copy's size and header before it is published (a
   card file that is itself broken, 0 bytes or cut short, is copied as it is

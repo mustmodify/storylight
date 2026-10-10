@@ -172,8 +172,10 @@ itself uses rayon's **global** thread pool — so when a background scan saturat
 that pool, a foreground photo-open's decode queued *behind* hundreds of scan
 tasks. Capping threads would not have fixed that; isolation does.
 
-- **Dedicated index pool** (`crates/library::index_pool`): grouping fingerprint
-  and sharpness passes run inside `pool.install(..)` on their own rayon pool,
+- **Dedicated index pool** (`crates/library::index_pool`): the grouping fingerprint
+  scan, EXIF and `load_captures` run inside `pool.install(..)` on their own rayon pool
+  (the analysis chores have a separate `chore_pool`, lowest priority, so they cannot
+  hold up a scan; a new per-frame chore goes there or on the work queue, never here),
   sized `max(1, cores/2 − 1)` (5 threads on a 12-core machine). The global pool
   — used by foreground decode and visible-thumbnail batches — is never touched
   by index work. Each index-pool worker also drops itself to below-normal OS
@@ -385,7 +387,10 @@ pause pipe was a stopgap for.
   EXIF read and image stats — are throttled today. Import is an **action** (JW
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
-  at red on CPU or memory, so it gives up speed rather than its turn. Disk
+  at red on CPU or memory, so it gives up speed rather than its turn. That is the
+  rule for every action, not just import (README principles): **a heavy action gives
+  up its speed, not its turn**, and the health gate returns at once for
+  `Class::Action` (`tasks::throttle_with`). Disk
   free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
