@@ -249,6 +249,10 @@
         "cold": {
           "type": "boolean",
           "description": "True (the default when omitted, the safe side) if the build will use every core: a new or freshly seeded worktree, a changed Cargo.lock or toolchain, or a touched crate low in the dependency order such as bus or catalog. False for a warm incremental build. A cold lease waits while another cold one holds; a warm one may share the machine with anything."
+        },
+        "for_jw": {
+          "type": "boolean",
+          "description": "True when JW himself is waiting on this build (the Code Reviewer's call): the lease goes to the head of the queue and every dev lease that holds yields to it (it is released with the reason 'yielded to JW's build' and an identical one is queued in its old place; lease-run stops its command, exit 125). A lease on the worktree named green is JW's without this flag. The board shows [JW] on these leases."
         }
       },
       "required": [

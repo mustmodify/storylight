@@ -118,8 +118,8 @@ async function applyPreset(name, paths) {
       showKeyHint(PRESET_WORDS.applying(name, r.photos || targets.length));
       return true;
     }
-    const weak = (r && r.couldnt_match) || 0;
-    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (weak ? `; ${weak} couldn't fully match` : ""));
+    // A preset that carries a look says how each photo went (#685): "matched 18, copied the values on 6 (different light)".
+    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (r && r.line ? `: ${r.line}` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));

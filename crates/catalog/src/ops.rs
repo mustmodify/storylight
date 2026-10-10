@@ -30,6 +30,7 @@ pub const COVER: &str = "cover";
 pub const CAPTION: &str = "caption";
 pub const TAGS: &str = "tags";
 pub const SCORE: &str = "score";
+pub const COLLECTION: &str = "collection";
 
 /// The most a hand score can be, in hundredths: the best-of-stack scores run 0 to 4, and a photo scored by hand may sit a
 /// little above the best the measurement gives (#710).
@@ -110,6 +111,14 @@ pub enum Op {
     SetTag { path: String, tag: String, edit: Option<TagEdit> },
     /// A photo's hand score (#710), in hundredths (0 to [`MAX_HAND_SCORE`]); `None` clears it, back to the measured one.
     SetScore { path: String, score: Option<u16> },
+    /// Register a folder as a collection (#55), or bring a removed one back; nothing when it is already there. The
+    /// inverse removes it again (a row this made stays, hidden: nothing is deleted).
+    AddCollection { path: String, name: String, source: String },
+    /// Rename a collection (#55).
+    RenameCollection { path: String, name: String },
+    /// Remove a collection from the library (`true`) or bring it back (`false`) (#55): the catalog forgets it, nothing is
+    /// deleted, no file is touched.
+    SetCollectionRemoved { path: String, removed: bool },
     /// A grouping's stored name, and the name of the stack it sits in.
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's pinned cover frame.
@@ -208,6 +217,8 @@ pub enum Fact {
     Tag { path: String, tag: String, edit: Option<TagEdit> },
     /// This photo's hand score, now `score` in hundredths (None: the measured score stands).
     Score { path: String, score: Option<u16> },
+    /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
+    Collection { path: String, name: String, removed: bool },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -282,6 +293,37 @@ impl Op {
                 }
                 tx.set_caption(path, caption.as_deref())?;
                 Ok(Op::SetCaption { path: path.clone(), caption: before })
+            }
+            Op::AddCollection { path, name, source } => {
+                anyhow::ensure!(!name.trim().is_empty(), "a collection needs a name");
+                match tx.collection_state(path)? {
+                    None => {
+                        tx.collection_insert(path, name, source)?;
+                        Ok(Op::SetCollectionRemoved { path: path.clone(), removed: true })
+                    }
+                    Some((_, true)) => {
+                        tx.collection_set_removed(path, false)?;
+                        Ok(Op::SetCollectionRemoved { path: path.clone(), removed: true })
+                    }
+                    Some((_, false)) => Ok(Op::none()),
+                }
+            }
+            Op::RenameCollection { path, name } => {
+                anyhow::ensure!(!name.trim().is_empty(), "a collection needs a name");
+                let Some((before, _)) = tx.collection_state(path)? else { anyhow::bail!("no collection at {path}") };
+                if before == *name {
+                    return Ok(Op::none());
+                }
+                tx.collection_set_name(path, name)?;
+                Ok(Op::RenameCollection { path: path.clone(), name: before })
+            }
+            Op::SetCollectionRemoved { path, removed } => {
+                let Some((_, was)) = tx.collection_state(path)? else { anyhow::bail!("no collection at {path}") };
+                if was == *removed {
+                    return Ok(Op::none());
+                }
+                tx.collection_set_removed(path, *removed)?;
+                Ok(Op::SetCollectionRemoved { path: path.clone(), removed: was })
             }
             Op::SetScore { path, score } => {
                 anyhow::ensure!(score.map_or(true, |s| s <= MAX_HAND_SCORE), "a score is 0 to {}.{:02}", MAX_HAND_SCORE / 100, MAX_HAND_SCORE % 100);
@@ -449,6 +491,9 @@ impl Op {
                 Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
                 Op::SetTag { path, .. } => add((path.clone(), TAGS)),
                 Op::SetScore { path, .. } => add((path.clone(), SCORE)),
+                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {
+                    add((pathkey::canon(path), COLLECTION))
+                }
                 Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
@@ -510,6 +555,12 @@ impl Op {
                 pathkey::canon(p) == pathkey::canon(q) && c == d
             }
             (Op::SetScore { path: p, score: a }, Op::SetScore { path: q, score: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::AddCollection { path: p, name: a, .. }, Op::AddCollection { path: q, name: b, .. }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::RenameCollection { path: p, name: a }, Op::RenameCollection { path: q, name: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::SetCollectionRemoved { path: p, removed: a }, Op::SetCollectionRemoved { path: q, removed: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            // Adding a collection and bringing it back are one state change: the inverse of the add's inverse is the add (#55).
+            (Op::AddCollection { path: p, .. }, Op::SetCollectionRemoved { path: q, removed: false })
+            | (Op::SetCollectionRemoved { path: q, removed: false }, Op::AddCollection { path: p, .. }) => pathkey::canon(p) == pathkey::canon(q),
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
             }
@@ -608,6 +659,10 @@ impl Op {
                 Op::SetLabel { path, slot } => out.push(Fact::Label { path: pathkey::canon(path), slot: *slot }),
                 Op::SetTag { path, tag, edit } => out.push(Fact::Tag { path: pathkey::canon(path), tag: tag.clone(), edit: *edit }),
                 Op::SetScore { path, score } => out.push(Fact::Score { path: pathkey::canon(path), score: *score }),
+                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {
+                    let (name, removed) = tx.collection_state(path)?.unwrap_or_default();
+                    out.push(Fact::Collection { path: pathkey::canon(path), name, removed });
+                }
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
@@ -782,6 +837,51 @@ mod tests {
         assert_eq!(set(Some("x")).photos(), vec![A], "it must not create a phantom frame");
         assert!(set(Some("x")).same_effect(&set(Some("x"))) && !set(Some("x")).same_effect(&set(Some("y"))));
         assert_eq!(set(None).targets(), vec![(A.to_string(), CAPTION)]);
+    }
+
+    /// #55: adding, renaming and removing a collection each round-trip through their inverse, undo gives back exactly what
+    /// was there, a removed collection leaves every listing and comes back whole, and nothing but the row changes.
+    #[test]
+    fn collections_can_be_added_renamed_removed_and_undone() {
+        let c = with_stacks("collection-ops");
+        const P: &str = "e:/photos/new-shoot";
+        c.transaction(|tx| {
+            // add a folder that is new
+            let add = Op::AddCollection { path: P.into(), name: "New shoot".into(), source: "registered".into() };
+            let inv = add.apply(tx, &by())?;
+            assert_eq!(tx.collection_state(P)?, Some(("New shoot".into(), false)));
+            assert_eq!(inv, Op::SetCollectionRemoved { path: P.into(), removed: true }, "the inverse removes it again");
+            assert!(add.apply(tx, &by())?.is_empty(), "adding what is there is no change");
+            // rename
+            let ren = Op::RenameCollection { path: P.into(), name: "Renamed".into() };
+            let back = ren.apply(tx, &by())?;
+            assert_eq!(back, Op::RenameCollection { path: P.into(), name: "New shoot".into() });
+            assert!(ren.apply(tx, &by())?.is_empty());
+            assert!(Op::RenameCollection { path: P.into(), name: "  ".into() }.apply(tx, &by()).is_err(), "no empty name");
+            assert!(Op::RenameCollection { path: "e:/nowhere".into(), name: "x".into() }.apply(tx, &by()).is_err(), "no such collection");
+            back.apply(tx, &by())?;
+            // remove: gone from the listings, the row (and so everything under it) stays
+            let rm = Op::SetCollectionRemoved { path: P.into(), removed: true };
+            let restore = rm.apply(tx, &by())?;
+            assert_eq!(restore, Op::SetCollectionRemoved { path: P.into(), removed: false });
+            assert_eq!(tx.collection_state(P)?, Some(("New shoot".into(), true)), "the row is still there");
+            assert!(rm.apply(tx, &by())?.is_empty());
+            // adding it again brings it back
+            let readd = add.apply(tx, &by())?;
+            assert_eq!(tx.collection_state(P)?, Some(("New shoot".into(), false)));
+            assert_eq!(readd, Op::SetCollectionRemoved { path: P.into(), removed: true });
+            let facts = add.facts(&Op::none(), tx)?;
+            assert_eq!(facts, vec![Fact::Collection { path: P.into(), name: "New shoot".into(), removed: false }]);
+            Ok(())
+        })
+        .unwrap();
+        assert!(c.collections().unwrap().iter().any(|x| x.0 == "e:/photos/new-shoot"), "listed while present");
+        c.transaction(|tx| Op::SetCollectionRemoved { path: P.into(), removed: true }.apply(tx, &by()).map(|_| ())).unwrap();
+        assert!(!c.collections().unwrap().iter().any(|x| x.0 == "e:/photos/new-shoot"), "not listed once removed");
+        assert!(!c.collections_with_ids().unwrap().iter().any(|x| x.1 == "e:/photos/new-shoot"));
+        let op = Op::RenameCollection { path: P.into(), name: "A".into() };
+        assert!(op.photos().is_empty(), "a collection op names no photo");
+        assert_eq!(op.targets(), vec![(P.to_string(), COLLECTION)]);
     }
 
     /// #710: a hand score goes on, round-trips through its inverse, is a no-op when unchanged, needs its photo, and is

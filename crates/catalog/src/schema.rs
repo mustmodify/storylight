@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 25;
+pub const CURRENT_VERSION: i64 = 26;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -126,6 +126,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         23 => v23_tag_edits(tx),
         24 => v24_search(tx),
         25 => v25_score_edits(tx),
+        26 => v26_collection_removed(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1106,6 +1107,15 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v26 — a collection can be forgotten without losing anything (#55): `collections.removed_at` is the unix time the user (or
+/// Claude) removed it from the library, NULL while it is there. Nothing else is touched (the photos, stacks, flags and edits
+/// stay, and no file is), so undo, or adding the folder again, brings it back whole. Every listing of collections leaves a
+/// removed one out.
+fn v26_collection_removed(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE collections ADD COLUMN removed_at INTEGER;")?;
     Ok(())
 }
 

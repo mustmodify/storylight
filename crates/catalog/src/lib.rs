@@ -585,6 +585,45 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
+    /// A collection's name and whether it is removed (#55), if the catalog has a row for `path`.
+    pub fn collection_state(&self, path: &str) -> Result<Option<(String, bool)>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT name, removed_at IS NOT NULL FROM collections WHERE path=?1 COLLATE NOCASE",
+                params![pathkey::canon_keep_case(path)],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Register a collection that is new (a row that exists is left as it is); false when it already existed.
+    pub fn collection_insert(&self, path: &str, name: &str, source: &str) -> Result<bool> {
+        let n = self.tx.execute(
+            "INSERT INTO collections(path,name,source) VALUES(?1,?2,?3) ON CONFLICT(path) DO NOTHING",
+            params![pathkey::canon_keep_case(path), name, source],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Remove a collection from the library without losing anything in it (`true`), or bring it back (`false`).
+    pub fn collection_set_removed(&self, path: &str, removed: bool) -> Result<()> {
+        self.tx.execute(
+            "UPDATE collections SET removed_at = CASE WHEN ?2 THEN unixepoch() ELSE NULL END WHERE path=?1 COLLATE NOCASE",
+            params![pathkey::canon_keep_case(path), removed],
+        )?;
+        Ok(())
+    }
+
+    /// Rename the collection row at `path`.
+    pub fn collection_set_name(&self, path: &str, name: &str) -> Result<()> {
+        self.tx.execute(
+            "UPDATE collections SET name=?2 WHERE path=?1 COLLATE NOCASE",
+            params![pathkey::canon_keep_case(path), name],
+        )?;
+        Ok(())
+    }
+
     /// A photo's hand score (#710), in hundredths, if it has one.
     pub fn score_of(&self, path: &str) -> Result<Option<u16>> {
         Ok(self
@@ -1820,11 +1859,31 @@ impl Catalog {
     /// Every collection the catalog knows: (path, name, source), insertion order.
     pub fn collections(&self) -> Result<Vec<(String, String, String, Option<String>)>> {
         let conn = self.reader();
-        let mut st = conn.prepare("SELECT path, name, source, cover_path FROM collections ORDER BY id")?;
+        let mut st = conn.prepare("SELECT path, name, source, cover_path FROM collections WHERE removed_at IS NULL ORDER BY id")?;
         let rows = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The collections that hold a raw photo whose camera info (the EXIF the library reads when a collection is opened) was
+    /// never stored: the paths a startup or an import should queue for their camera-info pass (#724). Raws only (a JPEG's
+    /// facts are not read, by design), and not a photo that failed to decode (it would be tried again every start for
+    /// nothing). In collection order, each once.
+    pub fn collections_lacking_camera_info(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT c.path, p.filename FROM photos p JOIN collections c ON c.id = p.collection_id
+             WHERE p.exif IS NULL AND p.decode_error IS NULL ORDER BY c.id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out: Vec<String> = Vec::new();
+        for (path, filename) in rows {
+            if ing::is_raw_path(Path::new(&filename)) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     /// Pin (or, with `None`, clear) the frame a collection's tile shows —
@@ -3121,7 +3180,7 @@ impl Catalog {
     pub fn collections_with_ids(&self) -> Result<Vec<(String, String, String)>> {
         let conn = self.reader();
         let mut st =
-            conn.prepare("SELECT uuid, path, name FROM collections ORDER BY id")?;
+            conn.prepare("SELECT uuid, path, name FROM collections WHERE removed_at IS NULL ORDER BY id")?;
         let rows = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

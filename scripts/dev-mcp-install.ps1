@@ -35,8 +35,8 @@
 #
 # Exit: 0 every target installed and verified, 1 no built server, 2 a target failed.
 param(
-    [string]$Exe = 'storylight-dev-mcp',            # or storylight-mcp, the relay (#709 F)
-    [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) "target\debug\$Exe.exe"),
+    [Alias('Exe')][string]$ExeName = 'storylight-dev-mcp',   # or storylight-mcp, the relay (#709 F). Not $Exe: PowerShell variables ignore case, and the loop's own $exe would overwrite it
+    [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) "target\debug\$ExeName.exe"),
     [string]$LocalAppData = $env:LOCALAPPDATA,   # tests point this at a throwaway folder
     [switch]$Worker,                              # internal: the part that runs outside the package
     [string]$ResultFile = ''
@@ -54,7 +54,7 @@ if (-not $Worker) {
     $log = "$tmp.log"; $res = "$tmp.exit"
     Remove-Item $log, $res -ErrorAction SilentlyContinue
     $self = (Resolve-Path -LiteralPath $PSCommandPath).Path
-    $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Worker -Exe `"$Exe`" -Source `"$Source`" -LocalAppData `"$LocalAppData`" -ResultFile `"$res`" > `"$log`" 2>&1"
+    $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Worker -Exe `"$ExeName`" -Source `"$Source`" -LocalAppData `"$LocalAppData`" -ResultFile `"$res`" > `"$log`" 2>&1"
     # Through cmd.exe, which does the redirect to the log the entry reads back.
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = "cmd.exe /c $cmd"; CurrentDirectory = (Split-Path -Parent $self) }
@@ -118,12 +118,12 @@ function Handshake([string]$exe) {
 }
 
 $wantSha = Sha $Source
-if ($Exe -eq 'storylight-dev-mcp') {
+if ($ExeName -eq 'storylight-dev-mcp') {
     $ver = (& $Source --version 2>&1) -join ' '
     $wantVersion = ($ver -replace '^storylight-dev\s+', '').Trim()
 } else {
     $wantVersion = (Handshake $Source).version   # the relay answers initialize without the app running
-    $ver = "$Exe $wantVersion"
+    $ver = "$ExeName $wantVersion"
 }
 Say "Source  : $Source"
 Say "Version : $ver"
@@ -146,7 +146,7 @@ foreach ($dir in $targets) {
     Say "== $dir"
     try {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $exe = Join-Path $dir "$Exe.exe"
+        $exe = Join-Path $dir "$ExeName.exe"
 
         # (Stale aside copies are deleted at the very end, only after every target verified.)
         Remove-Item -LiteralPath "$exe.new" -Force -ErrorAction SilentlyContinue
@@ -187,7 +187,7 @@ foreach ($dir in $targets) {
         elseif ($h.tools -ne $want.tools) { Fail "tools/list gave $($h.tools) tools, the build gives $($want.tools)" }
         else { Say "OK" }
     } catch {
-        Fail "$dir : $($_.Exception.Message)"
+        Fail "$dir : $($_.Exception.Message) (at $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
     }
 }
 
@@ -197,7 +197,7 @@ if ($failed -gt 0) { Say "$failed problem(s): not every target is verified; noth
 # Every target verified: now delete the aside copies (.old-*, .keep-*) that nothing runs
 # any more, and say which stay because a running server holds them.
 foreach ($dir in $targets) {
-    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$Exe.exe.old-*" -or $_.Name -like "$Exe.exe.keep-*" })) {
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$ExeName.exe.old-*" -or $_.Name -like "$ExeName.exe.keep-*" })) {
         if (IsLocked $old.FullName) { Say "kept    $($old.FullName) (a running server holds it)" }
         else { Remove-Item -LiteralPath $old.FullName -Force; Say "deleted $($old.FullName)" }
     }
