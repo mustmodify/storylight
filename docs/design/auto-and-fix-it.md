@@ -136,6 +136,20 @@ see.
 changes any individual value, it changes to read **"edited [show auto]"** —
 where `[show auto]` reveals what Auto had proposed.
 
+**Where it's stored (Tech Lead, 2026-10-10, #71):** an optional field on the
+photo's DevelopEdit, `auto: { proposed: {the 8 Auto sliders}, strength }`. It's
+written in the same change as the sliders, so undo and redo carry it, and
+there's no table or schema step.
+- `proposed` is the full-strength vector. Strength scales each slider from its
+  neutral, rounded as the slider rounds. "Edited" means any of the 8 differs
+  from round(proposed × strength).
+- After an edit, dragging strength re-applies the proposal to Auto's 8
+  sliders only, as one undo step. White balance and the other sliders stay as
+  they are. `[show auto]` reveals the proposal without applying it.
+- Auto again overwrites the field and Reset clears it. Per-stack Auto writes
+  the same proposal to every frame.
+- Copy and paste, presets and the sidecar's crs: mapping all leave it out.
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across
