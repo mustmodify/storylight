@@ -2972,13 +2972,13 @@ function scheduleAttention() {
   attentionTimer = setTimeout(publishLibraryAttention, ATTENTION_DEBOUNCE_MS);
 }
 
-function removeLoupe(keepPad) {
-  previewViewClose();
+function removeLoupe(keepColumn) {
+  previewViewClose(true);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
   document.body.classList.remove("loupe-open");
-  // the room under the grid goes, unless another stack is about to be put in the drawer (a scroll would be cut short)
-  if (!keepPad) padForDrawer();
+  // the stack column goes, unless another stack is about to be put in the drawer
+  if (!keepColumn) leaveStackColumn();
   openGrouping = null;
   openLoupeG = null;
   focusFile = null;
@@ -3006,107 +3006,179 @@ function markOpenStack(key) {
   if (el) el.classList.add("open-stack");
 }
 
-/// How long the collection's stack cards take to slide to their new places when the drawer opens, closes or moves (#668).
-const GRID_SLIDE_MS = 200;
+/// How long the stack cards take to shrink into the stack column, and the drawer to slide in (#705, was #668's slide).
+const SC_SLIDE_MS = 250;
 const prefersReducedMotion = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion)").matches);
 
-/// The element that scrolls `el` (the first scrolling ancestor), or null for the window.
-function scrollerOf(el) {
-  for (let p = el && el.parentElement; p; p = p.parentElement) {
-    const o = getComputedStyle(p).overflowY;
-    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
-  }
-  return null;
+/// The stack column (#705): opening a stack shrinks every stack card to half its width and half its height and
+/// stacks them one or two wide down the far left; the drawer takes the rest. These are the column's numbers.
+const SC_GAP_X = 18;
+const SC_GAP_Y = 26;
+const SC_PAD = 16;
+/// Room for the column's own scrollbar (a thin one), so the cards keep their padding beside it.
+const SC_SBAR = 10;
+/// Two cards wide when that column is at most this much of the Library view's width, else one (a first guess; JW judges it).
+const SC_MAX_FRAC = 0.22;
+/// The collection grid's own numbers (.groupings in ui/index.html): the gap, the smallest card, the wrap's padding.
+const SC_L1_GAP = 36;
+const SC_L1_MIN = 235;
+const SC_L1_WRAP_PAD = 52;
+
+/// The width of a stack card at level 1 on a Library view `viewW` wide: what `.groupings` makes of its content width.
+function level1CardWidth(viewW) {
+  const content = Math.min(viewW >= 1440 ? 1480 : 1100, viewW) - SC_L1_WRAP_PAD;
+  const min = Math.max(SC_L1_MIN, (content - 4 * SC_L1_GAP) / 5 - 1);
+  const n = Math.max(1, Math.floor((content + SC_L1_GAP) / (min + SC_L1_GAP)));
+  return (content - (n - 1) * SC_L1_GAP) / n;
 }
 
-/// Run `change` (a change of the room the grid has) so that the stack cards SLIDE to where it puts them instead of
-/// jumping (#668): FLIP, measure each card, change, then play each from where it was to where it is. While the grid
-/// is at the side the open stack keeps its row (the scroll follows the card when the narrower grid wraps it down) and
-/// at the bottom it keeps its column (only the room under the grid changes). Only the cards near the viewport are
-/// animated; with reduced motion nothing is.
-function reflowForDrawer(change, keepKey = openGrouping) {
-  const body = document.getElementById("library-body");
-  if (!body) return change();
+/// The column for cards `l1w` wide at level 1 on a view `viewW` wide: how many cards across, one card's width, the
+/// column's width.
+function stackColumnPlan(viewW, l1w) {
+  const card = l1w / 2;
+  const wide = (n) => n * card + (n - 1) * SC_GAP_X + 2 * SC_PAD + SC_SBAR;
+  const n = wide(2) <= viewW * SC_MAX_FRAC ? 2 : 1;
+  return { n, card, w: wide(n) };
+}
+
+/// Where the stack column and the drawer start: just under the crumbs.
+function stackColumnTop() {
+  const crumbs = document.getElementById("library-crumbs");
+  const r = crumbs && crumbs.getBoundingClientRect();
+  return r ? Math.max(0, Math.round(r.bottom + 8)) : 0;
+}
+
+/// While the stacks are a column: { l1, sb, viewScroll } (a card's width at level 1, the view's scrollbar, where the
+/// view was scrolled); null at level 1.
+let stackCol = null;
+
+function setStackColumnVars(l1) {
+  const plan = stackColumnPlan(views.library.offsetWidth, l1);
+  const st = document.body.style;
+  st.setProperty("--sc-n", String(plan.n));
+  st.setProperty("--sc-card", `${plan.card}px`);
+  st.setProperty("--sc-w", `${plan.w}px`);
+  st.setProperty("--sc-pad", `${SC_PAD}px`);
+  st.setProperty("--sc-gap-x", `${SC_GAP_X}px`);
+  st.setProperty("--sc-gap-y", `${SC_GAP_Y}px`);
+  st.setProperty("--sc-top", `${stackColumnTop()}px`);
+  return plan;
+}
+
+/// The cards near the viewport and where they are, for the slide.
+function cardRects() {
   const near = (r) => r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
   const first = new Map();
-  for (const card of body.querySelectorAll(".grouping")) {
+  for (const card of document.querySelectorAll("#library-body .grouping")) {
     const r = card.getBoundingClientRect();
     if (near(r)) first.set(card, r);
   }
-  const open = keepKey && body.querySelector(`.grouping[data-key="${CSS.escape(keepKey)}"]`);
-  const openTop = open ? open.getBoundingClientRect().top : 0;
-  change();
-  if (open && first.has(open)) {
-    const dy = open.getBoundingClientRect().top - openTop;
-    if (Math.abs(dy) > 1) {
-      const s = scrollerOf(open);
-      if (s) s.scrollBy(0, dy);
-      else window.scrollBy(0, dy);
-    }
-  }
-  if (prefersReducedMotion() || !first.size) return;
-  for (const [card, a] of first) {
-    const b = card.getBoundingClientRect();
+  return first;
+}
+
+/// Play each element in `first` from the box it had to the box it has now: a translate and a scale (FLIP). Reduced
+/// motion plays nothing.
+function flipFrom(first, ms = SC_SLIDE_MS) {
+  if (prefersReducedMotion()) return;
+  for (const [el, a] of first) {
+    const b = el.getBoundingClientRect();
+    if (!(b.width > 0) || !(b.height > 0)) continue;
     const dx = a.left - b.left;
     const dy = a.top - b.top;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-    card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: GRID_SLIDE_MS, easing: "ease-out" });
+    const sx = a.width / b.width;
+    const sy = a.height / b.height;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
+    el.animate(
+      [{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transformOrigin: "0 0", transform: "none" }],
+      { duration: ms, easing: "ease-out" }
+    );
   }
 }
 
-/// Room under the grid as tall as the drawer, so the last stacks can be scrolled up above it. Where the drawer is
-/// docked at the side the collection keeps the rest of the width instead. The cards slide to their new places.
-function padForDrawer(keepKey = openGrouping) {
+/// The drawer's frames and where they are, for the move between the drawer and the frame column.
+function frameRects(loupe) {
+  const m = new Map();
+  for (const fig of loupe.querySelectorAll(".frame-grid figure")) {
+    if (fig.classList.contains("filtered-out") || fig.classList.contains("winnow-off")) continue;
+    m.set(fig, fig.getBoundingClientRect());
+  }
+  return m;
+}
+function flipFrames(loupe, first) {
+  const near = new Map();
+  for (const [fig, r] of first) if (r.bottom > -40 && r.top < window.innerHeight + 120) near.set(fig, r);
+  flipFrom(near);
+}
+
+/// Level 1 to 2: every stack card shrinks and slides into the column at the left, together with the drawer sliding in.
+function enterStackColumn() {
+  if (stackCol) return;
   const body = document.getElementById("library-body");
-  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+  const view = views.library;
   if (!body) return;
-  const left = !loupe ? "" : loupe.classList.contains("pv-side") ? `${Math.round(loupe.getBoundingClientRect().width) + 16}px` : "";
-  const bottom = !loupe ? "" : loupe.classList.contains("pv-side") ? "" : `${Math.round(loupe.getBoundingClientRect().height) + 24}px`;
-  if (body.style.paddingLeft === left && body.style.paddingBottom === bottom) return;
-  reflowForDrawer(() => {
-    body.style.paddingLeft = left;
-    body.style.paddingBottom = bottom;
-  }, keepKey);
+  const stackTile = body.querySelector(".grouping .stack");
+  const sb = view.offsetWidth - view.clientWidth;
+  const l1 = stackTile ? stackTile.getBoundingClientRect().width : level1CardWidth(view.offsetWidth - sb);
+  const first = cardRects();
+  stackCol = { l1, sb, viewScroll: view.scrollTop };
+  document.body.classList.add("stack-col");
+  view.scrollTop = 0; // the crumbs come back into view: the column starts under them
+  setStackColumnVars(l1);
+  scrollColumnToOpenStack();
+  flipFrom(first);
 }
 
-/// Scroll the collection so the open stack's card sits above the drawer (the drawer covers the bottom of the grid).
-function scrollOpenStackIntoView() {
-  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
-  const card = openGrouping && document.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
-  if (!loupe || !card) return;
-  padForDrawer();
-  // Docked at the side the drawer covers none of the grid: the open stack stays in its row (padForDrawer keeps it
-  // there) and nothing scrolls it above the drawer (#668).
-  if (loupe.classList.contains("pv-side")) return;
-  const gap = 16;
-  const over = card.getBoundingClientRect().bottom - (loupe.getBoundingClientRect().top - gap);
-  if (over <= 0) return;
-  for (let el = card.parentElement; el; el = el.parentElement) {
-    const o = getComputedStyle(el).overflowY;
-    if ((o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight) {
-      el.scrollBy(0, over);
-      return;
-    }
-  }
-  window.scrollBy(0, over);
+/// Level 2 to 1: the cards grow back into the grid and the collection is where it was scrolled to.
+function leaveStackColumn() {
+  if (!stackCol) return;
+  const first = cardRects();
+  const { viewScroll } = stackCol;
+  stackCol = null;
+  document.body.classList.remove("stack-col");
+  const st = document.body.style;
+  for (const k of ["--sc-n", "--sc-card", "--sc-w", "--sc-pad", "--sc-gap-x", "--sc-gap-y", "--sc-top"]) st.removeProperty(k);
+  views.library.scrollTop = viewScroll;
+  flipFrom(first);
 }
+
+/// The column scrolls on its own: the open stack's card is brought to the middle of it, on an open and after every switch.
+function scrollColumnToOpenStack() {
+  const body = document.getElementById("library-body");
+  const card = openGrouping && body && body.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
+  if (!card || !stackCol) return;
+  const room = body.clientHeight - card.offsetHeight;
+  body.scrollTop = Math.max(0, card.offsetTop - body.offsetTop - room / 2);
+}
+
+window.addEventListener("resize", () => {
+  if (!stackCol) return;
+  const view = views.library;
+  setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
+  placePreviewView();
+});
 
 function closeLoupe() {
-  const closing = openGrouping; // the stack that was open keeps its row as the grid widens again (#668)
-  previewViewClose();
+  const l = document.querySelector(".stack-loupe");
+  if (l) {
+    // the drawer leaves where it is (the columns have gone when it has finished sliding out)
+    const r = l.getBoundingClientRect();
+    l.style.left = `${Math.round(r.left)}px`;
+    l.style.width = `${Math.round(r.width)}px`;
+    l.style.right = "auto";
+  }
+  previewViewClose(true);
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
-  const l = document.querySelector(".stack-loupe");
   clearFrameSelection();
   markOpenStack(null);
   switchSeq++; // a switch still fading out does not open anything after this
   switchTarget = null;
   document.body.classList.remove("loupe-open");
-  setTimeout(padForDrawer, 450); // when the drawer has left (it slides out)
   openGrouping = null;
   focusFile = null;
   loupeFrames = [];
   publishOpenStack(null);
+  leaveStackColumn(); // the cards grow back as the drawer leaves
   // Restore the two-level crumb.
   if (openCollection) {
     $("library-crumbs").innerHTML =
@@ -3115,7 +3187,6 @@ function closeLoupe() {
   }
   if (l) {
     l.classList.add("leaving");
-    padForDrawer(closing); // the cards slide back as the drawer leaves, not when it has gone (#668)
     l.addEventListener("transitionend", () => l.remove(), { once: true });
     setTimeout(() => l.remove(), 400); // fallback if the transition never fires
   }
@@ -3129,79 +3200,7 @@ function closeLoupe() {
 
 // ---- drawer (stack loupe) sizing: aspect-aware justified layout + resize -----
 
-// Persisted drawer height. Per stack (JW: "the stack should remember its drawer
-// size"), falling back to the last size the user set for any stack, then the CSS
-// default. localStorage is a per-viewer convenience — nothing catalog-side.
-const LOUPE_H_KEY = "storylight.loupeH";
-function storedLoupeH(stackId) {
-  try {
-    const per = stackId && localStorage.getItem(`${LOUPE_H_KEY}:${stackId}`);
-    if (per) return +per;
-    const last = localStorage.getItem(`${LOUPE_H_KEY}:last`);
-    if (last) return +last;
-  } catch (e) {}
-  return null;
-}
-function saveLoupeH(stackId, h) {
-  try {
-    if (stackId) localStorage.setItem(`${LOUPE_H_KEY}:${stackId}`, String(h));
-    localStorage.setItem(`${LOUPE_H_KEY}:last`, String(h));
-  } catch (e) {}
-}
-function clampLoupeH(h) {
-  return Math.max(260, Math.min(Math.round(h), Math.round(window.innerHeight * 0.9)));
-}
-
-// Grab-bar drag on the drawer's top edge: sets an inline height (overriding the
-// CSS default), relayouts the frames live, and remembers the size on release.
-function wireLoupeResize(loupe, stackId, keepHeight) {
-  const handle = loupe.querySelector(".loupe-resize");
-  if (!handle) return;
-  // A switch from another stack keeps the drawer's height (#655); a fresh open takes the stack's remembered one.
-  const stored = keepHeight ? null : storedLoupeH(stackId);
-  if (keepHeight) loupe.style.height = Math.round(keepHeight) + "px";
-  else if (stored) loupe.style.height = clampLoupeH(stored) + "px";
-  let dragging = false;
-  // Where the bar was grabbed (px below the drawer's top edge) and where the drawer's bottom is: the top edge stays
-  // under the pointer by that much, so the first move does not jump by where on the bar it was grabbed (#654).
-  let grab = 0;
-  let bottom = 0;
-  handle.addEventListener("pointerdown", (e) => {
-    // Full height is a CSS !important 100vh: a drag would store an inline
-    // height that is hidden now and surprises the next normal open.
-    if (loupe.classList.contains("full")) return;
-    const r = loupe.getBoundingClientRect();
-    grab = e.clientY - r.top;
-    bottom = r.bottom;
-    dragging = true;
-    try { handle.setPointerCapture(e.pointerId); } catch (er) {}
-    loupe.style.transition = "none";
-    e.preventDefault();
-    e.stopPropagation(); // the press is the bar's: nothing behind it (the selection rectangle) starts from it
-  });
-  handle.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    // A move with no button down means the release was missed (the capture was taken, or the button let go outside
-    // the window): the drag is over, or the drawer would go on following the mouse over the bar.
-    if (e.buttons === 0) {
-      end(e);
-      return;
-    }
-    loupe.style.height = clampLoupeH(bottom - (e.clientY - grab)) + "px";
-    layoutDrawer();
-  });
-  const end = (e) => {
-    if (!dragging) return;
-    dragging = false;
-    try { handle.releasePointerCapture(e.pointerId); } catch (er) {}
-    loupe.style.transition = "";
-    saveLoupeH(stackId, parseInt(loupe.style.height, 10) || clampLoupeH(320));
-    layoutDrawer();
-  };
-  handle.addEventListener("pointerup", end);
-  handle.addEventListener("pointercancel", end);
-  handle.addEventListener("lostpointercapture", end);
-}
+// ---- drawer (stack loupe) sizing: aspect-aware justified layout ---------------
 
 // Each frame's true aspect, for the justified-rows layout.
 //
@@ -3257,19 +3256,6 @@ function stackUtilitiesCardHtml(g) {
       : "");
 }
 
-/// The size button's icon and words follow the dock (#672): at the bottom it makes the drawer full height; docked at
-/// the side, where it already is full height, it makes it full width.
-function paintFullButton(loupe) {
-  const btn = loupe.querySelector('[data-act="full"]');
-  if (!btn) return;
-  const full = loupe.classList.contains("full");
-  const side = loupe.classList.contains("pv-side");
-  btn.textContent = side ? (full ? "←" : "→") : full ? "↓" : "↑";
-  btn.title = side
-    ? full ? "Restore the stack width" : "Make the stack full width"
-    : full ? "Restore the stack height" : "Make the stack full height";
-}
-
 /// How far the right edge of `els` (the photos or tiles of a screen) ends from the right edge of `box`: where the
 /// screen's right-aligned chrome ends (STYLE.md "Screen layout": lined up with the right-most photo, not the panel's
 /// edge; #672, #673). Never so far in that the row cannot hold `keep` pixels of its own (a narrow panel whose widest
@@ -3300,16 +3286,37 @@ function alignDrawerChrome() {
   const loupe = document.querySelector(".stack-loupe");
   const grid = loupe && loupe.querySelector(".frame-grid");
   if (!loupe || !grid) return;
-  paintFullButton(loupe);
   const photos = [...grid.children].filter((el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out") && !el.classList.contains("winnow-off"));
-  // the name row must keep room for its title and buttons (a narrow side drawer whose widest row is narrower than it)
+  // the name row must keep room for its title and buttons (a narrow frame column whose widest row is narrower than it)
   loupe.style.setProperty("--chrome-inset", `${rightmostInset(loupe.getBoundingClientRect(), photos, 200)}px`);
+}
+
+/// A shrunk stack card's width (and height: the tile is square), 0 at level 1.
+function stackColumnCardWidth() {
+  const tile = document.querySelector("body.stack-col #library-body .grouping .stack");
+  const w = tile ? tile.getBoundingClientRect().width : parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+  return w;
 }
 
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
-  placePreviewView(); // the drawer's side or bottom decides the room the frames have
+  placePreviewView(); // the drawer's width (the frame column, at level 3) decides where the picture starts
+  // Level 3: the frames are one column, each one shrunk-stack-card wide, in stack order.
+  if (previewViewIsOpen()) {
+    grid.classList.remove("winnow");
+    grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
+    const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
+    const cardW = stackColumnCardWidth();
+    for (const fig of colFigs) {
+      const ar = Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5));
+      fig.style.width = Math.floor(cardW) + "px";
+      fig.style.height = Math.floor(cardW / ar) + "px";
+    }
+    fitDrawerTiles(grid);
+    alignDrawerChrome();
+    return;
+  }
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
   if (winnowLayout(grid)) {
     fitDrawerTiles(grid);
@@ -3336,12 +3343,15 @@ function layoutDrawer() {
   const avgAr = ars.reduce((a, b) => a + b, 0) / N || 1.5;
   // Target tile height so the frames roughly fill the visible drawer area.
   let target = Math.sqrt((W * availH) / (N * avgAr));
-  target = Math.max(110, Math.min(target, availH, 560));
+  // A photo in the drawer is at least 1.5 x the height of a shrunk stack card, at every size, so it is clear which is
+  // the thing being looked at (#705); a stack with too many photos for that scrolls.
+  const floorH = Math.max(110, 1.5 * stackColumnCardWidth());
+  target = Math.max(floorH, Math.min(target, availH, 560));
   // Size picker: S is the fit above; L is a tier above the fit (at least the
   // collection's stack-tile edge, 210px, see .groupings, but with true aspect),
   // never taller than the visible area; M is halfway. A small stack's fit is
   // already near the 210 edge, so L must grow from the fit, not cap at 210.
-  const large = Math.min(availH, Math.max(210, target * 1.5));
+  const large = Math.min(Math.max(availH, floorH), Math.max(210, target * 1.5));
   if (loupeSize === "l") target = large;
   else if (loupeSize === "m") target = (target + large) / 2;
   let i = 0;
@@ -3351,7 +3361,8 @@ function layoutDrawer() {
     let rowH = W / sumAr;
     let partial;
     if (loupeSize === "s") {
-      while (rowH > target && j + 1 < N) {
+      // (and never one that would take the photos below the floor: a stack column's 1.5 x rule)
+      while (rowH > target && j + 1 < N && (W - GAP * (j + 1 - i)) / (sumAr + ars[j + 1]) >= floorH) {
         j++;
         sumAr += ars[j];
         rowH = (W - GAP * (j - i)) / sumAr;
@@ -3520,7 +3531,7 @@ function goToStack(dir) {
     // the drawer behind is switched at once (no fade, nothing to see), then full-view opens on the photo it landed on
     // there, so Back returns to this stack's drawer
     fullViewClose(false);
-    const keep = { height: prev ? prev.getBoundingClientRect().height : 320, full: !!prev && prev.classList.contains("full"), focus, instant: true };
+    const keep = { focus, instant: true };
     expandStack(target, null, keep);
     const shown = loupeFrames.filter((f) => !isIgnored(f) && framePasses(f.path));
     const photo = focus === "last" ? shown[shown.length - 1] : shown[0];
@@ -3646,7 +3657,7 @@ function switchStack(g, prev, extra) {
     if (mine !== switchSeq) return; // a newer click took over, or the drawer was closed
     const now = document.querySelector(".stack-loupe:not(.leaving)");
     if (!now) return;
-    const keep = { height: now.getBoundingClientRect().height, full: now.classList.contains("full"), ...(extra || {}) };
+    const keep = { ...(extra || {}) };
     switchTarget = null;
     expandStack(g, null, keep);
   }, SWITCH_OUT_MS);
@@ -3664,7 +3675,8 @@ function expandStack(g0, stackEl, keep) {
   }
   // Another stack is open: the drawer stays and changes its contents (#655).
   if (!keep && prev && openGrouping) {
-    if (switchTarget !== g.key) switchStack(g, prev);
+    // preview-view stays open (level 3) on the new stack's first photo; at level 2 it stays closed (#705)
+    if (switchTarget !== g.key) switchStack(g, prev, previewViewIsOpen() ? { preview: true, focus: "first" } : undefined);
     return;
   }
   removeLoupe(true);
@@ -3686,9 +3698,9 @@ function expandStack(g0, stackEl, keep) {
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
-  const rect = stackEl && !keep ? stackEl.getBoundingClientRect() : null;
   markOpenStack(g.key);
   document.body.classList.add("loupe-open");
+  enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
   const title = g.name || timeRange(g.start, g.end);
   slog(`open stack: ${title} (${g.count} frames)`);
@@ -3702,9 +3714,8 @@ function expandStack(g0, stackEl, keep) {
 
   const loupe = document.createElement("div");
   // a switch puts the new stack in the drawer as it was: no slide in, the same height, the photos faded in below
-  loupe.className = keep ? `stack-loupe${keep.full ? " full" : ""}` : "stack-loupe entering";
+  loupe.className = keep ? "stack-loupe" : "stack-loupe entering";
   loupe.innerHTML = `
-    <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
       <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
            metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
@@ -3712,7 +3723,6 @@ function expandStack(g0, stackEl, keep) {
         <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
         <span style="flex:1"></span>
-        <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
         <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
       </div>
       <div class="loupe-row loupe-meta">
@@ -3735,8 +3745,6 @@ function expandStack(g0, stackEl, keep) {
     <div class="loupe-scroll">${framePanel(gd)}</div>
     <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>`;
   document.getElementById("view-library").appendChild(loupe);
-  previewViewDock(loupe, g); // where preview-view will be, from the start (#656)
-  wireLoupeResize(loupe, g.uuid || g.key, keep && keep.height);
   winnowMount(loupe, g);
   if (keep && !keep.instant) {
     // the new photos start faded out; they fade in once the first screenful of tiles has loaded
@@ -3755,7 +3763,8 @@ function expandStack(g0, stackEl, keep) {
   }
 
   const panel = loupe.querySelector(".frame-panel");
-  loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
+  // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
+  loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupe());
   wireHeaderMenus(loupe);
   loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
   const sizeBtns = loupe.querySelectorAll(".size-btn");
@@ -3767,13 +3776,6 @@ function expandStack(g0, stackEl, keep) {
     layoutDrawer();
   });
   paintSize();
-  const fullBtn = loupe.querySelector('[data-act="full"]');
-  fullBtn.onclick = () => {
-    loupe.classList.toggle("full");
-    paintFullButton(loupe);
-    layoutDrawer();
-  };
-  paintFullButton(loupe);
   // Click the title to name/rename the stack — the same act as on the grid.
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {
@@ -3799,7 +3801,7 @@ function expandStack(g0, stackEl, keep) {
   // (idempotent + cached; paints when the pass finishes).
   if (!Object.keys(qualityScores).length) ensureQuality(openCollection.path);
 
-  scrollOpenStackIntoView(); // the card of the open stack above the drawer, on a fresh open and after each switch
+  scrollColumnToOpenStack(); // the open stack's card in view in the column, on a fresh open and after each switch
   if (keep && keep.focus) {
     // the photo it landed on is the one shown focused, in view; preview-view, if it was showing, shows it (#657)
     paintFrameSelection(panel);
@@ -3808,36 +3810,8 @@ function expandStack(g0, stackEl, keep) {
     const landed = loupeFrames.find((f) => f.filename === focusFile);
     if (keep.preview && landed) previewViewOpen(landed.path, g);
   }
-  // Fly-out: FLIP the on-screen figures from the stack's rect into their cells.
-  requestAnimationFrame(() => {
-    loupe.classList.remove("entering");
-    if (rect) {
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      let stagger = 0;
-      panel.querySelectorAll("figure").forEach((fig) => {
-        const fr = fig.getBoundingClientRect();
-        if (fr.top > window.innerHeight + 120 || fr.bottom < -40) return; // below the fold
-        const dx = cx - (fr.left + fr.width / 2);
-        const dy = cy - (fr.top + fr.height / 2);
-        fig.style.transition = "none";
-        fig.style.transform = `translate(${dx}px, ${dy}px) scale(.1)`;
-        fig.style.opacity = "0";
-        requestAnimationFrame(() => {
-          fig.style.transition =
-            `transform .44s cubic-bezier(.2,.75,.25,1) ${stagger}ms, opacity .28s ease ${stagger}ms`;
-          fig.style.transform = "";
-          fig.style.opacity = "";
-          fig.addEventListener(
-            "transitionend",
-            () => { fig.style.transition = ""; fig.style.transform = ""; fig.style.opacity = ""; },
-            { once: true }
-          );
-        });
-        stagger += 10;
-      });
-    }
-  });
+  // the drawer slides in from the right (its `entering` class comes off a frame later)
+  requestAnimationFrame(() => loupe.classList.remove("entering"));
 }
 
 // --- pick / reject flags ------------------------------------------------
@@ -4887,6 +4861,8 @@ function wireStackDrag(g0, stack) {
   // a drawer, so open the frame straight into Develop; a real stack flies open
   // into the loupe. (#129)
   stack.addEventListener("dblclick", () => {
+    // with a stack open the cards are the stack column, where a click already switches: no second act (#705)
+    if (document.body.classList.contains("stack-col")) return;
     const g = cur();
     if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
     else expandStack(g, stack);
@@ -5626,7 +5602,8 @@ document.addEventListener(
     }
     const body = target.closest("#library-body");
     const grid = body && body.querySelector(".groupings");
-    if (grid && !target.closest(".collection-head")) {
+    // no rectangle in the stack column (#705): its cards are too small to aim at, a click selects
+    if (grid && !target.closest(".collection-head") && !document.body.classList.contains("stack-col")) {
       // The grid is found again each time: the press that starts the rectangle may close the drawer, and the grid
       // is drawn again when it does (#644), so the element at the press is gone by the first move.
       const nowGrid = () => body.querySelector(".groupings") || grid;
@@ -5664,7 +5641,7 @@ document.addEventListener(
   let rb = null;
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest("input, textarea, button, a, select, .loupe-resize")) return; // the drawer's grab bar is not empty space (#654)
+    if (e.target.closest("input, textarea, button, a, select")) return;
     const ctx = contextFor(e.target);
     if (!ctx || e.target.closest(ctx.tileSelector)) return;
     const sc = scrollerOf(ctx);
