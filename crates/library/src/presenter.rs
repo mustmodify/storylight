@@ -1699,6 +1699,10 @@ mod tests {
     #[test]
     fn the_corner_darkness_has_its_own_row_under_details() {
         let mut m = measured();
+        let num = |r: &Row| match &r.value {
+            Some(Value::Num(n)) => *n,
+            v => panic!("{v:?}"),
+        };
         let row_of = |m: Measured| {
             let r = report(m);
             let light = sec(&r, "light");
