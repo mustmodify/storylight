@@ -2744,14 +2744,14 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             }
             // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
             if let Some(results) = reply.get("results").and_then(Value::as_array) {
-                let weak = reply.get("couldnt_match").and_then(Value::as_u64).unwrap_or(0);
+                let line = reply.get("line").and_then(Value::as_str).unwrap_or("");
                 let head = if dry_run {
-                    format!("Dry run of the preset \"{name}\" (it matches a look; nothing was written): {} photo(s), {weak} could not fully match.", results.len())
+                    format!("Dry run of the preset \"{name}\" (it carries a look; nothing was written): {} photo(s): {line}.", results.len())
                 } else {
-                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s), matching its look; {weak} could not fully match. ONE undoable step in the library history (history_undo, no scope).", names.len())
+                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope).", names.len())
                 };
                 let body = serde_json::to_string_pretty(results).map_err(|e| e.to_string())?;
-                return Ok(text_reply(format!("{head} Per photo: the settings put on it, the residual (mean colour difference from the look; under 5 is a match) and whether it matched:\n{body}")));
+                return Ok(text_reply(format!("{head} Per photo: how it was treated (`how`: matched = it was in the source's light, so Light and Colour were solved to what the source's edit changed; copied = other light, so the saved values were put on it, scaled by the strength; skipped = the result would come out flat (its tonal range a good deal narrower than the source's: `tonal_range_vs_source` under 0.85), so nothing was put on it), the cast gap between its neutral look and the source's that decided it (`cast_gap`), the settings put on it, and for a matched one the residual (mean colour difference from the look; under 5 is a match):\n{body}")));
             }
             Ok(text_reply(if changed == 0 {
                 format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())

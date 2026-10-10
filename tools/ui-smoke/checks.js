@@ -592,7 +592,7 @@
       ok("...as a sheet over the window", !!el && !el.hidden && getComputedStyle(el).position === "fixed" && document.body.classList.contains("fullview-open"));
       const pic = el.querySelector(".fv-pic");
       ok("...showing the rendered picture of that photo, with the thumbnail under it until it arrives",
-        pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
+        pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
       ok("...and says where it is in the stack", el.querySelector(".fv-pos").textContent === "2 of 3" && el.querySelector(".fv-name").textContent === "b.cr3");
 
       press("ArrowRight");
@@ -1333,6 +1333,8 @@
     ok("a 210 px stack card wants 256 at 1x and 420 at 2x", thumbPxFor(210, 210, 1) === 256 && thumbPxFor(210, 210, 2) === 420);
     ok("an unknown size is the old 320", thumbPxFor(0, 0) === 320);
     ok("the default tile is never below 320", tileDefaultPx() >= 320 && thumbSrc("E:/x/a.cr3").includes("px=" + tileDefaultPx()));
+    // #264: a photo has one address however its path is spelled (the catalog's key, or a scan's case-keeping path)
+    ok("a photo's thumbnail, rendered picture and window are each one address, whatever the case of its path", thumbSrc("E:/Photo/A.CR3", 320) === thumbSrc("e:/photo/a.cr3", 320) && renderedSrc("E:/Photo/A.CR3") === renderedSrc("e:/photo/a.cr3") && renderedWindowSrc("E:/Photo/A.CR3", [0, 0, 1, 1]) === renderedWindowSrc("e:/photo/a.cr3", [0, 0, 1, 1]), thumbSrc("E:/Photo/A.CR3", 320) + " | " + thumbSrc("e:/photo/a.cr3", 320));
     ok("size 0 is the rendered picture", tileSrc("E:/x/a.cr3", 0).startsWith("http://rendered.localhost/") && tileSrc("E:/x/a.cr3", 640).startsWith("http://thumb.localhost/"));
 
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
@@ -1392,7 +1394,7 @@
       ok("the full-resolution window reaches a margin past the view", dw.every((v, i) => Math.abs(v - [0.36, 0.36, 0.28, 0.28][i]) < 1e-9), JSON.stringify(dw));
       ok("...and stops at the picture's edge", JSON.stringify(fullViewDeepWindow([0, 0, 0.1, 0.1]).map((v) => +v.toFixed(6))) === "[0,0,0.12,0.12]");
       ok("a window covers a view inside it and not one that has moved out", fullViewCovers(dw, [0.4, 0.4, 0.2, 0.2]) && !fullViewCovers(dw, [0.45, 0.4, 0.2, 0.2]) && !fullViewCovers(null, [0, 0, 1, 1]));
-      ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=E%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
+      ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=e%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
       const at = fullViewPointAt(fullViewTransform(1200, 800, 1.5, 1, 0.5, 0.5), 600, 400);
       ok("the window's centre is the picture's centre at any zoom", Math.abs(at.x - 0.5) < 1e-9 && Math.abs(at.y - 0.5) < 1e-9);
       ok("2560 px of an 8192 px photo reads 31%", fullViewPercent(2560, 8192) === "31%");
@@ -1531,7 +1533,7 @@
 
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
-      ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
+      ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
       const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
       ok("...the picture takes the rest of the screen, right of the drawer, which is now the frame column",
         Math.abs(p.left - r.right) <= 1 && p.width > 0 && Math.abs(p.right - views.library.getBoundingClientRect().right) <= 1, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
@@ -8437,7 +8439,7 @@
         for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
         ok("clicks in a row make one request, not one each", fullView.deepAsks === 0 && fullView.deepTimer !== null);
         await wait(120);
-        ok("a rested view asks for the window of the photo in view, at 1:1", fullView.deepAsks === 1 && fullView.deepUrl.includes("win=") && fullView.deepUrl.includes(encodeURIComponent(frames[0].path)), fullView.deepUrl);
+        ok("a rested view asks for the window of the photo in view, at 1:1", fullView.deepAsks === 1 && fullView.deepUrl.includes("win=") && fullView.deepUrl.includes(encodeURIComponent(pathKey(frames[0].path))), fullView.deepUrl);
         // As if it had arrived: the window is now the one drawn.
         fullView.deep = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
         const w = fullView.deep.slice();
@@ -10368,7 +10370,7 @@
       showView("analysis");
       await new Promise((r) => setTimeout(r, 30));
       ok("it asks for the report of the photo Develop has open", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
-      ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
+      ok("...shows the photo on the left", /e%3A%2Fphotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
       ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
       ok("a graded measure that could not be measured shows a dash for its grade", cell("blown_share", ".an-grade") === "\u2014");

@@ -269,6 +269,51 @@ pub fn reset_matched(p: &mut PipelineParams) {
     }
 }
 
+/// The gap between two photos' NEUTRAL casts (a*, b*, as `hypot`) under which they are "in the same light" (#685,
+/// measured on JW's edits: 1.0 sat on a plateau of 0.5 to 1.0 on one set and did no harm on a second; a gate on the
+/// lightness gap did harm). Applying a preset carries the look over inside it and copies the numbers outside it.
+pub const SAME_LIGHT_CAST_GAP: f32 = 1.0;
+
+/// The tonal range of a look: L* at the 95th percentile less L* at the 5th.
+pub fn tonal_spread(t: &LookTargets) -> f32 {
+    t.light.lstar_p[7] - t.light.lstar_p[1]
+}
+
+/// A preset's result whose tonal range is under this share of the source's (it comes out flat, "dull") is not put on the
+/// photo (#685). JW rated 12 of the Camille pairs by eye: the four he called dull land at 0.30, 0.39, 0.76 and 0.79 of
+/// the source's range; the seven he called great or eh land at 0.93 to 1.09; one he called "somewhat interesting" lands at
+/// 0.69 (a dark frame) and is skipped too. Twelve photos: a candidate rule to be tried on more.
+///
+/// OFF (0.0): on the Pisgah set, where one preset sits on every frame and copying is exactly right, the rule would have
+/// skipped 6 of 22 pairs (ratios 0.56 to 0.73: scenes with a flat light against a source with a wide one). A rule that
+/// costs exact copies is not shipped; every result still reports `tonal_range_vs_source` so ratings can be collected
+/// (Pier Prom next). Raise this to turn it on.
+pub const FLATTER_THAN_SOURCE: f32 = 0.0;
+
+/// How far apart the casts of two looks are: the distance between their (a*, b*) points.
+pub fn cast_gap(a: &LookTargets, b: &LookTargets) -> f32 {
+    ((a.colour.cast_a - b.colour.cast_a).powi(2) + (a.colour.cast_b - b.colour.cast_b).powi(2)).sqrt()
+}
+
+/// The look a target photo should reach when it takes what a source's edit CHANGED, not the source's picture:
+/// `neutral_t + (developed_s - neutral_s)`, kept in range. The face target is dropped (a face is not in both).
+pub fn relative_targets(neutral_t: &LookTargets, neutral_s: &LookTargets, developed_s: &LookTargets) -> LookTargets {
+    let mut t = *neutral_t;
+    t.colour.cast_a += developed_s.colour.cast_a - neutral_s.colour.cast_a;
+    t.colour.cast_b += developed_s.colour.cast_b - neutral_s.colour.cast_b;
+    t.colour.chroma_mean = (t.colour.chroma_mean + developed_s.colour.chroma_mean - neutral_s.colour.chroma_mean).max(0.0);
+    t.colour.chroma_p90 = (t.colour.chroma_p90 + developed_s.colour.chroma_p90 - neutral_s.colour.chroma_p90).max(0.0);
+    for k in 0..9 {
+        t.light.lstar_p[k] = (t.light.lstar_p[k] + developed_s.light.lstar_p[k] - neutral_s.light.lstar_p[k]).clamp(0.0, 100.0);
+    }
+    for k in 1..9 {
+        t.light.lstar_p[k] = t.light.lstar_p[k].max(t.light.lstar_p[k - 1]);
+    }
+    t.light.clip_white = (t.light.clip_white + developed_s.light.clip_white - neutral_s.light.clip_white).clamp(0.0, 1.0);
+    t.light.face_lstar = None;
+    t
+}
+
 /// What a solve found.
 #[derive(Clone, Copy, Debug)]
 pub struct Solved {
@@ -510,6 +555,40 @@ mod tests {
         near(b, 0.0, 0.05, "black b*");
         // sRGB 119 grey is L* 50 (the middle of the scale).
         near(srgb8_to_lab(119, 119, 119)[0], 50.0, 0.3, "grey L*");
+    }
+
+    /// A relative target is the target's own neutral look moved by what the source's edit changed.
+    #[test]
+    fn a_relative_target_is_the_targets_neutral_plus_what_the_source_edit_changed() {
+        let grey = |tone: [u8; 3]| measure(&flat(32, 32, tone), 32, 32, None);
+        let (nt, ns, ds) = (grey([100, 100, 100]), grey([119, 119, 119]), grey([140, 140, 140]));
+        let rel = relative_targets(&nt, &ns, &ds);
+        // The source's edit lifted it by (L* of 140 - L* of 119); the target's own neutral is lower, and moves by the same.
+        let lift = ds.light.lstar_p[4] - ns.light.lstar_p[4];
+        near(rel.light.lstar_p[4], nt.light.lstar_p[4] + lift, 0.01, "median L*");
+        assert!(rel.light.lstar_p.windows(2).all(|w| w[0] <= w[1]), "the percentiles stay in order");
+        assert_eq!(rel.light.face_lstar, None);
+        // Nothing changed: the target keeps its own look.
+        let same = relative_targets(&nt, &ns, &ns);
+        near(same.light.lstar_p[4], nt.light.lstar_p[4], 0.001, "no change");
+        // Colour: a source edit that warmed its cast by +4 b* warms the target's by +4.
+        let mut warm = ns;
+        warm.colour.cast_b += 4.0;
+        near(relative_targets(&nt, &ns, &warm).colour.cast_b, nt.colour.cast_b + 4.0, 0.001, "cast b*");
+    }
+
+    /// The same-light gate is the distance between the two casts.
+    #[test]
+    fn the_cast_gap_is_the_distance_between_two_casts() {
+        let mut a = measure(&flat(8, 8, [119, 119, 119]), 8, 8, None);
+        let mut b = a;
+        a.colour.cast_a = 1.0;
+        a.colour.cast_b = 2.0;
+        b.colour.cast_a = 4.0;
+        b.colour.cast_b = 6.0;
+        near(cast_gap(&a, &b), 5.0, 1e-5, "3-4-5");
+        near(cast_gap(&a, &a), 0.0, 1e-6, "same");
+        assert!(SAME_LIGHT_CAST_GAP > 0.0);
     }
 
     /// A grey card at a known tone: every percentile is that tone, no cast, no colour, nothing clipped.

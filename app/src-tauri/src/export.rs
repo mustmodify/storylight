@@ -581,6 +581,9 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
     })
 }
 
+/// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_match`
+/// will use: look like another picture). Not what a preset does: see [`solve_for_preset`].
+#[allow(dead_code)]
 /// The Light and Colour sliders that make `src` measure like `targets`: its stored edit with the matched groups
 /// reset, solved on the 512 px render (`look::solve`). One decode and one upload for all the renders.
 pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
@@ -592,6 +595,96 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
             Ok((img.rgb, img.w, img.h))
         };
         storylight_pipeline::look::solve(&mut render, &start, targets, None)
+    })
+}
+
+/// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
+/// balance is as shot and nothing of the edit's tone is in it. What a preset keeps of its source beside the developed
+/// look, and what applying it measures on each target to decide how to treat it (#685).
+pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<storylight_pipeline::look::LookTargets, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, temp: 0.0, tint: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
+    measure_look(cat, src, cancel, Some(flat))
+}
+
+/// How one photo was treated when a preset with a look was applied (#685, the Tech Lead's ruling).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    /// In the source's light: Light and Colour were solved to reach what the source's edit changed.
+    Matched,
+    /// In other light: the preset's saved values are copied (scaled by the strength).
+    Copied,
+}
+
+/// What [`solve_for_preset`] decided for a photo.
+#[derive(Clone, Copy, Debug)]
+pub struct Treatment {
+    pub how: How,
+    /// The gap between this photo's neutral cast and the source's, which decided it.
+    pub gap: f32,
+    /// The solve, when it matched.
+    pub solved: Option<storylight_pipeline::look::Solved>,
+    /// The result's tonal range (L* at the 95th percentile less the 5th) as a share of the source's developed look's
+    /// (the solve, or the copied values at full strength). Under `look::FLATTER_THAN_SOURCE` the photo is left unchanged.
+    pub spread_ratio: f32,
+}
+
+impl Treatment {
+    /// Whether the result is much flatter than the source's look ("dull"), so it is not put on the photo.
+    pub fn too_flat(&self) -> bool {
+        self.spread_ratio < storylight_pipeline::look::FLATTER_THAN_SOURCE
+    }
+}
+
+/// `p` with the Light and Colour sliders a preset's saved values name (Develop's units: stops, and -100..100 sliders).
+fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_json::Map<String, serde_json::Value>) -> storylight_pipeline::PipelineParams {
+    let get = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+    if let Some(v) = get("exposure") {
+        p.exposure_ev = v;
+    }
+    for (k, slot) in [("contrast", &mut p.contrast), ("highlights", &mut p.highlights), ("shadows", &mut p.shadows), ("whites", &mut p.whites), ("blacks", &mut p.blacks), ("temp", &mut p.temp), ("tint", &mut p.tint), ("vibrance", &mut p.vibrance), ("saturation", &mut p.saturation)] {
+        if let Some(v) = get(k) {
+            *slot = v / 100.0;
+        }
+    }
+    p
+}
+
+/// Decide how to treat `src` for a preset made from a photo whose neutral and developed looks are given, and solve it
+/// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
+/// edit. One decode and one upload for the neutral render and every solve render.
+pub fn solve_for_preset(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    source_neutral: &storylight_pipeline::look::LookTargets,
+    source_developed: &storylight_pipeline::look::LookTargets,
+    saved: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Treatment, Failure> {
+    use storylight_pipeline::look;
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let start = vp.params;
+        let mut render = |p: &storylight_pipeline::PipelineParams| {
+            vp.params = *p;
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            Ok((img.rgb, img.w, img.h))
+        };
+        let mut flat = start;
+        look::reset_matched(&mut flat);
+        let (rgb, w, h) = render(&flat)?;
+        let neutral = look::measure(&rgb, w, h, None);
+        let gap = look::cast_gap(&neutral, source_neutral);
+        // The result, as it would be put on the photo at full strength: is it as wide in tone as the source?
+        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP {
+            (How::Copied, None, with_saved_values(flat, saved))
+        } else {
+            let target = look::relative_targets(&neutral, source_neutral, source_developed);
+            let solved = look::solve(&mut render, &start, &target, None)?;
+            (How::Matched, Some(solved), solved.params)
+        };
+        let (rgb, w, h) = render(&result)?;
+        let spread_ratio = look::tonal_spread(&look::measure(&rgb, w, h, None)) / look::tonal_spread(source_developed).max(1.0);
+        Ok(Treatment { how, gap, solved, spread_ratio })
     })
 }
 
