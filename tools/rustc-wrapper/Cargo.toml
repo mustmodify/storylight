@@ -1,0 +1,16 @@
+# The rustc wrapper (#709 B): the rustc wrapper that refuses a compile unless the build script started it.
+# Outside the main workspace on purpose (the empty [workspace] below): it is built once, without a wrapper, by a dev,
+# and JW installs the result to C:\ProgramData\StorylightBuild\rustc-wrapper.exe (tools/build/install.ps1).
+[package]
+name = "storylight-rustc-wrapper"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true

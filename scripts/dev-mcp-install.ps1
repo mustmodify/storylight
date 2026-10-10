@@ -27,9 +27,16 @@
 # Install:  scripts\dev-mcp-install.cmd [-Source <exe>]   (default: target\debug\storylight-dev-mcp.exe of this checkout)
 # Done = a session started AFTER this reports the new version; this script cannot see that.
 #
+# The same install serves the storylight-mcp relay (#709 F): `-Exe storylight-mcp -Source <green's
+# target\debug\storylight-mcp.exe>`. Claude Code starts the relay from the command path in C:\Users\jw\.claude.json,
+# so that path must be an installed copy under Storylight\bin, never a target\ folder (a build stops the processes
+# it would overwrite, and the build script's retention deletes old target\ folders). The relay has no --version:
+# its version is what its initialize answer reports.
+#
 # Exit: 0 every target installed and verified, 1 no built server, 2 a target failed.
 param(
-    [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\debug\storylight-dev-mcp.exe'),
+    [string]$Exe = 'storylight-dev-mcp',            # or storylight-mcp, the relay (#709 F)
+    [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) "target\debug\$Exe.exe"),
     [string]$LocalAppData = $env:LOCALAPPDATA,   # tests point this at a throwaway folder
     [switch]$Worker,                              # internal: the part that runs outside the package
     [string]$ResultFile = ''
@@ -47,7 +54,7 @@ if (-not $Worker) {
     $log = "$tmp.log"; $res = "$tmp.exit"
     Remove-Item $log, $res -ErrorAction SilentlyContinue
     $self = (Resolve-Path -LiteralPath $PSCommandPath).Path
-    $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Worker -Source `"$Source`" -LocalAppData `"$LocalAppData`" -ResultFile `"$res`" > `"$log`" 2>&1"
+    $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Worker -Exe `"$Exe`" -Source `"$Source`" -LocalAppData `"$LocalAppData`" -ResultFile `"$res`" > `"$log`" 2>&1"
     # Through cmd.exe, which does the redirect to the log the entry reads back.
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = "cmd.exe /c $cmd"; CurrentDirectory = (Split-Path -Parent $self) }
@@ -110,9 +117,14 @@ function Handshake([string]$exe) {
     return $r
 }
 
-$ver = (& $Source --version 2>&1) -join ' '
 $wantSha = Sha $Source
-$wantVersion = ($ver -replace '^storylight-dev\s+', '').Trim()
+if ($Exe -eq 'storylight-dev-mcp') {
+    $ver = (& $Source --version 2>&1) -join ' '
+    $wantVersion = ($ver -replace '^storylight-dev\s+', '').Trim()
+} else {
+    $wantVersion = (Handshake $Source).version   # the relay answers initialize without the app running
+    $ver = "$Exe $wantVersion"
+}
 Say "Source  : $Source"
 Say "Version : $ver"
 Say "sha256  : $($wantSha.Substring(0, 12))"
@@ -134,7 +146,7 @@ foreach ($dir in $targets) {
     Say "== $dir"
     try {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $exe = Join-Path $dir 'storylight-dev-mcp.exe'
+        $exe = Join-Path $dir "$Exe.exe"
 
         # (Stale aside copies are deleted at the very end, only after every target verified.)
         Remove-Item -LiteralPath "$exe.new" -Force -ErrorAction SilentlyContinue
@@ -185,7 +197,7 @@ if ($failed -gt 0) { Say "$failed problem(s): not every target is verified; noth
 # Every target verified: now delete the aside copies (.old-*, .keep-*) that nothing runs
 # any more, and say which stay because a running server holds them.
 foreach ($dir in $targets) {
-    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'storylight-dev-mcp.exe.old-*' -or $_.Name -like 'storylight-dev-mcp.exe.keep-*' })) {
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$Exe.exe.old-*" -or $_.Name -like "$Exe.exe.keep-*" })) {
         if (IsLocked $old.FullName) { Say "kept    $($old.FullName) (a running server holds it)" }
         else { Remove-Item -LiteralPath $old.FullName -Force; Say "deleted $($old.FullName)" }
     }

@@ -24,3 +24,6 @@ chat.txt
 
 # the RCD quality gate writes crops of real photos here (#76, #711); they are never committed
 gate-out/
+/tools/rustc-wrapper/target
+/tools/build/logs/
+/tools/build/run/
