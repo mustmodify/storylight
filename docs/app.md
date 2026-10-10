@@ -400,6 +400,13 @@ as "assistant" there. The assistant's `history_undo` / `history_redo` act only o
 that landed meanwhile is named in the reply and left alone, #379); `step`, the `history_list` id of the newest
 step, is the deliberate way to reverse any step. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
+**Image quality** (Settings, between Develop and Export; #711): the **Demosaic** group, three checkboxes, all on by default. They choose
+RCD instead of the standard demosaic (Malvar-He-Cutler) for the 100% view only: at 100% zoom and above in preview-view and
+full-view (`rcd_preview_view`), in Develop (`rcd_develop`), and in full-size exports and larger (`rcd_export`). Thumbnails,
+fit views and exports smaller than full size never change. A change takes effect on the next window build or export; an open
+100% window in Develop is rebuilt at once. RCD is followed by a small matched sharpening, so with every slider equal it looks as
+sharp as the standard method. See docs/architecture/pipeline.md.
+
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
 building Storylight share: the repo's todo list (which replaced TODO.md, ids

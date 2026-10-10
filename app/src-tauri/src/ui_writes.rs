@@ -123,6 +123,7 @@ fn handle(cat: &Catalog, m: &Message) -> Result<Value, String> {
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
             validate_settings(&settings)?;
             cat.save_settings(&settings).map_err(err)?;
+            crate::render::note_settings(&settings);
         }
         INGEST_NAME_SET => crate::ingest_cmds::set_event_name(cat, text(m, "key")?, text(m, "name")?)?,
         other => return Err(format!("{other} is not a UI write")),

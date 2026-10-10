@@ -122,6 +122,15 @@ fn take_engine() -> Result<Viewport, String> {
     }
 }
 
+/// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
+fn demosaic_for(on: bool) -> storylight_pipeline::DemosaicMethod {
+    if on {
+        storylight_pipeline::DemosaicMethod::Rcd
+    } else {
+        storylight_pipeline::DemosaicMethod::Mhc
+    }
+}
+
 /// 8-bit RGBA, what an 8-bit export draws into (Phase 2's 16-bit TIFF passes another).
 fn wgpu_rgba8() -> storylight_pipeline::TextureFormat {
     storylight_pipeline::TextureFormat::Rgba8Unorm
@@ -287,9 +296,20 @@ fn develop_photo_edit(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     edit_override: Option<crate::DevelopEdit>,
 ) -> Result<Developed, Failure> {
+    let rcd = cat.settings().rcd_export;
     let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
-        _ => vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress),
+        _ => {
+            // RCD for an export at full size or larger only (#711): a smaller one is drawn at full size and shrunk, and
+            // that must come out as it always did
+            let full = match (long_edge, vp.export_frame_size()) {
+                (None, _) => true,
+                (Some(le), Some((fw, fh))) => le >= fw.max(fh),
+                (Some(_), None) => false,
+            };
+            vp.demosaic_method = demosaic_for(rcd && full);
+            vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
+        }
     })?;
     if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < developed.image.w.max(developed.image.h)) {
         developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
@@ -355,6 +375,8 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
             vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
             crate::apply_edit(&mut vp, &edit);
         }
+        // the 100% window of preview-view and full-view (#711): RCD when Settings > Image quality says so
+        vp.demosaic_method = demosaic_for(cat.settings().rcd_preview_view);
         vp.export_window_rgb8(win)
     })();
     let mut image = match drawn {
@@ -528,6 +550,7 @@ fn with_photo<T>(
         None => failed(format!("{e:#}")),
     })?;
     let mut vp = take_engine().map_err(Failure::Failed)?;
+    vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc; // a crop or a patch is measured as it always was
     let done = (|| -> anyhow::Result<T> {
         match &decoded {
             Decoded::Raw(d) => vp.load_decoded(d)?,

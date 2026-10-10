@@ -2527,6 +2527,7 @@ fn main() {
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
                 mutations::stack::recover_resets(&catalog);
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
+                render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");

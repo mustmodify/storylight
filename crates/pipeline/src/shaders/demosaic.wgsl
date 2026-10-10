@@ -247,16 +247,10 @@ fn site(p: vec2<i32>) -> f32 {
     return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
 }
 
-// Full-resolution demosaic of `dp.window`, Malvar-He-Cutler: each missing
-// colour is bilinear plus a correction from the site's own channel, as 5×5
-// kernels (weights in eighths). Sharper than bilinear with little zippering,
-// and one pass with no intermediate texture.
-@compute @workgroup_size(16, 16, 1)
-fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= dp.window.z || gid.y >= dp.window.w) {
-        return;
-    }
-    let p = vec2<i32>(i32(dp.window.x + gid.x), i32(dp.window.y + gid.y));
+// Malvar-He-Cutler at sensor photosite `p`: each missing colour is bilinear plus a correction from the site's own
+// channel, as 5×5 kernels (weights in eighths). Sharper than bilinear with little zippering, one pass with no
+// intermediate texture. Not clamped.
+fn mhc_at(p: vec2<i32>) -> vec3<f32> {
     let par = vec2<u32>(u32(p.x) & 1u, u32(p.y) & 1u);
     let r_off = vec2<u32>(dp.cfa_dims.x & 1u, dp.cfa_dims.x >> 1u);
     let b_off = vec2<u32>(dp.cfa_dims.y & 1u, dp.cfa_dims.y >> 1u);
@@ -284,7 +278,363 @@ fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let row_is_red = all(vec2<u32>(par.x ^ 1u, par.y) == r_off);
         rgb = select(vec3<f32>(along_col, c, along_row), vec3<f32>(along_row, c, along_col), row_is_red);
     }
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(max(rgb, vec3<f32>(0.0))), 1.0));
+    return rgb;
+}
+
+// Full-resolution demosaic of `dp.window`, Malvar-He-Cutler (`mhc_at`).
+@compute @workgroup_size(16, 16, 1)
+fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= dp.window.z || gid.y >= dp.window.w) {
+        return;
+    }
+    let p = vec2<i32>(i32(dp.window.x + gid.x), i32(dp.window.y + gid.y));
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(max(mhc_at(p), vec3<f32>(0.0))), 1.0));
+}
+
+// RCD's direction score on the nine samples at offsets -4..4 along a line (s4 the photosite itself): the quadratic
+// form of the reference, every pair of samples once. Generated from the table in rcd.rs.
+fn rcd_score(s0: f32, s1: f32, s2: f32, s3: f32, s4: f32, s5: f32, s6: f32, s7: f32, s8: f32) -> f32 {
+    let sum = s4 * s3 * -18.0 +
+        s4 * s5 * -18.0 +
+        s4 * s2 * -36.0 +
+        s4 * s6 * -36.0 +
+        s4 * s1 * 18.0 +
+        s4 * s7 * 18.0 +
+        s4 * s0 * -2.0 +
+        s4 * s8 * -2.0 +
+        s4 * s4 * 38.0 +
+        s3 * s5 * -70.0 +
+        s3 * s2 * -12.0 +
+        s3 * s6 * 24.0 +
+        s3 * s1 * -38.0 +
+        s3 * s7 * 16.0 +
+        s3 * s0 * 12.0 +
+        s3 * s8 * -6.0 +
+        s3 * s3 * 46.0 +
+        s5 * s2 * 24.0 +
+        s5 * s6 * -12.0 +
+        s5 * s1 * 16.0 +
+        s5 * s7 * -38.0 +
+        s5 * s0 * -6.0 +
+        s5 * s8 * 12.0 +
+        s5 * s5 * 46.0 +
+        s2 * s6 * 14.0 +
+        s2 * s7 * -12.0 +
+        s2 * s0 * -2.0 +
+        s2 * s8 * 2.0 +
+        s2 * s2 * 11.0 +
+        s6 * s1 * -12.0 +
+        s6 * s0 * 2.0 +
+        s6 * s8 * -2.0 +
+        s6 * s6 * 11.0 +
+        s1 * s7 * 2.0 +
+        s1 * s0 * -6.0 +
+        s1 * s1 * 10.0 +
+        s7 * s8 * -6.0 +
+        s7 * s7 * 10.0 +
+        s0 * s0 * 1.0 +
+        s8 * s8 * 1.0;
+    return max(sum, 1e-10);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// RCD (Ratio Corrected Demosaicing, Luis Sanz Rodriguez, GPL-3.0; the CPU port is rcd.rs, which this mirrors). Several
+// dispatches over a BAND of the window (a run of rows with RCD_FOOTPRINT rows more at each side where the window goes on),
+// through f32 buffers, then `rcd_final_cs` develops the band's own rows. The mosaic is white balanced and scaled to
+// 0..1 first (gain x `scale`), as RCD wants; the rim of the window RCD cannot reach is Malvar-He-Cutler.
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct RcdParams {
+    band: vec4<u32>,   // x = the band's first row, window-relative; y = its height; z = window width; w = window height
+    own: vec4<u32>,    // x = first band row written; y = one past the last
+    scale: vec4<f32>,  // x, y, z: the mosaic's multiplier at a red, green and blue site (the white balance gain over the largest); w: the matched sharpening amount
+};
+@group(1) @binding(0) var<uniform> rp: RcdParams;
+@group(1) @binding(1) var<storage, read_write> cfa_b: array<f32>;
+@group(1) @binding(2) var<storage, read_write> vh_b: array<f32>;
+@group(1) @binding(3) var<storage, read_write> tmp_b: array<f32>;   // the low-pass mosaic, then the diagonal direction, then blue at green
+@group(1) @binding(4) var<storage, read_write> g_b: array<f32>;     // green everywhere
+@group(1) @binding(5) var<storage, read_write> x_b: array<f32>;     // the other of red and blue at red and blue sites, then red at green
+
+const RCD_EPS: f32 = 1e-5;
+const RCD_FOOTPRINT: i32 = 9;
+
+fn rcd_w() -> i32 { return i32(rp.band.z); }
+fn rcd_h() -> i32 { return i32(rp.band.y); }
+fn rcd_i(x: i32, y: i32) -> i32 { return y * rcd_w() + x; }
+
+// 0 red, 1 green, 2 blue at band position (x, y): the sensor's own parity.
+fn rcd_fc(x: i32, y: i32) -> i32 {
+    let par = vec2<u32>(u32(i32(dp.window.x) + x) & 1u, u32(i32(dp.window.y) + i32(rp.band.x) + y) & 1u);
+    let r_off = vec2<u32>(dp.cfa_dims.x & 1u, dp.cfa_dims.x >> 1u);
+    let b_off = vec2<u32>(dp.cfa_dims.y & 1u, dp.cfa_dims.y >> 1u);
+    if (all(par == r_off)) { return 0; }
+    if (all(par == b_off)) { return 2; }
+    return 1;
+}
+
+fn rcd_gain(c: i32) -> f32 {
+    if (c == 0) { return rp.scale.x; }
+    if (c == 2) { return rp.scale.z; }
+    return rp.scale.y;
+}
+
+fn rcd_refined(buf_is_vh: bool, i: i32) -> f32 {
+    let w = rcd_w();
+    var centre: f32;
+    var around: f32;
+    if (buf_is_vh) {
+        centre = vh_b[i];
+        around = 0.25 * (vh_b[i - w - 1] + vh_b[i - w + 1] + vh_b[i + w - 1] + vh_b[i + w + 1]);
+    } else {
+        centre = tmp_b[i];
+        around = 0.25 * (tmp_b[i - w - 1] + tmp_b[i - w + 1] + tmp_b[i + w - 1] + tmp_b[i + w + 1]);
+    }
+    if (abs(0.5 - centre) < abs(0.5 - around)) { return around; }
+    return centre;
+}
+
+fn rcd_line_score(i: i32, step: i32) -> f32 {
+    return rcd_score(cfa_b[i - 4 * step], cfa_b[i - 3 * step], cfa_b[i - 2 * step], cfa_b[i - step], cfa_b[i],
+                     cfa_b[i + step], cfa_b[i + 2 * step], cfa_b[i + 3 * step], cfa_b[i + 4 * step]);
+}
+
+// Whether window photosite (x, gy) is one RCD reaches (the window's outer RCD_FOOTPRINT photosites are not).
+fn rcd_inside(x: i32, gy: i32) -> bool {
+    return gy >= RCD_FOOTPRINT && gy + RCD_FOOTPRINT < i32(rp.band.w) && x >= RCD_FOOTPRINT && x + RCD_FOOTPRINT < rcd_w();
+}
+
+// Pass 0: the band's mosaic, normalised, white balanced and scaled.
+@compute @workgroup_size(16, 16, 1)
+fn rcd_prep_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    if (x >= rcd_w() || y >= rcd_h()) { return; }
+    let p = vec2<i32>(i32(dp.window.x) + x, i32(dp.window.y) + i32(rp.band.x) + y);
+    cfa_b[rcd_i(x, y)] = site(p) * rcd_gain(rcd_fc(x, y));
+}
+
+// Pass 1: vertical against horizontal (rows and columns 4 in), and the low-pass mosaic at red and blue sites (2 in).
+@compute @workgroup_size(16, 16, 1)
+fn rcd_dir_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    let h = rcd_h();
+    if (x >= w || y >= h) { return; }
+    let i = rcd_i(x, y);
+    var vh = 0.0;
+    if (x >= 4 && x < w - 4 && y >= 4 && y < h - 4) {
+        let v = rcd_line_score(i, w);
+        let hz = rcd_line_score(i, 1);
+        vh = v / (v + hz);
+    }
+    vh_b[i] = vh;
+    var lpf = 0.0;
+    if (x >= 2 && x < w - 2 && y >= 2 && y < h - 2 && rcd_fc(x, y) != 1) {
+        lpf = 0.25 * cfa_b[i]
+            + 0.125 * (cfa_b[i - w] + cfa_b[i + w] + cfa_b[i - 1] + cfa_b[i + 1])
+            + 0.0625 * (cfa_b[i - w - 1] + cfa_b[i - w + 1] + cfa_b[i + w - 1] + cfa_b[i + w + 1]);
+    }
+    tmp_b[i] = lpf;
+}
+
+fn rcd_est(i: i32, near: i32, far: i32) -> f32 {
+    let nb = cfa_b[i + near];
+    let a = tmp_b[i];
+    let b = tmp_b[i + far];
+    return nb * (1.0 + (a - b) / (RCD_EPS + a + b));
+}
+
+// Pass 2: green at the red and blue sites; the green sites keep their own sample. Zero at a red or blue site not reached.
+@compute @workgroup_size(16, 16, 1)
+fn rcd_green_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    let h = rcd_h();
+    if (x >= w || y >= h) { return; }
+    let i = rcd_i(x, y);
+    let c = rcd_fc(x, y);
+    if (c == 1) {
+        g_b[i] = cfa_b[i];
+        return;
+    }
+    if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) {
+        g_b[i] = 0.0;
+        return;
+    }
+    let disc = rcd_refined(true, i);
+    let w2 = 2 * w;
+    let w3 = 3 * w;
+    let w4 = 4 * w;
+    let gv = abs(cfa_b[i - w] - cfa_b[i + w]);
+    let gh = abs(cfa_b[i - 1] - cfa_b[i + 1]);
+    let n_grad = RCD_EPS + gv + abs(cfa_b[i] - cfa_b[i - w2]) + abs(cfa_b[i - w] - cfa_b[i - w3]) + abs(cfa_b[i - w2] - cfa_b[i - w4]);
+    let s_grad = RCD_EPS + gv + abs(cfa_b[i] - cfa_b[i + w2]) + abs(cfa_b[i + w] - cfa_b[i + w3]) + abs(cfa_b[i + w2] - cfa_b[i + w4]);
+    let w_grad = RCD_EPS + gh + abs(cfa_b[i] - cfa_b[i - 2]) + abs(cfa_b[i - 1] - cfa_b[i - 3]) + abs(cfa_b[i - 2] - cfa_b[i - 4]);
+    let e_grad = RCD_EPS + gh + abs(cfa_b[i] - cfa_b[i + 2]) + abs(cfa_b[i + 1] - cfa_b[i + 3]) + abs(cfa_b[i + 2] - cfa_b[i + 4]);
+    let n_est = rcd_est(i, -w, -w2);
+    let s_est = rcd_est(i, w, w2);
+    let w_est = rcd_est(i, -1, -2);
+    let e_est = rcd_est(i, 1, 2);
+    let v_est = (s_grad * n_est + n_grad * s_est) / (n_grad + s_grad);
+    let h_est = (w_grad * e_est + e_grad * w_est) / (e_grad + w_grad);
+    g_b[i] = clamp(disc * h_est + (1.0 - disc) * v_est, 0.0, 1.0);
+}
+
+// Pass 3: the two diagonals against each other at red and blue sites (overwrites the low-pass mosaic).
+@compute @workgroup_size(16, 16, 1)
+fn rcd_diag_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    let h = rcd_h();
+    if (x >= w || y >= h) { return; }
+    let i = rcd_i(x, y);
+    var pq = 0.0;
+    if (x >= 4 && x < w - 4 && y >= 4 && y < h - 4 && rcd_fc(x, y) != 1) {
+        let p = rcd_line_score(i, w + 1);
+        let q = rcd_line_score(i, w - 1);
+        pq = p / (p + q);
+    }
+    tmp_b[i] = pq;
+}
+
+// Pass 4: red at blue sites and blue at red sites, from the diagonal colour differences.
+@compute @workgroup_size(16, 16, 1)
+fn rcd_across_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    let h = rcd_h();
+    if (x >= w || y >= h) { return; }
+    let i = rcd_i(x, y);
+    var out = 0.0;
+    if (x >= 4 && x < w - 4 && y >= 4 && y < h - 4 && rcd_fc(x, y) != 1) {
+        let disc = rcd_refined(false, i);
+        let w1 = w;
+        let w2 = 2 * w;
+        let w3 = 3 * w;
+        // the diagonal neighbours are sites of the other colour: their own sample is `cfa`
+        let nw_grad = RCD_EPS + abs(cfa_b[i - w1 - 1] - cfa_b[i + w1 + 1]) + abs(cfa_b[i - w1 - 1] - cfa_b[i - w3 - 3]) + abs(g_b[i] - g_b[i - w2 - 2]);
+        let ne_grad = RCD_EPS + abs(cfa_b[i - w1 + 1] - cfa_b[i + w1 - 1]) + abs(cfa_b[i - w1 + 1] - cfa_b[i - w3 + 3]) + abs(g_b[i] - g_b[i - w2 + 2]);
+        let sw_grad = RCD_EPS + abs(cfa_b[i + w1 - 1] - cfa_b[i - w1 + 1]) + abs(cfa_b[i + w1 - 1] - cfa_b[i + w3 - 3]) + abs(g_b[i] - g_b[i + w2 - 2]);
+        let se_grad = RCD_EPS + abs(cfa_b[i + w1 + 1] - cfa_b[i - w1 - 1]) + abs(cfa_b[i + w1 + 1] - cfa_b[i + w3 + 3]) + abs(g_b[i] - g_b[i + w2 + 2]);
+        let nw_est = cfa_b[i - w1 - 1] - g_b[i - w1 - 1];
+        let ne_est = cfa_b[i - w1 + 1] - g_b[i - w1 + 1];
+        let sw_est = cfa_b[i + w1 - 1] - g_b[i + w1 - 1];
+        let se_est = cfa_b[i + w1 + 1] - g_b[i + w1 + 1];
+        let p_est = (nw_grad * se_est + se_grad * nw_est) / (nw_grad + se_grad);
+        let q_est = (ne_grad * sw_est + sw_grad * ne_est) / (ne_grad + sw_grad);
+        out = clamp(g_b[i] + (1.0 - disc) * p_est + disc * q_est, 0.0, 1.0);
+    }
+    x_b[i] = out;
+}
+
+// The colour `c` (0 red, 2 blue) at a red or blue site `j` at band position (jx, jy): its own sample, or the one pass 4 made.
+fn rcd_rb(j: i32, jx: i32, jy: i32, c: i32) -> f32 {
+    if (rcd_fc(jx, jy) == c) { return cfa_b[j]; }
+    return x_b[j];
+}
+
+// Pass 5: red and blue at the green sites, from the cardinal colour differences (red goes to x_b, blue to tmp_b).
+@compute @workgroup_size(16, 16, 1)
+fn rcd_atgreen_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    let h = rcd_h();
+    if (x >= w || y >= h) { return; }
+    let i = rcd_i(x, y);
+    if (rcd_fc(x, y) != 1) { return; }
+    var red = 0.0;
+    var blue = 0.0;
+    if (x >= 4 && x < w - 4 && y >= 4 && y < h - 4) {
+        let disc = rcd_refined(true, i);
+        let w2 = 2 * w;
+        let w3 = 3 * w;
+        for (var k = 0; k < 2; k = k + 1) {
+            let c = select(0, 2, k == 1);
+            let n_grad = RCD_EPS + abs(g_b[i] - g_b[i - w2]) + abs(rcd_rb(i - w, x, y - 1, c) - rcd_rb(i + w, x, y + 1, c)) + abs(rcd_rb(i - w, x, y - 1, c) - rcd_rb(i - w3, x, y - 3, c));
+            let s_grad = RCD_EPS + abs(g_b[i] - g_b[i + w2]) + abs(rcd_rb(i + w, x, y + 1, c) - rcd_rb(i - w, x, y - 1, c)) + abs(rcd_rb(i + w, x, y + 1, c) - rcd_rb(i + w3, x, y + 3, c));
+            let w_grad = RCD_EPS + abs(g_b[i] - g_b[i - 2]) + abs(rcd_rb(i - 1, x - 1, y, c) - rcd_rb(i + 1, x + 1, y, c)) + abs(rcd_rb(i - 1, x - 1, y, c) - rcd_rb(i - 3, x - 3, y, c));
+            let e_grad = RCD_EPS + abs(g_b[i] - g_b[i + 2]) + abs(rcd_rb(i + 1, x + 1, y, c) - rcd_rb(i - 1, x - 1, y, c)) + abs(rcd_rb(i + 1, x + 1, y, c) - rcd_rb(i + 3, x + 3, y, c));
+            let n_est = rcd_rb(i - w, x, y - 1, c) - g_b[i - w];
+            let s_est = rcd_rb(i + w, x, y + 1, c) - g_b[i + w];
+            let w_est = rcd_rb(i - 1, x - 1, y, c) - g_b[i - 1];
+            let e_est = rcd_rb(i + 1, x + 1, y, c) - g_b[i + 1];
+            let v_est = (n_grad * s_est + s_grad * n_est) / (n_grad + s_grad);
+            let h_est = (e_grad * w_est + w_grad * e_est) / (e_grad + w_grad);
+            let v = clamp(g_b[i] + (1.0 - disc) * v_est + disc * h_est, 0.0, 1.0);
+            if (c == 0) { red = v; } else { blue = v; }
+        }
+    }
+    x_b[i] = red;
+    tmp_b[i] = blue;
+}
+
+// Pass 6: the demosaiced colour of the band's own rows and one row more each side (the matched sharpening reads them),
+// in the white balanced, scaled domain, into buffers that are free by now: red into vh_b, green into g_b, blue into cfa_b.
+// RCD inside the window's rim of RCD_FOOTPRINT photosites, Malvar-He-Cutler in it.
+@compute @workgroup_size(16, 16, 1)
+fn rcd_assemble_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    if (x >= w || y >= rcd_h()) { return; }
+    if (y < i32(rp.own.x) - 1 || y > i32(rp.own.y)) { return; }
+    let gy = i32(rp.band.x) + y; // the row in the window
+    let i = rcd_i(x, y);
+    var v: vec3<f32>;
+    if (rcd_inside(x, gy)) {
+        let c = rcd_fc(x, y);
+        if (c == 1) {
+            v = vec3<f32>(x_b[i], cfa_b[i], tmp_b[i]);
+        } else if (c == 0) {
+            v = vec3<f32>(cfa_b[i], g_b[i], x_b[i]);
+        } else {
+            v = vec3<f32>(x_b[i], g_b[i], cfa_b[i]);
+        }
+    } else {
+        v = max(mhc_at(vec2<i32>(i32(dp.window.x) + x, i32(dp.window.y) + gy)), vec3<f32>(0.0)) * vec3<f32>(rp.scale.x, rp.scale.y, rp.scale.z);
+    }
+    vh_b[i] = v.x;
+    g_b[i] = v.y;
+    cfa_b[i] = v.z;
+}
+
+// The matched sharpening's blur radius, photosites (`rcd::match_sharpen`; the amount is `rp.scale.w`).
+const MATCH_SIGMA: f32 = 0.6;
+
+fn rcd_luma(x: i32, gy: i32) -> f32 {
+    let cx = clamp(x, 0, rcd_w() - 1);
+    let cy = clamp(gy, 0, i32(rp.band.w) - 1) - i32(rp.band.x);
+    let i = rcd_i(cx, cy);
+    return 0.25 * (vh_b[i] + 2.0 * g_b[i] + cfa_b[i]);
+}
+
+// Pass 7: the band's own rows, matched-sharpened (luma only, inside the rim) and developed.
+@compute @workgroup_size(16, 16, 1)
+fn rcd_match_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let w = rcd_w();
+    if (x >= w || u32(y) < rp.own.x || u32(y) >= rp.own.y) { return; }
+    let gy = i32(rp.band.x) + y;
+    let i = rcd_i(x, y);
+    var v = vec3<f32>(vh_b[i], g_b[i], cfa_b[i]);
+    if (rcd_inside(x, gy) && rp.scale.w != 0.0) {
+        let e = exp(-1.0 / (2.0 * MATCH_SIGMA * MATCH_SIGMA));
+        let c = exp(-2.0 / (2.0 * MATCH_SIGMA * MATCH_SIGMA));
+        let blur = (rcd_luma(x, gy)
+            + e * (rcd_luma(x - 1, gy) + rcd_luma(x + 1, gy) + rcd_luma(x, gy - 1) + rcd_luma(x, gy + 1))
+            + c * (rcd_luma(x - 1, gy - 1) + rcd_luma(x + 1, gy - 1) + rcd_luma(x - 1, gy + 1) + rcd_luma(x + 1, gy + 1)))
+            / (1.0 + 4.0 * e + 4.0 * c);
+        v = v + vec3<f32>(rp.scale.w * (rcd_luma(x, gy) - blur));
+    }
+    let raw = v / vec3<f32>(rp.scale.x, rp.scale.y, rp.scale.z);
+    textureStore(out_img, vec2<i32>(x, gy), vec4<f32>(develop(max(raw, vec3<f32>(0.0))), 1.0));
 }
 
 // Normalized camera RGB (black subtracted, white = 1) to linear sRGB.

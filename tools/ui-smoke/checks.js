@@ -4561,7 +4561,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && views.settings.classList.contains("active"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the eight sections, in order", order.join() === "import,organize,culling,develop,export,keyboard,integrations,advanced", order.join());
+      ok("it has the nine sections, in order (Image quality between Develop and Export, #711)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -4576,12 +4576,23 @@
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
         "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
-        "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
+        "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
       const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
       const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
+      // #711: the Demosaic group of Image quality: three boxes, on unless the setting says otherwise
+      {
+        const box = (id) => document.getElementById(id);
+        fillSettingsForm();
+        ok("Image quality has the three Demosaic boxes, checked by default", ["rcd-preview-view", "rcd-develop", "rcd-export"].every((id) => box(id) && box(id).checked));
+        const pane = document.querySelector('.settings-pane[data-section="quality"]').textContent;
+        ok("...under a Demosaic heading, with the explanation", /Demosaic/.test(pane) && /RCD gives cleaner fine detail/.test(pane));
+        box("rcd-develop").checked = false;
+        ok("unchecking one is read from the form with the others kept", settingsFromForm().rcd_develop === false && settingsFromForm().rcd_export === true && settingsFromForm().rcd_preview_view === true);
+        box("rcd-develop").checked = true;
+      }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
       ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
