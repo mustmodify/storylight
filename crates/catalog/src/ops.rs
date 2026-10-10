@@ -29,6 +29,11 @@ pub const NAME: &str = "name";
 pub const COVER: &str = "cover";
 pub const CAPTION: &str = "caption";
 pub const TAGS: &str = "tags";
+pub const SCORE: &str = "score";
+
+/// The most a hand score can be, in hundredths: the best-of-stack scores run 0 to 4, and a photo scored by hand may sit a
+/// little above the best the measurement gives (#710).
+pub const MAX_HAND_SCORE: u16 = 430;
 pub const LABEL: &str = "label";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
@@ -103,6 +108,8 @@ pub enum Op {
     SetCaption { path: String, caption: Option<String> },
     /// One hand correction of one tag on a photo (#691); `None` clears it, back to the analysis's word.
     SetTag { path: String, tag: String, edit: Option<TagEdit> },
+    /// A photo's hand score (#710), in hundredths (0 to [`MAX_HAND_SCORE`]); `None` clears it, back to the measured one.
+    SetScore { path: String, score: Option<u16> },
     /// A grouping's stored name, and the name of the stack it sits in.
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's pinned cover frame.
@@ -199,6 +206,8 @@ pub enum Fact {
     Label { path: String, slot: Option<u8> },
     /// This photo's correction of `tag`, now `edit` (None: no correction).
     Tag { path: String, tag: String, edit: Option<TagEdit> },
+    /// This photo's hand score, now `score` in hundredths (None: the measured score stands).
+    Score { path: String, score: Option<u16> },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -273,6 +282,15 @@ impl Op {
                 }
                 tx.set_caption(path, caption.as_deref())?;
                 Ok(Op::SetCaption { path: path.clone(), caption: before })
+            }
+            Op::SetScore { path, score } => {
+                anyhow::ensure!(score.map_or(true, |s| s <= MAX_HAND_SCORE), "a score is 0 to {}.{:02}", MAX_HAND_SCORE / 100, MAX_HAND_SCORE % 100);
+                let before = tx.score_of(path)?;
+                if before == *score {
+                    return Ok(Op::none());
+                }
+                tx.set_score(path, *score)?;
+                Ok(Op::SetScore { path: path.clone(), score: before })
             }
             Op::SetTag { path, tag, edit } => {
                 let before = tx.tag_edit_of(path, tag)?;
@@ -430,6 +448,7 @@ impl Op {
                 Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
                 Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
                 Op::SetTag { path, .. } => add((path.clone(), TAGS)),
+                Op::SetScore { path, .. } => add((path.clone(), SCORE)),
                 Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
@@ -455,7 +474,7 @@ impl Op {
         self.flat()
             .into_iter()
             .filter_map(|op| match op {
-                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } => Some(path.as_str()),
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } => Some(path.as_str()),
                 _ => None,
             })
             .collect()
@@ -490,6 +509,7 @@ impl Op {
             (Op::SetCaption { path: p, caption: c }, Op::SetCaption { path: q, caption: d }) => {
                 pathkey::canon(p) == pathkey::canon(q) && c == d
             }
+            (Op::SetScore { path: p, score: a }, Op::SetScore { path: q, score: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
             }
@@ -587,6 +607,7 @@ impl Op {
                 Op::SetCaption { path, caption } => out.push(Fact::Caption { path: pathkey::canon(path), caption: caption.clone() }),
                 Op::SetLabel { path, slot } => out.push(Fact::Label { path: pathkey::canon(path), slot: *slot }),
                 Op::SetTag { path, tag, edit } => out.push(Fact::Tag { path: pathkey::canon(path), tag: tag.clone(), edit: *edit }),
+                Op::SetScore { path, score } => out.push(Fact::Score { path: pathkey::canon(path), score: *score }),
                 Op::SetDevelop { path, .. } => {
                     let edit = match tx.develop_params(path)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
@@ -761,6 +782,37 @@ mod tests {
         assert_eq!(set(Some("x")).photos(), vec![A], "it must not create a phantom frame");
         assert!(set(Some("x")).same_effect(&set(Some("x"))) && !set(Some("x")).same_effect(&set(Some("y"))));
         assert_eq!(set(None).targets(), vec![(A.to_string(), CAPTION)]);
+    }
+
+    /// #710: a hand score goes on, round-trips through its inverse, is a no-op when unchanged, needs its photo, and is
+    /// refused above the top of the scale.
+    #[test]
+    fn a_hand_score_round_trips_and_needs_its_photo() {
+        let c = with_stacks("hand-score");
+        let set = |score: Option<u16>| Op::SetScore { path: A.into(), score };
+        c.transaction(|tx| {
+            assert_eq!(tx.score_of(A)?, None);
+            let inv = set(Some(124)).apply(tx, &by())?;
+            assert_eq!(tx.score_of(A)?, Some(124));
+            assert_eq!(inv, set(None), "the inverse is the measured score back");
+            assert!(set(Some(124)).apply(tx, &by())?.is_empty(), "the same score is no change");
+            let again = set(Some(300)).apply(tx, &by())?;
+            assert_eq!(again, set(Some(124)), "a new score remembers the one it replaced");
+            assert_eq!(set(Some(0)).apply(tx, &by())?, set(Some(300)), "0 is a score, not 'none'");
+            assert_eq!(tx.score_of(A)?, Some(0));
+            set(Some(300)).apply(tx, &by())?;
+            again.apply(tx, &by())?;
+            inv.apply(tx, &by())?;
+            assert_eq!(tx.score_of(A)?, None, "undone");
+            assert!(set(Some(MAX_HAND_SCORE + 1)).apply(tx, &by()).is_err(), "above the scale is refused");
+            assert_eq!(tx.score_of(A)?, None, "and changed nothing");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(set(Some(100)).photos(), vec![A], "it must not create a phantom frame");
+        assert_eq!(set(Some(100)).targets(), vec![(A.to_string(), SCORE)]);
+        assert!(!set(Some(100)).same_effect(&set(Some(200))));
+        assert!(set(Some(100)).same_effect(&set(Some(100))));
     }
 
     /// #691: a tag correction goes on, round-trips through its inverse, is a no-op when unchanged, needs its photo,

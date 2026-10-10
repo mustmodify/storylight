@@ -131,7 +131,7 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              UPDATE labels SET name='Special' WHERE slot=5;
              ALTER TABLE photos DROP COLUMN label_clear;
              ALTER TABLE collections DROP COLUMN missing_since;
-             DROP TABLE tag_edits;
+             DROP TABLE tag_edits; DROP TABLE score_edits;
              DROP TRIGGER collections_fts_ai; DROP TRIGGER collections_fts_ad; DROP TRIGGER collections_fts_au;
              DROP TRIGGER stacks_fts_ai; DROP TRIGGER stacks_fts_ad; DROP TRIGGER stacks_fts_au;
              DROP TRIGGER photos_fts_ai; DROP TRIGGER photos_fts_ad; DROP TRIGGER photos_fts_au;

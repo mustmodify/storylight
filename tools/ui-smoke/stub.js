@@ -133,6 +133,7 @@ const CANNED = {
   library_collections: [],
   library_flags: {},
   library_labels: {},
+  library_scores: {},
   library_dims: {},
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
@@ -156,6 +157,7 @@ const CANNED = {
         { action: "unflag", label: "Clear flag", keys: ["u"], params: { flag: 0 } },
       ],
     },
+    { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
   ],
   ui_location_get: null,
   startup_error: null,
