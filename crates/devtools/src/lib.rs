@@ -1860,6 +1860,17 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
             .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         if holding >= max as i64 {
+            // Every place is taken: a live JW lease waiting is the head, and the dev leases that hold yield to it (#721).
+            let jw_waiting: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM leases WHERE state='waiting' AND jw=1 AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1",
+                    params![at, WAIT_TIMEOUT_SECS],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if jw_waiting > 0 && yield_to_jw(conn, at)? > 0 {
+                continue;
+            }
             return Ok(());
         }
         // The live waiters, in order: JW's leases first (#721), then first come, first served; a lease that yielded and was
@@ -3501,7 +3512,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{agent} has no lease: {t}"))
     }
 
-    fn add_lease(w: &World, agent: &str, wt: &str, cold: bool, extra: Value) -> i64 {
+    fn jw_lease(w: &World, agent: &str, wt: &str, cold: bool, extra: Value) -> i64 {
         let mut args = json!({"agent": agent, "worktree_path": wt, "command": format!("cargo test ({agent})"), "estimate_min": 120, "cold": cold});
         for (k, v) in extra.as_object().cloned().unwrap_or_default() {
             args[k] = v;
@@ -3520,10 +3531,10 @@ mod tests {
     fn a_green_lease_goes_first_and_the_dev_holder_yields() {
         let w = World::new("jw-first");
         w.set(true, 1);
-        let a = add_lease(&w, "a", "C:/wt/a", false, json!({}));
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
         assert_eq!(lease_state(&w, a), "holding");
-        let (b, c, d) = (add_lease(&w, "b", "C:/wt/b", false, json!({})), add_lease(&w, "c", "C:/wt/c", false, json!({})), add_lease(&w, "d", "C:/wt/d", false, json!({})));
-        let g = add_lease(&w, "jw", "C:/wt/green", false, json!({}));
+        let (b, c, d) = (jw_lease(&w, "b", "C:/wt/b", false, json!({})), jw_lease(&w, "c", "C:/wt/c", false, json!({})), jw_lease(&w, "d", "C:/wt/d", false, json!({})));
+        let g = jw_lease(&w, "jw", "C:/wt/green", false, json!({}));
         assert_eq!(lease_state(&w, g), "holding", "the green lease holds next, ahead of the three that were waiting");
         assert!(line_of(&w, g).contains("JW"), "the board marks it: {}", line_of(&w, g));
         assert_eq!(lease_state(&w, a), "released", "the dev that held yielded");
@@ -3546,11 +3557,11 @@ mod tests {
     fn two_warm_dev_holders_both_yield_and_come_back_in_their_old_order() {
         let w = World::new("jw-two");
         w.set(true, 2);
-        let a = add_lease(&w, "a", "C:/wt/a", false, json!({}));
-        let b = add_lease(&w, "b", "C:/wt/b", false, json!({}));
-        let late = add_lease(&w, "late", "C:/wt/late", false, json!({}));
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
+        let b = jw_lease(&w, "b", "C:/wt/b", false, json!({}));
+        let late = jw_lease(&w, "late", "C:/wt/late", false, json!({}));
         assert_eq!((lease_state(&w, a), lease_state(&w, b), lease_state(&w, late)), ("holding".into(), "holding".into(), "waiting".into()));
-        let g = add_lease(&w, "jw", "C:/wt/green", false, json!({}));
+        let g = jw_lease(&w, "jw", "C:/wt/green", false, json!({}));
         assert_eq!(lease_state(&w, g), "holding");
         assert_eq!((lease_state(&w, a), lease_state(&w, b)), ("released".to_string(), "released".to_string()), "both yielded");
         let (a2, b2) = (newest_of(&w, "a").0, newest_of(&w, "b").0);
@@ -3567,8 +3578,8 @@ mod tests {
     fn a_cold_green_lease_makes_a_warm_holder_yield() {
         let w = World::new("jw-cold");
         w.set(true, 2);
-        let a = add_lease(&w, "a", "C:/wt/a", false, json!({}));
-        let g = add_lease(&w, "jw", "C:/wt/green", true, json!({}));
+        let a = jw_lease(&w, "a", "C:/wt/a", false, json!({}));
+        let g = jw_lease(&w, "jw", "C:/wt/green", true, json!({}));
         assert_eq!(lease_state(&w, g), "holding", "it holds alone");
         assert_eq!(lease_state(&w, a), "released");
         assert_eq!(lease_state(&w, newest_of(&w, "a").0), "waiting", "and the dev is queued behind it");
@@ -3580,9 +3591,9 @@ mod tests {
     fn jw_leases_run_in_order_and_never_preempt_each_other() {
         let w = World::new("jw-fifo");
         w.set(true, 1);
-        let g1 = add_lease(&w, "jw1", "C:/wt/green", false, json!({}));
-        let g2 = add_lease(&w, "jw2", "C:/wt/other", false, json!({"for_jw": true}));
-        let dev = add_lease(&w, "dev", "C:/wt/dev", false, json!({}));
+        let g1 = jw_lease(&w, "jw1", "C:/wt/green", false, json!({}));
+        let g2 = jw_lease(&w, "jw2", "C:/wt/other", false, json!({"for_jw": true}));
+        let dev = jw_lease(&w, "dev", "C:/wt/dev", false, json!({}));
         assert_eq!(lease_state(&w, g1), "holding");
         assert_eq!(lease_state(&w, g2), "waiting", "the second JW lease waits for the first: no pre-emption");
         assert_eq!(lease_state(&w, dev), "waiting");
@@ -3593,11 +3604,9 @@ mod tests {
         // nothing yields to a lease that is not waiting: a dev holding while a JW lease has timed out stays
         w.ok("build_lease_set", json!({"id": g2, "agent": "jw2", "state": "released"}));
         assert_eq!(lease_state(&w, dev), "holding");
-        let late_jw = add_lease(&w, "jw3", "C:/wt/green", false, json!({}));
+        let late_jw = jw_lease(&w, "jw3", "C:/wt/green", false, json!({}));
         assert_eq!(lease_state(&w, dev), "released", "the dev yields to a live waiting JW lease");
-        advance_clock(WAIT_TIMEOUT_SECS + 60);
-        w.call("build_lease_list", json!({"all": true}));
-        assert!(lease_state(&w, late_jw) == "holding" || lease_state(&w, late_jw) == "timed_out", "{}", lease_state(&w, late_jw));
+        assert_eq!(lease_state(&w, late_jw), "holding", "and the JW lease holds");
     }
 
     /// `for_jw` behaves like the green worktree: the lease is JW's wherever it builds, and a lease on `green` needs no flag.
@@ -3605,17 +3614,17 @@ mod tests {
     fn the_for_jw_flag_behaves_like_the_green_worktree() {
         let w = World::new("jw-flag");
         w.set(true, 1);
-        let dev = add_lease(&w, "dev", "C:/wt/dev", false, json!({}));
-        let flagged = add_lease(&w, "cr", "C:/wt/somewhere", false, json!({"for_jw": true}));
+        let dev = jw_lease(&w, "dev", "C:/wt/dev", false, json!({}));
+        let flagged = jw_lease(&w, "cr", "C:/wt/somewhere", false, json!({"for_jw": true}));
         assert_eq!(lease_state(&w, flagged), "holding", "a flagged lease goes first and the dev yields");
         assert_eq!(lease_state(&w, dev), "released");
         assert!(line_of(&w, flagged).contains("JW"));
-        let plain = add_lease(&w, "other", "C:/wt/somewhere-else", false, json!({}));
+        let plain = jw_lease(&w, "other", "C:/wt/somewhere-else", false, json!({}));
         assert!(!line_of(&w, plain).contains("JW"), "an ordinary lease is not JW's: {}", line_of(&w, plain));
         // the leaf test is the one build.ps1 uses: a folder merely containing 'green' is not it
-        let greenish = add_lease(&w, "greenish", "C:/wt/greenhouse", false, json!({}));
+        let greenish = jw_lease(&w, "greenish", "C:/wt/greenhouse", false, json!({}));
         assert!(!line_of(&w, greenish).contains("JW"));
-        let backslashes = add_lease(&w, "bs", "C:\\Users\\jw\\storylight-wt\\green\\", false, json!({}));
+        let backslashes = jw_lease(&w, "bs", "C:\\Users\\jw\\storylight-wt\\green\\", false, json!({}));
         assert!(line_of(&w, backslashes).contains("JW"), "backslashes and a trailing slash still end in green");
     }
 
