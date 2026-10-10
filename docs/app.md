@@ -898,7 +898,18 @@ program).
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
 | Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
-| Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
+| Catalog backups | `%APPDATA%\Storylight\catalog-backups\catalog-<yyyy-mm-dd-hhmmss>-<exit|startup|pre-vN>.slcat` (see below) |
+| Breadcrumb / label defaults | `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
+
+
+**Catalog backups (#88).** A backup is a plain copy of the whole catalog (`VACUUM INTO`, with the write-ahead log folded in), checked
+before it is kept, in `%APPDATA%\Storylight\catalog-backups\`, named `catalog-<yyyy-mm-dd-hhmmss>-<why>.slcat` (local time). `exit` is taken on
+a clean exit, after the final sidecar flush and while the single-instance lock is still held; `startup` 45 s after launch when the newest backup is
+a day old (a crash or kill takes no exit backup); `pre-v<N>` just before the migration to schema version N. Kept: the newest 3 exit/startup
+copies and the newest of each of the last 7 days, and the last 3 `pre-v<N>` copies. A copy that fails its check is deleted and no older one is
+touched. **To restore one:** quit Storylight, copy the file you want over `%APPDATA%\Storylight\catalog.slcat`, delete `catalog.slcat-wal` and
+`catalog.slcat-shm` beside it, and start Storylight. There is no restore button. The `.bak1-3` and `.pre-vN` files an older build left beside the
+catalog are moved into the folder the first time a newer build opens it.
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately
 excluding the file count so a name survives shooting more into the same event; a

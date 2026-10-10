@@ -29,8 +29,8 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | What | Where | Notes |
 |---|---|---|
 | The catalog | `%APPDATA%\Storylight\catalog.slcat` | WAL, `synchronous=NORMAL`, foreign keys on |
-| Catalog backups | `catalog.slcat.bak1..3` | `VACUUM INTO` on clean exit, rotating |
-| Pre-migration copy | `catalog.slcat.pre-vN` | N = the target version; one copy taken before any schema migration, never overwritten |
+| Catalog backups | `%APPDATA%\Storylight\catalog-backups\catalog-<time>-<exit\|startup\|pre-vN>.slcat` | `VACUUM INTO`, checked before it is kept; one writer, `crates/catalog/src/backup.rs`. Kept: newest 3 exit/startup copies, the newest of each of the last 7 days, the last 3 pre-migration copies. How to restore one: @docs/app.md |
+| Pre-migration copy | the same folder, `...-pre-vN.slcat` | N = the target version; one copy taken before any schema migration |
 | Library-root breadcrumb | `%APPDATA%\Storylight\library-root.txt` | written on every settings save — the DB must never be the only place that knows where the library is |
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
