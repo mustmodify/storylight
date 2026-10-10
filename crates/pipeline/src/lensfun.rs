@@ -114,6 +114,9 @@ impl LensDb {
     /// maker and mount). A file that does not parse is skipped and named in the
     /// second return value; the rest still load.
     pub fn load_dir(dir: &Path) -> Result<(LensDb, Vec<String>)> {
+        // The lensfun repository keeps its files in `data/db`: pointing at the repository itself works too.
+        let nested = dir.join("data").join("db");
+        let dir = if nested.is_dir() { nested.as_path() } else { dir };
         let mut db = LensDb::default();
         let mut skipped = Vec::new();
         let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -162,7 +165,13 @@ impl LensDb {
     /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
     pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
         let cam_key = name_key(camera_model);
-        let camera = self.cameras.iter().find(|c| name_key(&c.model) == cam_key || name_key(&format!("{} {}", c.maker, c.model)) == cam_key)?;
+        // lensfun's model often repeats the maker ("Canon EOS R5") that EXIF's model drops ("EOS R5"): compare without it.
+        let bare_cam = |maker: &str, k: &str| k.strip_prefix(name_key(maker).as_str()).unwrap_or(k).to_string();
+        let camera = self.cameras.iter().find(|c| {
+            name_key(&c.model) == cam_key
+                || name_key(&format!("{} {}", c.maker, c.model)) == cam_key
+                || bare_cam(&c.maker, &name_key(&c.model)) == bare_cam(&c.maker, &cam_key)
+        })?;
         let lens_key = name_key(lens_model);
         if lens_key.is_empty() {
             return None;
@@ -546,6 +555,14 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_model_without_its_maker_finds_the_lens() {
+        // Canon's EXIF model is "EOS R5"; lensfun's is "Canon EOS R5".
+        let db = db();
+        assert!(db.find_lens("EOS R5", "RF15-35mm F2.8 L IS USM").is_some());
+        assert!(db.find_lens("EOS R99", "RF15-35mm F2.8 L IS USM").is_none());
+    }
+
+    #[test]
     fn an_entity_in_a_name_is_read() {
         let lens = db().find_lens("Canon EOS R5", "Canon EF 100mm f/2.8 Macro & Friends").cloned();
         assert!(lens.is_some());
@@ -640,6 +657,17 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].contains("b.xml"), "{skipped:?}");
         assert!(db.find_lens("Canon EOS R5", "RF15-35mm F2.8 L IS USM").is_some());
+    }
+
+    #[test]
+    fn the_repository_folder_loads_its_data_db() {
+        let dir = std::env::temp_dir().join(format!("sl-lensfun-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data").join("db")).unwrap();
+        std::fs::write(dir.join("data").join("db").join("a.xml"), XML).unwrap();
+        let (db, _) = LensDb::load_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(db.lens_count(), 3);
     }
 
     #[test]
