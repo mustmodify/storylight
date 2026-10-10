@@ -208,6 +208,36 @@ What it means:
 - Then the side-by-side page goes to JW: source, copy, and the hybrid. His pick
   decides.
 
+**The held-out result (Dev-2, 2026-10-04, wt/lens 03c152e, example look_scenes).**
+The Witchy edits weren't usable: 265 of 316 are one identical bulk edit. The
+second set is JW's 11 Pisgah frames (22 pairs; one tone preset on all of them,
+white balance as shot).
+
+- **A gate on the lightness gap fails.** On Pisgah it's worse than copy at
+  every threshold above 6.
+- **A gate on the cast gap passes.** This is the hypot of the a*, b* gap between
+  the two neutral renders: relative match under 1.0, otherwise copy. The
+  threshold was chosen on a plateau of 0.5-1.0 on Camille.
+
+| Median ΔE to his edit, hybrid vs copy | Camille | Pisgah (threshold unchanged) |
+|---|---|---|
+| all pairs | 9.2 vs 14.4 | 11.2 vs 11.2 |
+| same light | 5.4 vs 14.1 | 9.7 vs 9.9 |
+| light changed | 19.3 vs 19.3 | 11.6 vs 11.6 |
+| pairs that went relative | 6 of 30 | 3 of 22 |
+
+Pisgah shows the hybrid does no harm. With one preset on every frame, copy is
+already exact there, so there is nothing to beat. The medians are taken over the
+pairs where his export aligns with the render, which may be fewer than all the
+pairs; the cell counts are asked for.
+
+**Ruling:** the gate is the cast gap of the two neutral renders, threshold
+1.0. Build step 3 with it. The page goes to JW now (source, copy, hybrid with
+its `how`, and his own edit; 5 scenes); his pick decides.
+
+The real held-out test would be a set where JW edits each frame by hand in
+changing light. Run it when such a set exists.
+
 Caveats carried forward:
 
 - 15 photos is a small set.
