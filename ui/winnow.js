@@ -355,7 +355,7 @@ function winnowRelease() {
 
 /// The crop URL for a frame: `size` px of it at 100% around (cx, cy), fractions of the frame.
 const winnowCropSrc = (path, cx, cy, size) =>
-  `http://preview.localhost/?path=${encodeURIComponent(path)}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
+  `http://preview.localhost/?path=${encodeURIComponent(pathKey(path))}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
 
 // The hold in progress: { fig, start: {x, y}, timer, active, points: [{fig, path, cx, cy, matched, w, h}] }.
 let winnowHold = null;
