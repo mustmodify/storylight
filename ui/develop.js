@@ -2361,21 +2361,31 @@ async function pushDevelop() {
 }
 
 // ---- histogram ----------------------------------------------------------
-// A GPU compute readback (crates/pipeline's histogram()), so it's throttled
-// separately from set_params: refreshed once a slider drag settles, not on
-// every drag-tick render.
+// A GPU compute readback (crates/pipeline's histogram()). It costs about 4 ms and a drag frame
+// with it stays under 6.3 ms (docs/design/unmeasured.md #8, JW "ok, do that"), so during a
+// drag it is read on every third render; the 150 ms after the last one is the trailing update.
 
 let histogramTimer = null;
 let histogramRetries = 0;
+let histogramBusy = false;
+let histogramFrames = 0;
+let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
   histogramRetries = 0;
+  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram();
   histogramTimer = setTimeout(refreshHistogram, 150);
 }
 
 async function refreshHistogram() {
   const canvas = $("histogram");
   if (!canvas || !currentDevelopPath) return;
+  if (histogramBusy) {
+    histogramAgain = true; // a readback is out: the latest picture is read when it lands
+    return;
+  }
+  histogramFrames = 0;
+  histogramBusy = true;
   let h;
   try {
     h = await invoke("histogram");
@@ -2384,8 +2394,14 @@ async function refreshHistogram() {
     // Develop open of a run): ask again shortly, for up to 20 s.
     if (histogramRetries++ < 40) histogramTimer = setTimeout(refreshHistogram, 500);
     return;
+  } finally {
+    histogramBusy = false;
   }
   drawHistogram(canvas, h);
+  if (histogramAgain) {
+    histogramAgain = false;
+    refreshHistogram();
+  }
 }
 
 function drawHistogram(canvas, h) {
