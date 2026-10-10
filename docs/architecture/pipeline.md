@@ -370,6 +370,24 @@ no full-resolution window; note that their working image is no better, since
 the half-res pass also assumes a 2×2 Bayer quad (they are not demosaiced
 correctly at any zoom yet).
 
+**Two demosaics in the window (#711, #76).** The window is demosaiced by `Viewport::demosaic_method`: Malvar-He-Cutler
+(`demosaic_full_cs`, the standard method) or **RCD** (Ratio Corrected Demosaicing, `rcd.rs` on the CPU and the
+`rcd_*_cs` entry points in demosaic.wgsl, ported from Luis Sanz Rodriguez's GPL-3.0 code). RCD is cleaner at fine detail
+and has less false colour (10-17% lower on JW's gate frames) and no maze patterns at high ISO, but it measured 3-6% softer, so a
+**matched sharpening** follows it (`RCD_MATCH_AMOUNT` 0.5, a 3×3 unsharp mask on luma only, so it cannot bring the false
+colour back; the user's Sharpening sliders apply on top as before). RCD is seven dispatches over a *band* of the window at a
+time (`encode_rcd`, `rcd_bands`: f32 buffers for the mosaic, the direction scores and the green, red and blue planes, about
+40 MB at most), each band cut with RCD's footprint (`rcd::FOOTPRINT`, 9 photosites) of extra rows each side, so the bands join
+with no seam; the window's own outer 9 photosites are Malvar-He-Cutler, which is why `WINDOW_PAD` is 16 + 9: no display tap
+reads that rim. A float mosaic (an HDR merge) is always Malvar-He-Cutler: its values pass 1.0 and RCD's 0..1 maths would clip
+them. The mosaic is white balanced and scaled by the largest gain before RCD and unscaled after, so the chain after it
+(`develop`) is unchanged. A change of the method builds the window again (`Detail::method`).
+Which consumer uses which: the 100% window of Develop (`rcd_develop`), of preview-view and full-view (`rcd_preview_view`, via
+`develop_window`) and a full-size export or one larger (`rcd_export`, `export_rgb8`); thumbnails, rendered previews, fit views
+and exports smaller than full size never change (the half-resolution 2×2 collapse). On JW's RTX 2060, a 45 MP frame at 100%:
+the window builds in 3.6 ms with Malvar-He-Cutler and 23 ms with RCD (+20 ms, so no progressive swap), a pan rebuild 3.7 and 19
+ms, and the full-size export takes 242 and 237 ms.
+
 - `render` works out each pane's magnification (screen px per working px) and,
   through `FrameGeometry` (a mirror of the display shader's crop / straighten /
   flip / orientation mapping), which part of the image it shows.
@@ -397,7 +415,9 @@ correctly at any zoom yet).
   blur, and a full-resolution pixel carries more fine detail and noise than a
   half-res one, so Texture in particular grows a little stronger past the 1:1
   switch.
-- Tests: `gpu_full_demosaic_matches_cpu_math` (GPU vs a CPU mirror, every CFA,
+- Tests: `gpu_rcd_matches_the_cpu_port` (the RCD passes against `rcd::rcd` and `rcd::match_sharpen`, every CFA, an odd
+  window origin, one band and bands of 16 rows), `the_matched_sharpening_changes_luma_and_never_chroma`,
+  `gpu_full_demosaic_matches_cpu_math` (GPU vs a CPU mirror, every CFA,
   edges and an offset window), `full_and_half_resolution_agree_on_flat_colour`
   (zooming changes detail, not the picture), `a_pane_window_maps_to_the_image_area_it_shows`,
   `the_full_resolution_window_follows_the_zoom`,

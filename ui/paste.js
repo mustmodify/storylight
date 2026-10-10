@@ -69,7 +69,7 @@ function settingsGroupNames(ids) {
 /// and closes on Esc, on a click away, and when Develop is left (#681). `who` names the overlay for
 /// suspendViewportForOverlay; the returned function closes it, whatever closed it.
 function cardOverlay(card, who, close) {
-  suspendViewportForOverlay(true, who);
+  suspendViewportForOverlay(true, who, card);
   const onKey = (e) => {
     if (e.key === "Escape") close();
   };

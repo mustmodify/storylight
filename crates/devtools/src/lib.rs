@@ -3433,7 +3433,7 @@ mod tests {
         assert_eq!(lease_state(&w, queued), "holding", "the place freed at the cap and the next waiter took it");
         w.refused("build_lease_set", json!({"id": warm, "agent": "warm", "estimate_min": 120}), "hold cap");
         let list = w.ok("build_lease_list", json!({"all": true}));
-        assert!(list.contains("over cap") && list.contains("20-min warm cap"), "the listing marks it: {list}");
+        assert!(list.contains("over cap") && list.contains("the warm cap is 20 min"), "the listing marks it: {list}");
         let status = w.ok("status_list", json!({}));
         assert!(status.contains("(warm, warm,") && status.contains("hold cap"), "the feed names the holder: {status}");
         // Now a cold lease, alone: its cap is 40.

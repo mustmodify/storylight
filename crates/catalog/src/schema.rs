@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 24;
+pub const CURRENT_VERSION: i64 = 25;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -125,6 +125,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         22 => v22_missing_since(tx),
         23 => v23_tag_edits(tx),
         24 => v24_search(tx),
+        25 => v25_score_edits(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1105,6 +1106,20 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v25 — hand scores (#710): `score_edits`, one row per photo the user scored by hand, in hundredths of a point (0 to
+/// 430). The measured score is never changed or stored here: re-measuring leaves this alone, and removing the row
+/// brings the measured score back. Keyed by path like `tag_edits`.
+fn v25_score_edits(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE score_edits (
+             path  TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+             score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 430),
+             at    REAL NOT NULL DEFAULT (unixepoch('subsec'))
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 

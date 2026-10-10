@@ -26,7 +26,29 @@ without my permission."
 - The shared Claude Code settings (`~/.claude/settings.json`) deny direct cargo
   and rustc, the common second-tier ways to run them, and edits to these files.
   Those rules are the first layer. #709 adds the admin-locked script and rustc
-  gate that close the gaps.
+  wrapper that close the gaps.
+- **What #709 adds once JW installs it** (`tools/build/install.ps1`, run by him
+  from his own terminal; until then none of this is enforced):
+  - The script is `C:\ProgramData\StorylightBuild\build.ps1`, a folder only an
+    administrator can write: `build.ps1 [-Lease <id>] test|build|run|check|... <cargo
+    args>` from inside your worktree, under a holding lease for that worktree.
+    The reviewed source is `tools/build/`; changing it does nothing until JW
+    installs it.
+  - `build.ps1 retain` is the clean-up alone, and every build and every landing
+    runs it: each agent keeps its two newest `target\` folders, green and staging
+    stay, anything else goes, for real, with no prompt. A target a running
+    program uses is skipped. The limit of 8 build folders is a constant in the
+    script. A build is refused when the Storylight folders total over 400 GB.
+  - `rustc-wrapper.exe` (`tools/rustc-wrapper`) is the repo's `rustc` wrapper: a compile
+    with no running `build.ps1` behind it fails with the #709 message, from any
+    shell. `cargo metadata` and `cargo fmt` still work.
+  - A Claude Code hook (`hook.ps1`, in the managed settings) refuses at the tool
+    call: direct cargo/rustc, overriding the wrapper, target or cargo home, any
+    write to `.cargo/config.toml`, `rust-toolchain`, `tools/build*` or the install
+    folder, and running `install.ps1`.
+  - `scripts\test.ps1` and `scripts\build.ps1` then forward to the installed
+    script. A worktree whose `.cargo/config.toml` or `tools/build` differs from
+    what JW installed refuses to build until it merges main.
 - Where builds live: C: for now. JW, 2026-10-04: the next time build output
   fills a drive, everything moves to E:, with no further discussion.
 
@@ -156,7 +178,7 @@ JW: "I would rather deal with merge conflicts if it lets us land things
 faster, as long as we make sure we run a full test suite every few merges to
 detect issues." The design and the numbers behind it are in
 `docs/design/landing-flow.md`. This replaces landing through `staging`
-(2026-08-30): `staging` is no longer a gate, only the worktree the batch run
+(2026-08-30): `staging` is no longer a rustc wrapper, only the worktree the batch run
 and the seed use. **Main is fast-forward only and has one controller, the
 Code Reviewer**; nobody else commits on main, and nothing is rebased.
 

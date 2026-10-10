@@ -37,7 +37,7 @@ function previewViewEl() {
     `<img class="pv-pic" alt="" draggable="false">` +
     `<div class="pv-bar">` +
     `<button class="pv-close" type="button" title="Close preview-view (Esc)">${PV_ICON_CLOSE}</button></div>` +
-    `<div class="pv-foot"><span class="pv-name"></span><span class="pv-flag"></span></div>` +
+    `<div class="pv-foot"><span class="pv-name"></span><span class="pv-mark"><span class="pv-trophy" title="Best of this stack">🏆</span><span class="pv-flag"></span></span></div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
@@ -134,6 +134,16 @@ function previewViewPaintFlag() {
   el.textContent = word === "pick" ? "⚑" : word === "reject" ? "✕" : "";
   el.dataset.flag = word;
   el.title = word === "pick" ? "Picked" : word === "reject" ? "Rejected" : "";
+  // the photo shown is the active one: its border (green for a pick and the trophy, red for a reject, gold unflagged) and
+  // the trophy on the line under it follow the flag and the stack's winner (#719)
+  const root = document.getElementById("preview-view");
+  if (root) {
+    root.dataset.flag = word;
+    const g = typeof openLoupeG !== "undefined" ? openLoupeG : null;
+    const name = frameNameOf(previewView.path);
+    const win = g && g.frames ? rankFrames(g.frames).winner : null;
+    root.dataset.trophy = win && win === name ? "1" : "0";
+  }
 }
 
 /// The drawer's cursor moved (an arrow, a click): preview-view follows it if it is open.

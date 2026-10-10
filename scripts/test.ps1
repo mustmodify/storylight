@@ -26,5 +26,11 @@ $cargoArgs = @($cargoArgs | Where-Object { $null -ne $_ })
 
 Write-Host "cargo $($cargoArgs -join ' ')"
 if ($env:SL_TEST_DRYRUN) { exit 0 }
+# Once JW has installed the build enforcement (#709), the rustc wrapper refuses a cargo that build.ps1 did not start: go through it.
+$installed = 'C:\ProgramData\StorylightBuild\build.ps1'
+if (Test-Path $installed) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $installed @cargoArgs
+    exit $LASTEXITCODE
+}
 & cargo @cargoArgs
 exit $LASTEXITCODE

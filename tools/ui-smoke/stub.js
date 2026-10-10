@@ -124,12 +124,17 @@ const CANNED = {
     export_folder: "",
     lensfun_folder: "",
     lens_correction_default: true,
+    rcd_preview_view: true,
+    rcd_develop: true,
+    rcd_export: true,
     show_flag_in_preview: true,
     advance_on_flag: false,
   },
+  develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   library_flags: {},
   library_labels: {},
+  library_scores: {},
   library_dims: {},
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
@@ -153,6 +158,7 @@ const CANNED = {
         { action: "unflag", label: "Clear flag", keys: ["u"], params: { flag: 0 } },
       ],
     },
+    { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
   ],
   ui_location_get: null,
   startup_error: null,

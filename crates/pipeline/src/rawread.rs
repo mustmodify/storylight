@@ -214,8 +214,98 @@ pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImag
         if let Some(stops) = baseline_exposure_of(decoder.as_ref()) {
             raw.dng_tags.insert(DngTag::BaselineExposure as u16, Value::Float(vec![stops]));
         }
+        if let Some(multi) = multi_exposure_of(decoder.as_ref()) {
+            unbake_multiple_exposure(&mut raw, &multi);
+        }
         Ok((raw, exif))
     })
+}
+
+/// Canon's MultiExp maker-note entry (0x4021) of a CR3, as the shorts it holds: `[size, on, control, shots, shot]`
+/// (`[20, 1, 1, 4, 3]` is on, control 1, the third of 4 shots; every normal frame reads `[20, 0, 0, 0, 1]`). `Some`
+/// only when a multiple exposure is on. A CR2's MultiExp is not read: its blend has not been measured.
+fn multi_exposure_of(decoder: &dyn rawler::decoders::Decoder) -> Option<Vec<u16>> {
+    use rawler::analyze::FormatDump;
+    use rawler::formats::tiff::reader::TiffReader;
+    if decoder.format_hint() != rawler::decoders::FormatHint::CR3 {
+        return None;
+    }
+    let FormatDump::Cr3(dump) = decoder.format_dump() else { return None };
+    let entry = dump.filebox.moov.cr3desc.as_ref()?.cmt3.tiff.root_ifd().get_entry(0x4021u16)?;
+    let v: Vec<u16> = (0..entry.value.count()).map(|i| entry.value.force_u16(i)).collect();
+    (v.get(1).copied().unwrap_or(0) != 0).then_some(v)
+}
+
+/// A blended multiple exposure holds white-balanced data under the as-shot white balance in its metadata (#712: the
+/// camera bakes the balance in when it averages, and writes the same coefficients it would for one shot), so the
+/// pipeline would apply the balance twice and the picture would come out violet. Take it out again, so the frame is an
+/// ordinary raw: every site's signal above its black is divided by its channel's coefficient (green = 1), and the
+/// metadata stays as the camera wrote it (the matrix solve, As Shot, auto white balance and the eyedropper read it).
+///
+/// A clipped red or blue site then sits below the white level, so the decode leaves four white levels (the white level,
+/// then the clip points of red, green and blue: [`channel_whites`]).
+///
+/// Measured only for control 1 (the average of the shots, `multi[2]`); the other blends (additive, bright, dark) may
+/// store their data differently, so the mode is logged and a file of another mode that looks wrong is to be measured
+/// with the `black_probe` example.
+fn unbake_multiple_exposure(raw: &mut RawImage, multi: &[u16]) {
+    let wb = raw.wb_coeffs;
+    let ok = |c: f32| c.is_finite() && c > 0.0;
+    if !(ok(wb[0]) && ok(wb[1]) && ok(wb[2])) || raw.cpp != 1 {
+        eprintln!("multiple exposure {multi:?}: no usable white balance {wb:?}, left as it is");
+        return;
+    }
+    let rawler::RawImageData::Integer(data) = &mut raw.data else { return };
+    eprintln!("multiple exposure {multi:?}: taking the baked-in white balance {wb:?} out (control {}; only 1 is measured)", multi.get(2).copied().unwrap_or(0));
+    let (w, h) = (raw.width, raw.height);
+    let mult = [wb[0] / wb[1], 1.0, wb[2] / wb[1]];
+    let cfa = &raw.camera.cfa;
+    let black = &raw.blacklevel;
+    let black_at = |y: usize, x: usize| {
+        let (bw, bh) = (black.width.max(1), black.height.max(1));
+        black.levels.get((y % bh) * bw + x % bw).or(black.levels.first()).map_or(0.0, |b| b.as_f32())
+    };
+    unbake_plane(data, w, h, &|y, x| cfa.color_at(y, x), &black_at, mult);
+    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32);
+    let b0 = black_at(0, 0);
+    let clip = |m: f32| (b0 + (white as f32 - b0) / m).round() as u32;
+    raw.whitelevel = rawler::rawimage::WhiteLevel(vec![white, clip(mult[0]), clip(mult[1]), clip(mult[2])]);
+}
+
+/// The clip point of each colour of a decoded raw: `[red, green, blue]`. One white level for every channel, unless the
+/// decode left four ([`unbake_multiple_exposure`]). The same rule as the library's `channel_whites`, which the library's
+/// raw clip probe uses (the library cannot depend on this crate).
+pub fn channel_whites(raw: &RawImage) -> [u32; 3] {
+    match raw.whitelevel.0.as_slice() {
+        [_, r, g, b] => [*r, *g, *b],
+        w => [w.first().copied().unwrap_or(u16::MAX as u32); 3],
+    }
+}
+
+/// `v' = black + (v - black) / mult[colour]` over a `w` x `h` plane; `colour_at` is 0 red, 2 blue, anything else green.
+fn unbake_plane(
+    data: &mut [u16],
+    w: usize,
+    h: usize,
+    colour_at: &dyn Fn(usize, usize) -> usize,
+    black_at: &dyn Fn(usize, usize) -> f32,
+    mult: [f32; 3],
+) {
+    for y in 0..h {
+        for x in 0..w {
+            let m = mult[match colour_at(y, x) {
+                0 => 0,
+                2 => 2,
+                _ => 1,
+            }];
+            if m == 1.0 {
+                continue;
+            }
+            let b = black_at(y, x);
+            let v = &mut data[y * w + x];
+            *v = (b + (*v as f32 - b) / m).round().clamp(0.0, 65535.0) as u16;
+        }
+    }
 }
 
 /// A DNG's `BaselineExposure` in stops, from the file's root tags; None for any other raw.
@@ -364,6 +454,50 @@ mod tests {
     use super::*;
     use crate::Cancelled;
     use io::Cursor;
+
+    /// #712: a baked-in white balance comes out of the plane: red and blue are divided above their black, green and
+    /// the black itself stay, and the ratios between the channels return to the unbalanced ones.
+    #[test]
+    fn an_unbaked_plane_has_its_channels_back_in_their_sensor_ratios() {
+        // RGGB, black 2048. A grey that the sensor saw as R 649, G 1093, B 405 above black was written balanced:
+        // R x1.72, G x1, B x2.46.
+        let (black, w, h) = (2048.0f32, 4usize, 4usize);
+        let balanced = |y: usize, x: usize| -> u16 {
+            let above = match (y % 2, x % 2) {
+                (0, 0) => 649.0 * 1.72,
+                (1, 1) => 405.0 * 2.46,
+                _ => 1093.0,
+            };
+            (black + above).round() as u16
+        };
+        let colour = |y: usize, x: usize| match (y % 2, x % 2) {
+            (0, 0) => 0,
+            (1, 1) => 2,
+            _ => 1,
+        };
+        let mut data: Vec<u16> = (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| balanced(y, x)).collect();
+        unbake_plane(&mut data, w, h, &colour, &|_, _| black, [1.72, 1.0, 2.46]);
+        let above = |y: usize, x: usize| data[y * w + x] as f32 - black;
+        let tol = |got: f32, want: f32| ((got - want) / want).abs() < 0.01;
+        assert!(tol(above(0, 0), 649.0), "red {}", above(0, 0));
+        assert!(tol(above(1, 1), 405.0), "blue {}", above(1, 1));
+        assert!(tol(above(0, 1), 1093.0) && tol(above(1, 0), 1093.0), "green is untouched");
+        assert!(tol(above(1, 0) / above(0, 0), 1.68) && tol(above(1, 0) / above(1, 1), 2.70), "the sensor's ratios are back");
+        // The black itself stays, and a site below it does not wrap.
+        let mut low = vec![2048u16, 2000, 2048, 2048];
+        unbake_plane(&mut low, 2, 2, &colour, &|_, _| black, [1.72, 1.0, 2.46]);
+        assert_eq!(low[0], 2048);
+        assert_eq!(low[1], 2000, "green is as it was");
+    }
+
+    /// A frame with nothing multiplied (every coefficient 1) is bit for bit what it was.
+    #[test]
+    fn unbaking_with_unit_coefficients_changes_nothing() {
+        let mut data: Vec<u16> = (0..64u16).map(|i| i * 251).collect();
+        let before = data.clone();
+        unbake_plane(&mut data, 8, 8, &|y, x| (y % 2) * 2 * ((x + 1) % 2), &|_, _| 512.0, [1.0, 1.0, 1.0]);
+        assert_eq!(data, before);
+    }
 
     fn is_cancelled(e: &anyhow::Error) -> bool {
         e.downcast_ref::<Cancelled>().is_some()

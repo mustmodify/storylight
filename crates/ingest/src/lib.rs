@@ -7,6 +7,7 @@ pub mod capture;
 pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
+pub mod multiexp;
 pub mod pathkey;
 pub mod rendered;
 
@@ -940,6 +941,9 @@ fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     h.update(&mtime.as_secs().to_le_bytes());
     h.update(&md.len().to_le_bytes());
     h.update(&max_px.to_le_bytes());
+    if let Some(m) = multiexp::marker(path) {
+        h.update(&m);
+    }
     Some(h.finalize().to_hex().to_string())
 }
 
@@ -2089,6 +2093,16 @@ pub struct Settings {
     /// it is edited, so changing this later leaves edited photos as they were.
     #[serde(default = "yes")]
     pub lens_correction_default: bool,
+    /// Demosaic with RCD instead of the standard method (Malvar-He-Cutler) in the 100% view of preview-view and
+    /// full-view, at 100% zoom and above (#711; JW: "use it as you propose for now but add it as a setting").
+    #[serde(default = "yes")]
+    pub rcd_preview_view: bool,
+    /// The same in Develop at 100% zoom and above.
+    #[serde(default = "yes")]
+    pub rcd_develop: bool,
+    /// The same in a full-size export, and in exports larger than full size.
+    #[serde(default = "yes")]
+    pub rcd_export: bool,
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -2111,6 +2125,9 @@ impl Default for Settings {
             export_folder: String::new(),
             lensfun_folder: String::new(),
             lens_correction_default: true,
+            rcd_preview_view: true,
+            rcd_develop: true,
+            rcd_export: true,
         }
     }
 }
@@ -2355,6 +2372,17 @@ mod thumb_size_tests {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn the_three_rcd_settings_are_on_by_default_and_an_older_blob_reads_as_on() {
+        let d = Settings::default();
+        assert!(d.rcd_preview_view && d.rcd_develop && d.rcd_export, "RCD is on as JW decided (#711)");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.rcd_preview_view && old.rcd_develop && old.rcd_export, "a blob from before reads as on");
+        let off = Settings { rcd_develop: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.rcd_develop && back.rcd_export && back.rcd_preview_view, "one off is kept, the others stay on");
+    }
 
     #[test]
     fn the_flag_glow_setting_is_on_by_default_and_survives_a_round_trip() {

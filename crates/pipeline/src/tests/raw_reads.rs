@@ -394,8 +394,8 @@ fn a_crx_decode_cancelled_early_returns_within_a_line() {
     let flag = CancelFlag::default();
     let (result, latency) = std::thread::scope(|s| {
         let decode = s.spawn(|| decode_source(&source, &flag));
-        // A third of the way in, or 60 ms if that is later: the other tests of this
-        // module decode at the same time, so `full` can be measured under load.
+        // 60 ms in, or a third of the way in if that is sooner (the `min`): the other tests of
+        // this module decode at the same time, so `full` can be measured under load.
         std::thread::sleep((full / 3).min(std::time::Duration::from_millis(60)));
         let set_at = std::time::Instant::now();
         flag.set();
@@ -437,4 +437,47 @@ fn a_spoiled_real_cr3_is_an_error_from_decode_raw_and_not_a_panic() {
     let dir = scratch("spoiled-cr3");
     assert_each_is_an_error_and_none_a_panic(&dir, "cr3", cases);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #712, on the real frame (JW's go to keep a copy in the gitignored live-tests/: the R5's blended multiple exposure
+/// _T1A1177.CR3; skips when it is absent): the camera wrote its data white-balanced, so the decode takes the balance out. Each
+/// channel's median above black then stands in the ratios of a normal frame of the same scene (G/R 1.68 and G/B 2.70 on its
+/// neighbour _T1A1176; the baked data read 1.01 and 1.11), and the clip points are the white level and red's, green's and
+/// blue's, which sit lower than it.
+#[test]
+fn a_blended_multiple_exposure_decodes_with_the_sensors_own_channel_ratios() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("live-tests").join("_T1A1177.CR3");
+    if !path.exists() {
+        eprintln!("SKIP: no {}", path.display());
+        return;
+    }
+    let d = Viewport::decode_raw(&path, None, &CancelFlag::default(), true).expect("decode");
+    let black = d.uniform.black_range[0];
+    // The median of each channel's sites above black, over a spread of the plane (every 13th row and column, so every colour is met).
+    let pattern = d.pattern.expect("a plain 2x2 mosaic");
+    let mut by_colour: [Vec<f32>; 3] = Default::default();
+    let w = d.full_w as usize;
+    let (x0, y0) = (d.crop[0], d.crop[1]);
+    for y in (y0..y0 + d.crop[3] - 1).step_by(13) {
+        for x in (x0..x0 + d.crop[2] - 1).step_by(13) {
+            let c = pattern[y % 2][x % 2];
+            let slot = match c {
+                0 => 0,
+                2 => 2,
+                _ => 1,
+            };
+            by_colour[slot].push(d.bayer[y * w + x] as f32 - black);
+        }
+    }
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let [r, g, b] = by_colour.map(median);
+    let (gr, gb) = (g / r, g / b);
+    assert!((1.4..2.0).contains(&gr), "G/R {gr}: the sensor's own ratio is about 1.7 (baked data reads 1.0)");
+    assert!((2.2..3.2).contains(&gb), "G/B {gb}: the sensor's own ratio is about 2.7 (baked data reads 1.1)");
+    // The clip points: the white level, then red's, green's and blue's.
+    let [rw, gw, bw] = d.white;
+    assert!(rw < gw && bw < rw, "red clips below green and blue below red: {rw} {gw} {bw}");
 }

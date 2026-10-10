@@ -1026,6 +1026,16 @@ pub fn library_labels(
     cat.0.labels_under(&dir).map_err(err)
 }
 
+/// The hand scores of the photos under a collection folder, keyed like [`library_flags`], as the number (0 to 4.3, #710).
+/// Only photos that have one are in it.
+#[tauri::command(async)]
+pub fn library_scores(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    Ok(cat.0.scores_under(&dir).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
+}
+
 /// Stored display-oriented dimensions for photos under a collection folder,
 /// keyed by canonical path, as `[width, height]` (#141). The UI loads this
 /// beside `library_flags` when a collection opens and uses it instead of
@@ -1096,13 +1106,10 @@ pub(crate) fn brackets_of(
         // file that has no readable header counts as unreadable (JW, 2026-09-06).
         let unreadable =
             lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
-        shots.push(lib::brackets::shot_of(
-            rest,
-            epoch,
-            ing::is_raw_path(Path::new(rest)),
-            lib::rawcheck::ev100(&facts),
-            unreadable,
-        ));
+        shots.push(lib::brackets::Shot {
+            multi: facts.multi_exposure,
+            ..lib::brackets::shot_of(rest, epoch, ing::is_raw_path(Path::new(rest)), lib::rawcheck::ev100(&facts), unreadable)
+        });
     }
     Ok(lib::brackets::detect(&shots, lib::brackets::WINDOW_SECS, lib::brackets::MIN_SPAN_EV)
         .into_iter()
@@ -1566,7 +1573,7 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
                         continue;
                     }
                     let Some((plane, w, h, crop, white, pattern)) = d.clip_inputs() else { continue };
-                    let clip = lib::count_clipped(plane, w, h, crop, white, pattern);
+                    let clip = lib::count_clipped_by_channel(plane, w, h, crop, white, pattern);
                     drop(d);
                     if let Some(clip) = clip {
                         if lib::store_raw_clip(&path, clip) {
@@ -1620,6 +1627,8 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
             let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
+            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
+            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
             let rows: Vec<storylight_catalog::ExifRow> = read
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {

@@ -84,7 +84,7 @@ function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
     const v = f && (f.mtime || f.epoch);
-    if (v != null && f.path) thumbVersions.set(f.path, v);
+    if (v != null && f.path) thumbVersions.set(pathKey(f.path), v);
   }
 }
 
@@ -101,9 +101,11 @@ function noteThumbVersions(frames) {
 /// Backend side the extra parameter is ignored, so an unversioned URL still
 /// works.
 const thumbSrc = (path, px = tileDefaultPx()) => {
-  const v = thumbVersions.get(path);
+  const v = thumbVersions.get(pathKey(path));
   const r = renderTicks.get(renderTickKey(path));
-  return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
+  // the path in its one spelling (the backend's canon): the same photo from the catalog or from a scan is one address, so one
+  // cache entry (#264)
+  return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
 };
 
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
@@ -394,7 +396,7 @@ function openHealthDropdown() {
   dd.hidden = false;
   // In Develop the photo is a native window above every DOM element; the viewport
   // steps aside so the dropdown shows over it (STYLE.md "the native viewport").
-  suspendViewportForOverlay(true, "health");
+  suspendViewportForOverlay(true, "health", dd);
   // Anchor under the pill, right-aligned so it never runs off-screen.
   const r = pill.getBoundingClientRect();
   dd.style.top = `${Math.round(r.bottom + 6)}px`;
@@ -1425,7 +1427,7 @@ function deleteSummary(r) {
 async function loadSettings() {
   settings = await invoke("ingest_settings");
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
@@ -1433,6 +1435,7 @@ const SETTINGS_ICONS = {
   organize: '<path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/>',
   culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
   develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
+  quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
   export: '<path d="M12 4v11"/><path d="M8 8l4 -4l4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-4"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
@@ -1475,6 +1478,9 @@ function fillSettingsForm() {
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
   $("lens-correction-default").checked = settings.lens_correction_default !== false;
+  $("rcd-preview-view").checked = settings.rcd_preview_view !== false;
+  $("rcd-develop").checked = settings.rcd_develop !== false;
+  $("rcd-export").checked = settings.rcd_export !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
 }
@@ -1700,6 +1706,9 @@ function settingsFromForm() {
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
     lens_correction_default: $("lens-correction-default").checked,
+    rcd_preview_view: $("rcd-preview-view").checked,
+    rcd_develop: $("rcd-develop").checked,
+    rcd_export: $("rcd-export").checked,
   };
 }
 
@@ -1737,7 +1746,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
@@ -1770,17 +1779,77 @@ for (const id of ["dev-mode", "dev-repo", "dev-wt-root", "dev-max-builds"]) $(id
 const viewportEl = $("viewport");
 const statsEl = $("stats");
 
-// Overlays currently open over Develop, by name — see suspendViewportForOverlay.
-const viewportOverlays = new Set();
+// Overlays currently open over Develop, by name (and the element each draws in, when it gave one) — see
+// suspendViewportForOverlay.
+const viewportOverlays = new Map();
+const overlayWatchers = new Map(); // name -> the ResizeObserver on its element
+
+/// Whether two boxes (anything with left, top, right and bottom) share any area: boxes that only touch do not (#718).
+function rectsOverlap(a, b) {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/// Whether any open overlay is over the photo's rectangle `r`. An overlay that gave no element is taken to cover it (the
+/// safe answer: the photo steps aside); one that gave an element covers it only where that element's box overlaps.
+function overlayOverPhoto(r) {
+  for (const el of viewportOverlays.values()) {
+    if (!el) return true;
+    if (el.hidden) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width > 0 && b.height > 0 && rectsOverlap(b, r)) return true;
+  }
+  return false;
+}
+
+/// The still of the picture that stands where the native photo was, while an overlay is over it (#718): the photo is a
+/// native window that paints above every HTML element, so it is taken out of the way, and this picture of it (one fit
+/// draw and readback on the render thread) is shown in its place so the photo seems to stay.
+let stillSeq = 0;
+function showViewportStill(r) {
+  const img = $("viewport-still");
+  if (!img) return;
+  const mine = ++stillSeq;
+  img.style.left = `${r.x}px`;
+  img.style.top = `${r.y}px`;
+  img.style.width = `${r.width}px`;
+  img.style.height = `${r.height}px`;
+  if (img.dataset.for === `${Math.round(r.width)}x${Math.round(r.height)}:${currentDevelopPath}` && img.src) {
+    img.hidden = false;
+    return;
+  }
+  const t = performance.now();
+  invoke("develop_still", { longEdge: Math.max(64, Math.round(Math.max(r.width, r.height))) })
+    .then((url) => {
+      if (mine !== stillSeq || !url) return; // closed or moved on: a newer answer decides
+      img.src = url;
+      img.dataset.for = `${Math.round(r.width)}x${Math.round(r.height)}:${currentDevelopPath}`;
+      img.hidden = false;
+      slog(`develop still shown in ${Math.round(performance.now() - t)} ms`, "info");
+    })
+    .catch(() => {});
+}
+function hideViewportStill() {
+  stillSeq++;
+  const img = $("viewport-still");
+  if (img) {
+    img.hidden = true;
+    img.dataset.for = ""; // the photo may be edited before the next time: draw it again then
+  }
+}
 
 function syncViewportRect() {
-  if (!views.develop.classList.contains("active")) return;
-  if (viewportOverlays.size) {
-    // An overlay is open over Develop: keep the native photo out of its way.
-    invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  if (!views.develop.classList.contains("active")) {
+    hideViewportStill();
     return;
   }
   const r = viewportEl.getBoundingClientRect();
+  if (viewportOverlays.size && overlayOverPhoto(r)) {
+    // An overlay is open over the photo: keep the native photo out of its way, and show a still of it.
+    invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+    showViewportStill(r);
+    return;
+  }
+  hideViewportStill();
   invoke("set_viewport_rect", { x: r.x, y: r.y, w: r.width, h: r.height }).catch(
     (e) => (statsEl.textContent = `viewport error: ${e}`)
   );
@@ -1799,9 +1868,24 @@ new ResizeObserver(syncViewportRect).observe(viewportEl);
 // `syncViewportRect` honours the set too, so a resize, or arriving in Develop
 // with a panel already open, doesn't restore the photo underneath it either.
 // (`viewportOverlays` is declared above syncViewportRect, which reads it.)
-function suspendViewportForOverlay(suspend, who = "overlay") {
-  if (suspend) viewportOverlays.add(who);
-  else viewportOverlays.delete(who);
+//
+// Only an overlay that overlaps the photo hides it (#718): pass the element the overlay draws in as `el`, and the photo
+// stays where it is while that element is clear of it (the Utilities card on the right-hand panel); an overlay with no
+// element is taken to cover it. The element is watched, so a panel that grows over the photo later still moves it.
+function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
+  if (suspend) {
+    viewportOverlays.set(who, el);
+    if (el && !overlayWatchers.has(who) && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncViewportRect);
+      ro.observe(el);
+      overlayWatchers.set(who, ro);
+    }
+  } else {
+    viewportOverlays.delete(who);
+    const ro = overlayWatchers.get(who);
+    if (ro) ro.disconnect();
+    overlayWatchers.delete(who);
+  }
   syncViewportRect();
 }
 
@@ -1957,7 +2041,7 @@ $("tasks-btn").onclick = async () => {
     } catch {}
     renderTasksPanel();
     panel.hidden = false;
-    suspendViewportForOverlay(true, "tasks"); // let the panel show over the Develop photo
+    suspendViewportForOverlay(true, "tasks", panel); // let the panel show over the Develop photo, if it is over it
   } else {
     panel.hidden = true;
     suspendViewportForOverlay(false, "tasks");

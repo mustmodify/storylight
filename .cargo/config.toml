@@ -13,6 +13,9 @@
 # rustc jobs at a time (#278). The landing flow lets two build leases hold at
 # once, and an unlimited build takes every core (CONTRIBUTING section 1). A
 # command line `-j N` or CARGO_BUILD_JOBS still overrides it.
+# The rustc wrapper (#709, tools/rustc-wrapper) refuses a compile that build.ps1 did not start, then hands the call
+# to sccache. JW installs it to this path (tools/build/install.ps1) before this line lands: until then every build
+# here fails with "program not found".
 [build]
-rustc-wrapper = "sccache"
+rustc-wrapper = "C:/ProgramData/StorylightBuild/rustc-wrapper.exe"
 jobs = 2

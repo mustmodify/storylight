@@ -432,6 +432,10 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   sharper than bilinear; RCD is several passes and a bigger job. #76 (RCD)
   stays open as the quality upgrade. Reverse: `demosaic_full_cs` in
   demosaic.wgsl and its mirror `demosaic_window` in lib.rs's tests.
+  **Superseded 2026-10-04 (#76, #711): RCD is built, on by default, behind three
+  Settings > Image quality boxes (JW's call after the quality gate: 10-17% less false colour, no
+  maze at high ISO, 3-6% softer, fixed by a matched sharpening).** Malvar-He-Cutler stays the other
+  choice. docs/architecture/pipeline.md has the two demosaics.
 - **Full resolution takes over as soon as a pane enlarges the working image
   (magnification > 1), not only at "1:1".** Why: any enlargement of the
   half-res image is where softness starts. Reverse: the `magnification > 1.0`

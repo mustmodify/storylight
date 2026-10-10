@@ -60,7 +60,7 @@ pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -582,6 +582,29 @@ impl CatalogTx<'_> {
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
+        Ok(())
+    }
+
+    /// A photo's hand score (#710), in hundredths, if it has one.
+    pub fn score_of(&self, path: &str) -> Result<Option<u16>> {
+        Ok(self
+            .tx
+            .query_row("SELECT score FROM score_edits WHERE path=?1", params![pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .map(|s| s as u16))
+    }
+
+    /// Set (or, with None, clear) a photo's hand score (#710). The photo must exist (the Op checks it): a score never
+    /// makes a row. Catalog only: nothing reaches the sidecar, and a re-measure leaves it alone.
+    pub fn set_score(&self, path: &str, score: Option<u16>) -> Result<()> {
+        match score {
+            Some(s) => self.tx.execute(
+                "INSERT INTO score_edits(path, score) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET score=excluded.score, at=unixepoch('subsec')",
+                params![pathkey::canon(path), s as i64],
+            )?,
+            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![pathkey::canon(path)])?,
+        };
         Ok(())
     }
 
@@ -1870,7 +1893,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path")]
         {
             tx.execute(
                 &format!(
@@ -1943,7 +1966,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2164,6 +2187,24 @@ impl Catalog {
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
             out.insert(p, c);
+        }
+        Ok(out)
+    }
+
+    /// The hand scores of the photos under `dir` (the whole catalog when `dir` is empty), by canonical path, in
+    /// hundredths (#710).
+    pub fn scores_under(&self, dir: &str) -> Result<BTreeMap<String, u16>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, score FROM score_edits WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        let mut out = BTreeMap::new();
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (p, s) = row?;
+            out.insert(p, s as u16);
         }
         Ok(out)
     }
@@ -2706,28 +2747,31 @@ impl Catalog {
     /// missing; a row not in `photos` at all is discovered by the caller from the
     /// scan's frame list (this only prunes already-done ones).
     pub fn paths_with_exif(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "exif")
+        self.paths_with_nonnull(dir, "exif IS NOT NULL")
     }
 
     /// The skip list for the EXIF pass (v12+): canonical paths that already
     /// have stored dimensions (skip these). Skipping on `width` rather than `exif`
     /// is what backfills dimensions for images indexed before v12 — their `exif`
     /// is present but `width` is null, so they get re-read once.
+    ///
+    /// A photo also has to carry the in-camera multiple-exposure fact (#716), which an EXIF read stores whether it is on or
+    /// not: one indexed before then is read once more, headers only, and is skipped from then on.
     pub fn paths_with_dims(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "width")
+        self.paths_with_nonnull(dir, "width IS NOT NULL AND exif LIKE '%\"multi_exposure\"%'")
     }
 
 
-    /// Canonical paths under `dir` whose `<col>` is non-null. `col` is a fixed
-    /// internal column name (never user input), interpolated into the SQL.
-    fn paths_with_nonnull(&self, dir: &str, col: &str) -> Result<std::collections::HashSet<String>> {
+    /// Canonical paths under `dir` where `cond` holds. `cond` is a fixed internal SQL condition (never user input),
+    /// interpolated into the SQL.
+    fn paths_with_nonnull(&self, dir: &str, cond: &str) -> Result<std::collections::HashSet<String>> {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
         // Sargable prefix range on UNIQUE(path), like `flags_under` (finding #23).
         let rows: Vec<String> = match prefix_upper(&prefix) {
             Some(upper) => {
                 let mut st = conn.prepare(&format!(
-                    "SELECT path FROM photos WHERE {col} IS NOT NULL AND path >= ?1 AND path < ?2"
+                    "SELECT path FROM photos WHERE {cond} AND path >= ?1 AND path < ?2"
                 ))?;
                 let v = st
                     .query_map([prefix.as_str(), upper.as_str()], |r| r.get(0))?
@@ -2735,12 +2779,20 @@ impl Catalog {
                 v
             }
             None => {
-                let mut st = conn.prepare(&format!("SELECT path FROM photos WHERE {col} IS NOT NULL"))?;
+                let mut st = conn.prepare(&format!("SELECT path FROM photos WHERE {cond}"))?;
                 let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
         };
         Ok(rows.into_iter().map(|p| pathkey::canon(&p)).collect())
+    }
+
+    /// Every photo whose stored camera facts say it is an in-camera multiple exposure (#716), canonical paths.
+    pub fn multi_exposure_paths(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM photos WHERE exif LIKE '%\"multi_exposure\":true%'")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.into_iter().map(|p| pathkey::canon(&p)).collect())
     }
 
     /// The stored analysis blobs for each photo under `dir` that has either — as
@@ -3259,6 +3311,7 @@ impl Catalog {
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.
@@ -4621,6 +4674,26 @@ mod tests {
         let stored = cat.images_of("c:/bench/shoot").unwrap();
         assert_eq!(stored.len(), n);
         assert!(stored.iter().all(|s| s.mtime == Some(1_600_000_000 + s.path.trim_start_matches("c:/bench/shoot/img_").trim_end_matches(".cr3").parse::<i64>().unwrap())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #716: the EXIF pass skips a photo only once its stored camera facts say whether it is a multiple exposure; one
+    /// read before that fact existed is read once more, and the catalog lists the blended ones.
+    #[test]
+    fn the_exif_skip_list_waits_for_the_multiple_exposure_fact() {
+        let (cat, dir) = bulk_catalog("multiexp", 3);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let row = |i: usize, json: &str| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some(json.into()), captured_at: Some(1_700_000_000), width: Some(4), height: Some(3) };
+        cat.set_exif_rows(&[
+            row(0, r#"{"iso":100}"#),
+            row(1, r#"{"iso":100,"multi_exposure":false}"#),
+            row(2, r#"{"iso":100,"multi_exposure":true}"#),
+        ])
+        .unwrap();
+        let skip = cat.paths_with_dims("c:/bench/shoot").unwrap();
+        assert!(!skip.contains(&path(0)), "read before the fact existed: read again");
+        assert!(skip.contains(&path(1)) && skip.contains(&path(2)), "the fact is stored either way: skipped");
+        assert_eq!(cat.multi_exposure_paths().unwrap(), vec![path(2)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

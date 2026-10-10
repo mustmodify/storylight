@@ -26,6 +26,7 @@ const PALETTE_WORDS = [
   { words: ["crop"], command: "develop.crop.toggle", params: {}, label: "Crop tool", takes: "none", generic: true },
   { words: ["eyedropper", "wb"], command: "develop.eyedropper.toggle", params: {}, label: "White balance eyedropper", takes: "none", generic: true },
   { words: ["tag"], command: "photo.tag.set", params: {}, mode: "add", label: "Add a tag", takes: "photos", value: "text", generic: true },
+  { words: ["rescore"], command: "photo.score.set", params: {}, label: "Score by hand", takes: "photos", value: "text", generic: true },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" },
   { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },

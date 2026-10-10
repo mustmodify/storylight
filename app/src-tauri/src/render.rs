@@ -50,6 +50,15 @@ use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSE
 /// a non-raw that is wider than this ([`Viewport::decode_rgb_image`]).
 static MAX_TEXTURE_SIDE: AtomicU32 = AtomicU32::new(16384);
 
+/// Settings > Image quality > Demosaic, for Develop's own viewport (`rcd_develop`, #711): the settings save keeps it, and
+/// the viewport reads it before each frame, so a change rebuilds an open 100% window at once.
+static DEVELOP_RCD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Note the demosaic settings in force: at startup and whenever Settings is saved.
+pub fn note_settings(s: &storylight_ingest::Settings) {
+    DEVELOP_RCD.store(s.rcd_develop, Relaxed);
+}
+
 /// See [`MAX_TEXTURE_SIDE`].
 pub fn max_texture_side() -> u32 {
     MAX_TEXTURE_SIDE.load(Relaxed)
@@ -101,6 +110,7 @@ impl Target for Viewport {
         Viewport::resize(self, w, h)
     }
     fn render(&mut self) -> anyhow::Result<()> {
+        self.demosaic_method = if DEVELOP_RCD.load(Relaxed) { storylight_pipeline::DemosaicMethod::Rcd } else { storylight_pipeline::DemosaicMethod::Mhc };
         Viewport::render(self).map(|_| ())
     }
     fn clear(&mut self) {

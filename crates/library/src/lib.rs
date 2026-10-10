@@ -30,7 +30,7 @@ pub mod ai_mask;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 mod rawclip;
-pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub use rawclip::{channel_whites, count_clipped, count_clipped_by_channel, raw_clip_probe, RawClip};
 pub mod brackets;
 pub mod work;
 pub mod histogram;
@@ -40,6 +40,7 @@ pub mod rubric;
 pub mod presenter;
 pub mod sheet;
 pub mod tags;
+pub mod winner;
 pub mod tone;
 
 use std::collections::BTreeMap;
@@ -2006,6 +2007,7 @@ mod rank_tests {
             tiled: false,
             persons_searched,
             objects: vec![],
+            eye_cap: 20,
         });
         m
     }
@@ -2112,6 +2114,7 @@ mod rank_tests {
             tiled: false,
             persons_searched: true,
             objects: vec![],
+            eye_cap: 20,
         });
         m
     }

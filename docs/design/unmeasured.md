@@ -75,9 +75,29 @@ struggling during those waits. Proposal: log the raw numbers and the arrow laten
 `health/sample` payload line in the app log), then place the knees where latency rises; no number change
 until that run.
 
-**#4 The orange and red sleeps.** The 200 ms and 500 ms sleeps are not in these logs (only the red waits
-above), and the synthetic-load throughput run (0, 50, 200, 500 ms) needs a build and a load generator:
-not done.
+**#4 The orange and red sleeps.** `crates/library/examples/trickle_bench.rs`, 40 raw frames of Gertrude
+Award Ceremony through the work queue's 5 workers at the lowest thread priority (the app's setting), each
+job sleeping 0, 50, 200 or 500 ms first; beside the pass a "foreground" task at normal priority (a measure
+of 8 frames the pass does not touch, one after the other) stands in for the user. Cold analysis cache for
+every run. Idle machine, foreground alone 377 ms a frame:
+
+| sleep before each job | pass | foreground while it runs |
+|---|---|---|
+| 0 ms | 4.0 s | 445 ms (+18%) |
+| 50 ms | 4.5 s | 493 ms (+31%) |
+| 200 ms (the orange trickle) | 5.6 s (+40%) | 467 ms (+24%) |
+| 500 ms | 7.9 s (+98%) | 469 ms (+24%) |
+
+With 10 busy normal-priority threads beside everything (foreground alone 529 ms): pass 15.9 / 15.3 / 17.6 /
+19.4 s; foreground 689 / 691 / 690 / 669 ms (+30%, +31%, +31%, +27%). So the sleep does not ease the
+foreground: its slowdown while the pass runs is +18-31% at every sleep, and no longer sleep helps (the
+differences are inside the noise of 8 probes, one run each). What it costs is the pass: +40% at 200 ms on an
+idle machine, +11% under load, and +98% at 500 ms. The workers already run at the lowest thread priority,
+which is what lets the foreground through. Caveats: a CPU-bound proxy on one machine (memory, the GPU, the
+disk and fan noise are not measured), one run per row. The import's 200 ms and 500 ms paces (`pace_for`) are
+the same sleep, but not run here: an import hashes files, a different load. Proposal: take the orange
+trickle off the queue's CPU-bound jobs (keep the red hold, which stops work), or cut it to about 50 ms;
+then confirm with the import under the same bench before touching `pace_for`.
 
 **#6 The raw check's wait.** Eight completed `raw check DONE` passes with raws to read, 2026-09-20 to
 10-04: they all finished; none was starved. But they are slow per raw: Witchy 131 raws in 482 s (3.7 s
@@ -109,8 +129,17 @@ So in this catalog the 2 s window and the 1 EV minimum lose no real bracket. Cav
 chain, not `brackets::detect`, and the Estatoe set JW named is not in the catalog copy. Proposal: keep 2 s
 and 1 EV; if long brackets matter, allow the gap to be 2 s plus the previous frame's shutter.
 
-**#11 Eye cap (6 faces).** Not measured: it needs a build and the group_blinks run on Gertrude and Beer
-Choir with the cap at 20.
+**#11 Eye cap (6 faces).** `crates/library/examples/eye_cap.rs`, faces found live (the Oak Chorus records
+are not analysed yet), the first 40 frames of Asheville Oak Chorus Concert and of FSI Christmas Concert,
+80 frames: **9** have more than 6 faces that count (all in the first Oak Chorus run, 8-10 faces each).
+At the cap of 6 the eyes of 6 faces are read; at 20 all of them: **36 more faces** over the 9 frames. In
+**5 of the 9** the larger cap finds a blink (an eyes score under 4.0) that the cap of 6 never reads
+(for example 1 blink read against 3, and 2 against 4 or 5). The extra reading costs **+35 ms** a frame
+(631 ms at 6, 666 ms at 20, about 5%), because only faces of at least 64 px are read at all. Caveats:
+a score under 4.0 also covers held lids and looking down, which `eyes_call` does not penalise, so
+"blink" here is "possible blink"; and whether any stack's winner changes is not measured (it needs the
+rank run on re-analysed records). Proposal: raise `MAX_EYE_FACES` to 20 (the cost scales with the faces
+actually there); then re-run `group_blinks --stacks` on the choir stacks to see the winners.
 
 ## The twelve I'd measure first
 

@@ -25,7 +25,7 @@
 //!    frame's sharpness is measured on, so the two numbers are comparable.
 //!
 //! 4. Eyes, when the eye models are installed: for each face at least
-//!    [`EYES_MIN_FACE_PX`] tall (the [`MAX_EYE_FACES`] largest), MediaPipe Face
+//!    [`EYES_MIN_FACE_PX`] tall (the [`MAX_EYE_FACES`], 20, largest), MediaPipe Face
 //!    Mesh V2 on a 256 px crop turned so the eyes are level, then Blendshape V2
 //!    on its landmarks ([`Eyes`]; docs/design/eye-state-trial.md).
 //!
@@ -147,7 +147,17 @@ pub const SPREAD_BLOCKS: u32 = 8;
 /// px: under it the eyes are a few pixels across.
 pub const EYES_MIN_FACE_PX: u32 = 64;
 /// The eye models run on at most this many faces per frame, the largest.
-pub const MAX_EYE_FACES: usize = 6;
+pub const MAX_EYE_FACES: usize = 20;
+/// For the `eye_cap` example: when not 0, the eye models read this many faces instead of [`MAX_EYE_FACES`]. Not used by
+/// the app.
+#[doc(hidden)]
+pub static EYE_FACES_PROBE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn eye_faces_cap() -> usize {
+    match EYE_FACES_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => MAX_EYE_FACES,
+        n => n,
+    }
+}
 
 pub const RTDETR_FILE: &str = "rtdetr_v2_r18vd.onnx";
 pub const YUNET_FILE: &str = "face_detection_yunet_2023mar.onnx";
@@ -293,6 +303,24 @@ pub struct Subjects {
     /// under rules before 3 lack the field and are measured again.
     #[serde(default)]
     pub objects: Vec<Object>,
+    /// How many of the largest faces the eye models were allowed to read when this was measured. Records from
+    /// before the cap was raised to 20 (#713) say 6, and are measured again when a frame had more faces to read
+    /// ([`Subjects::eyes_capped`]).
+    #[serde(default = "old_eye_cap")]
+    pub eye_cap: usize,
+}
+
+fn old_eye_cap() -> usize {
+    6
+}
+
+impl Subjects {
+    /// Whether the eye models left faces unread that the current cap would read: measured under a smaller cap, and
+    /// more faces qualified (tall enough, with landmarks) than that cap let through.
+    pub fn eyes_capped(&self) -> bool {
+        let eligible = self.faces.iter().filter(|f| f.px.1 >= EYES_MIN_FACE_PX && f.landmarks.is_some()).count();
+        self.models.contains("facemesh_v2") && self.eye_cap < eye_faces_cap() && eligible > self.eye_cap
+    }
 }
 
 fn yes() -> bool {
@@ -860,7 +888,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
             .iter()
             .enumerate()
             .filter(|(_, f)| f.px.1 >= EYES_MIN_FACE_PX && f.landmarks.is_some())
-            .take(MAX_EYE_FACES)
+            .take(eye_faces_cap())
             .map(|(i, f)| (i, eye_crop(f, rgb, o)))
             .collect();
         if !crops.is_empty() {
@@ -884,6 +912,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         tiled,
         persons_searched: det.set.person,
         objects,
+        eye_cap: eye_faces_cap(),
     };
     (Some(subjects), t_ms)
 }
@@ -1122,7 +1151,7 @@ mod tests {
     #[test]
     fn tags_name_people_faces_and_nobody() {
         let p = Person { rect: Rect { x1: 0.0, y1: 0.0, x2: 0.5, y2: 0.5 }, score: 0.9, blown: None };
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
         assert_eq!(tags_of(&s), ["no-people"]);
         s.persons.push(p.clone());
         assert_eq!(tags_of(&s), ["person"]);
@@ -1148,7 +1177,7 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: false, objects: vec![] };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: false, objects: vec![], eye_cap: 20 };
         assert!(tags_of(&s).is_empty());
         s.faces.push(face);
         assert_eq!(tags_of(&s), ["face"]);
@@ -1210,8 +1239,42 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![face], tiled: false, persons_searched: true, objects: vec![] };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![face], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
         assert_eq!(tags_of(&s), ["person", "face"]);
+    }
+
+    /// #713: eyes are read on up to 20 faces, not 6. A record made under the old cap of 6, with more faces to read
+    /// than that, is measured again; one with 6 or fewer, or one made under the new cap, is not. A record from
+    /// before the field says 6.
+    #[test]
+    fn a_record_read_under_the_old_cap_of_six_is_measured_again_only_if_faces_were_left_unread() {
+        assert_eq!(MAX_EYE_FACES, 20);
+        let face = |h: u32| Face {
+            rect: Rect { x1: 0.1, y1: 0.1, x2: 0.2, y2: 0.2 },
+            score: 0.9,
+            landmarks: Some([(0.1, 0.1); 5]),
+            tiled: false,
+            px: (h, h),
+            luma: None,
+            vs_rest_ev: None,
+            spread_ev: None,
+            left_right_ev: None,
+            top_bottom_ev: None,
+            sharp: None,
+            eyes: None,
+        };
+        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules4".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
+        assert!(with(9, 200, 6).eyes_capped(), "9 faces to read, 6 let through");
+        assert!(!with(6, 200, 6).eyes_capped(), "6 faces: all were read");
+        assert!(!with(9, 30, 6).eyes_capped(), "9 faces but too small to read: nothing was left unread");
+        assert!(!with(9, 200, 20).eyes_capped(), "made under the cap of 20");
+        assert!(!with(25, 200, 20).eyes_capped(), "25 faces under the cap of 20: it does not loop");
+        // a record written before the field existed
+        let mut json = serde_json::to_value(with(9, 200, 6)).unwrap();
+        json.as_object_mut().unwrap().remove("eye_cap");
+        let old: Subjects = serde_json::from_value(json).unwrap();
+        assert_eq!(old.eye_cap, 6);
+        assert!(old.eyes_capped());
     }
 
     fn object(class: &str, animal: bool, score: f32) -> Object {
@@ -1222,7 +1285,7 @@ mod tests {
     /// ordered by the most confident object.
     #[test]
     fn animals_get_animal_and_their_class_and_other_objects_just_theirs() {
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
         assert!(object_tags_of(&s).is_empty());
         s.objects = vec![object("zebra", true, 0.9), object("tie", false, 0.8), object("zebra", true, 0.7), object("giraffe", true, 0.6)];
         assert_eq!(object_tags_of(&s), ["animal", "zebra", "tie", "giraffe"]);

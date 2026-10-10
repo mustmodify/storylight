@@ -315,7 +315,7 @@ pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>)
 /// Whether `m` lacks detections by the models `id`: none stored, or some from
 /// other models, and these models haven't already failed on it.
 fn needs_subjects(m: &Measured, id: &str) -> bool {
-    m.subjects.as_ref().map_or(true, |s| s.models != id) && m.subjects_failed.as_deref() != Some(id)
+    m.subjects.as_ref().map_or(true, |s| s.models != id || s.eyes_capped()) && m.subjects_failed.as_deref() != Some(id)
 }
 
 /// Whether the stored record `m` already holds everything `want` asks for, so

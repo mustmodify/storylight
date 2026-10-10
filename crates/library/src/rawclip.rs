@@ -72,8 +72,31 @@ impl RawClip {
 /// second green on some sensors). `None` when the pattern isn't one red, one
 /// blue and two greens, or the plane is too small for the crop.
 pub fn count_clipped(data: &[u16], width: usize, height: usize, crop: [usize; 4], white: u32, pattern: [[usize; 2]; 2]) -> Option<RawClip> {
+    count_clipped_by_channel(data, width, height, crop, [white; 3], pattern)
+}
+
+/// The clip point of each colour of a decoded raw: `[red, green, blue]`. One white level for every channel, unless the
+/// decode left four (the white level, then red's, green's and blue's: an un-baked multiple exposure, #712, whose red and blue
+/// clip below the white level).
+pub fn channel_whites(raw: &rawler::RawImage) -> [u32; 3] {
+    let w = &raw.whitelevel.0;
+    match w.as_slice() {
+        [_, r, g, b] => [*r, *g, *b],
+        _ => [w.first().copied().unwrap_or(u16::MAX as u32); 3],
+    }
+}
+
+/// [`count_clipped`] with a clip point of its own for red, green and blue.
+pub fn count_clipped_by_channel(
+    data: &[u16],
+    width: usize,
+    height: usize,
+    crop: [usize; 4],
+    white: [u32; 3],
+    pattern: [[usize; 2]; 2],
+) -> Option<RawClip> {
     let [x0, y0, cw, ch] = crop;
-    if cw < 2 || ch < 2 || x0 + cw > width || y0 + ch > height || data.len() < width * height || white == 0 {
+    if cw < 2 || ch < 2 || x0 + cw > width || y0 + ch > height || data.len() < width * height || white.contains(&0) {
         return None;
     }
     // Slot of each position within a quad anchored at (y0, x0): 0 R, 1 G1, 2 G2, 3 B.
@@ -104,7 +127,9 @@ pub fn count_clipped(data: &[u16], width: usize, height: usize, crop: [usize; 4]
             };
         }
     }
-    let thresh = (white as f64 * CLIP_OF_WHITE) as u16;
+    // The threshold of each position of the quad, by the colour there.
+    let thresh_of = |colour: usize| (white[match colour { 0 => 0, 2 => 2, _ => 1 }] as f64 * CLIP_OF_WHITE) as u16;
+    let thresh = [[thresh_of(at(0, 0)), thresh_of(at(0, 1))], [thresh_of(at(1, 0)), thresh_of(at(1, 1))]];
     let (qw, qh) = (cw / 2, ch / 2);
     let gw = GRID.min(qw);
     let gh = GRID.min(qh);
@@ -120,7 +145,12 @@ pub fn count_clipped(data: &[u16], width: usize, height: usize, crop: [usize; 4]
         let r1 = r0 + width;
         let (top, bottom) = (&data[r0..r0 + qw * 2], &data[r1..r1 + qw * 2]);
         for qx in 0..qw {
-            let c = [top[qx * 2] >= thresh, top[qx * 2 + 1] >= thresh, bottom[qx * 2] >= thresh, bottom[qx * 2 + 1] >= thresh];
+            let c = [
+                top[qx * 2] >= thresh[0][0],
+                top[qx * 2 + 1] >= thresh[0][1],
+                bottom[qx * 2] >= thresh[1][0],
+                bottom[qx * 2 + 1] >= thresh[1][1],
+            ];
             let k = c.iter().filter(|b| **b).count();
             let cell = row_cell + col_cell[qx];
             cell_n[cell] += 1;
@@ -171,8 +201,7 @@ pub(crate) fn clip_of_image(raw: &rawler::RawImage) -> Option<RawClip> {
         .unwrap_or([0, 0, raw.width, raw.height]);
     let cfa = &raw.camera.cfa;
     let pattern = [[cfa.color_at(0, 0), cfa.color_at(0, 1)], [cfa.color_at(1, 0), cfa.color_at(1, 1)]];
-    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32);
-    count_clipped(data, raw.width, raw.height, crop, white, pattern)
+    count_clipped_by_channel(data, raw.width, raw.height, crop, channel_whites(raw), pattern)
 }
 
 /// Decode `path`'s sensor plane and count it. `None` for a file that isn't a
@@ -220,6 +249,27 @@ pub(crate) mod tests {
         let c = count_clipped(&d, 64, 64, [0, 0, 64, 64], 16383, RGGB).unwrap();
         assert_eq!((c.all, c.any, c.r, c.g1, c.g2, c.b), (0.5, 0.5, 0.5, 0.5, 0.5, 0.5));
         assert!((c.largest_all - 0.5).abs() < 1e-6, "{c:?}");
+    }
+
+    /// #712: an un-baked multiple exposure clips red and blue below the white level; each colour is judged by its own.
+    #[test]
+    fn each_colour_is_judged_by_its_own_clip_point() {
+        // 16 x 16 RGGB. Red clips at 9000, green at 16383, blue at 6500: every site sits at its own clip point.
+        let mut d = vec![0u16; 16 * 16];
+        for y in 0..16 {
+            for x in 0..16 {
+                d[y * 16 + x] = match (y % 2, x % 2) {
+                    (0, 0) => 9000,
+                    (1, 1) => 6500,
+                    _ => 16383,
+                };
+            }
+        }
+        let c = count_clipped_by_channel(&d, 16, 16, [0, 0, 16, 16], [9000, 16383, 6500], RGGB).unwrap();
+        assert_eq!((c.r, c.g1, c.g2, c.b, c.all), (1.0, 1.0, 1.0, 1.0, 1.0), "every site is clipped in every channel");
+        // The same plane judged by one white level (green's) sees neither red nor blue clipped.
+        let c = count_clipped(&d, 16, 16, [0, 0, 16, 16], 16383, RGGB).unwrap();
+        assert_eq!((c.r, c.b, c.all), (0.0, 0.0, 0.0));
     }
 
     #[test]

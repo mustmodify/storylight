@@ -239,6 +239,17 @@ productionization step.
   near-duplicates of the winner. **Built:** `stackSheets` puts the winner on top
   and fills the cards behind it with a time-spread sample (variety); true
   embedding-based diversity is a later refinement.
+- **Rejects never win; hand scores (#710, JW 2026-10-04):** a rejected frame is never the winner (the trophy) and never
+  a stack's automatic cover; the winner is the highest-ranked measured frame that is not rejected, and one function
+  decides it for everything that picks one (`ui/library.js` `rankFrames`: the drawer's order and trophy, the stack card's
+  cover, the cover under a flag filter; `crates/library/src/winner.rs`: `stack_rank_get`). If **every** frame of a stack
+  is rejected there is no trophy, but the card still shows the stack's highest-ranked frame (rejects included): a card
+  never shows nothing. Rejecting the winner moves the trophy and the cover at once; un-rejecting moves them back. A
+  frame can also be **scored by hand**: a decimal 0 to 4.3 (keys 0 to 4, `/rescore 1.24`, `/rescore auto` to clear,
+  `photo_score_set`), kept in the catalog (`score_edits`, schema v25, `Op::SetScore`, undoable), never overwritten by
+  re-measuring, and **replacing both measured scores** of that photo (the quality badge and the rank), so it orders the
+  stack and can win the trophy. The badge shows a hand score at any value, with a pencil ("Your score 1.24 (measured
+  3.10)"). Pinning the collection's cover (C) is a different thing and is untouched.
 - **Auto-reject trash (new):** a frame that is just trash — e.g. `_T1A8206`,
   sharpness sub-score 0.0, `soft` issue = F(0) — is **auto-rejected** (the
   X state), reversibly. Trash = the `soft` issue at **0 / F** (the "probably

@@ -240,6 +240,29 @@ pub async fn rendered_tile_from_develop(app: tauri::AppHandle, path: String) -> 
     Ok(true)
 }
 
+/// A still of the photo Develop shows, as a JPEG data URL (#718): while a panel is over Develop's native photo window
+/// the photo steps aside and the page shows this in its place. One fit draw and readback on the render thread, at about
+/// the viewport's size (`long_edge`); no decode.
+#[tauri::command]
+pub async fn develop_still(app: tauri::AppHandle, long_edge: u32) -> Result<String, String> {
+    use tauri::Manager;
+    let t = std::time::Instant::now();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<crate::AppState>().render.send(crate::render::Msg::Tile { long_edge: long_edge.clamp(64, 4096), reply: tx });
+    let tile = crate::render::await_reply("tile", rx).await?;
+    let url = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let img = image::RgbImage::from_raw(tile.w, tile.h, tile.rgb).ok_or("the still is not a whole picture")?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&img).map_err(|e| e.to_string())?;
+        use base64::Engine;
+        Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::applog::perf("develop still (a fit draw and readback, then a JPEG)", t.elapsed().as_secs_f64() * 1000.0, 50.0);
+    Ok(url)
+}
+
 /// An edit settled on these photos (Develop saved): draw them again now.
 #[tauri::command(async)]
 pub fn rendered_refresh(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) {

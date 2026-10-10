@@ -372,9 +372,11 @@ function paletteStageB(entry, rest, p, spaced = false) {
     };
   }
 
+  // /rescore 1.24 scores what the selection or the focused photo is; /rescore . 1.24 says so with the dot (#710).
+  if (entry.command === "photo.score.set" && rest.trim().split(/\s+/).filter(Boolean).length === 1) rest = ". " + rest.trim();
   const { targetTok, value } = paletteSplit(rest);
   if (!targetTok) {
-    const hint = entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
+    const hint = entry.command === "photo.score.set" ? `${word} what? ${word} 1.24 scores the selection 0 to 4.3, ${word} auto clears it` : entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
     return { p, rows: [{ kind: "note", label: hint }, ...(entry.takes === "stack" ? [] : [paletteSelectionRow()])], plan: need(hint), entry, stage: "target", marks: [] };
   }
 
@@ -428,6 +430,28 @@ function paletteStageB(entry, rest, p, spaced = false) {
         rows.push(...names.map((n) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${n}` })));
       } else if (!hit) plan = need(`no preset called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
       else plan = { topic: "develop.preset.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the preset ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+    }
+  } else if (entry.command === "photo.score.set") {
+    // /rescore <n>, /rescore <photo | .> <n>, /rescore auto: score by hand (#710), one undo step. A value outside 0 to 4.3, or
+    // not a number, is refused here, with the range, and nothing changes.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const r = parseScoreWord(value);
+      if (r.error) plan = need(`${word}: ${r.error}`);
+      else {
+        const n = paths.length;
+        plan = {
+          topic: "photo.score.set",
+          payload: { paths, score: r.score, actor: "user" },
+          what: r.score == null ? `Clear the score of ${n} photo${n === 1 ? "" : "s"}` : `Score ${n} photo${n === 1 ? "" : "s"} ${scoreText(r.score)}`,
+          word,
+        };
+      }
     }
   } else if (entry.command === "photo.tag.set") {
     // /tag <photo | .> <word>, /untag <photo | .> <word>: a hand correction of the tags (#691), one undo step. Several

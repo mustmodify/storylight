@@ -172,7 +172,7 @@ fn decode_guarded(
     let p = PathBuf::from(path);
     let decode = || -> anyhow::Result<Decoded> {
         if decodes_as_raw(&p) {
-            Viewport::decode_raw(&p, profile, cancel, mapped).map(|d| Decoded::Raw(std::sync::Arc::new(d)))
+            Viewport::decode_photo(&p, profile, cancel, mapped, render::max_texture_side())
         } else if storylight_ingest::is_raw_path(&p) {
             anyhow::bail!("unrecognizable or corrupt raw header: {}", p.display())
         } else {
@@ -2521,10 +2521,13 @@ fn main() {
                         lens::warm(&catalog);
                     });
                 }
+                // the photos the camera blended from several exposures: their picture keys carry a marker (#716)
+                storylight_ingest::multiexp::mark(catalog.multi_exposure_paths().unwrap_or_default());
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
                 mutations::stack::recover_resets(&catalog);
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
+                render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
@@ -2611,11 +2614,13 @@ fn main() {
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_labels,
+            library_cmds::library_scores,
             library_cmds::library_dims,
             fill::rendered_fill_start,
             fill::rendered_have,
             fill::rendered_refresh,
             fill::rendered_tile_from_develop,
+            fill::develop_still,
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,

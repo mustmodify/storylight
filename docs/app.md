@@ -310,6 +310,24 @@ persists in the catalog and is re-applied on rescan — splits before merges,
 since a split can create the anchor a merge refers to. A dissolved stack or a
 frame dragged out stays apart: grouping never re-stacks a photo the user placed.
 
+**Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
+drawer, Winnow, preview-view, the grid's stack cards). The only colours are red (a rejected photo), green (a picked photo, and
+the trophy whatever its flag; rejects never win, so no red trophy) and gold (`--accent`: a selected or active photo that is
+unflagged); a plain photo has no border. The ACTIVE photo (the focus cursor, the photo preview-view shows, the open stack card)
+has a 2px border in its colour, every other bordered photo 1px; nothing thicker, no growth on hover, no outline, ring or shadow
+besides it. There is always a 2px gap between the photo and its border, and the photo is inset 4px in its tile (the gap plus the
+widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy is never gold. This replaced #610's
+flag borders and #669's thick current-frame borders. Under each photo in the drawer, Winnow and preview-view is ONE line: the
+file name on the left (ellipsized, red when rejected), then on the right the trophy and the pick or reject icon (14px; nothing for
+an unflagged photo), so the names line up down a column. The overlay badges and the hover caption are gone; the quality badge
+and the colour-label edge (#111) stay on the photo, and the grid's stack cards keep their own name and count line.
+
+**Selecting cards in the grid** (#717) follows the drawer's rules: a plain click selects one card and sets the anchor; Ctrl-click
+toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows
+them (the flag filter and the sort count), either way round; Shift-click with no anchor is a plain click. The grid's right-click
+menu has "Move N photos to a new collection…", N counting the photos inside the selected stacks (the drawer's frame menu has the
+same action, one name prompt, one task); it runs `library_new_collection` with the file names.
+
 **Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
 another card, or into the gap beside it, shows an insertion bar and moves it
 there; its middle still merges (`dropZoneAt`). A drop sends the collection's
@@ -399,6 +417,13 @@ history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. The assistant's `history_undo` / `history_redo` act only on its own step (a user step
 that landed meanwhile is named in the reply and left alone, #379); `step`, the `history_list` id of the newest
 step, is the deliberate way to reverse any step. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
+
+**Image quality** (Settings, between Develop and Export; #711): the **Demosaic** group, three checkboxes, all on by default. They choose
+RCD instead of the standard demosaic (Malvar-He-Cutler) for the 100% view only: at 100% zoom and above in preview-view and
+full-view (`rcd_preview_view`), in Develop (`rcd_develop`), and in full-size exports and larger (`rcd_export`). Thumbnails,
+fit views and exports smaller than full size never change. A change takes effect on the next window build or export; an open
+100% window in Develop is rebuilt at once. RCD is followed by a small matched sharpening, so with every slider equal it looks as
+sharp as the standard method. See docs/architecture/pipeline.md.
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
@@ -660,6 +685,15 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
+**Hand scores** (#710, `photo.score.set`, `crates/catalog` `score_edits`, schema v25): the keys 0 to 4 score the photos P and X
+act on (the drawer, preview-view, full-view, Develop, and the grid on whole stacks and single photos; the same setting as P and
+X decides whether the cursor moves on, #701), `/rescore 1.24` (or `/rescore . 1.24`) scores to a decimal, `/rescore auto`
+clears, and a value outside 0 to 4.3 or not a number is refused in the palette with the range. A hand score replaces both of
+a photo's measured scores (the quality badge and the best-of-stack rank), is never overwritten by re-measuring, and lives in
+the catalog only (`Op::SetScore`, field `score` in `last_change`, one undo step per key press or command). The badge shows it
+at any value with a pencil. A rejected photo can never take a stack's trophy or automatic cover (the rule is in
+`best-of-stack.md`). Claude has `photo_score_set` (`dry_run`), and `frame_metrics_get` and `stack_rank_get` show `1.24 (yours)`.
+
 **Hand corrections** (#691, `photo.tag.set`, `crates/catalog` `tag_edits`, schema v23): no tag is stored, so a
 correction is a short stored list per photo, `add` or `remove` per tag, applied on top of the derivation inside
 `FrameTags::stored` (`FrameTags::corrected`), which is why search, the listings and the Tags card all follow it and why
@@ -708,7 +742,7 @@ under 1% of the frame) run on it on the CPU. A tiled YuNet pass (640 px tiles
 of the 1280 px copy, faces kept from 0.8) runs when a person is found and no
 face, or, without the person model, whenever no face is found
 (`subjects::TileTrigger`). When the eye models are installed, each face 64 px
-or taller (the 6 largest) gets MediaPipe Face Mesh V2 on a 256 px crop turned
+or taller (the 20 largest, #713) gets MediaPipe Face Mesh V2 on a 256 px crop turned
 so the eyes are level, then Blendshape V2: blink and look-down per eye, the
 lid opening, and the mesh's confidence (@docs/design/eye-state-trial.md).
 Which models run is `subjects::ModelSet`: YuNet is required, RT-DETR and the

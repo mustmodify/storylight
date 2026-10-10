@@ -45,6 +45,9 @@ pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
     h.update(edit.as_bytes());
     h.update(&long_edge.to_le_bytes());
     h.update(&RENDER_VERSION.to_le_bytes());
+    if let Some(m) = crate::multiexp::marker(path) {
+        h.update(&m);
+    }
     Some(h.finalize().to_hex().to_string())
 }
 
@@ -136,6 +139,10 @@ mod tests {
         assert_eq!(try_in(&dir, &plain).as_deref(), Some(&b"jpeg one"[..]), "the old picture stays");
         assert_ne!(plain, rendered_key(&p, "", 800).unwrap(), "a size is a key");
         assert_eq!(plain, rendered_key(&p, "", 2560).unwrap(), "the same inputs, the same key");
+        // A multiple exposure's key carries the un-bake marker (#716): the copy made before it misses, a normal photo's
+        // key is what it was.
+        crate::multiexp::mark([p.as_str()]);
+        assert_ne!(plain, rendered_key(&p, "", 2560).unwrap(), "a marked photo has a new key");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -40,10 +40,10 @@ function fullViewStepTarget(index, delta, count) {
 }
 
 /// The rendered picture's address: the same origin form as `thumbSrc`, long edge by `px`.
-const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
+const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}`;
 
 /// The full-resolution window `win` (x, y, w, h as fractions of the picture) of a photo, at 1:1.
-const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(path)}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
+const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
 
 const fullViewIsOpen = () => !!fullView;
 
@@ -452,6 +452,12 @@ function fullViewLabel(word) {
   sendLabel([path], word === undefined ? null : labelToggled([path], word), "label set in full-view");
 }
 
+/// Score the photo shown by hand (#710), through the same request as the drawer's keys 0 to 4.
+function fullViewScore(value) {
+  if (!fullView) return;
+  sendScore([fullView.frames[fullView.index].path], value, "score set in full-view");
+}
+
 function fullViewStep(delta) {
   if (!fullView) return;
   const to = fullViewStepTarget(fullView.index, delta, fullView.frames.length);
@@ -548,6 +554,7 @@ window.addEventListener(
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));
     else if (act === "unlabel") fullViewLabel();
+    else if (scoreValueOf(act) != null) fullViewScore(scoreValueOf(act));
     else if (act === "edit") fullViewEdit();
     else if (act === "back") fullViewBack();
     else if (act === "stack") fullViewClose();

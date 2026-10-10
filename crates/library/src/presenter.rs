@@ -537,6 +537,15 @@ impl SectionPresenter for Light {
             &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
         ));
 
+        details.push(row(
+            "corner_dark",
+            "Dark corners",
+            share(t.map(|t| t.corner_dark)),
+            "% darker",
+            None,
+            &format!("How much darker the corners are than the picture just inside them, on the best side (the top, bottom, left or right: both its corners must be dark, so a dark tree in one is not it). 0% is no darker, 100% is black; a corner is judged only where the picture inside it is bright enough to say. {THUMB} A lens's own vignetting stays under about 30%. More than 75% is tagged dark-corners: a filter, hood or holder in the way (#689)."),
+        ));
+
         let mut rows = vec![
             row(
                 "exposure_score",
@@ -1464,7 +1473,7 @@ mod tests {
 
     fn with_subjects(persons: Vec<crate::subjects::Person>, faces: Vec<crate::subjects::Face>) -> Measured {
         let mut m = measured();
-        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true, objects: vec![] });
+        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 });
         m
     }
 
@@ -1672,7 +1681,7 @@ mod tests {
         for id in [
             "exposure_score", "brightness", "blown", "blown_largest", "shadows_clipped", "contrast", "bright_area", "dark_area", "blown_source", "raw_any",
             "raw_any_largest", "raw_r", "raw_g1", "raw_g2", "raw_b", "preview_blown_largest", "preview_blown", "near_white_largest", "near_white", "hi_clip_thumb",
-            "brightness_std",
+            "brightness_std", "corner_dark",
         ] {
             assert_eq!(all.iter().filter(|r| r.id == id).count(), 1, "{id}");
             if !main.contains(&id) {
@@ -1684,6 +1693,32 @@ mod tests {
         assert!(everywhere.iter().all(|r| !r.id.starts_with("tone_")), "no row keeps a tone_ id");
         // one "Highlights" row, not two
         assert_eq!(everywhere.iter().filter(|r| r.name.starts_with("Highlights")).count(), 1);
+    }
+
+    /// #689: how dark the corners are has a row under Light > Details, in percent, ungraded, saying what tags it.
+    #[test]
+    fn the_corner_darkness_has_its_own_row_under_details() {
+        let mut m = measured();
+        let num = |r: &Row| match &r.value {
+            Some(Value::Num(n)) => *n,
+            v => panic!("{v:?}"),
+        };
+        let row_of = |m: Measured| {
+            let r = report(m);
+            let light = sec(&r, "light");
+            let row = light.subsections[0].rows.iter().find(|r| r.id == "corner_dark").expect("a Dark corners row under Details").clone();
+            row
+        };
+        let plain = row_of(m.clone());
+        assert_eq!(plain.name, "Dark corners");
+        assert_eq!(num(&plain), 0.0, "corners no darker than the picture inside them");
+        assert!(!plain.graded, "not graded");
+        m.stats.as_mut().unwrap().corner_dark = 0.93;
+        let dark = row_of(m);
+        assert_eq!(num(&dark), 93.0);
+        assert_eq!(dark.unit.as_deref(), Some("% darker"));
+        let note = dark.note.as_deref().unwrap_or("");
+        assert!(note.contains("dark-corners") && note.contains("75%"), "it says what tags it: {note}");
     }
 
     /// #679: the same grades from the same measures as when they were two sections, and the rank's sub-scores are

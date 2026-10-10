@@ -1,0 +1,382 @@
+{
+  "allowManagedHooksOnly": true,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*cargo*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*rustc*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*RUSTC_*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*CARGO_*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*STORYLIGHT_BUILD_RUN*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*install.ps1*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*.cargo*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*rust-toolchain*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*tools*build*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*tools*rustc-wrapper*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*StorylightBuild*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Bash(*ClaudeCode*)"
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*cargo*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*rustc*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*RUSTC_*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*CARGO_*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*STORYLIGHT_BUILD_RUN*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*install.ps1*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*.cargo*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*rust-toolchain*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*tools*build*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*tools*rustc-wrapper*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*StorylightBuild*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "PowerShell(*ClaudeCode*)"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(**/.cargo/config.toml)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(**/rust-toolchain*)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(**/tools/build/**)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(**/tools/rustc-wrapper/**)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(//c/ProgramData/StorylightBuild/**)"
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\ProgramData\\StorylightBuild\\hook.ps1"
+            ],
+            "if": "Edit(//c/Program Files/ClaudeCode/**)"
+          }
+        ]
+      }
+    ]
+  }
+}

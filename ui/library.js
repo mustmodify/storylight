@@ -306,6 +306,12 @@ const KEYMAP = {
   blue: ["9"],
   purple: [],
   unlabel: [],
+  // Score by hand (#710): the photo's score, in place of the measured one; /rescore takes a decimal.
+  score0: ["0"],
+  score1: ["1"],
+  score2: ["2"],
+  score3: ["3"],
+  score4: ["4"],
   pickNext: ["k"],
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
@@ -344,6 +350,7 @@ function flagSnapshot(paths) {
 /// it still holds the flag this send painted: press P then X fast and let the P
 /// fail, and the photo keeps the X.
 function sendFlag(paths, flag, was, repaint, what) {
+  rankingAfterFlag(paths);
   Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
     for (const [k, v] of was) {
       const stillThisSend = flag === 0 ? flagMap[k] === undefined : flagMap[k] === flag;
@@ -352,8 +359,19 @@ function sendFlag(paths, flag, was, repaint, what) {
       else flagMap[k] = v;
     }
     repaint();
+    rankingAfterFlag(paths);
     slog(`${what} failed, flags put back: ${e}`, "error");
   });
+}
+
+/// A rejected frame cannot win the trophy or be a stack's automatic cover (#710): when flags change, the stacks they are
+/// in move their trophy and cover at once, and move them back on an un-reject. Only those stacks repaint.
+function rankingAfterFlag(paths) {
+  if (!openCollection || !Array.isArray(groupings) || typeof repaintCovers !== "function") return;
+  const keys = new Set(paths.map((p) => pathKey(p)));
+  const touched = groupings.filter((g) => g.frames.some((f) => keys.has(pathKey(f.path))));
+  if (touched.length && Object.keys(qualityScores).length + Object.keys(handScores).length) repaintCovers(touched);
+  paintTrophy();
 }
 
 // The compiled-in table above works from the first frame. The command registry
@@ -425,6 +443,11 @@ const KEYMAP_LABELS = {
   blue: "Blue label",
   purple: "Purple label",
   unlabel: "Clear color label",
+  score0: "Score 0",
+  score1: "Score 1",
+  score2: "Score 2",
+  score3: "Score 3",
+  score4: "Score 4",
   pickNext: "Pick and next",
   rejectNext: "Reject and next",
   next: "Next frame",
@@ -475,7 +498,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // the action currently listening for a keypress
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel"];
+const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {
@@ -1242,6 +1265,7 @@ async function enterImporting(c) {
   if (!here()) return;
   invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
   loadLabels(c.path, here);
+  loadScores(c.path, here);
   scheduleRegroup(c.path);
 }
 
@@ -1310,6 +1334,26 @@ async function mergeStacks(keys, preferKey) {
     }
   }
   await stackUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+  return stackHolding(files);
+}
+
+/// Merge, then make the merged stack the active one (#720): the only selected stack, scrolled into view, and shown in the
+/// drawer when a stack was open when the merge was asked for (the re-drawn grid closes the drawer it had). Used by a drag of
+/// one stack onto another, the frame menu's "Merge N stacks" and the merge bar.
+async function mergeAndActivate(keys, preferKey) {
+  const hadDrawer = !!openGrouping && !!document.querySelector(".stack-loupe:not(.leaving)");
+  const merged = await mergeStacks(keys, preferKey);
+  selectedGroupings.clear();
+  if (!merged) {
+    paintGroupingSelection();
+    return null;
+  }
+  selectedGroupings.add(merged.key);
+  paintGroupingSelection();
+  const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(merged.key)}"]`);
+  if (hadDrawer) expandStack(merged, card ? card.querySelector(".stack") : null);
+  else if (card) card.scrollIntoView({ block: "nearest" });
+  return merged;
 }
 
 // ---------------------------------------------------------- manual order (#131/#140)
@@ -1483,6 +1527,7 @@ async function enterCollection(c, focusFrame) {
     const here = () => openCollection && openCollection.path === c.path;
     invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
   loadLabels(c.path, here);
+  loadScores(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
@@ -1563,6 +1608,7 @@ async function enterCollection(c, focusFrame) {
     const flags = await flagsP;
     if (here()) flagMap = flags;
     loadLabels(c.path, here);
+  loadScores(c.path, here);
     const result = await scanP;
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
@@ -1856,8 +1902,8 @@ function stackCardSheets(g0) {
   const uniq = (paths) => [...new Set(paths)];
   const base = uniq(sampleAcross(g.frames, Math.min(5, n)).map((f) => lead(f).path));
   if (n <= 1) return base;
-  const { winner } = rankFrames(g.frames);
-  const winFrame = winner && g.frames.find((f) => f.filename === winner);
+  const { cover: coverName } = rankFrames(g.frames);
+  const winFrame = coverName && g.frames.find((f) => f.filename === coverName);
   if (!winFrame) return base;
   const cover = lead(winFrame);
   const coverId = (bracketOf(cover) || {}).id;
@@ -2480,6 +2526,40 @@ function renderCollection(keepLoupe = false) {
 // Selection lives within the currently open grouping's frame grid.
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
+let gridAnchor = null; // key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
+
+/// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
+/// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
+function gridRangeKeys(keys, anchor, key) {
+  const a = keys.indexOf(anchor);
+  const b = keys.indexOf(key);
+  if (a < 0 || b < 0) return null;
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  return keys.slice(lo, hi + 1);
+}
+
+/// What a click on a grid card does to the selection, by the drawer's rules (#717): a plain click selects just it and sets the
+/// anchor; Ctrl toggles it and moves the anchor; Shift adds every card from the anchor to it, in the order the grid shows
+/// them (the flag filter and the sort count), and leaves the anchor; Shift with no anchor is a plain click. Returns true
+/// for a plain click (the caller then also switches an open drawer to it).
+function gridClickSelect(key, e) {
+  const shown = visibleStacks(groupings, flagFilter).map((x) => x.key);
+  const range = e && e.shiftKey && !(e.ctrlKey || e.metaKey) && gridAnchor ? gridRangeKeys(shown, gridAnchor, key) : null;
+  if (range) {
+    for (const k of range) selectedGroupings.add(k);
+    return false;
+  }
+  if (e && (e.ctrlKey || e.metaKey)) {
+    if (selectedGroupings.has(key)) selectedGroupings.delete(key);
+    else selectedGroupings.add(key);
+    gridAnchor = key;
+    return false;
+  }
+  selectedGroupings.clear();
+  selectedGroupings.add(key);
+  gridAnchor = key;
+  return true;
+}
 
 // Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
 let qualityScores = {};
@@ -2560,25 +2640,33 @@ function qualityPartial(path, frames) {
 
 function paintQualityBadges() {
   document.querySelectorAll(".frame-grid figure").forEach((fig) => {
-    const q = qualityScores[fig.dataset.file];
+    const q = qualityOf({ filename: fig.dataset.file, path: fig.dataset.path });
     // score is a decimal 0.0–4.0; 0 is a real (worst) value, so guard on
     // presence, not truthiness. Round to a whole point for the discrete badge.
     const hasScore = q && typeof q.score === "number";
     const s = hasScore ? q.score : undefined;
     const r = hasScore ? Math.round(s) : undefined;
+    const hand = !!(q && q.hand != null);
     let badge = fig.querySelector(".q-badge");
-    // Badge only the three worst bands (rounds to 0,1,2); 3–4 pass unmarked.
-    if (hasScore && r <= 2) {
+    // Badge only the three worst bands (rounds to 0,1,2); 3–4 pass unmarked. A hand score always shows, with a pencil,
+    // so the user can see it took (#710).
+    if (hasScore && (r <= 2 || hand)) {
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "q-badge";
         fig.appendChild(badge);
       }
-      badge.dataset.q = r;
-      badge.textContent = r === 0 ? "⚠" : r;
-      const reasons = (q.issues || []).map((i) => i.detail).join("; ");
-      const shown = Number.isInteger(s) ? s : s.toFixed(1);
-      badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
+      badge.dataset.q = r <= 2 ? r : "ok";
+      badge.classList.toggle("hand", hand);
+      if (hand) {
+        badge.textContent = scoreText(s);
+        badge.title = `Your score ${scoreText(s)} (measured ${q.measured ? scoreText(q.measured.score) : "none"})`;
+      } else {
+        badge.textContent = r === 0 ? "⚠" : r;
+        const reasons = (q.issues || []).map((i) => i.detail).join("; ");
+        const shown = Number.isInteger(s) ? s : s.toFixed(1);
+        badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
+      }
     } else if (badge) {
       badge.remove();
     }
@@ -2587,7 +2675,12 @@ function paintQualityBadges() {
 
 // Best-of-stack ranking (docs/design/best-of-stack.md). Order a stack's frames
 // best-first by rank_score, keeping capture order as the stable tiebreak and for
-// any unscored frames; returns { frames, winner }. No scores yet -> unchanged.
+// any unscored frames; returns { frames, winner, cover }. No scores yet -> unchanged.
+//
+// ONE rule for who wins (#710; crates/library/src/winner.rs is the same rule for the Rust side): the winner, which gets the
+// trophy, is the highest-ranked frame that was measured and is not rejected. When every measured frame is rejected there
+// is no winner, but the stack still has a cover, its highest-ranked frame, rejects included: a stack card never shows
+// nothing. A hand score (scores.js) stands in for the measured one.
 /// A frame that could not be measured (#373): it ranks last and never wins the trophy or the cover.
 function isUnmeasured(q) {
   return !!q && Array.isArray(q.issues) && q.issues.some((i) => i.kind === "unmeasured");
@@ -2595,10 +2688,10 @@ function isUnmeasured(q) {
 
 function rankFrames(frames) {
   const rankOf = (f) => {
-    const q = qualityScores[f.filename];
+    const q = qualityOf(f);
     return q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
   };
-  if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null };
+  if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null, cover: null };
   const ordered = frames
     .map((f, i) => ({ f, i, r: rankOf(f) }))
     .sort((a, b) => {
@@ -2607,8 +2700,10 @@ function rankFrames(frames) {
       return br - ar || a.i - b.i; // stable: capture order breaks ties / trails unscored
     })
     .map((x) => x.f);
-  const w = rankOf(ordered[0]);
-  return { frames: ordered, winner: w != null ? ordered[0].filename : null };
+  const measured = ordered.filter((f) => rankOf(f) != null);
+  const winner = measured.find((f) => !f.path || flagOf(f.path) !== -1) || null;
+  const cover = winner || measured[0] || null;
+  return { frames: ordered, winner: winner ? winner.filename : null, cover: cover ? cover.filename : null };
 }
 
 // How the collection's stacks and the open stack's frames are ordered (ui/sort.js): a screen
@@ -2664,13 +2759,15 @@ function withBracketMates(files) {
 // to a panel when given, else the whole document.
 function paintTrophy(panel) {
   const scope = panel || document;
-  let bestFile = null, best = -1;
-  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
-    const q = qualityScores[fig.dataset.file];
-    const r = q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
-    if (r != null && r > best) { best = r; bestFile = fig.dataset.file; }
-  });
-  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
+  const figs = [...scope.querySelectorAll(".frame-grid figure")];
+  // The same rule as the stack card's cover (#710): the best frame that is not rejected.
+  const frames = figs.map((fig) => ({ filename: fig.dataset.file, path: fig.dataset.path }));
+  const { winner } = rankFrames(frames);
+  const bestFile = winner;
+  const wq = winner ? qualityOf(frames.find((f) => f.filename === winner)) : null;
+  const best = wq && typeof wq.rank_score === "number" ? wq.rank_score : -1;
+  const bestHand = !!(wq && wq.hand != null);
+  figs.forEach((fig) => {
     const win = bestFile != null && fig.dataset.file === bestFile;
     fig.classList.toggle("trophy", win);
     let t = fig.querySelector(".trophy-badge");
@@ -2679,13 +2776,18 @@ function paintTrophy(panel) {
         t = document.createElement("span");
         t.className = "trophy-badge";
         t.textContent = "🏆";
-        fig.appendChild(t);
+        // the trophy is the first icon at the right end of the line under the photo (#719)
+        const mark = fig.querySelector(".tl-mark");
+        if (mark) mark.insertBefore(t, mark.firstChild);
+        else fig.appendChild(t);
       }
-      t.title = `Best of this stack (rank ${best.toFixed(2)}/4)`;
+      t.title = bestHand ? `Best of this stack (your score ${scoreText(best)}/4)` : `Best of this stack (rank ${best.toFixed(2)}/4)`;
     } else if (t) {
       t.remove();
     }
   });
+  // preview-view shows one photo: its trophy and border follow the winner too (#719)
+  if (typeof previewViewPaintFlag === "function") previewViewPaintFlag();
 }
 
 // The grid of frames shown inside an open stack loupe. Chrome (title, back,
@@ -2735,10 +2837,10 @@ function framePanel(g) {
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
-                 <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
+                 ${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <figcaption>${esc(f.filename)}</figcaption>
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>
                </figure>`
           )
           .join("")}
@@ -3298,6 +3400,9 @@ function stackColumnCardWidth() {
   return w;
 }
 
+/// The line under every photo tile (name, trophy, flag; --tile-line in index.html, #719): a tile is the photo and this much.
+const TILE_LINE = 22;
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3311,7 +3416,7 @@ function layoutDrawer() {
     for (const fig of colFigs) {
       const ar = Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5));
       fig.style.width = Math.floor(cardW) + "px";
-      fig.style.height = Math.floor(cardW / ar) + "px";
+      fig.style.height = Math.floor(cardW / ar) + TILE_LINE + "px";
     }
     fitDrawerTiles(grid);
     alignDrawerChrome();
@@ -3337,7 +3442,8 @@ function layoutDrawer() {
   const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   if (W <= 0) return;
   const scroll = grid.closest(".loupe-scroll");
-  const availH = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
+  // the room for a tile, less the line under its photo (#719), so a row of tiles fits what is visible
+  const availH = scroll ? Math.max(160, scroll.clientHeight - 40 - TILE_LINE) : 400 - TILE_LINE;
   const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
   const N = figs.length;
   const avgAr = ars.reduce((a, b) => a + b, 0) / N || 1.5;
@@ -3387,7 +3493,7 @@ function layoutDrawer() {
       // Floored, not rounded: a justified row fills the width exactly, so one
       // tile rounded up overflows the grid and the row's last tile wraps into
       // the next row, keeping its own row's height (#531).
-      figs[k].style.height = Math.floor(h) + "px";
+      figs[k].style.height = Math.floor(h) + TILE_LINE + "px";
       figs[k].style.width = Math.floor(h * ars[k]) + "px";
     }
     i = j + 1;
@@ -3404,7 +3510,7 @@ function fitDrawerTiles(grid) {
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
-    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height);
+    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - TILE_LINE);
   }
 }
 
@@ -4131,6 +4237,7 @@ if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
     if (c.after === 0) delete flagMap[k];
     else flagMap[k] = c.after;
   }
+  rankingAfterFlag(p.changes.map((c) => c.path));
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) paintFlags(panel);
   paintGridFlags();
@@ -4206,6 +4313,9 @@ function showGridMenu(x, y, g) {
   // still name via clicking their grid label; this is the parallel entry point.
   if (g.count > 1) items.push({ sep: true }, { label: g.name ? "Rename…" : "Name stack…", act: "rename" });
   if (n >= 2) items.push({ label: `Merge ${n} stacks`, act: "merge" });
+  // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
+  const photos = gridSelectedFiles();
+  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
@@ -4228,12 +4338,17 @@ function showGridMenu(x, y, g) {
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
   };
+  menu.querySelector('[data-mact="collection"]').onclick = () => {
+    hideFrameMenu();
+    moveToNewCollection(photos, () => {
+      selectedGroupings.clear();
+      gridAnchor = null;
+    });
+  };
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
-    await mergeStacks([...selectedGroupings]);
-    selectedGroupings.clear();
-    renderCollection();
+    await mergeAndActivate([...selectedGroupings]);
   };
 }
 
@@ -4360,6 +4475,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
+  else if (scoreValueOf(act) != null) { e.preventDefault(); drawerScoreKey(act); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
@@ -4431,6 +4547,7 @@ function loadFlagFor(path) {
     })
     .catch(() => {});
   loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
+  loadScores(dir);
 }
 
 /// Redraw the Info card's Flag row for the open photo.
@@ -4465,6 +4582,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyGridLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(gridLabelPaths(), null); }
+  else if (scoreValueOf(act) != null) { e.preventDefault(); gridScoreKey(act); }
 });
 
 // --- right-click actions on a frame selection --------------------------
@@ -4514,32 +4632,9 @@ function showFrameMenu(x, y, g) {
       renderCollection();
     }
   };
-  menu.querySelector('[data-mact="collection"]').onclick = async () => {
+  menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
-    const name = prompt(`Name the new collection (${n} photos):`, "");
-    if (!name || !name.trim()) return;
-    const path = openCollection.path; // the user may leave while the move runs
-    try {
-      const c = await invoke("library_new_collection", {
-        sourcePath: path,
-        files,
-        name: name.trim(),
-      });
-      clearFrameSelection();
-      // The frames left this collection; refresh it if it is still the one open.
-      if (openCollection && openCollection.path === path) {
-        groupings = await readAfterMove(path);
-        openGrouping = null;
-        renderCollection();
-      }
-      const skipped = files.length - c.count; // an earlier move out of this folder took them
-      alert(
-        `Moved ${c.count} photos to “${c.name}”.` +
-          (skipped > 0 ? ` (${skipped} of ${files.length} had already been moved by an earlier move.)` : "")
-      );
-    } catch (e) {
-      alert(`Could not create collection: ${e}`);
-    }
+    moveToNewCollection(files, clearFrameSelection);
   };
   menu.querySelector('[data-mact="edit"]').onclick = () => {
     hideFrameMenu();
@@ -4551,6 +4646,44 @@ function showFrameMenu(x, y, g) {
     clearFrameSelection();
     renderCollection();
   };
+}
+
+/// Move these frames (file names within the open collection) into a new collection the user names: the drawer's
+/// frame menu and the grid's menu both come here (#717), one action with one name prompt. `afterMove` runs once the
+/// files have moved, to clear whatever selection named them.
+async function moveToNewCollection(files, afterMove) {
+  const n = files.length;
+  const name = prompt(`Name the new collection (${n} photos):`, "");
+  if (!name || !name.trim()) return;
+  const path = openCollection.path; // the user may leave while the move runs
+  try {
+    const c = await invoke("library_new_collection", {
+      sourcePath: path,
+      files,
+      name: name.trim(),
+    });
+    if (afterMove) afterMove();
+    // The frames left this collection; refresh it if it is still the one open.
+    if (openCollection && openCollection.path === path) {
+      groupings = await readAfterMove(path);
+      openGrouping = null;
+      renderCollection();
+    }
+    const skipped = files.length - c.count; // an earlier move out of this folder took them
+    alert(
+      `Moved ${c.count} photos to “${c.name}”.` +
+        (skipped > 0 ? ` (${skipped} of ${files.length} had already been moved by an earlier move.)` : "")
+    );
+  } catch (e) {
+    alert(`Could not create collection: ${e}`);
+  }
+}
+
+/// The file names of every photo inside the selected stack cards, in the grid's order: what the grid menu moves (#717).
+function gridSelectedFiles() {
+  const files = [];
+  for (const g of groupings) if (selectedGroupings.has(g.key)) for (const f of g.frames) files.push(f.filename);
+  return files;
 }
 
 /// The collection after frames moved out of it: its stored stacks, read as they
@@ -4893,12 +5026,7 @@ function wireStackDrag(g0, stack) {
     if (!state.moved) {
       // A click selects (Ctrl/Shift adds to or toggles the selection); opening
       // is the double-click handler below.
-      if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) {
-        if (selectedGroupings.has(g.key)) selectedGroupings.delete(g.key);
-        else selectedGroupings.add(g.key);
-      } else {
-        selectedGroupings.clear();
-        selectedGroupings.add(g.key);
+      if (gridClickSelect(g.key, e)) {
         // with a stack open, a click on another stack switches the drawer to it (#655)
         if (document.querySelector(".stack-loupe:not(.leaving)") && openGrouping && openGrouping !== g.key) expandStack(g, stack);
       }
@@ -4935,9 +5063,7 @@ function wireStackDrag(g0, stack) {
     if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => keys.add(k));
 
     // Dropped onto the target, so the target is the survivor.
-    await mergeStacks([...keys], targetKey);
-    selectedGroupings.clear();
-    openGrouping = null;
+    await mergeAndActivate([...keys], targetKey);
   };
 
   stack.addEventListener("pointerup", finish);
@@ -5152,9 +5278,7 @@ function updateGroupingMergeBar() {
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
-    await mergeStacks([...selectedGroupings]);
-    selectedGroupings.clear();
-    renderCollection();
+    await mergeAndActivate([...selectedGroupings]);
   };
   $("clear-gmerge").onclick = () => {
     selectedGroupings.clear();

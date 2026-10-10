@@ -359,6 +359,216 @@
     }
   });
 
+
+  // --- hand scores and the one winner rule (#710) -----------------------------------------
+  section("hand scores and the winner rule", () => {
+    const saved = { q: qualityScores, hand: handScores, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
+      const fr = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const k = (n) => pathKey(`E:/x/${n}.cr3`);
+      qualityScores = { "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) };
+      handScores = {};
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      const names = (r) => r.frames.map((f) => f.filename).join(",");
+
+      // the rule
+      let r = rankFrames(fr);
+      ok("the top-ranked frame wins and is the cover", r.winner === "a.cr3" && r.cover === "a.cr3" && names(r) === "a.cr3,b.cr3,c.cr3", names(r));
+      flagMap[k("a")] = -1;
+      r = rankFrames(fr);
+      ok("a rejected top frame never wins: the next unrejected frame does, and covers", r.winner === "b.cr3" && r.cover === "b.cr3", JSON.stringify([r.winner, r.cover]));
+      ok("...and it still sorts by its rank", names(r) === "a.cr3,b.cr3,c.cr3");
+      const holder = document.createElement("div");
+      holder.innerHTML = '<div class="frame-grid">' + fr.map((f) => `<figure data-file="${f.filename}" data-path="${f.path}"></figure>`).join("") + "</div>";
+      paintTrophy(holder);
+      ok("the trophy follows the rule", holder.querySelector("figure.trophy")?.dataset.file === "b.cr3");
+      const sheetOf = (g) => stackCardSheets(Object.assign({ key: "w", uuid: "u-w", is_stack: true, count: g.frames.length }, g)).slice(-1)[0];
+      ok("the stack card's cover is that frame too", sheetOf({ frames: fr }) === "E:/x/b.cr3", String(sheetOf({ frames: fr })));
+      flagMap[k("b")] = -1;
+      flagMap[k("c")] = -1;
+      r = rankFrames(fr);
+      ok("every frame rejected: no winner, but the cover is the top-ranked frame", r.winner === null && r.cover === "a.cr3", JSON.stringify([r.winner, r.cover]));
+      paintTrophy(holder);
+      ok("...so no trophy", !holder.querySelector("figure.trophy"));
+      ok("...and the stack card still shows the top-ranked frame, never nothing", sheetOf({ frames: fr }) === "E:/x/a.cr3", String(sheetOf({ frames: fr })));
+      delete flagMap[k("a")];
+      delete flagMap[k("b")];
+      delete flagMap[k("c")];
+
+      // a hand score is a rank
+      handScores[k("c")] = 4;
+      r = rankFrames(fr);
+      ok("4 on the lowest frame gives it the trophy", r.winner === "c.cr3" && names(r) === "c.cr3,a.cr3,b.cr3", JSON.stringify([r.winner, names(r)]));
+      ok("a hand score replaces both measured scores", qualityOf(fr[2]).score === 4 && qualityOf(fr[2]).rank_score === 4 && qualityOf(fr[2]).measured.rank_score === 1.0);
+      handScores = {};
+
+      // the keys, in the drawer
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      const g = { key: "hs", uuid: "u-hs", is_stack: true, count: 3, start: 0, end: 0, frames: fr, name: "HS" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.score.set").map((c) => c.args.payload);
+      openInDevelop = () => {};
+      libraryWas = views.library.classList.contains("active");
+      views.library.classList.add("active");
+      focusFile = "b.cr3";
+      frameSelection.clear();
+      ok("the keymap has 0 to 4 as score0 to score4", ["0", "1", "2", "3", "4"].every((d, i) => KEYMAP[`score${i}`][0] === d));
+      press("2");
+      ok("2 scores the focused frame 2, as the undoable photo.score.set request", handScores[k("b")] === 2 && sent().length === 1 && sent()[0].score === 2 && sent()[0].paths.length === 1, JSON.stringify(sent()));
+      const badge = () => fig("b").querySelector(".q-badge");
+      ok("...the badge shows the score with a pencil, though 2 is no bad score", !!badge() && badge().classList.contains("hand") && badge().textContent === "2", badge() ? badge().className + "|" + badge().textContent : "none");
+      ok("...and says what was measured", /Your score 2 \(measured 3\)/.test(badge().title), badge() && badge().title);
+      press("4");
+      ok("4 on a low frame gives it the trophy", handScores[k("b")] === 4 && rankFrames(fr).winner === "b.cr3" && !!fig("b") && fig("b").classList.contains("trophy"), JSON.stringify(handScores));
+      ok("...and a hand 4 shows on the badge at any value", !!badge() && badge().textContent === "4");
+      press("0");
+      ok("0 is a score, not a clear", handScores[k("b")] === 0 && sent().slice(-1)[0].score === 0);
+      frameSelection.clear();
+      frameSelection.add("a.cr3");
+      frameSelection.add("b.cr3");
+      frameSelection.add("c.cr3");
+      const before = sent().length;
+      press("3");
+      ok("with three frames selected one key scores all three, in one request", sent().length === before + 1 && sent().slice(-1)[0].paths.length === 3 && fr.every((f) => handScores[pathKey(f.path)] === 3), JSON.stringify(sent().slice(-1)));
+      press("6");
+      ok("6 to 9 still set colour labels, not scores", sent().length === before + 1);
+      window.__SL_EMIT("bus://message", { topic: "photo.score.changed", payload: { path: k("a"), score: null }, origin: "backend" });
+      ok("a photo.score.changed fact with no score clears it, whoever made it", handScores[k("a")] === undefined);
+
+    } catch (e) {
+      results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      goBack();
+      views.library.classList.toggle("active", libraryWas);
+      openInDevelop = saved.develop;
+      qualityScores = saved.q;
+      handScores = saved.hand;
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      Object.assign(flagMap, saved.flags);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
+
+  // --- the grid: shift-click selects the range, and the menu moves the selection to a new collection (#717) ---
+  section("grid range select and move", () => {
+    const body = document.getElementById("library-body");
+    const saved = {
+      html: body.innerHTML, coll: openCollection, groupings, flags: flagMap, filter: flagFilter, sel: [...selectedGroupings],
+      anchor: gridAnchor, move: moveToNewCollection, libWas: views.library.classList.contains("active"),
+    };
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "x" };
+      // stacks and singles, in a mix: sizes 1 3 2 1 2 3 1 2 1 3 2 1
+      const sizes = [1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2, 1];
+      groupings = sizes.map((n, i) => ({
+        key: `g${i}`, uuid: `u-g${i}`, count: n, seed: 1,
+        frames: Array.from({ length: n }, (_, j) => ({ filename: `g${i}-${j}.cr3`, path: `E:/x/g${i}-${j}.cr3` })),
+      }));
+      flagMap = {};
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      const keys = () => [...selectedGroupings].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(",");
+      const click = (key, init = {}) => {
+        const stack = body.querySelector(`.grouping[data-key="${key}"] .stack`);
+        const at = { button: 0, pointerId: 31, bubbles: true, cancelable: true, clientX: 5, clientY: 5, ...init };
+        stack.dispatchEvent(new PointerEvent("pointerdown", at));
+        stack.dispatchEvent(new PointerEvent("pointerup", at));
+      };
+
+      // as JW did it: the last one, then shift-click the first
+      click("g11");
+      click("g0", { shiftKey: true });
+      ok("click the last card, shift-click the first: every card between, not just the two", keys() === "g0,g1,g2,g3,g4,g5,g6,g7,g8,g9,g10,g11", keys());
+      ok("...and the anchor stays where the plain click put it", gridAnchor === "g11");
+      click("g5");
+      ok("a plain click selects just that card and moves the anchor", keys() === "g5" && gridAnchor === "g5", keys());
+      click("g2", { shiftKey: true });
+      ok("shift-click toward the start takes the range either way round", keys() === "g2,g3,g4,g5", keys());
+      click("g8", { shiftKey: true });
+      ok("a second shift-click ranges from the same anchor and adds to what is selected", keys() === "g2,g3,g4,g5,g6,g7,g8", keys());
+
+      // Ctrl, then Shift
+      click("g0", { ctrlKey: true });
+      ok("Ctrl toggles a card in and moves the anchor to it", keys() === "g0,g2,g3,g4,g5,g6,g7,g8" && gridAnchor === "g0", keys());
+      click("g1", { shiftKey: true });
+      ok("Shift after Ctrl ranges from the card Ctrl clicked", keys() === "g0,g1,g2,g3,g4,g5,g6,g7,g8", keys());
+      click("g3", { ctrlKey: true });
+      ok("Ctrl on a selected card takes it out", !selectedGroupings.has("g3") && gridAnchor === "g3");
+
+      // no anchor: a plain click
+      selectedGroupings.clear();
+      gridAnchor = null;
+      click("g4", { shiftKey: true });
+      ok("shift-click with no anchor acts as a plain click", keys() === "g4" && gridAnchor === "g4", keys());
+
+      // the flag filter: the order is the displayed one, hidden cards are not in the range
+      for (const f of [...groupings[4].frames, ...groupings[5].frames]) flagMap[pathKey(f.path)] = -1;
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      ok("(g4 and g5 are rejected and hidden by the filter)", !body.querySelector('.grouping[data-key="g4"]') && !body.querySelector('.grouping[data-key="g5"]'));
+      click("g8");
+      click("g2", { shiftKey: true });
+      ok("with a filter on, the range is the cards shown, in the order shown", keys() === "g2,g3,g6,g7,g8", keys());
+      ok("...and the helper says the same", JSON.stringify(gridRangeKeys(["a", "b", "c", "d"], "d", "b")) === '["b","c","d"]' && gridRangeKeys(["a", "b"], "x", "b") === null);
+
+      // the grid menu: the photos inside the selected stacks
+      flagMap = {};
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      click("g0");
+      click("g3", { shiftKey: true });
+      const want = sizes.slice(0, 4).reduce((a, b) => a + b, 0);
+      const moved = [];
+      moveToNewCollection = async (files) => { moved.push(files); };
+      body.querySelector('.grouping[data-key="g3"] .stack').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      const item = document.querySelector('#frame-menu [data-mact="collection"]');
+      ok("the grid menu has the move, counting the photos inside the selected stacks and singles", !!item && item.textContent === `Move ${want} photos to a new collection…`, item && item.textContent);
+      item.click();
+      ok("...it runs the one shared move with those photos' file names", moved.length === 1 && moved[0].length === want && moved[0][0] === "g0-0.cr3", JSON.stringify(moved));
+      selectedGroupings.clear();
+      selectedGroupings.add("g0");
+      body.querySelector('.grouping[data-key="g0"] .stack').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      ok("one single photo is 'Move 1 photo'", document.querySelector('#frame-menu [data-mact="collection"]').textContent === "Move 1 photo to a new collection…");
+      hideFrameMenu();
+    } finally {
+      hideFrameMenu();
+      moveToNewCollection = saved.move;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flags;
+      flagFilter = saved.filter;
+      selectedGroupings.clear();
+      for (const k of saved.sel) selectedGroupings.add(k);
+      gridAnchor = saved.anchor;
+      views.library.classList.toggle("active", saved.libWas);
+    }
+  });
+
   // --- full-view: one photo of the open stack at the whole window (#605) ----------------
   section("full-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
@@ -382,7 +592,7 @@
       ok("...as a sheet over the window", !!el && !el.hidden && getComputedStyle(el).position === "fixed" && document.body.classList.contains("fullview-open"));
       const pic = el.querySelector(".fv-pic");
       ok("...showing the rendered picture of that photo, with the thumbnail under it until it arrives",
-        pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
+        pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
       ok("...and says where it is in the stack", el.querySelector(".fv-pos").textContent === "2 of 3" && el.querySelector(".fv-name").textContent === "b.cr3");
 
       press("ArrowRight");
@@ -1123,6 +1333,8 @@
     ok("a 210 px stack card wants 256 at 1x and 420 at 2x", thumbPxFor(210, 210, 1) === 256 && thumbPxFor(210, 210, 2) === 420);
     ok("an unknown size is the old 320", thumbPxFor(0, 0) === 320);
     ok("the default tile is never below 320", tileDefaultPx() >= 320 && thumbSrc("E:/x/a.cr3").includes("px=" + tileDefaultPx()));
+    // #264: a photo has one address however its path is spelled (the catalog's key, or a scan's case-keeping path)
+    ok("a photo's thumbnail, rendered picture and window are each one address, whatever the case of its path", thumbSrc("E:/Photo/A.CR3", 320) === thumbSrc("e:/photo/a.cr3", 320) && renderedSrc("E:/Photo/A.CR3") === renderedSrc("e:/photo/a.cr3") && renderedWindowSrc("E:/Photo/A.CR3", [0, 0, 1, 1]) === renderedWindowSrc("e:/photo/a.cr3", [0, 0, 1, 1]), thumbSrc("E:/Photo/A.CR3", 320) + " | " + thumbSrc("e:/photo/a.cr3", 320));
     ok("size 0 is the rendered picture", tileSrc("E:/x/a.cr3", 0).startsWith("http://rendered.localhost/") && tileSrc("E:/x/a.cr3", 640).startsWith("http://thumb.localhost/"));
 
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
@@ -1182,7 +1394,7 @@
       ok("the full-resolution window reaches a margin past the view", dw.every((v, i) => Math.abs(v - [0.36, 0.36, 0.28, 0.28][i]) < 1e-9), JSON.stringify(dw));
       ok("...and stops at the picture's edge", JSON.stringify(fullViewDeepWindow([0, 0, 0.1, 0.1]).map((v) => +v.toFixed(6))) === "[0,0,0.12,0.12]");
       ok("a window covers a view inside it and not one that has moved out", fullViewCovers(dw, [0.4, 0.4, 0.2, 0.2]) && !fullViewCovers(dw, [0.45, 0.4, 0.2, 0.2]) && !fullViewCovers(null, [0, 0, 1, 1]));
-      ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=E%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
+      ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=e%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
       const at = fullViewPointAt(fullViewTransform(1200, 800, 1.5, 1, 0.5, 0.5), 600, 400);
       ok("the window's centre is the picture's centre at any zoom", Math.abs(at.x - 0.5) < 1e-9 && Math.abs(at.y - 0.5) < 1e-9);
       ok("2560 px of an 8192 px photo reads 31%", fullViewPercent(2560, 8192) === "31%");
@@ -1321,7 +1533,7 @@
 
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
-      ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("E:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
+      ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
       const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
       ok("...the picture takes the rest of the screen, right of the drawer, which is now the frame column",
         Math.abs(p.left - r.right) <= 1 && p.width > 0 && Math.abs(p.right - views.library.getBoundingClientRect().right) <= 1, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
@@ -1384,9 +1596,9 @@
       ok("...below the picture", foot().getBoundingClientRect().top >= pic().getBoundingClientRect().bottom - 1, `${foot().getBoundingClientRect().top} vs ${pic().getBoundingClientRect().bottom}`);
       const icon = () => el().querySelector(".pv-flag");
       const vis = (n) => getComputedStyle(n).display !== "none";
-      ok("a picked photo has a 16 x 16 pick icon", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 16 && icon().getBoundingClientRect().height === 16, JSON.stringify(icon().getBoundingClientRect()));
+      ok("a picked photo has a 14 x 14 pick icon (#719)", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 14 && icon().getBoundingClientRect().height === 14, JSON.stringify(icon().getBoundingClientRect()));
       previewViewShow("E:/x/b.cr3");
-      ok("...a rejected one a 16 x 16 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 16);
+      ok("...a rejected one a 14 x 14 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 14);
       previewViewShow("E:/x/c.cr3");
       ok("...an unflagged one none, and still its name", !vis(icon()) && el().querySelector(".pv-name").textContent === "c.cr3");
       focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
@@ -1406,32 +1618,47 @@
       ok("close is a palette word, swap is not", PALETTE_WORDS.some((w) => w.view === "previewClose") && !PALETTE_WORDS.some((w) => w.view === "previewFlip"));
       previewViewClose();
 
-      // #669: the current frame's border
+      // #669 -> #719: the current frame's border is 2px, in its flag's colour (gold when unflagged)
       const fig = (n) => document.querySelector(`.stack-loupe .frame-grid figure[data-file="${n}.cr3"]`);
-      const ring = (f) => {
-        const a = getComputedStyle(f, "::after");
-        const gold = getComputedStyle(f).boxShadow;
-        return { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor, shadow: gold };
+      const edge = (f) => {
+        const a = getComputedStyle(f, "::before");
+        return a.content === "none" ? { w: 0, c: "none" } : { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor };
       };
+      const GOLD = "rgb(217, 164, 65)", GREEN = "rgb(111, 174, 122)", RED = "rgb(205, 90, 85)";
       focusFile = "c.cr3";
       delete flagMap["e:/x/c.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const gold = ring(fig("c"));
-      ok("the current frame is gold when unflagged", fig("c").classList.contains("focus") && /217, 164, 65/.test(gold.shadow), gold.shadow);
+      ok("the current frame is gold and 2px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 2 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = -1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const red = ring(fig("c"));
-      ok("...red and thicker when rejected", red.w > 3 && /205, 90, 85/.test(red.c), JSON.stringify(red));
+      ok("...red and 2px when rejected (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = 1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const green = ring(fig("c"));
-      ok("...green and much thicker when picked", green.w >= red.w + 2 && /111, 174, 122/.test(green.c), JSON.stringify(green));
+      ok("...green and 2px when picked (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
       focusFile = "b.cr3";
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("a flagged frame that is not the current one keeps its thin flag border; the new current one has the thick one", ring(fig("c")).w <= 2 && ring(fig("b")).w > 3, JSON.stringify([ring(fig("c")), ring(fig("b"))]));
+      ok("a flagged frame that is not the current one has a 1px border in its colour; the new current one has 2px", edge(fig("c")).w === 1 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 2, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
       delete flagMap["e:/x/b.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...and the border follows the focus and the flag: unflagged again, gold", /217, 164, 65/.test(ring(fig("b")).shadow) && ring(fig("b")).w === 0);
+      ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
+      // the real drawer tiles: the name, trophy and flag are in a line under the photo, and no figcaption or overlay badge is left
+      ok("a real drawer tile has its name in the line under the photo, no hover caption", fig("b").querySelector(".tile-line .tl-name").textContent === "b.cr3" && !fig("b").querySelector("figcaption"));
+      // preview-view (the shown photo is the active one): its border follows the flag, and the line under the picture is name left, icons right
+      const pvEl = document.getElementById("preview-view");
+      previewViewOpen("E:/x/b.cr3", g);
+      flagMap["e:/x/b.cr3"] = -1;
+      previewViewPaintFlag();
+      const pvBorder = () => { const cs = getComputedStyle(pvEl, "::before"); return `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
+      ok("preview-view: a rejected photo has a 2px red border", pvBorder() === `2 ${RED}`, pvBorder());
+      flagMap["e:/x/b.cr3"] = 1;
+      previewViewPaintFlag();
+      ok("...a picked one 2px green", pvBorder() === `2 ${GREEN}`, pvBorder());
+      delete flagMap["e:/x/b.cr3"];
+      previewViewPaintFlag();
+      ok("...an unflagged one 2px gold", pvBorder() === `2 ${GOLD}`, pvBorder());
+      const pvName = pvEl.querySelector(".pv-name").getBoundingClientRect(), pvMark = pvEl.querySelector(".pv-mark").getBoundingClientRect();
+      ok("preview-view: the name is on the left and the icons are on the right, under the picture", pvName.left < pvMark.left && pvMark.right > pvEl.getBoundingClientRect().right - 40, JSON.stringify([pvName, pvMark]));
+      previewViewClose();
     } finally {
       window.__SL_CALLS.splice(mark);
       previewViewClose();
@@ -1574,61 +1801,84 @@
     ok("the defaults: the collection by shoot time, a stack picks first", SORT_DEFAULTS.collection === "time" && SORT_DEFAULTS.stack === "flag");
   });
 
-  // --- flag borders in the drawer and in Winnow (#610) -------------------------------
-  // A picked photo has a 1px green border, a rejected one 1px red, 2px on hover; a photo with
-  // no flag has none. Hover cannot be forced here, so the hover rule is read from the sheet.
-  section("flag borders", () => {
+  // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
+  // Red for a reject, green for a pick and for the trophy, gold for a selected or active unflagged photo, otherwise none;
+  // 2px on the ACTIVE (focus) photo, 1px on every other bordered one; always a 1px gap; nothing else (no outline, ring,
+  // shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
+  section("photo borders", () => {
     const host = document.createElement("div");
     host.className = "stack-loupe";
-    host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
+    const states = [
+      ["", "none"], ["selected", "1 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
+      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "1 green"],
+      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "1 red"],
+      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "1 green"],
+    ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
-      ["", " pick", " reject", " pick selected"].map((c) => `<figure class="${c.trim()}" style="width:100px;height:80px"><img alt=""></figure>`).join("") + "</div>").join("");
+      states.map(([c], i) => {
+        const marks = (/trophy/.test(c) ? '<span class="trophy-badge">🏆</span>' : "") + (/pick/.test(c) ? '<span class="flag-badge">⚑</span>' : /reject/.test(c) ? '<span class="flag-badge">✕</span>' : "");
+        return `<figure class="${c}" style="width:100px;height:80px"><img alt=""><div class="tile-line"><span class="tl-name">_T1A${1000 + i}.CR3</span><span class="tl-mark">${marks}</span></div></figure>`;
+      }).join("") + "</div>").join("");
     document.body.appendChild(host);
-    const rgb = { pick: "rgb(111, 174, 122)", reject: "rgb(205, 90, 85)" };
+    const col = { gold: "rgb(217, 164, 65)", green: "rgb(111, 174, 122)", red: "rgb(205, 90, 85)" };
+    const read = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
     try {
       for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
-        const [none, pick, reject] = grid.children;
-        const edge = (f) => { const cs = getComputedStyle(f, "::after"); return cs.content === "none" ? "none" : `${cs.borderTopWidth} ${cs.borderTopColor}`; };
-        ok(`a photo with no flag has no border ${where}`, edge(none) === "none", edge(none));
-        ok(`a pick has a 1px green border ${where}`, edge(pick) === `1px ${rgb.pick}`, edge(pick));
-        ok(`a reject has a 1px red border ${where}`, edge(reject) === `1px ${rgb.reject}`, edge(reject));
-      }
-      // The photo is inset the same 4px in every tile, flagged or not, so photos are one size
-      // and nothing moves; the border's inner edge sits 2px outside the photo, at rest and (read
-      // from the hover rule) on hover, so it grows outward and the gap holds.
-      for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
-        const fits = [...grid.children].slice(0, 3).map((f) => {
-          const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect();
-          return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(",");
+        states.forEach(([c, want], i) => {
+          const f = grid.children[i];
+          const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
+          ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
-        ok(`every photo is inset 4px and one size, flagged or not ${where}`, fits.every((x) => x === "4,4,92,72"), fits.join(" | "));
-        const cs = getComputedStyle(grid.children[1], "::after");
-        const inner = parseFloat(cs.top) + parseFloat(cs.borderTopWidth);
-        ok(`the resting border's inner edge is 2px from the tile, 2px outside the photo ${where}`, inner === 2, `top ${cs.top} + border ${cs.borderTopWidth}`);
+        // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
+        // box's edge, so 2px from the photo
+        const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
+        ok(`every photo is inset 4px and one size, whatever its border ${where}`, insets.every((x) => x === "4,4,92,50"), [...new Set(insets)].join(" | "));
+        const inner = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? null : parseFloat(cs.top) + parseFloat(cs.borderTopWidth); }).filter((v) => v !== null);
+        ok(`...and a border's inner edge is always 2px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        // the border's bottom edge sits above the line under the photo, with the same 2px gap
+        const bottoms = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); if (cs.content === "none") return null; const fh = f.getBoundingClientRect().height; const img = f.querySelector("img").getBoundingClientRect(), fr = f.getBoundingClientRect(); return Math.round((fr.bottom - parseFloat(cs.bottom) - parseFloat(cs.borderBottomWidth)) - img.bottom); }).filter((v) => v !== null);
+        ok(`...and at the bottom too ${where}`, bottoms.length > 0 && bottoms.every((v) => v === 2), bottoms.join(","));
+        // the line under the photo: the name on the left (the same left edge flagged or not), trophy and flag on the right, no badge over the photo
+        const lines = [...grid.children].map((f) => ({ f, name: f.querySelector(".tl-name").getBoundingClientRect(), mark: f.querySelector(".tl-mark").getBoundingClientRect(), img: f.querySelector("img").getBoundingClientRect(), fr: f.getBoundingClientRect() }));
+        ok(`the name's left edge is the same on every tile, flagged or not ${where}`, new Set(lines.map((l) => Math.round(l.name.left - l.fr.left))).size === 1, [...new Set(lines.map((l) => Math.round(l.name.left - l.fr.left)))].join(","));
+        ok(`the line is under the photo, not over it ${where}`, lines.every((l) => l.name.top >= l.img.bottom - 0.5), "");
+        const withMarks = [...grid.children].map((f, i) => [f, i]).filter(([f]) => f.classList.contains("trophy") || f.classList.contains("pick") || f.classList.contains("reject"));
+        ok(`the trophy and the flag icons sit right of the name ${where}`, withMarks.every(([f]) => { const n = f.querySelector(".tl-name").getBoundingClientRect(); return [...f.querySelectorAll(".tl-mark > *")].every((m) => m.getBoundingClientRect().left >= n.right - 0.5); }), "");
+        ok(`no badge is drawn over the photo ${where}`, [...grid.querySelectorAll(".flag-badge, .trophy-badge")].every((b) => !!b.closest(".tl-line, .tile-line")), "");
+        // nothing else: no outline, ring or shadow on a tile or its photo, at rest
+        const extras = [...grid.children].filter((f) => { const cs = getComputedStyle(f), ci = getComputedStyle(f.querySelector("img")); return (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== "none" || (ci.outlineStyle !== "none" && parseFloat(ci.outlineWidth) > 0); });
+        ok(`no outline, ring or shadow beside the border ${where}`, extras.length === 0, extras.map((f) => f.className).join(" | "));
+        // a flagged photo and a trophy are never gold
+        const gold = states.filter(([c], i) => /pick|reject|trophy/.test(c) && read(grid.children[i]).endsWith(col.gold)).map(([c]) => c);
+        ok(`a flagged photo and a trophy are never gold ${where}`, gold.length === 0, gold.join(" | "));
       }
-      const rule = (sel) => {
-        for (const sheet of document.styleSheets) {
-          let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
-          for (const r of rules) if (r.selectorText && r.selectorText.split(",").some((x) => x.trim() === sel)) return r;
+      // nothing grows or draws on hover: no rule of the sheet gives a tile or its photo an outline or a ring on :hover
+      const hoverRules = [];
+      for (const sheet of document.styleSheets) {
+        let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+        for (const r of rules) {
+          if (!r.selectorText || !/frame-grid/.test(r.selectorText) || !/:hover/.test(r.selectorText) || /figcaption/.test(r.selectorText)) continue;
+          if (r.style.outline || r.style.outlineWidth || r.style.boxShadow || r.style.borderWidth) hoverRules.push(r.selectorText);
         }
-        return null;
-      };
-      for (const flag of ["pick", "reject"]) {
-        const r = rule(`.stack-loupe .frame-grid figure.${flag}:hover::after`);
-        ok(`a ${flag} border is 2px on hover`, !!r && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
-        ok(`...grown outward: inset 0 + 2px, the same inner edge as at rest`, !!r && parseFloat(r.style.getPropertyValue("inset")) === 0 && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
-        const h = rule(`.stack-loupe .frame-grid figure.${flag}:hover:not(.selected)`);
-        ok(`...and the grey hover outline gives way to it`, !!h && h.style.outlineStyle === "none", h ? h.style.cssText : "no rule");
       }
-      // The hover outline of an unflagged photo is in the same band as the flag border: 2px wide,
-      // drawn inward from the tile's edge (offset -2px), so its inner edge is 2px from the tile
-      // and 2px outside the photo, which sits 4px in (#611's second line).
-      const grey = rule(".stack-loupe .frame-grid figure:hover");
-      ok("an unflagged photo's hover outline is 2px wide, drawn inward from the tile edge", !!grey && /^2px /.test(grey.style.getPropertyValue("outline")) && parseFloat(grey.style.outlineOffset) === -2, grey ? grey.style.cssText : "no rule");
-      const photoInset = (() => { const f = host.children[0].children[0]; return f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left; })();
-      ok("...so its inner edge is 2px from the tile: a 2px gap to the photo", !!grey && photoInset - -parseFloat(grey.style.outlineOffset) === 2, `photo inset ${photoInset}`);
-      const sel = host.children[0].children[3];
-      ok("a selected pick keeps the accent outline over its border", getComputedStyle(sel).outlineColor !== getComputedStyle(host.children[0].children[1]).outlineColor && parseFloat(getComputedStyle(sel).outlineWidth) >= 3, `${getComputedStyle(sel).outlineWidth} ${getComputedStyle(sel).outlineColor}`);
+      ok("no hover outline, ring or growth on a photo tile", hoverRules.length === 0, hoverRules.join(" | "));
+    } finally {
+      host.remove();
+    }
+  });
+
+  // --- a stack card in the collection grid: selected is a 1px gold border with a 1px gap, the open one 2px (#719) ---
+  section("grid card borders", () => {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.innerHTML = ['', 'selected', 'open-stack'].map((c) => `<div class="grouping ${c}"><div class="stack" style="width:100px;height:80px"></div></div>`).join("");
+    document.body.appendChild(host);
+    try {
+      const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
+      ok("a plain card has no border", o(0) === "none", o(0));
+      ok("a selected card is gold, 1px, with a 1px gap", o(1) === "1 rgb(217, 164, 65) offset 1", o(1));
+      ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
     }
@@ -3665,13 +3915,13 @@
       ok("a pick that makes a frame pass puts it in", shown() === "a.cr3,c.cr3", shown());
       closeLoupe();
 
-      // The ranked winner is rejected: under Hide rejects the cover is a frame that passes.
+      // The ranked winner is rejected: it is not the cover, filter or no filter (#710): the best frame that is not rejected is.
       qualityScores = { "a.cr3": { rank_score: 1 }, "b.cr3": { rank_score: 2 }, "c.cr3": { rank_score: 9 } };
       flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 };
       flagFilter = "all";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       const cover = () => { const imgs = [...body.querySelectorAll(".stack .sheet img")]; return imgs.length ? imgs[imgs.length - 1].dataset.path : ""; };
-      ok("filter off: the cover is the ranked winner, rejected or not", cover() === "E:/x/c.cr3", cover());
+      ok("filter off: a rejected top-ranked frame is not the cover either, the best unrejected frame is (#710)", cover() === "E:/x/b.cr3", cover());
       flagFilter = "keep";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       ok("Hide rejects: a rejected winner is not the cover, the best frame that passes is", cover() === "E:/x/b.cr3", cover());
@@ -4460,7 +4710,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && views.settings.classList.contains("active"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the eight sections, in order", order.join() === "import,organize,culling,develop,export,keyboard,integrations,advanced", order.join());
+      ok("it has the nine sections, in order (Image quality between Develop and Export, #711)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -4475,12 +4725,23 @@
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
         "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
-        "tech-order-editor": "develop", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
+        "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
       const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
       const editors = [...document.querySelectorAll("[data-keymap-editor]")].map((e) => e.closest(".settings-pane").dataset.section + ":" + e.dataset.keymapEditor);
+      // #711: the Demosaic group of Image quality: three boxes, on unless the setting says otherwise
+      {
+        const box = (id) => document.getElementById(id);
+        fillSettingsForm();
+        ok("Image quality has the three Demosaic boxes, checked by default", ["rcd-preview-view", "rcd-develop", "rcd-export"].every((id) => box(id) && box(id).checked));
+        const pane = document.querySelector('.settings-pane[data-section="quality"]').textContent;
+        ok("...under a Demosaic heading, with the explanation", /Demosaic/.test(pane) && /RCD gives cleaner fine detail/.test(pane));
+        box("rcd-develop").checked = false;
+        ok("unchecking one is read from the form with the others kept", settingsFromForm().rcd_develop === false && settingsFromForm().rcd_export === true && settingsFromForm().rcd_preview_view === true);
+        box("rcd-develop").checked = true;
+      }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
       ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
@@ -7085,6 +7346,84 @@
       results.push({ name: "short drag in the drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #720: after a merge the merged stack is the active one ----------------------------------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: views.library.classList.contains("active") };
+      const frames = (key, names) => names.map((n) => ({ filename: n, path: `E:/m/${n}` }));
+      const mk = (key, uuid, names) => ({ key, uuid, count: names.length, seed: 1, name: uuid ? `Stack ${key}` : null, frames: frames(key, names) });
+      const lastCall = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
+      const reply = (call, groups) => window.__SL_EMIT("bus://message", { topic: "stack.set/done", reply_to: call.args.id, payload: { groupings: groups }, origin: "backend" });
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+      try {
+        views.library.classList.add("active");
+        scanActive = false;
+        openCollection = { path: "E:/m", name: "m" };
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true };
+        const draw = (gs) => {
+          groupings = gs;
+          groupingsCache.set("E:/m", gs);
+          body.innerHTML = `<div class="groupings">${gs.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          gs.forEach((g) => wireGrouping(g));
+          selectedGroupings.clear();
+        };
+
+        // a drag of A onto B: B survives with both stacks' frames and is the only selected stack
+        draw([mk("kA", "uA", ["a1", "a2"]), mk("kB", "uB", ["b1"]), mk("kC", null, ["c1", "c2"])]);
+        selectedGroupings.add("kA");
+        const p1 = mergeAndActivate(["kA", "kB"], "kB");
+        await wait(30);
+        const c1 = lastCall();
+        ok("the merge asks for B's identity with the frames of both", c1.args.payload.uuid === "uB" && ["a1", "a2", "b1"].every((f) => c1.args.payload.images.includes(f)), JSON.stringify(c1.args.payload));
+        reply(c1, [mk("kB", "uB", ["a1", "a2", "b1"]), mk("kC", null, ["c1", "c2"])]);
+        await p1;
+        await wait(30);
+        ok("after it the merged stack is the only selected one, and its tile is marked", [...selectedGroupings].join() === "kB" && !!card("kB") && card("kB").classList.contains("selected") && !card("kC").classList.contains("selected"), `${[...selectedGroupings]}`);
+        ok("...and no stack opened by itself", !drawer());
+
+        // with a stack open when the merge happens: the drawer shows the merged stack instead of closing
+        draw([mk("kA", "uA", ["a1", "a2"]), mk("kB", "uB", ["b1"]), mk("kC", null, ["c1", "c2"])]);
+        expandStack(groupings[0], card("kA").querySelector(".stack"));
+        await wait(300);
+        ok("(a stack is open)", !!drawer() && openGrouping === "kA");
+        const p2 = mergeAndActivate(["kA", "kB"], "kB");
+        await wait(30);
+        reply(lastCall(), [mk("kB", "uB", ["a1", "a2", "b1"]), mk("kC", null, ["c1", "c2"])]);
+        await p2;
+        await wait(400);
+        ok("the drawer shows the merged stack, not nothing", !!drawer() && openGrouping === "kB" && drawer().querySelectorAll(".frame-grid figure").length === 3, `${openGrouping} ${drawer() && drawer().querySelectorAll(".frame-grid figure").length}`);
+        ok("...and it is the selected stack too", [...selectedGroupings].join() === "kB");
+        closeLoupe();
+        await wait(300);
+
+        // two clusters the scan has not stored: they become a new stack, which is active
+        draw([mk("kC", null, ["c1", "c2"]), mk("kD", null, ["d1"]), mk("kB", "uB", ["b1"])]);
+        const p3 = mergeAndActivate(["kC", "kD"]);
+        await wait(30);
+        const c3 = lastCall();
+        ok("two unstored clusters are sent with no identity", c3.args.payload.uuid === null && ["c1", "c2", "d1"].every((f) => c3.args.payload.images.includes(f)), JSON.stringify(c3.args.payload));
+        reply(c3, [mk("kN", "uN", ["c1", "c2", "d1"]), mk("kB", "uB", ["b1"])]);
+        await p3;
+        await wait(30);
+        ok("...and the new stack is the active one", [...selectedGroupings].join() === "kN" && !!card("kN") && card("kN").classList.contains("selected"), `${[...selectedGroupings]}`);
+      } finally {
+        closeLoupe();
+        window.__SL_BUS_SILENT = saved.silent;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        stackRequestsInFlight = saved.inflight;
+        selectedGroupings.clear();
+        saved.sel.forEach((k) => selectedGroupings.add(k));
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "merge makes the merged stack active (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #303: late stack replies do not paint into the collection now open ----
     try {
       const body = document.getElementById("library-body");
@@ -8100,7 +8439,7 @@
         for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
         ok("clicks in a row make one request, not one each", fullView.deepAsks === 0 && fullView.deepTimer !== null);
         await wait(120);
-        ok("a rested view asks for the window of the photo in view, at 1:1", fullView.deepAsks === 1 && fullView.deepUrl.includes("win=") && fullView.deepUrl.includes(encodeURIComponent(frames[0].path)), fullView.deepUrl);
+        ok("a rested view asks for the window of the photo in view, at 1:1", fullView.deepAsks === 1 && fullView.deepUrl.includes("win=") && fullView.deepUrl.includes(encodeURIComponent(pathKey(frames[0].path))), fullView.deepUrl);
         // As if it had arrived: the window is now the one drawn.
         fullView.deep = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
         const w = fullView.deep.slice();
@@ -10031,7 +10370,7 @@
       showView("analysis");
       await new Promise((r) => setTimeout(r, 30));
       ok("it asks for the report of the photo Develop has open", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
-      ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
+      ok("...shows the photo on the left", /e%3A%2Fphotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
       ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
       ok("a graded measure that could not be measured shows a dash for its grade", cell("blown_share", ".an-grade") === "\u2014");
@@ -10557,6 +10896,28 @@
       results.push({ name: "palette tag search (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+
+    // --- /rescore: a hand score by the palette (#710) ---
+    try {
+      const r2 = paletteRig();
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k3");
+        const plan = (t) => paletteCompute(t).plan;
+        ok("/rescore 1.24 scores the selection", !!plan("rescore 1.24").payload && plan("rescore 1.24").payload.score === 1.24 && plan("rescore 1.24").topic === "photo.score.set", JSON.stringify(plan("rescore 1.24")));
+        ok("/rescore . 1.24 is the same thing", !!plan("rescore . 1.24").payload && plan("rescore . 1.24").payload.score === 1.24);
+        ok("/rescore .5 takes a leading point", !!plan("rescore .5").payload && plan("rescore .5").payload.score === 0.5);
+        ok("/rescore auto clears the hand score", !!plan("rescore auto").payload && plan("rescore auto").payload.score === null);
+        ok("/rescore 5 is refused with the range", /0 to 4\.3/.test(plan("rescore 5").error || ""), JSON.stringify(plan("rescore 5")));
+        ok("/rescore abc is refused with the range", /0 to 4\.3/.test(plan("rescore abc").error || ""), JSON.stringify(plan("rescore abc")));
+        ok("...and a refusal runs nothing (no payload)", !plan("rescore 5").payload && !plan("rescore abc").payload);
+      } finally {
+        r2.done();
+      }
+    } catch (e) {
+      results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
     try {
       const r = paletteRig();
@@ -10699,6 +11060,56 @@
     } catch (e) {
       results.push({ name: "palette in develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- only an overlay that overlaps the photo hides it, and a still stands in (#718) ---
+    try {
+      const wasDevelop = views.develop.classList.contains("active");
+      const prev = activeViewName();
+      showView("develop");
+      viewportOverlays.clear();
+      const rect = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").slice(-1)[0]?.args;
+      const stills = () => window.__SL_CALLS.filter((c) => c.cmd === "develop_still").length;
+      const v = viewportEl.getBoundingClientRect();
+      ok("(the photo has room in this page)", v.width > 50 && v.height > 50, JSON.stringify(v));
+      const box = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h });
+      ok("boxes that overlap are found, boxes that only touch are not", rectsOverlap(box(0, 0, 10, 10), box(5, 5, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(10, 0, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(0, 10, 10, 10)) && !rectsOverlap(box(0, 0, 10, 10), box(20, 20, 5, 5)));
+      const card = document.createElement("div");
+      card.style.cssText = "position:fixed;width:120px;height:80px;background:#222;z-index:50";
+      document.body.appendChild(card);
+      try {
+        // clear of the photo (to the right of it, touching): the photo stays and no still is asked for
+        card.style.left = `${v.right}px`;
+        card.style.top = `${v.top}px`;
+        const n0 = stills();
+        suspendViewportForOverlay(true, "t718", card);
+        await wait(30);
+        ok("an overlay clear of the photo (touching it at the edge) leaves the photo where it is", !!rect() && rect().w === v.width && rect().h === v.height && stills() === n0, JSON.stringify(rect()));
+        // moved over the photo: the photo steps aside and a still stands in
+        card.style.left = `${v.left + 10}px`;
+        card.style.top = `${v.top + 10}px`;
+        await wait(60);
+        syncViewportRect();
+        await wait(60);
+        ok("the same overlay over the photo moves it out of the way", rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("...and a still of the photo is shown where it was", stills() === n0 + 1 && !$("viewport-still").hidden && !!$("viewport-still").src, `${stills() - n0} requests, hidden ${$("viewport-still").hidden}`);
+        suspendViewportForOverlay(false, "t718");
+        await wait(30);
+        ok("closing it brings the photo back and removes the still", rect().w === v.width && $("viewport-still").hidden);
+        // an overlay that names no element is taken to cover it
+        suspendViewportForOverlay(true, "t718-blind");
+        await wait(30);
+        ok("an overlay with no element still moves the photo out of the way", rect().w === 0);
+        suspendViewportForOverlay(false, "t718-blind");
+      } finally {
+        card.remove();
+        viewportOverlays.clear();
+        syncViewportRect();
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) views.develop.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Develop's Utilities card is an overlay over the photo (#681) ---
     try {
       const savedPath = currentDevelopPath;
