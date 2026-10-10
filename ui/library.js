@@ -306,6 +306,12 @@ const KEYMAP = {
   blue: ["9"],
   purple: [],
   unlabel: [],
+  // Score by hand (#710): the photo's score, in place of the measured one; /rescore takes a decimal.
+  score0: ["0"],
+  score1: ["1"],
+  score2: ["2"],
+  score3: ["3"],
+  score4: ["4"],
   pickNext: ["k"],
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
@@ -344,6 +350,7 @@ function flagSnapshot(paths) {
 /// it still holds the flag this send painted: press P then X fast and let the P
 /// fail, and the photo keeps the X.
 function sendFlag(paths, flag, was, repaint, what) {
+  rankingAfterFlag(paths);
   Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
     for (const [k, v] of was) {
       const stillThisSend = flag === 0 ? flagMap[k] === undefined : flagMap[k] === flag;
@@ -352,8 +359,19 @@ function sendFlag(paths, flag, was, repaint, what) {
       else flagMap[k] = v;
     }
     repaint();
+    rankingAfterFlag(paths);
     slog(`${what} failed, flags put back: ${e}`, "error");
   });
+}
+
+/// A rejected frame cannot win the trophy or be a stack's automatic cover (#710): when flags change, the stacks they are
+/// in move their trophy and cover at once, and move them back on an un-reject. Only those stacks repaint.
+function rankingAfterFlag(paths) {
+  if (!openCollection || !Array.isArray(groupings) || typeof repaintCovers !== "function") return;
+  const keys = new Set(paths.map((p) => pathKey(p)));
+  const touched = groupings.filter((g) => g.frames.some((f) => keys.has(pathKey(f.path))));
+  if (touched.length && Object.keys(qualityScores).length + Object.keys(handScores).length) repaintCovers(touched);
+  paintTrophy();
 }
 
 // The compiled-in table above works from the first frame. The command registry
@@ -425,6 +443,11 @@ const KEYMAP_LABELS = {
   blue: "Blue label",
   purple: "Purple label",
   unlabel: "Clear color label",
+  score0: "Score 0",
+  score1: "Score 1",
+  score2: "Score 2",
+  score3: "Score 3",
+  score4: "Score 4",
   pickNext: "Pick and next",
   rejectNext: "Reject and next",
   next: "Next frame",
@@ -475,7 +498,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // the action currently listening for a keypress
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel"];
+const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {
@@ -1242,6 +1265,7 @@ async function enterImporting(c) {
   if (!here()) return;
   invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
   loadLabels(c.path, here);
+  loadScores(c.path, here);
   scheduleRegroup(c.path);
 }
 
@@ -1483,6 +1507,7 @@ async function enterCollection(c, focusFrame) {
     const here = () => openCollection && openCollection.path === c.path;
     invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
   loadLabels(c.path, here);
+  loadScores(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
@@ -1563,6 +1588,7 @@ async function enterCollection(c, focusFrame) {
     const flags = await flagsP;
     if (here()) flagMap = flags;
     loadLabels(c.path, here);
+  loadScores(c.path, here);
     const result = await scanP;
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
@@ -1856,8 +1882,8 @@ function stackCardSheets(g0) {
   const uniq = (paths) => [...new Set(paths)];
   const base = uniq(sampleAcross(g.frames, Math.min(5, n)).map((f) => lead(f).path));
   if (n <= 1) return base;
-  const { winner } = rankFrames(g.frames);
-  const winFrame = winner && g.frames.find((f) => f.filename === winner);
+  const { cover: coverName } = rankFrames(g.frames);
+  const winFrame = coverName && g.frames.find((f) => f.filename === coverName);
   if (!winFrame) return base;
   const cover = lead(winFrame);
   const coverId = (bracketOf(cover) || {}).id;
@@ -2560,25 +2586,33 @@ function qualityPartial(path, frames) {
 
 function paintQualityBadges() {
   document.querySelectorAll(".frame-grid figure").forEach((fig) => {
-    const q = qualityScores[fig.dataset.file];
+    const q = qualityOf({ filename: fig.dataset.file, path: fig.dataset.path });
     // score is a decimal 0.0–4.0; 0 is a real (worst) value, so guard on
     // presence, not truthiness. Round to a whole point for the discrete badge.
     const hasScore = q && typeof q.score === "number";
     const s = hasScore ? q.score : undefined;
     const r = hasScore ? Math.round(s) : undefined;
+    const hand = !!(q && q.hand != null);
     let badge = fig.querySelector(".q-badge");
-    // Badge only the three worst bands (rounds to 0,1,2); 3–4 pass unmarked.
-    if (hasScore && r <= 2) {
+    // Badge only the three worst bands (rounds to 0,1,2); 3–4 pass unmarked. A hand score always shows, with a pencil,
+    // so the user can see it took (#710).
+    if (hasScore && (r <= 2 || hand)) {
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "q-badge";
         fig.appendChild(badge);
       }
-      badge.dataset.q = r;
-      badge.textContent = r === 0 ? "⚠" : r;
-      const reasons = (q.issues || []).map((i) => i.detail).join("; ");
-      const shown = Number.isInteger(s) ? s : s.toFixed(1);
-      badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
+      badge.dataset.q = r <= 2 ? r : "ok";
+      badge.classList.toggle("hand", hand);
+      if (hand) {
+        badge.textContent = scoreText(s);
+        badge.title = `Your score ${scoreText(s)} (measured ${q.measured ? scoreText(q.measured.score) : "none"})`;
+      } else {
+        badge.textContent = r === 0 ? "⚠" : r;
+        const reasons = (q.issues || []).map((i) => i.detail).join("; ");
+        const shown = Number.isInteger(s) ? s : s.toFixed(1);
+        badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
+      }
     } else if (badge) {
       badge.remove();
     }
@@ -2587,7 +2621,12 @@ function paintQualityBadges() {
 
 // Best-of-stack ranking (docs/design/best-of-stack.md). Order a stack's frames
 // best-first by rank_score, keeping capture order as the stable tiebreak and for
-// any unscored frames; returns { frames, winner }. No scores yet -> unchanged.
+// any unscored frames; returns { frames, winner, cover }. No scores yet -> unchanged.
+//
+// ONE rule for who wins (#710; crates/library/src/winner.rs is the same rule for the Rust side): the winner, which gets the
+// trophy, is the highest-ranked frame that was measured and is not rejected. When every measured frame is rejected there
+// is no winner, but the stack still has a cover, its highest-ranked frame, rejects included: a stack card never shows
+// nothing. A hand score (scores.js) stands in for the measured one.
 /// A frame that could not be measured (#373): it ranks last and never wins the trophy or the cover.
 function isUnmeasured(q) {
   return !!q && Array.isArray(q.issues) && q.issues.some((i) => i.kind === "unmeasured");
@@ -2595,10 +2634,10 @@ function isUnmeasured(q) {
 
 function rankFrames(frames) {
   const rankOf = (f) => {
-    const q = qualityScores[f.filename];
+    const q = qualityOf(f);
     return q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
   };
-  if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null };
+  if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null, cover: null };
   const ordered = frames
     .map((f, i) => ({ f, i, r: rankOf(f) }))
     .sort((a, b) => {
@@ -2607,8 +2646,10 @@ function rankFrames(frames) {
       return br - ar || a.i - b.i; // stable: capture order breaks ties / trails unscored
     })
     .map((x) => x.f);
-  const w = rankOf(ordered[0]);
-  return { frames: ordered, winner: w != null ? ordered[0].filename : null };
+  const measured = ordered.filter((f) => rankOf(f) != null);
+  const winner = measured.find((f) => !f.path || flagOf(f.path) !== -1) || null;
+  const cover = winner || measured[0] || null;
+  return { frames: ordered, winner: winner ? winner.filename : null, cover: cover ? cover.filename : null };
 }
 
 // How the collection's stacks and the open stack's frames are ordered (ui/sort.js): a screen
@@ -2664,13 +2705,15 @@ function withBracketMates(files) {
 // to a panel when given, else the whole document.
 function paintTrophy(panel) {
   const scope = panel || document;
-  let bestFile = null, best = -1;
-  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
-    const q = qualityScores[fig.dataset.file];
-    const r = q && typeof q.rank_score === "number" && !isUnmeasured(q) ? q.rank_score : null;
-    if (r != null && r > best) { best = r; bestFile = fig.dataset.file; }
-  });
-  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
+  const figs = [...scope.querySelectorAll(".frame-grid figure")];
+  // The same rule as the stack card's cover (#710): the best frame that is not rejected.
+  const frames = figs.map((fig) => ({ filename: fig.dataset.file, path: fig.dataset.path }));
+  const { winner } = rankFrames(frames);
+  const bestFile = winner;
+  const wq = winner ? qualityOf(frames.find((f) => f.filename === winner)) : null;
+  const best = wq && typeof wq.rank_score === "number" ? wq.rank_score : -1;
+  const bestHand = !!(wq && wq.hand != null);
+  figs.forEach((fig) => {
     const win = bestFile != null && fig.dataset.file === bestFile;
     fig.classList.toggle("trophy", win);
     let t = fig.querySelector(".trophy-badge");
@@ -2681,7 +2724,7 @@ function paintTrophy(panel) {
         t.textContent = "🏆";
         fig.appendChild(t);
       }
-      t.title = `Best of this stack (rank ${best.toFixed(2)}/4)`;
+      t.title = bestHand ? `Best of this stack (your score ${scoreText(best)}/4)` : `Best of this stack (rank ${best.toFixed(2)}/4)`;
     } else if (t) {
       t.remove();
     }
@@ -4131,6 +4174,7 @@ if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
     if (c.after === 0) delete flagMap[k];
     else flagMap[k] = c.after;
   }
+  rankingAfterFlag(p.changes.map((c) => c.path));
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) paintFlags(panel);
   paintGridFlags();
@@ -4360,6 +4404,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
+  else if (scoreValueOf(act) != null) { e.preventDefault(); drawerScoreKey(act); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
@@ -4431,6 +4476,7 @@ function loadFlagFor(path) {
     })
     .catch(() => {});
   loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
+  loadScores(dir);
 }
 
 /// Redraw the Info card's Flag row for the open photo.
@@ -4465,6 +4511,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyGridLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(gridLabelPaths(), null); }
+  else if (scoreValueOf(act) != null) { e.preventDefault(); gridScoreKey(act); }
 });
 
 // --- right-click actions on a frame selection --------------------------

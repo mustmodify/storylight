@@ -660,6 +660,15 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
+**Hand scores** (#710, `photo.score.set`, `crates/catalog` `score_edits`, schema v25): the keys 0 to 4 score the photos P and X
+act on (the drawer, preview-view, full-view, Develop, and the grid on whole stacks and single photos; the same setting as P and
+X decides whether the cursor moves on, #701), `/rescore 1.24` (or `/rescore . 1.24`) scores to a decimal, `/rescore auto`
+clears, and a value outside 0 to 4.3 or not a number is refused in the palette with the range. A hand score replaces both of
+a photo's measured scores (the quality badge and the best-of-stack rank), is never overwritten by re-measuring, and lives in
+the catalog only (`Op::SetScore`, field `score` in `last_change`, one undo step per key press or command). The badge shows it
+at any value with a pencil. A rejected photo can never take a stack's trophy or automatic cover (the rule is in
+`best-of-stack.md`). Claude has `photo_score_set` (`dry_run`), and `frame_metrics_get` and `stack_rank_get` show `1.24 (yours)`.
+
 **Hand corrections** (#691, `photo.tag.set`, `crates/catalog` `tag_edits`, schema v23): no tag is stored, so a
 correction is a short stored list per photo, `add` or `remove` per tag, applied on top of the derivation inside
 `FrameTags::stored` (`FrameTags::corrected`), which is why search, the listings and the Tags card all follow it and why

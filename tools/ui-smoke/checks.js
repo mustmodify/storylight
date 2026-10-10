@@ -359,6 +359,107 @@
     }
   });
 
+
+  // --- hand scores and the one winner rule (#710) -----------------------------------------
+  section("hand scores and the winner rule", () => {
+    const saved = { q: qualityScores, hand: handScores, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
+      const fr = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const k = (n) => pathKey(`E:/x/${n}.cr3`);
+      qualityScores = { "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) };
+      handScores = {};
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      const names = (r) => r.frames.map((f) => f.filename).join(",");
+
+      // the rule
+      let r = rankFrames(fr);
+      ok("the top-ranked frame wins and is the cover", r.winner === "a.cr3" && r.cover === "a.cr3" && names(r) === "a.cr3,b.cr3,c.cr3", names(r));
+      flagMap[k("a")] = -1;
+      r = rankFrames(fr);
+      ok("a rejected top frame never wins: the next unrejected frame does, and covers", r.winner === "b.cr3" && r.cover === "b.cr3", JSON.stringify([r.winner, r.cover]));
+      ok("...and it still sorts by its rank", names(r) === "a.cr3,b.cr3,c.cr3");
+      const holder = document.createElement("div");
+      holder.innerHTML = '<div class="frame-grid">' + fr.map((f) => `<figure data-file="${f.filename}" data-path="${f.path}"></figure>`).join("") + "</div>";
+      paintTrophy(holder);
+      ok("the trophy follows the rule", holder.querySelector("figure.trophy")?.dataset.file === "b.cr3");
+      const sheetOf = (g) => stackCardSheets(Object.assign({ key: "w", uuid: "u-w", is_stack: true, count: g.frames.length }, g)).slice(-1)[0];
+      ok("the stack card's cover is that frame too", sheetOf({ frames: fr }) === "E:/x/b.cr3", String(sheetOf({ frames: fr })));
+      flagMap[k("b")] = -1;
+      flagMap[k("c")] = -1;
+      r = rankFrames(fr);
+      ok("every frame rejected: no winner, but the cover is the top-ranked frame", r.winner === null && r.cover === "a.cr3", JSON.stringify([r.winner, r.cover]));
+      paintTrophy(holder);
+      ok("...so no trophy", !holder.querySelector("figure.trophy"));
+      ok("...and the stack card still shows the top-ranked frame, never nothing", sheetOf({ frames: fr }) === "E:/x/a.cr3", String(sheetOf({ frames: fr })));
+      delete flagMap[k("a")];
+      delete flagMap[k("b")];
+      delete flagMap[k("c")];
+
+      // a hand score is a rank
+      handScores[k("c")] = 4;
+      r = rankFrames(fr);
+      ok("4 on the lowest frame gives it the trophy", r.winner === "c.cr3" && names(r) === "c.cr3,a.cr3,b.cr3", JSON.stringify([r.winner, names(r)]));
+      ok("a hand score replaces both measured scores", qualityOf(fr[2]).score === 4 && qualityOf(fr[2]).rank_score === 4 && qualityOf(fr[2]).measured.rank_score === 1.0);
+      handScores = {};
+
+      // the keys, in the drawer
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      const g = { key: "hs", uuid: "u-hs", is_stack: true, count: 3, start: 0, end: 0, frames: fr, name: "HS" };
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.score.set").map((c) => c.args.payload);
+      openInDevelop = () => {};
+      libraryWas = views.library.classList.contains("active");
+      views.library.classList.add("active");
+      focusFile = "b.cr3";
+      frameSelection.clear();
+      ok("the keymap has 0 to 4 as score0 to score4", ["0", "1", "2", "3", "4"].every((d, i) => KEYMAP[`score${i}`][0] === d));
+      press("2");
+      ok("2 scores the focused frame 2, as the undoable photo.score.set request", handScores[k("b")] === 2 && sent().length === 1 && sent()[0].score === 2 && sent()[0].paths.length === 1, JSON.stringify(sent()));
+      const badge = () => fig("b").querySelector(".q-badge");
+      ok("...the badge shows the score with a pencil, though 2 is no bad score", !!badge() && badge().classList.contains("hand") && badge().textContent === "2", badge() ? badge().className + "|" + badge().textContent : "none");
+      ok("...and says what was measured", /Your score 2 \(measured 2\)/.test(badge().title), badge() && badge().title);
+      press("4");
+      ok("4 on a low frame gives it the trophy", handScores[k("b")] === 4 && rankFrames(fr).winner === "b.cr3" && !!fig("b") && fig("b").classList.contains("trophy"), JSON.stringify(handScores));
+      ok("...and a hand 4 shows on the badge at any value", !!badge() && badge().textContent === "4");
+      press("0");
+      ok("0 is a score, not a clear", handScores[k("b")] === 0 && sent().slice(-1)[0].score === 0);
+      frameSelection.clear();
+      frameSelection.add("a.cr3");
+      frameSelection.add("b.cr3");
+      frameSelection.add("c.cr3");
+      const before = sent().length;
+      press("3");
+      ok("with three frames selected one key scores all three, in one request", sent().length === before + 1 && sent().slice(-1)[0].paths.length === 3 && fr.every((f) => handScores[pathKey(f.path)] === 3), JSON.stringify(sent().slice(-1)));
+      press("6");
+      ok("6 to 9 still set colour labels, not scores", sent().length === before + 1);
+      window.__SL_EMIT("bus://message", { topic: "photo.score.changed", payload: { path: k("a"), score: null }, origin: "backend" });
+      ok("a photo.score.changed fact with no score clears it, whoever made it", handScores[k("a")] === undefined);
+
+    } catch (e) {
+      results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      goBack();
+      views.library.classList.toggle("active", libraryWas);
+      openInDevelop = saved.develop;
+      qualityScores = saved.q;
+      handScores = saved.hand;
+      for (const key of Object.keys(flagMap)) delete flagMap[key];
+      Object.assign(flagMap, saved.flags);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- full-view: one photo of the open stack at the whole window (#605) ----------------
   section("full-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
@@ -10555,6 +10656,28 @@
       }
     } catch (e) {
       results.push({ name: "palette tag search (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+
+    // --- /rescore: a hand score by the palette (#710) ---
+    try {
+      const r2 = paletteRig();
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k3");
+        const plan = (t) => paletteCompute(t).plan;
+        ok("/rescore 1.24 scores the selection", !!plan("rescore 1.24").payload && plan("rescore 1.24").payload.score === 1.24 && plan("rescore 1.24").topic === "photo.score.set", JSON.stringify(plan("rescore 1.24")));
+        ok("/rescore . 1.24 is the same thing", !!plan("rescore . 1.24").payload && plan("rescore . 1.24").payload.score === 1.24);
+        ok("/rescore .5 takes a leading point", !!plan("rescore .5").payload && plan("rescore .5").payload.score === 0.5);
+        ok("/rescore auto clears the hand score", !!plan("rescore auto").payload && plan("rescore auto").payload.score === null);
+        ok("/rescore 5 is refused with the range", /0 to 4\.3/.test(plan("rescore 5").error || ""), JSON.stringify(plan("rescore 5")));
+        ok("/rescore abc is refused with the range", /0 to 4\.3/.test(plan("rescore abc").error || ""), JSON.stringify(plan("rescore abc")));
+        ok("...and a refusal runs nothing (no payload)", !plan("rescore 5").payload && !plan("rescore abc").payload);
+      } finally {
+        r2.done();
+      }
+    } catch (e) {
+      results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---

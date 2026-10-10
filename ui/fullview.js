@@ -452,6 +452,12 @@ function fullViewLabel(word) {
   sendLabel([path], word === undefined ? null : labelToggled([path], word), "label set in full-view");
 }
 
+/// Score the photo shown by hand (#710), through the same request as the drawer's keys 0 to 4.
+function fullViewScore(value) {
+  if (!fullView) return;
+  sendScore([fullView.frames[fullView.index].path], value, "score set in full-view");
+}
+
 function fullViewStep(delta) {
   if (!fullView) return;
   const to = fullViewStepTarget(fullView.index, delta, fullView.frames.length);
@@ -548,6 +554,7 @@ window.addEventListener(
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));
     else if (act === "unlabel") fullViewLabel();
+    else if (scoreValueOf(act) != null) fullViewScore(scoreValueOf(act));
     else if (act === "edit") fullViewEdit();
     else if (act === "back") fullViewBack();
     else if (act === "stack") fullViewClose();
