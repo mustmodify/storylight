@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use crate::{pathkey, write_atomic};
 
 /// What a picture was drawn by. Bump it when the pipeline changes a photo's look.
-pub const RENDER_VERSION: u32 = 1;
+/// 2: a blended multiple exposure no longer has its white balance applied twice (#712), so every picture drawn
+/// before is redrawn.
+pub const RENDER_VERSION: u32 = 2;
 
 /// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
 /// about 1.6 MB at the quality it is kept at (measured, #645: 1,576 KB), so 1,000 photos are ~1.6 GB
