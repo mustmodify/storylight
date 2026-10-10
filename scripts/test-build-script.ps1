@@ -25,11 +25,14 @@ New-Item -ItemType Directory -Force -Path $main, $wt, $inst, "$inst\run", "$inst
 
 # --- the rustc wrapper -----------------------------------------------------------------------------------------------------
 if (-not $RustcWrapper) {
+    # Built from a copy outside the repo, as install.ps1 does: the repo's own .cargo/config.toml names the installed wrapper.
     $gt = Join-Path ([IO.Path]::GetTempPath()) 'sl-rustc-wrapper-test-target'   # kept between runs
-    $env:CARGO_TARGET_DIR = $gt; $env:RUSTC_WRAPPER = ''
-    Push-Location (Join-Path $repoRoot 'tools\rustc-wrapper')
+    $srcCopy = Join-Path $sb 'rustc-wrapper-src'
+    Copy-Item (Join-Path $repoRoot 'tools\rustc-wrapper') $srcCopy -Recurse -Exclude target
+    $env:CARGO_TARGET_DIR = $gt
+    Push-Location $srcCopy
     try { & cargo test --release 2>&1 | Out-Null; Check 'the rustc wrapper crate tests pass' ($LASTEXITCODE -eq 0); & cargo build --release 2>&1 | Out-Null } finally { Pop-Location }
-    Remove-Item Env:\CARGO_TARGET_DIR, Env:\RUSTC_WRAPPER -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     $RustcWrapper = Join-Path $gt 'release\storylight-rustc-wrapper.exe'
 }
 Copy-Item $RustcWrapper "$inst\rustc-wrapper.exe"
@@ -179,21 +182,74 @@ Check 'the cap of 8 is a constant in build.ps1' ((Get-Content $B -Raw) -match '\
 Check 'no config key or environment variable names the cap' (-not ((Get-Content "$inst\config.json" -Raw) -match 'max') -and -not ((Get-Content $B -Raw) -match 'env:\w*MAX'))
 Write-Host 'skipped here (need the real folders): a ninth build folder refused with the folders named, 2-day sweep, green''s files byte-for-byte'
 
-# 8. the hook, fed its JSON directly
+# 8. the hook, fed its JSON directly, and the `if` filters that decide when it runs at all (ordinary calls must not pay for it)
 $H = "$inst\hook.ps1"
 function Hook([string]$tool, $ti, [string]$cwd = $main) {
     $j = @{ tool_name = $tool; tool_input = $ti; cwd = $cwd } | ConvertTo-Json -Depth 5 -Compress
-    $o = $j | & powershell -NoProfile -ExecutionPolicy Bypass -File $H 2>&1 | Out-String
-    return $o
+    return ($j | & powershell -NoProfile -ExecutionPolicy Bypass -File $H 2>&1 | Out-String)
 }
-Check 'the hook denies cargo test' ((Hook 'Bash' @{ command = 'cargo test -p x' }) -match 'deny')
-Check 'the hook denies RUSTC_WRAPPER= cargo build' ((Hook 'PowerShell' @{ command = '$env:RUSTC_WRAPPER=""; cargo build' }) -match 'deny')
-Check 'the hook denies an Edit of .cargo/config.toml' ((Hook 'Edit' @{ file_path = "$main\.cargo\config.toml" }) -match 'deny')
-Check 'the hook denies Set-Content on tools/build/build.ps1' ((Hook 'PowerShell' @{ command = "Set-Content $main\tools\build\build.ps1 'x'" }) -match 'deny')
-Check 'the hook denies running install.ps1' ((Hook 'PowerShell' @{ command = "powershell -File $main\tools\build\install.ps1 -Commit x" }) -match 'deny')
-Check 'the hook allows build.ps1 test' ((Hook 'PowerShell' @{ command = "powershell -NoProfile -ExecutionPolicy Bypass -File $inst\build.ps1 test -p x" }) -notmatch 'deny')
-Check 'the hook allows an edit of an ordinary file' ((Hook 'Edit' @{ file_path = "$main\src\main.rs" }) -notmatch 'deny')
+# The filters as Claude Code reads them: one rule per handler, `Tool(pattern)`. Shell patterns match the whole command
+# text ('*' is any text); Edit patterns are gitignore style on the path as /c/Users/... ('//c/...' absolute, '**/' any depth).
+$managed = Get-Content (Join-Path $repoRoot 'tools\build\managed-settings.json') -Raw | ConvertFrom-Json
+$filters = @(); foreach ($g in $managed.hooks.PreToolUse) { foreach ($hk in $g.hooks) { if ($hk.if -match '^(\w+)\((.*)\)$') { $filters += [pscustomobject]@{ Tool = $Matches[1]; Pattern = $Matches[2] } } } }
+function Glob-Regex([string]$pat) {
+    # A shell rule: the whole command text, '*' is any text.
+    return '^' + ([regex]::Escape($pat) -replace '\\\*', '.*') + '$'
+}
+function Edit-Regex([string]$pat) {
+    # An Edit rule on a path written /c/Users/...: '//c/...' is absolute, '**/...' is at any depth, '*' stays inside a folder.
+    if ($pat.StartsWith('//')) { $prefix = '^'; $body = $pat.Substring(1) } else { $prefix = '^/(.*/)?'; $body = $pat -replace '^\*\*/', '' }
+    $r = [regex]::Escape($body) -replace '\\\*\\\*', '.*' -replace '\\\*', '[^/]*'
+    return $prefix + $r + '$'
+}
+function Filter-Runs([string]$tool, $ti) {
+    $rule = switch ($tool) { 'Bash' { 'Bash' } 'PowerShell' { 'PowerShell' } default { 'Edit' } }
+    foreach ($f in ($filters | Where-Object { $_.Tool -eq $rule })) {
+        if ($rule -eq 'Edit') {
+            $file = ([string]$ti.file_path) -replace '\\', '/'
+            if ($file -match '^([A-Za-z]):') { $file = '/' + $Matches[1].ToLower() + $file.Substring(2) }
+            if ([regex]::IsMatch($file, (Edit-Regex $f.Pattern), 'IgnoreCase')) { return $true }
+        } else {
+            $opt = if ($rule -eq 'PowerShell') { 'IgnoreCase' } else { 'None' }
+            if ([regex]::IsMatch([string]$ti.command, (Glob-Regex $f.Pattern), $opt)) { return $true }
+        }
+    }
+    return $false
+}
+$cfgP = "$main\.cargo\config.toml"
+$denyCases = @(
+    @('the hook denies cargo test', 'Bash', @{ command = 'cargo test -p x' }),
+    @('the hook denies RUSTC_WRAPPER= cargo build', 'PowerShell', @{ command = '$env:RUSTC_WRAPPER=""; cargo build' }),
+    @('the hook denies CARGO_TARGET_DIR', 'Bash', @{ command = 'CARGO_TARGET_DIR=x some-tool' }),
+    @('the hook denies a direct rustc', 'Bash', @{ command = 'rustc main.rs' }),
+    @('the hook denies an Edit of .cargo/config.toml', 'Edit', @{ file_path = $cfgP }),
+    @('the hook denies a Write of rust-toolchain.toml', 'Write', @{ file_path = "$main\rust-toolchain.toml" }),
+    @('the hook denies an Edit under tools/build', 'Edit', @{ file_path = "$main\tools\build\build.ps1" }),
+    @('the hook denies an Edit under tools/rustc-wrapper', 'Edit', @{ file_path = "$main\tools\rustc-wrapper\src\main.rs" }),
+    @('the hook denies Set-Content on tools/build/build.ps1', 'PowerShell', @{ command = "Set-Content $main\tools\build\build.ps1 'x'" }),
+    @('the hook denies a Bash write to .cargo/config.toml', 'Bash', @{ command = "echo x >> $($main -replace '\\','/')/.cargo/config.toml" }),
+    @('the hook denies running install.ps1', 'PowerShell', @{ command = "powershell -File $main\tools\build\install.ps1 -Commit x" }),
+    @('the hook denies a write into the install folder', 'PowerShell', @{ command = "Copy-Item x C:\ProgramData\StorylightBuild\build.ps1" }),
+    @('the hook denies a write into the managed settings folder', 'Bash', @{ command = 'cp x "C:/Program Files/ClaudeCode/managed-settings.d/50-x.json"' })
+)
+foreach ($c in $denyCases) {
+    $tool = $c[1]; $ti = $c[2]
+    # Edit-tool calls must be in a root to count: the cases above are
+    Check $c[0] ((Hook $tool $ti) -match 'deny') (Hook $tool $ti)
+    Check ("  ... and an if filter makes it run: " + $c[0]) (Filter-Runs $tool $ti)
+}
+$okCases = @(
+    @('the hook allows build.ps1 test', 'PowerShell', @{ command = "powershell -NoProfile -ExecutionPolicy Bypass -File $inst\build.ps1 test -p x" }),
+    @('the hook allows an edit of an ordinary file', 'Edit', @{ file_path = "$main\src\main.rs" })
+)
+foreach ($c in $okCases) { Check $c[0] ((Hook $c[1] $c[2]) -notmatch 'deny') }
 Check 'the hook leaves another project alone' ((Hook 'Bash' @{ command = 'cargo test' } 'C:\Users\jw\other-project') -notmatch 'deny')
+foreach ($c in @(@('git status', 'Bash', @{ command = 'git status --short' }), @('ls', 'PowerShell', @{ command = 'Get-ChildItem ui' }), @('an ordinary Edit', 'Edit', @{ file_path = "$main\ui\main.js" }), @('an ordinary Write', 'Write', @{ file_path = "C:\Users\jw\storylight-wt\x\docs\a.md" }))) {
+    Check ("no if filter runs the hook for " + $c[0]) (-not (Filter-Runs $c[1] $c[2]))
+}
+# What an ordinary call costs with the filters: nothing (the hook is not started). Without them, every call paid this:
+$ms = (Measure-Command { 1..5 | ForEach-Object { '{"tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"x"}' | & powershell -NoProfile -ExecutionPolicy Bypass -File $H | Out-Null } }).TotalMilliseconds / 5
+Write-Host ("info  the hook alone costs {0:N0} ms per call when it does run; the if filters keep it from running on ordinary calls" -f $ms)
 
 Remove-Item -Recurse -Force $sb -ErrorAction SilentlyContinue
 if ($failures.Count) { Write-Host "$($failures.Count) check(s) failed."; exit 1 }
