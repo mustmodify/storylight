@@ -264,7 +264,8 @@ fn main() -> anyhow::Result<()> {
         let r: Vec<f32> = (0..5).map(|k| col(&|l| Some(l.res[k]))).collect();
         let wins = pick.iter().filter(|l| l.res[2] < l.res[1]).count();
         let cwins = pick.iter().filter(|l| l.res[4] < l.res[1]).count();
-        println!("{name:<16} n={:<3} median dE   neutral {:.1} copy {:.1} match {:.1} self {:.1} relative {:.1}   residual neutral {:.2} copy {:.2} match {:.2} self {:.2} relative {:.2}   match beats copy in {}/{}, relative beats copy in {}/{}", pick.len(), d[0], d[1], d[2], d[3], d[4], r[0], r[1], r[2], r[3], r[4], wins, pick.len(), cwins, pick.len());
+        let aligned = pick.iter().filter(|l| l.de.is_some()).count();
+        println!("{name:<16} n={:<3} ({aligned} aligned for dE)  median dE   neutral {:.1} copy {:.1} match {:.1} self {:.1} relative {:.1}   residual neutral {:.2} copy {:.2} match {:.2} self {:.2} relative {:.2}   match beats copy in {}/{}, relative beats copy in {}/{}", pick.len(), d[0], d[1], d[2], d[3], d[4], r[0], r[1], r[2], r[3], r[4], wins, pick.len(), cwins, pick.len());
     };
     println!();
     summary("all pairs", &|_| true);
@@ -281,7 +282,11 @@ fn main() -> anyhow::Result<()> {
             let same_de = median(lines.iter().filter(|l| !l.changed).filter_map(|l| l.de.map(|d| d[pick(l)])).collect());
             let chg_de = median(lines.iter().filter(|l| l.changed).filter_map(|l| l.de.map(|d| d[pick(l)])).collect());
             let relative = lines.iter().filter(|l| gate(l) < t).count();
-            println!("  threshold {t:>5.1}: all {all_de:.1} / {all_res:.2}   light same {same_de:.1}   light changed {chg_de:.1}   relative chosen {relative}/{}", lines.len());
+            let n = |sel: &dyn Fn(&Line) -> bool| lines.iter().filter(|l| sel(l) && l.de.is_some()).count();
+            println!(
+                "  threshold {t:>5.1}: all {all_de:.1} (n={}) / {all_res:.2} (n={})   light same {same_de:.1} (n={})   light changed {chg_de:.1} (n={})   relative chosen {relative}/{}",
+                n(&|_| true), lines.len(), n(&|l| !l.changed), n(&|l| l.changed), lines.len()
+            );
         }
     };
     hybrid("median L* gap", &|l| l.gate_dl, &[2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 100.0]);
