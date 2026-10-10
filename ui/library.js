@@ -3360,6 +3360,8 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
 function stackUtilitiesCardHtml(g) {
   return `<label class="hrow"><input type="checkbox" data-util="winnow"> Winnow <kbd>W</kbd></label>` +
+    `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto: whole stack</button>` +
+    `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto: selected photos</button>` +
     (g.uuid
       ? `<button type="button" class="btn hrow-btn" data-act="dissolve" title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>`
       : "");
@@ -3894,8 +3896,19 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector(".loupe-rename").onclick = () => {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
   };
+  // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
+  loupe.querySelector('[data-act="auto-stack"]').onclick = () => {
+    closeHeaderMenus();
+    const paths = (g.frames || []).map((f) => f.path);
+    autoRun(paths, paths.length > 1);
+  };
+  loupe.querySelector('[data-act="auto-selected"]').onclick = () => {
+    closeHeaderMenus();
+    if (!frameSelection.size) return showKeyHint("Select some frames of the stack to run Auto on, or use Auto: whole stack.");
+    autoRun([...frameSelection], false);
+  };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
-  if (dissolve) {                     // a kept stack and an automatic one both have a uuid
+  if (dissolve) {                   // a kept stack and an automatic one both have a uuid
     dissolve.onclick = async () => {
       closeHeaderMenus();
       // Delete the stack; its frames become single photos and stay that way

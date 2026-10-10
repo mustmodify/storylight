@@ -82,6 +82,12 @@ async function autoTone() {
       pooled = t.kind === "stacks" && t.stacks === 1 && paths.length > 1;
     }
   }
+  return autoRun(paths, pooled);
+}
+
+/// Auto on `paths`: with `pooled` one set of values for all of them (a stack). The stack drawer's Auto buttons and
+/// the Utilities menu both end here.
+async function autoRun(paths, pooled = false) {
   paths = [...new Set(paths)].filter(Boolean);
   if (!paths.length) {
     showKeyHint(AUTO_WORDS.nowhere);

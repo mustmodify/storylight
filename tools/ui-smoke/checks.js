@@ -4004,9 +4004,25 @@
       const card = loupe.querySelector("#card-stack-utilities");
       ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
+      // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
+      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos", !!card.querySelector('[data-act="auto-stack"]') && !!card.querySelector('[data-act="auto-selected"]'));
+      const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+      const a0 = autoCalls().length;
+      card.querySelector('[data-act="auto-stack"]').click();
+      const whole = autoCalls().slice(a0);
+      ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
+      frameSelection.clear();
+      card.querySelector('[data-act="auto-selected"]').click();
+      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      frameSelection.add("E:/x/b.cr3");
+      frameSelection.add("E:/x/d.cr3");
+      card.querySelector('[data-act="auto-selected"]').click();
+      const some = autoCalls().slice(a0 + 1);
+      ok("...and with two frames selected it is ONE request for those two, not pooled", some.length === 1 && some[0].args.payload.pooled === undefined && JSON.stringify(some[0].args.payload.paths.slice().sort()) === '["E:/x/b.cr3","E:/x/d.cr3"]', JSON.stringify(some.map((c) => c.args.payload)));
+      frameSelection.clear();
       removeLoupe();
       expandStack(groupings[1], null);
-      ok("a stack with no uuid has no Dissolve stack", !document.querySelector('.stack-loupe [data-act="dissolve"]'));
+      ok("a stack with no uuid has no Dissolve stack",!document.querySelector('.stack-loupe [data-act="dissolve"]'));
       removeLoupe();
       expandStack(groupings[0], null);
       document.querySelector(".stack-loupe").classList.remove("entering");
