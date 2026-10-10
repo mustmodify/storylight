@@ -19,6 +19,9 @@ const W_MAX: u32 = 1024;
 const MIN_FRAMES: usize = 8;
 /// The median ratio below which a pixel is a candidate: 1.2% darker than its surroundings.
 const DEPTH: f32 = 0.012;
+/// The deepest and the widest (on the 1024 px frame) a candidate may be.
+const MAX_DEPTH: f32 = 0.08;
+const MAX_SIZE: usize = 150;
 /// Fewest pixels (on the 1024 px frame) a candidate blob has.
 const MIN_AREA: usize = 250;
 /// The least the scene must change, as the mean difference of the background between two frames over the background
@@ -141,7 +144,12 @@ fn blobs(map: &[f32], w: usize, h: usize) -> Vec<Blob> {
                 }
             }
         }
-        if area >= MIN_AREA {
+        // A spot is a compact, roundish, shallow patch: not the whole sky, and not a deep dark thing the scene keeps in one
+        // place (a tree line, a horizon). Dust and smudges on glass are 1% to 8% deep and under about 150 px on this frame.
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        let fill = area as f32 / (bw * bh) as f32;
+        let round = bw.max(bh) as f32 / bw.min(bh) as f32;
+        if area >= MIN_AREA && -depth <= MAX_DEPTH && bw.max(bh) <= MAX_SIZE && fill >= 0.45 && round <= 2.2 {
             out.push(Blob { x0, y0, x1, y1, area, depth });
         }
     }
