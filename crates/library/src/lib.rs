@@ -2006,6 +2006,7 @@ mod rank_tests {
             tiled: false,
             persons_searched,
             objects: vec![],
+            eye_cap: 20,
         });
         m
     }
@@ -2112,6 +2113,7 @@ mod rank_tests {
             tiled: false,
             persons_searched: true,
             objects: vec![],
+            eye_cap: 20,
         });
         m
     }

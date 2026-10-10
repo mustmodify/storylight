@@ -390,7 +390,7 @@ mod tests {
     fn each_kind_comes_from_its_own_source_and_all_keeps_the_order() {
         let exif = ExifFacts { width: Some(4000), height: Some(6000), iso: Some(6400), ..Default::default() };
         let stats = ImageStats { luma_mean: 40.0, luma_std: 30.0, r_mean: 150.0, b_mean: 100.0, ..Default::default() };
-        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
         let t = FrameTags::of(Some(&exif), Some(&stats), Some(&s));
         assert_eq!(t.camera, ["tall", "low-light"]);
         assert!(t.problems.contains(&"underexposed".to_string()) && t.look.contains(&"warm-cast".to_string()), "{:?} {:?}", t.problems, t.look);
