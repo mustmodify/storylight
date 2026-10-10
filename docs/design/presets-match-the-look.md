@@ -110,7 +110,7 @@ later if JW wants the old copy-the-numbers behaviour for a group.
 and whether it matched; `dry_run` (#646) returns the same without writing.
 `develop_preset_set` saves the targets. "Match this photo's look to that photo",
 the album agent's Match Total Exposures and Match Colour, is the same call with a
-photo instead of a saved preset: `develop_look_match {from, to}`. Its name goes to
+photo instead of a saved preset: `develop_look_run {from, to}`. Its name goes to
 naming.md when built.
 
 **Settings › Develop › Presets** (#674) lists them; a row shows which groups match
@@ -192,7 +192,7 @@ What it means:
 4. **Strength** scales whichever happened: the solved sliders, or the copied
    values measured from neutral.
 5. Stack use is the main case. "One set for the stack" stays.
-6. **`develop_look_match {from, to}` keeps absolute targets.** Its job is to look
+6. **`develop_look_run {from, to}` keeps absolute targets.** Its job is to look
    like another picture (the album agent's Match Exposure and Colour), not to
    predict JW's per-frame choice. It's built on the same solver, and it isn't the
    preset default.
