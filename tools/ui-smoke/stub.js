@@ -130,6 +130,7 @@ const CANNED = {
     show_flag_in_preview: true,
     advance_on_flag: false,
   },
+  develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   library_flags: {},
   library_labels: {},

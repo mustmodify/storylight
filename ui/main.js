@@ -394,7 +394,7 @@ function openHealthDropdown() {
   dd.hidden = false;
   // In Develop the photo is a native window above every DOM element; the viewport
   // steps aside so the dropdown shows over it (STYLE.md "the native viewport").
-  suspendViewportForOverlay(true, "health");
+  suspendViewportForOverlay(true, "health", dd);
   // Anchor under the pill, right-aligned so it never runs off-screen.
   const r = pill.getBoundingClientRect();
   dd.style.top = `${Math.round(r.bottom + 6)}px`;
@@ -1777,17 +1777,77 @@ for (const id of ["dev-mode", "dev-repo", "dev-wt-root", "dev-max-builds"]) $(id
 const viewportEl = $("viewport");
 const statsEl = $("stats");
 
-// Overlays currently open over Develop, by name — see suspendViewportForOverlay.
-const viewportOverlays = new Set();
+// Overlays currently open over Develop, by name (and the element each draws in, when it gave one) — see
+// suspendViewportForOverlay.
+const viewportOverlays = new Map();
+const overlayWatchers = new Map(); // name -> the ResizeObserver on its element
+
+/// Whether two boxes (anything with left, top, right and bottom) share any area: boxes that only touch do not (#718).
+function rectsOverlap(a, b) {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/// Whether any open overlay is over the photo's rectangle `r`. An overlay that gave no element is taken to cover it (the
+/// safe answer: the photo steps aside); one that gave an element covers it only where that element's box overlaps.
+function overlayOverPhoto(r) {
+  for (const el of viewportOverlays.values()) {
+    if (!el) return true;
+    if (el.hidden) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width > 0 && b.height > 0 && rectsOverlap(b, r)) return true;
+  }
+  return false;
+}
+
+/// The still of the picture that stands where the native photo was, while an overlay is over it (#718): the photo is a
+/// native window that paints above every HTML element, so it is taken out of the way, and this picture of it (one fit
+/// draw and readback on the render thread) is shown in its place so the photo seems to stay.
+let stillSeq = 0;
+function showViewportStill(r) {
+  const img = $("viewport-still");
+  if (!img) return;
+  const mine = ++stillSeq;
+  img.style.left = `${r.x}px`;
+  img.style.top = `${r.y}px`;
+  img.style.width = `${r.width}px`;
+  img.style.height = `${r.height}px`;
+  if (img.dataset.for === `${Math.round(r.width)}x${Math.round(r.height)}:${currentDevelopPath}` && img.src) {
+    img.hidden = false;
+    return;
+  }
+  const t = performance.now();
+  invoke("develop_still", { longEdge: Math.max(64, Math.round(Math.max(r.width, r.height))) })
+    .then((url) => {
+      if (mine !== stillSeq || !url) return; // closed or moved on: a newer answer decides
+      img.src = url;
+      img.dataset.for = `${Math.round(r.width)}x${Math.round(r.height)}:${currentDevelopPath}`;
+      img.hidden = false;
+      slog(`develop still shown in ${Math.round(performance.now() - t)} ms`, "info");
+    })
+    .catch(() => {});
+}
+function hideViewportStill() {
+  stillSeq++;
+  const img = $("viewport-still");
+  if (img) {
+    img.hidden = true;
+    img.dataset.for = ""; // the photo may be edited before the next time: draw it again then
+  }
+}
 
 function syncViewportRect() {
-  if (!views.develop.classList.contains("active")) return;
-  if (viewportOverlays.size) {
-    // An overlay is open over Develop: keep the native photo out of its way.
-    invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  if (!views.develop.classList.contains("active")) {
+    hideViewportStill();
     return;
   }
   const r = viewportEl.getBoundingClientRect();
+  if (viewportOverlays.size && overlayOverPhoto(r)) {
+    // An overlay is open over the photo: keep the native photo out of its way, and show a still of it.
+    invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+    showViewportStill(r);
+    return;
+  }
+  hideViewportStill();
   invoke("set_viewport_rect", { x: r.x, y: r.y, w: r.width, h: r.height }).catch(
     (e) => (statsEl.textContent = `viewport error: ${e}`)
   );
@@ -1806,9 +1866,24 @@ new ResizeObserver(syncViewportRect).observe(viewportEl);
 // `syncViewportRect` honours the set too, so a resize, or arriving in Develop
 // with a panel already open, doesn't restore the photo underneath it either.
 // (`viewportOverlays` is declared above syncViewportRect, which reads it.)
-function suspendViewportForOverlay(suspend, who = "overlay") {
-  if (suspend) viewportOverlays.add(who);
-  else viewportOverlays.delete(who);
+//
+// Only an overlay that overlaps the photo hides it (#718): pass the element the overlay draws in as `el`, and the photo
+// stays where it is while that element is clear of it (the Utilities card on the right-hand panel); an overlay with no
+// element is taken to cover it. The element is watched, so a panel that grows over the photo later still moves it.
+function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
+  if (suspend) {
+    viewportOverlays.set(who, el);
+    if (el && !overlayWatchers.has(who) && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncViewportRect);
+      ro.observe(el);
+      overlayWatchers.set(who, ro);
+    }
+  } else {
+    viewportOverlays.delete(who);
+    const ro = overlayWatchers.get(who);
+    if (ro) ro.disconnect();
+    overlayWatchers.delete(who);
+  }
   syncViewportRect();
 }
 
@@ -1964,7 +2039,7 @@ $("tasks-btn").onclick = async () => {
     } catch {}
     renderTasksPanel();
     panel.hidden = false;
-    suspendViewportForOverlay(true, "tasks"); // let the panel show over the Develop photo
+    suspendViewportForOverlay(true, "tasks", panel); // let the panel show over the Develop photo, if it is over it
   } else {
     panel.hidden = true;
     suspendViewportForOverlay(false, "tasks");

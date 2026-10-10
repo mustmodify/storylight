@@ -451,7 +451,7 @@
     isOpen = true;
     // Over Develop the native photo covers every DOM overlay: move it aside, as the
     // Tasks panel does (ui/main.js).
-    if (typeof suspendViewportForOverlay === "function") suspendViewportForOverlay(true, "messages");
+    if (typeof suspendViewportForOverlay === "function") suspendViewportForOverlay(true, "messages", panel);
     renderAll();
     if (filterEl) filterEl.focus();
   }

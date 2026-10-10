@@ -178,6 +178,8 @@
        shrink would put the sliders past the right edge). */
     #view-develop { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
     #viewport { background: #101012; min-width: 0; }
+    #viewport-still { position: fixed; z-index: 30; object-fit: contain; background: #101012; pointer-events: none; }
+    #viewport-still[hidden] { display: none; }
     aside {
       background: var(--panel); border-left: 1px solid var(--line);
       padding: 14px; display: flex; flex-direction: column; gap: 16px;
@@ -1767,6 +1769,8 @@
        inside the panel, so the order of rows does not apply. -->
   <section id="view-develop" class="view">
     <div id="viewport"></div>
+    <!-- a still of the Develop photo while a panel is over it (#718): the native photo steps aside and this stands in -->
+    <img id="viewport-still" alt="" hidden>
     <aside>
       <canvas id="histogram" width="600" height="120"></canvas>
       <!-- Info card: which photo this is, and the path back to it. Shown on the
