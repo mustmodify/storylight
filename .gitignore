@@ -21,3 +21,6 @@ chat.txt
 /trial-out/
 
 /crop_*.ppm
+/tools/rustc-wrapper/target
+/tools/build/logs/
+/tools/build/run/
