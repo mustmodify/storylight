@@ -2510,7 +2510,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Added {} as a collection. ONE undoable step in the library history (history_undo, no scope).", pathkey::display(path))
             }))
         }
-        "collection.rename" => {
+        "collection.name.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let name = text("name").ok_or("name is required.")?;
             let reply = bus_request(crate::mutations::collection::RENAME, json!({ "path": dir, "name": name, "actor": Actor::Assistant }))?;

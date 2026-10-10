@@ -1,7 +1,7 @@
-//! `collection.add`, `collection.rename`, `collection.remove` — the library's own list of collections (#55).
+//! `collection.add`, `collection.name.set`, `collection.remove` — the library's own list of collections (#55).
 //!
 //! `collection.add { path, name?, actor? }` registers an existing folder as a collection (or brings a removed one back);
-//! `collection.rename { path, name, actor? }`; `collection.remove { path, actor? }`. Each is one step in the library history,
+//! `collection.name.set { path, name, actor? }`; `collection.remove { path, actor? }`. Each is one step in the library history,
 //! so undo and redo work, and Claude has them as tools. **Remove only forgets the collection in the catalog**: its photos,
 //! stacks, flags and edits stay stored (the row is hidden from every listing), and no file or folder is touched; adding the
 //! folder again, or an undo, brings it back whole. Every change, whatever caused it, publishes [`CHANGED`].
@@ -14,7 +14,7 @@ use super::history;
 use crate::commands::{Change, Ctx, Run};
 
 pub const ADD: &str = "collection.add";
-pub const RENAME: &str = "collection.rename";
+pub const RENAME: &str = "collection.name.set";
 pub const REMOVE: &str = "collection.remove";
 /// The fact: `{ "path", "name", "removed" }`, what the collection is now.
 pub const CHANGED: &str = "collection.changed";
@@ -149,19 +149,24 @@ mod tests {
         assert!(send(REMOVE, json!({ "path": path })).is_err(), "it is not there to remove");
         assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "its photos' flags are still stored");
 
+        // the history, oldest first: add, the flag the test set, rename, remove
         let undo = Message::backend("history.undo", json!({ "scope": "library" }));
         let redo = Message::backend("history.redo", json!({ "scope": "library" }));
-        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        let undo1 = || execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        undo1();
         assert_eq!(names(), vec!["Elk Falls 2026"], "undo of the remove brings it back, named as it was");
-        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        undo1();
         assert_eq!(names(), vec!["Elk Falls"], "undo of the rename");
-        execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        undo1(); // the flag
+        undo1();
         assert!(names().is_empty(), "undo of the add: the collection is gone again");
-        assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "and nothing under it was lost");
-        for expect in [vec!["Elk Falls"], vec!["Elk Falls 2026"], vec![]] {
+        assert!(photo.exists() && folder.is_dir(), "and still no file touched");
+        let expected: [Vec<&str>; 4] = [vec!["Elk Falls"], vec!["Elk Falls"], vec!["Elk Falls 2026"], vec![]];
+        for expect in expected {
             execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
             assert_eq!(names(), expect.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "redo");
         }
+        assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "the photo's flag came back with its redo, and was never lost with the collection");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

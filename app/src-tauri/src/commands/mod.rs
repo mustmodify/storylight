@@ -396,7 +396,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(COLLECTION_ADD_AGENT),
     },
     CommandSpec {
-        id: "collection.rename",
+        id: "collection.name.set",
         label: "Rename collection",
         menu: &[],
         bindings: &[],
