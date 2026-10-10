@@ -26,6 +26,8 @@ use storylight_pipeline::{CancelFlag, PipelineParams, Viewport};
 
 const EDGE: u32 = 256;
 const CHANGED: f32 = 8.0;
+/// The hybrid's gate: the gap between the two neutral renders' casts (a*, b*) under which the look is carried over.
+const HYBRID_CAST: f32 = 1.0;
 
 struct Row {
     raw: String,
@@ -135,6 +137,9 @@ fn relative(neutral_t: &LookTargets, neutral_s: &LookTargets, developed_s: &Look
 
 struct Line {
     changed: bool,
+    /// What exists at apply time, from the two neutral renders: the median-lightness gap, and the gap in cast.
+    gate_dl: f32,
+    gate_dc: f32,
     de: Option<[f32; 5]>, // neutral copy match self colour
     res: [f32; 5],
 }
@@ -202,7 +207,12 @@ fn main() -> anyhow::Result<()> {
                 if page_pairs.iter().any(|(a, b)| *a == stem(t) && *b == stem(s)) {
                     let tag = format!("{}_from_{}", stem(t), stem(s));
                     let aligned_crop = t.crop.filter(|c| c[4].abs() < 0.01);
-                    for (label, p) in [("copy", copied), ("match", relative_solve)] {
+                    // The hybrid (Tech Lead's ruling): the relative match when the two neutral renders have nearly the same cast
+                    // (gap under HYBRID_CAST), else the copied numbers. Fixed on the Camille set, run unchanged on the Pisgah set.
+                    let gap = ((neutrals[ti].colour.cast_a - neutrals[si].colour.cast_a).powi(2) + (neutrals[ti].colour.cast_b - neutrals[si].colour.cast_b).powi(2)).sqrt();
+                    let way = if gap < HYBRID_CAST { "relative" } else { "copy" };
+                    std::fs::write(dir.join(format!("{tag}.how")), format!("{way} (cast gap {gap:.1})"))?;
+                    for (label, p) in [("copy", copied), ("match", if gap < HYBRID_CAST { relative_solve } else { copied })] {
                         edge.set(640);
                         let (big, bw, bh) = render(&p)?;
                         edge.set(EDGE);
@@ -241,7 +251,10 @@ fn main() -> anyhow::Result<()> {
                 if aligned { format!("{:.1} {:.1} {:.1} {:.1} {:.1}", de[0], de[1], de[2], de[3], de[4]) } else { "(rotated crop)".to_string() },
                 format!("{:.2} {:.2} {:.2} {:.2} {:.2}", res[0], res[1], res[2], res[3], res[4])
             );
-            lines.push(Line { changed: dl >= CHANGED, de: aligned.then_some(de), res });
+            let (nt, ns) = (&neutrals[ti], &neutrals[si]);
+            let gate_dl = (nt.light.lstar_p[4] - ns.light.lstar_p[4]).abs();
+            let gate_dc = ((nt.colour.cast_a - ns.colour.cast_a).powi(2) + (nt.colour.cast_b - ns.colour.cast_b).powi(2)).sqrt();
+            lines.push(Line { changed: dl >= CHANGED, gate_dl, gate_dc, de: aligned.then_some(de), res });
         }
     }
     let summary = |name: &str, sel: &dyn Fn(&Line) -> bool| {
@@ -257,5 +270,21 @@ fn main() -> anyhow::Result<()> {
     summary("all pairs", &|_| true);
     summary("light changed", &|l| l.changed);
     summary("light same", &|l| !l.changed);
+    // The hybrid: solve to the relative targets when the two NEUTRAL renders say the light is the source's, else copy the
+    // numbers. One threshold per gate; medians against copy-the-numbers.
+    let hybrid = |name: &str, gate: &dyn Fn(&Line) -> f32, thresholds: &[f32]| {
+        println!("hybrid, gate on {name}: median over pairs (dE where aligned / look residual)    copy {:.1} / {:.2}", median(lines.iter().filter_map(|l| l.de.map(|d| d[1])).collect()), median(lines.iter().map(|l| l.res[1]).collect()));
+        for &t in thresholds {
+            let pick = |l: &Line| if gate(l) < t { 4 } else { 1 };
+            let all_de = median(lines.iter().filter_map(|l| l.de.map(|d| d[pick(l)])).collect());
+            let all_res = median(lines.iter().map(|l| l.res[pick(l)]).collect());
+            let same_de = median(lines.iter().filter(|l| !l.changed).filter_map(|l| l.de.map(|d| d[pick(l)])).collect());
+            let chg_de = median(lines.iter().filter(|l| l.changed).filter_map(|l| l.de.map(|d| d[pick(l)])).collect());
+            let relative = lines.iter().filter(|l| gate(l) < t).count();
+            println!("  threshold {t:>5.1}: all {all_de:.1} / {all_res:.2}   light same {same_de:.1}   light changed {chg_de:.1}   relative chosen {relative}/{}", lines.len());
+        }
+    };
+    hybrid("median L* gap", &|l| l.gate_dl, &[2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 100.0]);
+    hybrid("cast gap", &|l| l.gate_dc, &[0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 100.0]);
     Ok(())
 }
