@@ -2506,6 +2506,40 @@ function renderCollection(keepLoupe = false) {
 // Selection lives within the currently open grouping's frame grid.
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
+let gridAnchor = null; // key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
+
+/// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
+/// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
+function gridRangeKeys(keys, anchor, key) {
+  const a = keys.indexOf(anchor);
+  const b = keys.indexOf(key);
+  if (a < 0 || b < 0) return null;
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  return keys.slice(lo, hi + 1);
+}
+
+/// What a click on a grid card does to the selection, by the drawer's rules (#717): a plain click selects just it and sets the
+/// anchor; Ctrl toggles it and moves the anchor; Shift adds every card from the anchor to it, in the order the grid shows
+/// them (the flag filter and the sort count), and leaves the anchor; Shift with no anchor is a plain click. Returns true
+/// for a plain click (the caller then also switches an open drawer to it).
+function gridClickSelect(key, e) {
+  const shown = visibleStacks(groupings, flagFilter).map((x) => x.key);
+  const range = e && e.shiftKey && !(e.ctrlKey || e.metaKey) && gridAnchor ? gridRangeKeys(shown, gridAnchor, key) : null;
+  if (range) {
+    for (const k of range) selectedGroupings.add(k);
+    return false;
+  }
+  if (e && (e.ctrlKey || e.metaKey)) {
+    if (selectedGroupings.has(key)) selectedGroupings.delete(key);
+    else selectedGroupings.add(key);
+    gridAnchor = key;
+    return false;
+  }
+  selectedGroupings.clear();
+  selectedGroupings.add(key);
+  gridAnchor = key;
+  return true;
+}
 
 // Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
 let qualityScores = {};
@@ -4250,6 +4284,9 @@ function showGridMenu(x, y, g) {
   // still name via clicking their grid label; this is the parallel entry point.
   if (g.count > 1) items.push({ sep: true }, { label: g.name ? "Rename…" : "Name stack…", act: "rename" });
   if (n >= 2) items.push({ label: `Merge ${n} stacks`, act: "merge" });
+  // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
+  const photos = gridSelectedFiles();
+  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
@@ -4271,6 +4308,13 @@ function showGridMenu(x, y, g) {
     hideFrameMenu();
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
+  };
+  menu.querySelector('[data-mact="collection"]').onclick = () => {
+    hideFrameMenu();
+    moveToNewCollection(photos, () => {
+      selectedGroupings.clear();
+      gridAnchor = null;
+    });
   };
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
@@ -4561,32 +4605,9 @@ function showFrameMenu(x, y, g) {
       renderCollection();
     }
   };
-  menu.querySelector('[data-mact="collection"]').onclick = async () => {
+  menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
-    const name = prompt(`Name the new collection (${n} photos):`, "");
-    if (!name || !name.trim()) return;
-    const path = openCollection.path; // the user may leave while the move runs
-    try {
-      const c = await invoke("library_new_collection", {
-        sourcePath: path,
-        files,
-        name: name.trim(),
-      });
-      clearFrameSelection();
-      // The frames left this collection; refresh it if it is still the one open.
-      if (openCollection && openCollection.path === path) {
-        groupings = await readAfterMove(path);
-        openGrouping = null;
-        renderCollection();
-      }
-      const skipped = files.length - c.count; // an earlier move out of this folder took them
-      alert(
-        `Moved ${c.count} photos to “${c.name}”.` +
-          (skipped > 0 ? ` (${skipped} of ${files.length} had already been moved by an earlier move.)` : "")
-      );
-    } catch (e) {
-      alert(`Could not create collection: ${e}`);
-    }
+    moveToNewCollection(files, clearFrameSelection);
   };
   menu.querySelector('[data-mact="edit"]').onclick = () => {
     hideFrameMenu();
@@ -4598,6 +4619,44 @@ function showFrameMenu(x, y, g) {
     clearFrameSelection();
     renderCollection();
   };
+}
+
+/// Move these frames (file names within the open collection) into a new collection the user names: the drawer's
+/// frame menu and the grid's menu both come here (#717), one action with one name prompt. `afterMove` runs once the
+/// files have moved, to clear whatever selection named them.
+async function moveToNewCollection(files, afterMove) {
+  const n = files.length;
+  const name = prompt(`Name the new collection (${n} photos):`, "");
+  if (!name || !name.trim()) return;
+  const path = openCollection.path; // the user may leave while the move runs
+  try {
+    const c = await invoke("library_new_collection", {
+      sourcePath: path,
+      files,
+      name: name.trim(),
+    });
+    if (afterMove) afterMove();
+    // The frames left this collection; refresh it if it is still the one open.
+    if (openCollection && openCollection.path === path) {
+      groupings = await readAfterMove(path);
+      openGrouping = null;
+      renderCollection();
+    }
+    const skipped = files.length - c.count; // an earlier move out of this folder took them
+    alert(
+      `Moved ${c.count} photos to “${c.name}”.` +
+        (skipped > 0 ? ` (${skipped} of ${files.length} had already been moved by an earlier move.)` : "")
+    );
+  } catch (e) {
+    alert(`Could not create collection: ${e}`);
+  }
+}
+
+/// The file names of every photo inside the selected stack cards, in the grid's order: what the grid menu moves (#717).
+function gridSelectedFiles() {
+  const files = [];
+  for (const g of groupings) if (selectedGroupings.has(g.key)) for (const f of g.frames) files.push(f.filename);
+  return files;
 }
 
 /// The collection after frames moved out of it: its stored stacks, read as they
@@ -4940,12 +4999,7 @@ function wireStackDrag(g0, stack) {
     if (!state.moved) {
       // A click selects (Ctrl/Shift adds to or toggles the selection); opening
       // is the double-click handler below.
-      if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) {
-        if (selectedGroupings.has(g.key)) selectedGroupings.delete(g.key);
-        else selectedGroupings.add(g.key);
-      } else {
-        selectedGroupings.clear();
-        selectedGroupings.add(g.key);
+      if (gridClickSelect(g.key, e)) {
         // with a stack open, a click on another stack switches the drawer to it (#655)
         if (document.querySelector(".stack-loupe:not(.leaving)") && openGrouping && openGrouping !== g.key) expandStack(g, stack);
       }

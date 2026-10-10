@@ -310,6 +310,12 @@ persists in the catalog and is re-applied on rescan — splits before merges,
 since a split can create the anchor a merge refers to. A dissolved stack or a
 frame dragged out stays apart: grouping never re-stacks a photo the user placed.
 
+**Selecting cards in the grid** (#717) follows the drawer's rules: a plain click selects one card and sets the anchor; Ctrl-click
+toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows
+them (the flag filter and the sort count), either way round; Shift-click with no anchor is a plain click. The grid's right-click
+menu has "Move N photos to a new collection…", N counting the photos inside the selected stacks (the drawer's frame menu has the
+same action, one name prompt, one task); it runs `library_new_collection` with the file names.
+
 **Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
 another card, or into the gap beside it, shows an insertion bar and moves it
 there; its middle still merges (`dropZoneAt`). A drop sends the collection's

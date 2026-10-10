@@ -460,6 +460,115 @@
     }
   });
 
+
+  // --- the grid: shift-click selects the range, and the menu moves the selection to a new collection (#717) ---
+  section("grid range select and move", () => {
+    const body = document.getElementById("library-body");
+    const saved = {
+      html: body.innerHTML, coll: openCollection, groupings, flags: flagMap, filter: flagFilter, sel: [...selectedGroupings],
+      anchor: gridAnchor, move: moveToNewCollection, libWas: views.library.classList.contains("active"),
+    };
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "x" };
+      // stacks and singles, in a mix: sizes 1 3 2 1 2 3 1 2 1 3 2 1
+      const sizes = [1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2, 1];
+      groupings = sizes.map((n, i) => ({
+        key: `g${i}`, uuid: `u-g${i}`, count: n, seed: 1,
+        frames: Array.from({ length: n }, (_, j) => ({ filename: `g${i}-${j}.cr3`, path: `E:/x/g${i}-${j}.cr3` })),
+      }));
+      flagMap = {};
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      const keys = () => [...selectedGroupings].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(",");
+      const click = (key, init = {}) => {
+        const stack = body.querySelector(`.grouping[data-key="${key}"] .stack`);
+        const at = { button: 0, pointerId: 31, bubbles: true, cancelable: true, clientX: 5, clientY: 5, ...init };
+        stack.dispatchEvent(new PointerEvent("pointerdown", at));
+        stack.dispatchEvent(new PointerEvent("pointerup", at));
+      };
+
+      // as JW did it: the last one, then shift-click the first
+      click("g11");
+      click("g0", { shiftKey: true });
+      ok("click the last card, shift-click the first: every card between, not just the two", keys() === "g0,g1,g2,g3,g4,g5,g6,g7,g8,g9,g10,g11", keys());
+      ok("...and the anchor stays where the plain click put it", gridAnchor === "g11");
+      click("g5");
+      ok("a plain click selects just that card and moves the anchor", keys() === "g5" && gridAnchor === "g5", keys());
+      click("g2", { shiftKey: true });
+      ok("shift-click toward the start takes the range either way round", keys() === "g2,g3,g4,g5", keys());
+      click("g8", { shiftKey: true });
+      ok("a second shift-click ranges from the same anchor and adds to what is selected", keys() === "g2,g3,g4,g5,g6,g7,g8", keys());
+
+      // Ctrl, then Shift
+      click("g0", { ctrlKey: true });
+      ok("Ctrl toggles a card in and moves the anchor to it", keys() === "g0,g2,g3,g4,g5,g6,g7,g8" && gridAnchor === "g0", keys());
+      click("g1", { shiftKey: true });
+      ok("Shift after Ctrl ranges from the card Ctrl clicked", keys() === "g0,g1,g2,g3,g4,g5,g6,g7,g8", keys());
+      click("g3", { ctrlKey: true });
+      ok("Ctrl on a selected card takes it out", !selectedGroupings.has("g3") && gridAnchor === "g3");
+
+      // no anchor: a plain click
+      selectedGroupings.clear();
+      gridAnchor = null;
+      click("g4", { shiftKey: true });
+      ok("shift-click with no anchor acts as a plain click", keys() === "g4" && gridAnchor === "g4", keys());
+
+      // the flag filter: the order is the displayed one, hidden cards are not in the range
+      for (const f of [...groupings[4].frames, ...groupings[5].frames]) flagMap[pathKey(f.path)] = -1;
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      ok("(g4 and g5 are rejected and hidden by the filter)", !body.querySelector('.grouping[data-key="g4"]') && !body.querySelector('.grouping[data-key="g5"]'));
+      click("g8");
+      click("g2", { shiftKey: true });
+      ok("with a filter on, the range is the cards shown, in the order shown", keys() === "g2,g3,g6,g7,g8", keys());
+      ok("...and the helper says the same", JSON.stringify(gridRangeKeys(["a", "b", "c", "d"], "d", "b")) === '["b","c","d"]' && gridRangeKeys(["a", "b"], "x", "b") === null);
+
+      // the grid menu: the photos inside the selected stacks
+      flagMap = {};
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      click("g0");
+      click("g3", { shiftKey: true });
+      const want = sizes.slice(0, 4).reduce((a, b) => a + b, 0);
+      const moved = [];
+      moveToNewCollection = async (files) => { moved.push(files); };
+      body.querySelector('.grouping[data-key="g3"] .stack').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      const item = document.querySelector('#frame-menu [data-mact="collection"]');
+      ok("the grid menu has the move, counting the photos inside the selected stacks and singles", !!item && item.textContent === `Move ${want} photos to a new collection…`, item && item.textContent);
+      item.click();
+      ok("...it runs the one shared move with those photos' file names", moved.length === 1 && moved[0].length === want && moved[0][0] === "g0-0.cr3", JSON.stringify(moved));
+      selectedGroupings.clear();
+      selectedGroupings.add("g0");
+      body.querySelector('.grouping[data-key="g0"] .stack').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      ok("one single photo is 'Move 1 photo'", document.querySelector('#frame-menu [data-mact="collection"]').textContent === "Move 1 photo to a new collection…");
+      hideFrameMenu();
+    } finally {
+      hideFrameMenu();
+      moveToNewCollection = saved.move;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flags;
+      flagFilter = saved.filter;
+      selectedGroupings.clear();
+      for (const k of saved.sel) selectedGroupings.add(k);
+      gridAnchor = saved.anchor;
+      views.library.classList.toggle("active", saved.libWas);
+    }
+  });
+
   // --- full-view: one photo of the open stack at the whole window (#605) ----------------
   section("full-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
