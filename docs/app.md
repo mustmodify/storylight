@@ -322,9 +322,22 @@ place. While the grouping scan is still running, a reorder is held in the UI
 (per collection, re-applied to each partial) and sent when the scan finishes —
 no entry is made for a photo grouping hasn't handled (JW).
 
-**The drawer:** clicking a stack opens a bottom sheet (`min(40vh, 420px)`),
-not a full-screen swap — the collection grid stays visible, dimmed but fully
-interactive (scrollable, a real drop target), above it. Dragging a frame out
+**The drawer, in three levels (#705):** each level pushes the one before it to the
+left and makes it smaller, so the biggest thing on screen is what you are looking
+at. Level 1 is the collection. Opening a stack (level 2) shrinks every stack
+card to half its width and half its height into the **stack column** down the
+far left (two cards wide when that column is at most 22% of the Library view's
+width, else one; it scrolls on its own and keeps the open stack in view) and the
+drawer slides in from the right to fill the rest, full height under the crumbs;
+its photos are at least 1.5 x a shrunk card tall at every size, or the drawer
+scrolls. Opening a photo (level 3, a single click on a frame) turns the drawer
+into the **frame column**: one column of frames, each a shrunk card wide, right
+of the stack column, and preview-view takes the rest. Esc, Back, the crumb and
+the mouse's side button undo one level with the motion reversed. The shrunk cards
+stay drop targets for dragged frames and can be reordered and merged by drag; a
+click on one switches stacks and keeps the level; a double click does the same as
+a click (it never opens full-view of the cover). The collection is not blurred or
+inert: the stack column scrolls and is a real drop target. Dragging a frame out
 of the drawer onto another stack keeps the drawer open: the frame flies
 (Solitaire-style arc-and-tumble, `fly-ghost`/`@keyframes fly-ghost`) to its
 new home and the drawer's remaining on-screen frames slide to fill the gap
