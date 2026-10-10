@@ -148,6 +148,16 @@ pub const SPREAD_BLOCKS: u32 = 8;
 pub const EYES_MIN_FACE_PX: u32 = 64;
 /// The eye models run on at most this many faces per frame, the largest.
 pub const MAX_EYE_FACES: usize = 6;
+/// For the `eye_cap` example: when not 0, the eye models read this many faces instead of [`MAX_EYE_FACES`]. Not used by
+/// the app.
+#[doc(hidden)]
+pub static EYE_FACES_PROBE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn eye_faces_cap() -> usize {
+    match EYE_FACES_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => MAX_EYE_FACES,
+        n => n,
+    }
+}
 
 pub const RTDETR_FILE: &str = "rtdetr_v2_r18vd.onnx";
 pub const YUNET_FILE: &str = "face_detection_yunet_2023mar.onnx";
@@ -860,7 +870,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
             .iter()
             .enumerate()
             .filter(|(_, f)| f.px.1 >= EYES_MIN_FACE_PX && f.landmarks.is_some())
-            .take(MAX_EYE_FACES)
+            .take(eye_faces_cap())
             .map(|(i, f)| (i, eye_crop(f, rgb, o)))
             .collect();
         if !crops.is_empty() {
