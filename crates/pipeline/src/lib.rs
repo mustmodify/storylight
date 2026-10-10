@@ -796,12 +796,14 @@ struct RcdUniform {
     scale: [f32; 4],
 }
 
-/// The matched sharpening after RCD (`rcd::match_sharpen`, radius `MATCH_SIGMA` 0.6 in the shader): RCD measured 3-6% softer
-/// than Malvar-He-Cutler on JW's frames (#76), and this puts the sharpness back. Fitted with `rcd_gate` on the #76 gate
-/// frames (_T1A7296 at ISO 10000, _T1A4849-2 at ISO 160; ratios RCD + match to MHC, on the three detail crops of each):
-/// at 0.5 the sharp measure is 0.988 to 0.998 at ISO 10000 and 1.002 to 1.011 at ISO 160; false colour stays 0.83-0.91 of
-/// MHC's; the maze measure is 0.91 at ISO 10000 and 1.01-1.04 at ISO 160; the noise spread 1.000-1.001.
-pub const RCD_MATCH_AMOUNT: f32 = 0.5;
+/// The matched sharpening after RCD (`rcd::match_sharpen`, radius `MATCH_SIGMA` 0.6 in the shader), **off: 0** (Tech Lead,
+/// board 900, #711). The #76 gate measured RCD 3-6% softer than Malvar-He-Cutler on the demosaic alone, and 0.5 was fitted
+/// to put that back (at 0.5 the gate's sharp measure was 0.988 to 0.998 at ISO 10000 and 1.002 to 1.011 at ISO 160). But
+/// that was measured before the colour matrix and the tone curve; measured through the real pipeline (board 874) RCD is
+/// not softer in the output (sharp ratio to MHC 0.99-1.02 with no match), and 0.5 over-sharpens and adds noise in flat
+/// areas. Not 0.1 either: nothing measured asks for it. The pass and its amount stay, for measuring; an amount of 0 skips it
+/// (`match_sharpen` returns at once, the shader copies the pixel through).
+pub const RCD_MATCH_AMOUNT: f32 = 0.0;
 
 /// Floats of intermediate storage a band of RCD may use: five f32 buffers of `RCD_BAND_PX` photosites each (about 40 MB).
 const RCD_BAND_PX: u64 = 2_000_000;

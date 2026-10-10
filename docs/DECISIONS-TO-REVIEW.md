@@ -435,7 +435,9 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   **Superseded 2026-10-04 (#76, #711): RCD is built, on by default, behind three
   Settings > Image quality boxes (JW's call after the quality gate: 10-17% less false colour, no
   maze at high ISO, 3-6% softer, fixed by a matched sharpening).** Malvar-He-Cutler stays the other
-  choice. docs/architecture/pipeline.md has the two demosaics.
+  choice. docs/architecture/pipeline.md has the two demosaics. **The matched sharpening is off
+  (2026-10-10, Tech Lead, board 900): the 3-6% softness was measured on the demosaic alone, before the colour matrix and tone
+  curve; through the real pipeline (board 874) RCD is not softer (sharp 0.99-1.02), and 0.5 over-sharpened.**
 - **Full resolution takes over as soon as a pane enlarges the working image
   (magnification > 1), not only at "1:1".** Why: any enlargement of the
   half-res image is where softness starts. Reverse: the `magnification > 1.0`
