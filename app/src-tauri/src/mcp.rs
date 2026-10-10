@@ -2496,6 +2496,35 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             };
             Ok(text_reply(if lines.is_empty() { head } else { format!("{head}\nphoto | tag | now\n{}", lines.join("\n")) }))
         }
+        "collection.add" => {
+            let path = text("path").ok_or("path is required: the folder to add.")?;
+            let mut payload = json!({ "path": path, "actor": Actor::Assistant });
+            if let Some(n) = text("name") {
+                payload["name"] = json!(n);
+            }
+            let reply = bus_request(crate::mutations::collection::ADD, payload)?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(if n == 0 {
+                format!("Nothing changed: {} is already a collection.", pathkey::display(path))
+            } else {
+                format!("Added {} as a collection. ONE undoable step in the library history (history_undo, no scope).", pathkey::display(path))
+            }))
+        }
+        "collection.rename" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let name = text("name").ok_or("name is required.")?;
+            let reply = bus_request(crate::mutations::collection::RENAME, json!({ "path": dir, "name": name, "actor": Actor::Assistant }))?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(if n == 0 { "Nothing changed: it already has that name.".to_string() } else { format!("Renamed the collection to {name}. ONE undoable step in the library history (history_undo, no scope).") }))
+        }
+        "collection.remove" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            bus_request(crate::mutations::collection::REMOVE, json!({ "path": dir, "actor": Actor::Assistant }))?;
+            Ok(text_reply(format!(
+                "Removed {} from the library. Nothing was deleted: its photos, flags and edits are still stored and no file was touched. ONE undoable step in the library history (history_undo brings it back).",
+                pathkey::display(&dir)
+            )))
+        }
         "photo.score.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let names = strings("filenames");

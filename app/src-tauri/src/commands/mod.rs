@@ -22,6 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, score, stack, sync, tag};
+use crate::mutations::collection;
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -149,6 +150,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Label { path, slot } => label::publish_changed(path, *slot),
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
+            Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
         }
     }
 }
@@ -310,6 +312,21 @@ const CAPTION_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
 };
 
+const COLLECTION_ADD_AGENT: Agent = Agent {
+    about: "Add a folder of photos to the library as a collection (or bring a removed collection back). The folder must exist; `name` defaults to the folder's own name. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string","description":"The collection's name; the folder's name when left out."}},"required":["path"],"additionalProperties":false}"#,
+};
+
+const COLLECTION_RENAME_AGENT: Agent = Agent {
+    about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
+};
+
+const COLLECTION_REMOVE_AGENT: Agent = Agent {
+    about: "Remove a collection from the library: the catalog forgets it (it leaves every list and search). Its photos, flags, edits and stacks stay stored, and NO file or folder is touched or deleted; adding the folder again, or history_undo, brings it back whole. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
+};
+
 const SCORE_AGENT: Agent = Agent {
     about: "Score photos by hand: a decimal from 0 to 4.3 (the best-of-stack scale is 0 to 4), or null to clear it back to the measured score. A hand score replaces both of a photo's measured scores (the quality badge and the best-of-stack rank), so it orders the stack and can win the trophy; re-measuring never overwrites it, and it stays in the catalog (not the Lightroom sidecar). frame_list and stack_rank_get show it as `1.24 (yours)`. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to score photos.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames","score"],"additionalProperties":false}"#,
@@ -367,6 +384,36 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
+    },
+    CommandSpec {
+        id: "collection.add",
+        label: "Add collection",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| collection::add(c),
+        mcp: Some(COLLECTION_ADD_AGENT),
+    },
+    CommandSpec {
+        id: "collection.rename",
+        label: "Rename collection",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path","name"]}"#,
+        enabled: always,
+        run: |c| collection::rename(c),
+        mcp: Some(COLLECTION_RENAME_AGENT),
+    },
+    CommandSpec {
+        id: "collection.remove",
+        label: "Remove collection",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"actor":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| collection::remove(c),
+        mcp: Some(COLLECTION_REMOVE_AGENT),
     },
     CommandSpec {
         id: "photo.score.set",
