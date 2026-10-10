@@ -310,13 +310,12 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
-  if (entry.view === "previewFlip" || entry.view === "previewClose") {
+  if (entry.view === "previewClose") {
     const ok = views.library.classList.contains("active") && previewViewIsOpen();
-    const flip = entry.view === "previewFlip";
     return {
       p,
-      rows: [{ kind: "note", label: ok ? (flip ? "put the stack at the other side of the photo" : "close preview-view, the drawer stays") : "open preview-view first" }],
-      plan: ok ? { run: () => (flip ? previewViewFlip() : previewViewClose()), what: flip ? "swap" : "close preview-view", word } : need("open preview-view first"),
+      rows: [{ kind: "note", label: ok ? "close preview-view, the drawer stays" : "open preview-view first" }],
+      plan: ok ? { run: () => previewViewClose(), what: "close preview-view", word } : need("open preview-view first"),
       entry,
       stage: "target",
       marks: [],
