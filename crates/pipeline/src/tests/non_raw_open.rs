@@ -570,3 +570,61 @@ fn non_raw_open_timing() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Lightroom HDR DNG's samples (#545): camera light through the matrix and times the gain, nothing below zero, and
+/// shrunk by whole factors with the light averaged. The arithmetic only, no GPU.
+#[test]
+fn linear_light_is_taken_to_the_working_primaries_and_shrunk_by_averaging() {
+    let f = |b: u16| half::f16::from_bits(b).to_f32();
+    // A matrix whose rows sum to 1 keeps grey grey: equal channels stay equal, times the gain.
+    let m = [[1.66, -0.587_641, -0.072_359], [-0.124_55, 1.1329, -0.008_35], [-0.018_151, -0.100_579, 1.118_73]];
+    let (bits, w, h) = linear_f16(&[0.5, 0.5, 0.5, 0.25, 0.25, 0.25], 2, 1, &m, 2.0, 100);
+    assert_eq!((w, h), (2, 1));
+    for (px, want) in [(&bits[0..4], 1.0), (&bits[4..8], 0.5)] {
+        for c in 0..3 {
+            assert!((f(px[c]) - want).abs() < 2e-3, "channel {c}: {} for {want}", f(px[c]));
+        }
+        assert_eq!(f(px[3]), 1.0, "alpha");
+    }
+    // A pure green this matrix takes outside sRGB has red and blue below zero, and they are cut.
+    let (bits, ..) = linear_f16(&[0.0, 1.0, 0.0], 1, 1, &m, 1.0, 100);
+    assert_eq!(f(bits[0]), 0.0);
+    assert_eq!(f(bits[2]), 0.0);
+    assert!((f(bits[1]) - 1.132_9).abs() < 2e-3, "green {}", f(bits[1]));
+    // Wider than the limit by a factor of 2: each output pixel is the mean of a 2 x 2 block, and an odd edge keeps its
+    // own (smaller) block.
+    let grey: Vec<f32> = (0..3 * 3).flat_map(|i| [i as f32; 3]).collect();
+    let (bits, w, h) = linear_f16(&grey, 3, 3, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0, 2);
+    assert_eq!((w, h), (2, 2));
+    assert!((f(bits[0]) - 2.0).abs() < 1e-2, "mean of 0,1,3,4 is {}", f(bits[0]));
+    assert!((f(bits[4]) - 3.5).abs() < 1e-2, "the edge column of 2 and 5 is its own block: {}", f(bits[4]));
+    assert!((f(bits[8]) - 6.5).abs() < 1e-2, "the edge row of 6 and 7: {}", f(bits[8]));
+    assert!((f(bits[12]) - 8.0).abs() < 1e-2, "the corner is the one pixel {}", f(bits[12]));
+}
+
+/// The GPU convert takes half-float bits as they are: what `linear_f16` writes is in the working image unchanged, light
+/// above 1 included, across more than one upload band.
+#[test]
+fn linear_light_reaches_the_working_image_unchanged() {
+    let Some(mut vp) = test_viewport(64, 64) else {
+        eprintln!("skipping: no GPU window");
+        return;
+    };
+    let (w, h) = (1500u32, 1100u32);
+    let bits: Vec<u16> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = |n: u32| half::f16::from_f32((n % 4000) as f32 / 100.0).to_bits();
+            [v(x), v(y), v(x + y), half::f16::ONE.to_bits()]
+        })
+        .collect();
+    let d = DecodedImage { samples: Samples::LinearF16(bits.clone()), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+    vp.load_decoded_image(&d).expect("load");
+    let got = working_image(&vp);
+    assert_eq!(got.len(), bits.len() / 4);
+    for (i, g) in got.iter().enumerate() {
+        for k in 0..4 {
+            assert_eq!(half::f16::from_f32(g[k]).to_bits(), bits[i * 4 + k], "pixel {i} channel {k}");
+        }
+    }
+}

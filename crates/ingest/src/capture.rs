@@ -206,16 +206,13 @@ fn sensor_dims(decoder: &dyn rawler::decoders::Decoder, rawfile: &rawler::rawsou
 
 /// Whether rawler 0.8 can decode a DNG's pixels, from the `Compression` and
 /// `SampleFormat` codes in its raw IFD: uncompressed (1), lossless JPEG (7),
-/// deflate (8) and lossy JPEG (34892) always; JPEG XL (52546) only as integers.
+/// deflate (8), lossy JPEG (34892) and JPEG XL (52546, integer or float).
 /// Lightroom 14 and later write a merged -HDR.dng as half-float JPEG XL, which
-/// rawler fails on (HDR WP1, 2026-09-05), while a Lightroom 12.5 merge is Deflate
-/// float and reads fine. Anything else is not a compression rawler lists.
-pub fn pixels_readable(compression: u32, sample_format: u32) -> bool {
-    match compression {
-        1 | 7 | 8 | 34892 => true,
-        52546 => sample_format != 3, // 3 = IEEE float
-        _ => false,
-    }
+/// stock rawler 0.8 fails on (HDR WP1, 2026-09-05) and the pinned fork decodes
+/// (#545), as it does a Lightroom 12.5 merge (Deflate float). Anything else is
+/// not a compression rawler lists.
+pub fn pixels_readable(compression: u32, _sample_format: u32) -> bool {
+    matches!(compression, 1 | 7 | 8 | 34892 | 52546)
 }
 
 /// Whether Storylight can read a DNG's pixels, judged from its raw IFD alone: no
@@ -577,11 +574,11 @@ mod shot_info_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Which DNG compressions rawler 0.8 can decode, by the codes in its raw IFD:
+    /// Which DNG compressions the pinned rawler can decode, by the codes in its raw IFD:
     /// uncompressed (1), lossless JPEG (7), deflate (8), lossy JPEG (34892), and
-    /// JPEG XL (52546) only as integers: Lightroom 14 and later write the merged
-    /// -HDR.dng as half-float JPEG XL, which rawler fails on (HDR WP1, 2026-09-05);
-    /// a Lightroom 12.5 merge is Deflate float and reads fine.
+    /// JPEG XL (52546), integer or float: Lightroom 14 and later write the merged
+    /// -HDR.dng as half-float JPEG XL, which stock rawler 0.8 fails on (HDR WP1,
+    /// 2026-09-05) and the fork reads (#545).
     #[test]
     fn the_pixel_readability_table() {
         const FLOAT: u32 = 3;
@@ -593,7 +590,7 @@ mod shot_info_tests {
             (8, FLOAT, true, "deflate float (Lightroom 12.5's merged DNG)"),
             (34892, INT, true, "lossy JPEG"),
             (52546, INT, true, "JPEG XL integer"),
-            (52546, FLOAT, false, "JPEG XL float (Lightroom 14+'s merged DNG)"),
+            (52546, FLOAT, true, "JPEG XL float (Lightroom 14+'s merged DNG, #545)"),
             (9, INT, false, "an unknown compression"),
             (0, INT, false, "no compression code"),
         ] {
@@ -634,7 +631,7 @@ mod shot_info_tests {
         let readable = Path::new("E:/Photography/2025/_GP_8866-HDR.dng"); // Lightroom 12.5: DNG 1.4, Deflate float
         let unreadable = Path::new("E:/Photography/2025/Aruba/_GP_0793-HDR.dng"); // Lightroom 14+: JPEG XL float
         assert_eq!(dng_pixels_readable(readable), Some(true), "{}", readable.display());
-        assert_eq!(dng_pixels_readable(unreadable), Some(false), "{}", unreadable.display());
+        assert_eq!(dng_pixels_readable(unreadable), Some(true), "{}", unreadable.display());
     }
 
     /// What asking costs: every `-HDR.dng` under JW's Photography folder, one header

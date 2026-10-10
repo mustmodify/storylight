@@ -172,7 +172,7 @@ fn decode_guarded(
     let p = PathBuf::from(path);
     let decode = || -> anyhow::Result<Decoded> {
         if decodes_as_raw(&p) {
-            Viewport::decode_raw(&p, profile, cancel, mapped).map(|d| Decoded::Raw(std::sync::Arc::new(d)))
+            Viewport::decode_photo(&p, profile, cancel, mapped, render::max_texture_side())
         } else if storylight_ingest::is_raw_path(&p) {
             anyhow::bail!("unrecognizable or corrupt raw header: {}", p.display())
         } else {
