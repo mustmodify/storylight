@@ -99,6 +99,14 @@ pagination
 - Pagination sits below the content, at the lower right, under the same
   right edge.
 
+## Photo borders (JW, 2026-10-04, #719)
+
+One rule for every photo tile (the stack drawer, Winnow, the grid's stack cards): the only colours are red (rejected), green
+(picked, and the trophy) and gold (`--accent`: a selected or active photo that is unflagged); otherwise no border. 2px on the
+active photo, 1px on every other bordered one, nothing thicker, no growth on hover, no outline, ring or shadow besides it; always
+a 1px gap between the photo and its border (the photo is inset 3px in its tile). The full rule, and what it replaced, is in
+docs/app.md ("Photo borders").
+
 ## Modals, dropdowns & the drawer
 
 - **`hidden` needs help.** An author `display` (e.g. `display:flex` on a banner)
