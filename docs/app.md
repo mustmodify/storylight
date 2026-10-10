@@ -310,6 +310,15 @@ persists in the catalog and is re-applied on rescan — splits before merges,
 since a split can create the anchor a merge refers to. A dissolved stack or a
 frame dragged out stays apart: grouping never re-stacks a photo the user placed.
 
+**Photo borders** (#719, JW 2026-10-04): one rule for every photo tile (the stack drawer and Winnow, the grid's stack cards). The only
+colours are red (a rejected photo), green (a picked photo, and the trophy whatever its flag; rejects never win, so no red
+trophy) and gold (`--accent`: a selected or active photo that is unflagged); a plain photo has no border. The ACTIVE photo (the
+focus cursor, the open stack card) has a 2px border in its colour, every other bordered photo 1px; nothing thicker, no growth on
+hover, no outline, ring or shadow besides it. There is always a 1px gap between the photo and its border, and the photo is inset
+3px in its tile (the gap plus the widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy
+is never gold. This replaced #610's flag borders and #669's thick current-frame borders. The flag badges, the trophy badge and
+the colour-label edge (#111) are not borders and stay.
+
 **Selecting cards in the grid** (#717) follows the drawer's rules: a plain click selects one card and sets the anchor; Ctrl-click
 toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows
 them (the flag filter and the sort count), either way round; Shift-click with no anchor is a plain click. The grid's right-click

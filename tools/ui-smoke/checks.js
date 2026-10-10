@@ -1616,32 +1616,29 @@
       ok("close is a palette word, swap is not", PALETTE_WORDS.some((w) => w.view === "previewClose") && !PALETTE_WORDS.some((w) => w.view === "previewFlip"));
       previewViewClose();
 
-      // #669: the current frame's border
+      // #669 -> #719: the current frame's border is 2px, in its flag's colour (gold when unflagged)
       const fig = (n) => document.querySelector(`.stack-loupe .frame-grid figure[data-file="${n}.cr3"]`);
-      const ring = (f) => {
-        const a = getComputedStyle(f, "::after");
-        const gold = getComputedStyle(f).boxShadow;
-        return { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor, shadow: gold };
+      const edge = (f) => {
+        const a = getComputedStyle(f, "::before");
+        return a.content === "none" ? { w: 0, c: "none" } : { w: parseFloat(a.borderTopWidth) || 0, c: a.borderTopColor };
       };
+      const GOLD = "rgb(217, 164, 65)", GREEN = "rgb(111, 174, 122)", RED = "rgb(205, 90, 85)";
       focusFile = "c.cr3";
       delete flagMap["e:/x/c.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const gold = ring(fig("c"));
-      ok("the current frame is gold when unflagged", fig("c").classList.contains("focus") && /217, 164, 65/.test(gold.shadow), gold.shadow);
+      ok("the current frame is gold and 2px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 2 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = -1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const red = ring(fig("c"));
-      ok("...red and thicker when rejected", red.w > 3 && /205, 90, 85/.test(red.c), JSON.stringify(red));
+      ok("...red and 2px when rejected (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = 1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      const green = ring(fig("c"));
-      ok("...green and much thicker when picked", green.w >= red.w + 2 && /111, 174, 122/.test(green.c), JSON.stringify(green));
+      ok("...green and 2px when picked (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
       focusFile = "b.cr3";
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("a flagged frame that is not the current one keeps its thin flag border; the new current one has the thick one", ring(fig("c")).w <= 2 && ring(fig("b")).w > 3, JSON.stringify([ring(fig("c")), ring(fig("b"))]));
+      ok("a flagged frame that is not the current one has a 1px border in its colour; the new current one has 2px", edge(fig("c")).w === 1 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 2, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
       delete flagMap["e:/x/b.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...and the border follows the focus and the flag: unflagged again, gold", /217, 164, 65/.test(ring(fig("b")).shadow) && ring(fig("b")).w === 0);
+      ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
     } finally {
       window.__SL_CALLS.splice(mark);
       previewViewClose();
@@ -1784,61 +1781,70 @@
     ok("the defaults: the collection by shoot time, a stack picks first", SORT_DEFAULTS.collection === "time" && SORT_DEFAULTS.stack === "flag");
   });
 
-  // --- flag borders in the drawer and in Winnow (#610) -------------------------------
-  // A picked photo has a 1px green border, a rejected one 1px red, 2px on hover; a photo with
-  // no flag has none. Hover cannot be forced here, so the hover rule is read from the sheet.
-  section("flag borders", () => {
+  // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
+  // Red for a reject, green for a pick and for the trophy, gold for a selected or active unflagged photo, otherwise none;
+  // 2px on the ACTIVE (focus) photo, 1px on every other bordered one; always a 1px gap; nothing else (no outline, ring,
+  // shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
+  section("photo borders", () => {
     const host = document.createElement("div");
     host.className = "stack-loupe";
-    host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
+    const states = [
+      ["", "none"], ["selected", "1 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
+      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "1 green"],
+      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "1 red"],
+      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "1 green"],
+    ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
-      ["", " pick", " reject", " pick selected"].map((c) => `<figure class="${c.trim()}" style="width:100px;height:80px"><img alt=""></figure>`).join("") + "</div>").join("");
+      states.map(([c]) => `<figure class="${c}" style="width:100px;height:80px"><img alt=""></figure>`).join("") + "</div>").join("");
     document.body.appendChild(host);
-    const rgb = { pick: "rgb(111, 174, 122)", reject: "rgb(205, 90, 85)" };
+    const col = { gold: "rgb(217, 164, 65)", green: "rgb(111, 174, 122)", red: "rgb(205, 90, 85)" };
+    const read = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
     try {
       for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
-        const [none, pick, reject] = grid.children;
-        const edge = (f) => { const cs = getComputedStyle(f, "::after"); return cs.content === "none" ? "none" : `${cs.borderTopWidth} ${cs.borderTopColor}`; };
-        ok(`a photo with no flag has no border ${where}`, edge(none) === "none", edge(none));
-        ok(`a pick has a 1px green border ${where}`, edge(pick) === `1px ${rgb.pick}`, edge(pick));
-        ok(`a reject has a 1px red border ${where}`, edge(reject) === `1px ${rgb.reject}`, edge(reject));
-      }
-      // The photo is inset the same 4px in every tile, flagged or not, so photos are one size
-      // and nothing moves; the border's inner edge sits 2px outside the photo, at rest and (read
-      // from the hover rule) on hover, so it grows outward and the gap holds.
-      for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
-        const fits = [...grid.children].slice(0, 3).map((f) => {
-          const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect();
-          return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(",");
+        states.forEach(([c, want], i) => {
+          const f = grid.children[i];
+          const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
+          ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
-        ok(`every photo is inset 4px and one size, flagged or not ${where}`, fits.every((x) => x === "4,4,92,72"), fits.join(" | "));
-        const cs = getComputedStyle(grid.children[1], "::after");
-        const inner = parseFloat(cs.top) + parseFloat(cs.borderTopWidth);
-        ok(`the resting border's inner edge is 2px from the tile, 2px outside the photo ${where}`, inner === 2, `top ${cs.top} + border ${cs.borderTopWidth}`);
+        // the gap: the photo is inset 3px in every tile; every border's inner edge is 2px from the tile, so 1px from the photo
+        const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
+        ok(`every photo is inset 3px and one size, whatever its border ${where}`, insets.every((x) => x === "3,3,94,74"), [...new Set(insets)].join(" | "));
+        const inner = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? null : parseFloat(cs.top) + parseFloat(cs.borderTopWidth); }).filter((v) => v !== null);
+        ok(`...and a border's inner edge is always 2px from the tile: a 1px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        // nothing else: no outline, ring or shadow on a tile or its photo, at rest
+        const extras = [...grid.children].filter((f) => { const cs = getComputedStyle(f), ci = getComputedStyle(f.querySelector("img")); return (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== "none" || (ci.outlineStyle !== "none" && parseFloat(ci.outlineWidth) > 0); });
+        ok(`no outline, ring or shadow beside the border ${where}`, extras.length === 0, extras.map((f) => f.className).join(" | "));
+        // a flagged photo and a trophy are never gold
+        const gold = states.filter(([c], i) => /pick|reject|trophy/.test(c) && read(grid.children[i]).endsWith(col.gold)).map(([c]) => c);
+        ok(`a flagged photo and a trophy are never gold ${where}`, gold.length === 0, gold.join(" | "));
       }
-      const rule = (sel) => {
-        for (const sheet of document.styleSheets) {
-          let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
-          for (const r of rules) if (r.selectorText && r.selectorText.split(",").some((x) => x.trim() === sel)) return r;
+      // nothing grows or draws on hover: no rule of the sheet gives a tile or its photo an outline or a ring on :hover
+      const hoverRules = [];
+      for (const sheet of document.styleSheets) {
+        let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+        for (const r of rules) {
+          if (!r.selectorText || !/frame-grid/.test(r.selectorText) || !/:hover/.test(r.selectorText) || /figcaption/.test(r.selectorText)) continue;
+          if (r.style.outline || r.style.outlineWidth || r.style.boxShadow || r.style.borderWidth) hoverRules.push(r.selectorText);
         }
-        return null;
-      };
-      for (const flag of ["pick", "reject"]) {
-        const r = rule(`.stack-loupe .frame-grid figure.${flag}:hover::after`);
-        ok(`a ${flag} border is 2px on hover`, !!r && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
-        ok(`...grown outward: inset 0 + 2px, the same inner edge as at rest`, !!r && parseFloat(r.style.getPropertyValue("inset")) === 0 && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
-        const h = rule(`.stack-loupe .frame-grid figure.${flag}:hover:not(.selected)`);
-        ok(`...and the grey hover outline gives way to it`, !!h && h.style.outlineStyle === "none", h ? h.style.cssText : "no rule");
       }
-      // The hover outline of an unflagged photo is in the same band as the flag border: 2px wide,
-      // drawn inward from the tile's edge (offset -2px), so its inner edge is 2px from the tile
-      // and 2px outside the photo, which sits 4px in (#611's second line).
-      const grey = rule(".stack-loupe .frame-grid figure:hover");
-      ok("an unflagged photo's hover outline is 2px wide, drawn inward from the tile edge", !!grey && /^2px /.test(grey.style.getPropertyValue("outline")) && parseFloat(grey.style.outlineOffset) === -2, grey ? grey.style.cssText : "no rule");
-      const photoInset = (() => { const f = host.children[0].children[0]; return f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left; })();
-      ok("...so its inner edge is 2px from the tile: a 2px gap to the photo", !!grey && photoInset - -parseFloat(grey.style.outlineOffset) === 2, `photo inset ${photoInset}`);
-      const sel = host.children[0].children[3];
-      ok("a selected pick keeps the accent outline over its border", getComputedStyle(sel).outlineColor !== getComputedStyle(host.children[0].children[1]).outlineColor && parseFloat(getComputedStyle(sel).outlineWidth) >= 3, `${getComputedStyle(sel).outlineWidth} ${getComputedStyle(sel).outlineColor}`);
+      ok("no hover outline, ring or growth on a photo tile", hoverRules.length === 0, hoverRules.join(" | "));
+    } finally {
+      host.remove();
+    }
+  });
+
+  // --- a stack card in the collection grid: selected is a 1px gold border with a 1px gap, the open one 2px (#719) ---
+  section("grid card borders", () => {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.innerHTML = ['', 'selected', 'open-stack'].map((c) => `<div class="grouping ${c}"><div class="stack" style="width:100px;height:80px"></div></div>`).join("");
+    document.body.appendChild(host);
+    try {
+      const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
+      ok("a plain card has no border", o(0) === "none", o(0));
+      ok("a selected card is gold, 1px, with a 1px gap", o(1) === "1 rgb(217, 164, 65) offset 1", o(1));
+      ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
     }
