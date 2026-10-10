@@ -708,7 +708,7 @@ under 1% of the frame) run on it on the CPU. A tiled YuNet pass (640 px tiles
 of the 1280 px copy, faces kept from 0.8) runs when a person is found and no
 face, or, without the person model, whenever no face is found
 (`subjects::TileTrigger`). When the eye models are installed, each face 64 px
-or taller (the 6 largest) gets MediaPipe Face Mesh V2 on a 256 px crop turned
+or taller (the 20 largest, #713) gets MediaPipe Face Mesh V2 on a 256 px crop turned
 so the eyes are level, then Blendshape V2: blink and look-down per eye, the
 lid opening, and the mesh's confidence (@docs/design/eye-state-trial.md).
 Which models run is `subjects::ModelSet`: YuNet is required, RT-DETR and the

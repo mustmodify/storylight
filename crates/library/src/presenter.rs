@@ -1464,7 +1464,7 @@ mod tests {
 
     fn with_subjects(persons: Vec<crate::subjects::Person>, faces: Vec<crate::subjects::Face>) -> Measured {
         let mut m = measured();
-        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true, objects: vec![] });
+        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 });
         m
     }
 

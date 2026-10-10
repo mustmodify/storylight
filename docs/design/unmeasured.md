@@ -75,9 +75,29 @@ struggling during those waits. Proposal: log the raw numbers and the arrow laten
 `health/sample` payload line in the app log), then place the knees where latency rises; no number change
 until that run.
 
-**#4 The orange and red sleeps.** The 200 ms and 500 ms sleeps are not in these logs (only the red waits
-above), and the synthetic-load throughput run (0, 50, 200, 500 ms) needs a build and a load generator:
-not done.
+**#4 The orange and red sleeps.** `crates/library/examples/trickle_bench.rs`, 40 raw frames of Gertrude
+Award Ceremony through the work queue's 5 workers at the lowest thread priority (the app's setting), each
+job sleeping 0, 50, 200 or 500 ms first; beside the pass a "foreground" task at normal priority (a measure
+of 8 frames the pass does not touch, one after the other) stands in for the user. Cold analysis cache for
+every run. Idle machine, foreground alone 377 ms a frame:
+
+| sleep before each job | pass | foreground while it runs |
+|---|---|---|
+| 0 ms | 4.0 s | 445 ms (+18%) |
+| 50 ms | 4.5 s | 493 ms (+31%) |
+| 200 ms (the orange trickle) | 5.6 s (+40%) | 467 ms (+24%) |
+| 500 ms | 7.9 s (+98%) | 469 ms (+24%) |
+
+With 10 busy normal-priority threads beside everything (foreground alone 529 ms): pass 15.9 / 15.3 / 17.6 /
+19.4 s; foreground 689 / 691 / 690 / 669 ms (+30%, +31%, +31%, +27%). So the sleep does not ease the
+foreground: its slowdown while the pass runs is +18-31% at every sleep, and no longer sleep helps (the
+differences are inside the noise of 8 probes, one run each). What it costs is the pass: +40% at 200 ms on an
+idle machine, +11% under load, and +98% at 500 ms. The workers already run at the lowest thread priority,
+which is what lets the foreground through. Caveats: a CPU-bound proxy on one machine (memory, the GPU, the
+disk and fan noise are not measured), one run per row. The import's 200 ms and 500 ms paces (`pace_for`) are
+the same sleep, but not run here: an import hashes files, a different load. Proposal: take the orange
+trickle off the queue's CPU-bound jobs (keep the red hold, which stops work), or cut it to about 50 ms;
+then confirm with the import under the same bench before touching `pace_for`.
 
 **#6 The raw check's wait.** Eight completed `raw check DONE` passes with raws to read, 2026-09-20 to
 10-04: they all finished; none was starved. But they are slow per raw: Witchy 131 raws in 482 s (3.7 s
