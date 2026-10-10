@@ -126,12 +126,19 @@ Write-Config 400
 Release $l2 'Dev-2'
 
 # 4. a changed protected file stops every build, naming it
-$manifest = [ordered]@{ dirs = @(); files = [ordered]@{ 'repo:.cargo/config.toml' = (Get-FileHash "$main\.cargo\config.toml" -Algorithm SHA256).Hash.ToLowerInvariant() } }
+function Sha-Lf([string]$f) {
+    $t = [IO.File]::ReadAllText($f).Replace("`r`n", "`n")
+    (([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($t)) | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+$manifest = [ordered]@{ dirs = @(); files = [ordered]@{ 'repo:.cargo/config.toml' = (Sha-Lf "$main\.cargo\config.toml") } }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content "$inst\manifest.json" -Encoding ascii
+Write-Config -1   # so a build that passes the manifest stops at the size limit: no cargo run for this check
 $l3 = Lease 'Dev-2' $t1
+$r = Build $t1 @('-Lease', "$l3", 'check'); Check 'an unchanged protected file passes the manifest (CRLF checkout or not)' ($r.Out -notmatch "JW's approval" -and $r.Out -match 'GB') $r.Out
 Add-Content "$t1\.cargo\config.toml" '# changed'
 $r = Build $t1 @('-Lease', "$l3", 'check'); Check 'a byte changed in .cargo/config.toml makes build.ps1 refuse, naming the file' ($r.Code -eq 2 -and $r.Out -match 'config\.toml' -and $r.Out -match "JW's approval") $r.Out
 Push-Location $t1; git checkout -q -- .cargo/config.toml; Pop-Location
+Write-Config 400
 Release $l3 'Dev-2'
 Remove-Item "$inst\manifest.json"
 

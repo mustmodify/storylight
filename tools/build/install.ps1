@@ -68,7 +68,14 @@ try {
     Copy-Item (Join-Path $src 'tools\build\managed-settings.json') (Join-Path $ManagedDir '50-storylight-build.json') -Force
 
     # 4. The manifest.
-    function Sha([string]$f) { if (Test-Path -LiteralPath $f -PathType Leaf) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() } else { '-' } }
+    function Sha([string]$f) {
+        # Text files are hashed with LF line ends: a checkout may have turned them into CRLF (core.autocrlf), and that is not a change.
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '-' }
+        if ($f -like '*.exe') { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
+        $text = [IO.File]::ReadAllText($f).Replace("`r`n", "`n")
+        $sha = [Security.Cryptography.SHA256]::Create()
+        return (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
     $files = [ordered]@{}
     foreach ($f in 'build.ps1', 'config.json', 'hook.ps1', 'install.ps1', 'rustc-wrapper.exe') { $files["root:$f"] = Sha (Join-Path $Dest $f) }
     $files['repo:.cargo/config.toml'] = Sha (Join-Path $src '.cargo\config.toml')

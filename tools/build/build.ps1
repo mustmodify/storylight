@@ -108,7 +108,14 @@ if (-not $RetainOnly) {
 }
 
 # --- 3. the enforcement files ------------------------------------------------------------------------------------------
-function Sha([string]$f) { if (Test-Path -LiteralPath $f -PathType Leaf) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() } else { '-' } }
+function Sha([string]$f) {
+    # Text files are hashed with LF line ends: a checkout may have turned them into CRLF (core.autocrlf), and that is not a change.
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return '-' }
+    if ($f -like '*.exe') { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $text = [IO.File]::ReadAllText($f).Replace("`r`n", "`n")
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '')
+}
 $ManifestFile = Join-Path $Root 'manifest.json'
 $Installed = Test-Path $ManifestFile
 function Check-Manifest {
