@@ -7344,6 +7344,84 @@
       results.push({ name: "short drag in the drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #720: after a merge the merged stack is the active one ----------------------------------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: views.library.classList.contains("active") };
+      const frames = (key, names) => names.map((n) => ({ filename: n, path: `E:/m/${n}` }));
+      const mk = (key, uuid, names) => ({ key, uuid, count: names.length, seed: 1, name: uuid ? `Stack ${key}` : null, frames: frames(key, names) });
+      const lastCall = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
+      const reply = (call, groups) => window.__SL_EMIT("bus://message", { topic: "stack.set/done", reply_to: call.args.id, payload: { groupings: groups }, origin: "backend" });
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+      try {
+        views.library.classList.add("active");
+        scanActive = false;
+        openCollection = { path: "E:/m", name: "m" };
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true };
+        const draw = (gs) => {
+          groupings = gs;
+          groupingsCache.set("E:/m", gs);
+          body.innerHTML = `<div class="groupings">${gs.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          gs.forEach((g) => wireGrouping(g));
+          selectedGroupings.clear();
+        };
+
+        // a drag of A onto B: B survives with both stacks' frames and is the only selected stack
+        draw([mk("kA", "uA", ["a1", "a2"]), mk("kB", "uB", ["b1"]), mk("kC", null, ["c1", "c2"])]);
+        selectedGroupings.add("kA");
+        const p1 = mergeAndActivate(["kA", "kB"], "kB");
+        await wait(30);
+        const c1 = lastCall();
+        ok("the merge asks for B's identity with the frames of both", c1.args.payload.uuid === "uB" && ["a1", "a2", "b1"].every((f) => c1.args.payload.images.includes(f)), JSON.stringify(c1.args.payload));
+        reply(c1, [mk("kB", "uB", ["a1", "a2", "b1"]), mk("kC", null, ["c1", "c2"])]);
+        await p1;
+        await wait(30);
+        ok("after it the merged stack is the only selected one, and its tile is marked", [...selectedGroupings].join() === "kB" && !!card("kB") && card("kB").classList.contains("selected") && !card("kC").classList.contains("selected"), `${[...selectedGroupings]}`);
+        ok("...and no stack opened by itself", !drawer());
+
+        // with a stack open when the merge happens: the drawer shows the merged stack instead of closing
+        draw([mk("kA", "uA", ["a1", "a2"]), mk("kB", "uB", ["b1"]), mk("kC", null, ["c1", "c2"])]);
+        expandStack(groupings[0], card("kA").querySelector(".stack"));
+        await wait(300);
+        ok("(a stack is open)", !!drawer() && openGrouping === "kA");
+        const p2 = mergeAndActivate(["kA", "kB"], "kB");
+        await wait(30);
+        reply(lastCall(), [mk("kB", "uB", ["a1", "a2", "b1"]), mk("kC", null, ["c1", "c2"])]);
+        await p2;
+        await wait(400);
+        ok("the drawer shows the merged stack, not nothing", !!drawer() && openGrouping === "kB" && drawer().querySelectorAll(".frame-grid figure").length === 3, `${openGrouping} ${drawer() && drawer().querySelectorAll(".frame-grid figure").length}`);
+        ok("...and it is the selected stack too", [...selectedGroupings].join() === "kB");
+        closeLoupe();
+        await wait(300);
+
+        // two clusters the scan has not stored: they become a new stack, which is active
+        draw([mk("kC", null, ["c1", "c2"]), mk("kD", null, ["d1"]), mk("kB", "uB", ["b1"])]);
+        const p3 = mergeAndActivate(["kC", "kD"]);
+        await wait(30);
+        const c3 = lastCall();
+        ok("two unstored clusters are sent with no identity", c3.args.payload.uuid === null && ["c1", "c2", "d1"].every((f) => c3.args.payload.images.includes(f)), JSON.stringify(c3.args.payload));
+        reply(c3, [mk("kN", "uN", ["c1", "c2", "d1"]), mk("kB", "uB", ["b1"])]);
+        await p3;
+        await wait(30);
+        ok("...and the new stack is the active one", [...selectedGroupings].join() === "kN" && !!card("kN") && card("kN").classList.contains("selected"), `${[...selectedGroupings]}`);
+      } finally {
+        closeLoupe();
+        window.__SL_BUS_SILENT = saved.silent;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        stackRequestsInFlight = saved.inflight;
+        selectedGroupings.clear();
+        saved.sel.forEach((k) => selectedGroupings.add(k));
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "merge makes the merged stack active (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #303: late stack replies do not paint into the collection now open ----
     try {
       const body = document.getElementById("library-body");

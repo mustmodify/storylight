@@ -1334,6 +1334,26 @@ async function mergeStacks(keys, preferKey) {
     }
   }
   await stackUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+  return stackHolding(files);
+}
+
+/// Merge, then make the merged stack the active one (#720): the only selected stack, scrolled into view, and shown in the
+/// drawer when a stack was open when the merge was asked for (the re-drawn grid closes the drawer it had). Used by a drag of
+/// one stack onto another, the frame menu's "Merge N stacks" and the merge bar.
+async function mergeAndActivate(keys, preferKey) {
+  const hadDrawer = !!openGrouping && !!document.querySelector(".stack-loupe:not(.leaving)");
+  const merged = await mergeStacks(keys, preferKey);
+  selectedGroupings.clear();
+  if (!merged) {
+    paintGroupingSelection();
+    return null;
+  }
+  selectedGroupings.add(merged.key);
+  paintGroupingSelection();
+  const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(merged.key)}"]`);
+  if (hadDrawer) expandStack(merged, card ? card.querySelector(".stack") : null);
+  else if (card) card.scrollIntoView({ block: "nearest" });
+  return merged;
 }
 
 // ---------------------------------------------------------- manual order (#131/#140)
@@ -4328,9 +4348,7 @@ function showGridMenu(x, y, g) {
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
-    await mergeStacks([...selectedGroupings]);
-    selectedGroupings.clear();
-    renderCollection();
+    await mergeAndActivate([...selectedGroupings]);
   };
 }
 
@@ -5045,9 +5063,7 @@ function wireStackDrag(g0, stack) {
     if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => keys.add(k));
 
     // Dropped onto the target, so the target is the survivor.
-    await mergeStacks([...keys], targetKey);
-    selectedGroupings.clear();
-    openGrouping = null;
+    await mergeAndActivate([...keys], targetKey);
   };
 
   stack.addEventListener("pointerup", finish);
@@ -5262,9 +5278,7 @@ function updateGroupingMergeBar() {
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
-    await mergeStacks([...selectedGroupings]);
-    selectedGroupings.clear();
-    renderCollection();
+    await mergeAndActivate([...selectedGroupings]);
   };
   $("clear-gmerge").onclick = () => {
     selectedGroupings.clear();
