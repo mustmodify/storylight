@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, score, stack, sync, tag};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
 use crate::mutations::collection;
 
 /// What a command can see when it is asked to run (or whether it can).
@@ -243,6 +243,11 @@ const PRESET_SAVE_AGENT: Agent = Agent {
 const PRESET_APPLY_AGENT: Agent = Agent {
     about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A preset that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+};
+const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
+const LOOK_MATCH_AGENT: Agent = Agent {
+    about: "Make photos look like another photo: measure the developed picture of `from_filename` (colour cast, colour strength, and the tones from shadow to highlight) and set each of `filenames`' Light and Colour sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation) to the values that bring it closest to that picture. The target is the other photo as it looks, not the numbers on its sliders, so the photos may have been shot in different light; nothing else on a photo changes. ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. The answer gives per photo the values put, the residual (mean colour difference from the look; under 5 is a match, `matched`) and a line like \"matched 5 to _T1A2661; 1 couldn't fully match\". `dry_run` (at most three photos) answers without writing; `strength` (0-100) blends from neutral. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"from_filename":{"type":"string","description":"The photo to look like (in the same collection)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to change."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."}},"required":["collection_id","from_filename","filenames"],"additionalProperties":false}"#,
 };
 const AUTO_AGENT: Agent = Agent {
     about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
@@ -580,6 +585,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: preset::apply,
         mcp: Some(PRESET_APPLY_AGENT),
+    },
+    CommandSpec {
+        id: "develop.look.run",
+        label: "Match look",
+        menu: &[],
+        bindings: &[],
+        params: LOOK_MATCH_PARAMS,
+        enabled: always,
+        run: look_match::run,
+        mcp: Some(LOOK_MATCH_AGENT),
     },
     CommandSpec {
         id: "develop.preset.list",

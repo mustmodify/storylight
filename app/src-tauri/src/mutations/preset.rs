@@ -61,7 +61,7 @@ pub struct Preset {
 /// The sliders a look is matched by, per group; a preset that has `targets` does not copy these.
 const MATCHED: &[(&str, &[&str])] = &[("light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]), ("colour", &["temp", "tint", "vibrance", "saturation"])];
 /// A photo whose solve ends with a residual (mean dE76) above this "couldn't fully match".
-const MATCH_OK: f32 = 5.0;
+pub(super) const MATCH_OK: f32 = 5.0;
 
 fn targets_to_json(t: &LookTargets) -> Value {
     json!({
@@ -251,7 +251,7 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
 
 /// The slider values of a solve as Develop shows them (the sliders -100..100, Exposure in stops), each blended
 /// from neutral by `strength` (0..1), for the groups the preset carries.
-fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<String, Value> {
+pub(super) fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<String, Value> {
     let p = &solved.params;
     let tenth = |x: f32| json!((f64::from(x) * 100.0 * f64::from(strength) * 10.0).round() / 10.0);
     let mut out = Map::new();
@@ -274,7 +274,7 @@ fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<Str
 
 /// More photos than this and an apply of a matching preset is a background task (Tasks panel, progress, Cancel):
 /// each photo takes about 1.7 s (decode, upload, ~140 small renders), and a command holds every other command.
-const SYNC_MAX: usize = 3;
+pub(super) const SYNC_MAX: usize = 3;
 
 /// The two looks of a preset's source.
 #[derive(Clone, Copy)]
