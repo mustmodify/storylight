@@ -224,6 +224,9 @@ fn main() -> anyhow::Result<()> {
             let hk = if cast_gap(&neutrals[ti], &neutrals[si]) < SAME_LIGHT_CAST_GAP { 4 } else { 1 };
             let (hrgb, _, _) = render(&variants[hk])?;
             let away = mean_de(&hrgb, &base.rgb);
+            let (hw, hh) = (base.w, base.h);
+            let hlook = measure(&hrgb, hw, hh, None);
+            let from_source = residual(&hlook, &looks[si]);
             let his_away = if aligned { Some(mean_de(&theirs, &region(&base.rgb).0)) } else { None };
             let dl = (looks[si].light.lstar_p[4] - own.light.lstar_p[4]).abs();
             let name = stem;
@@ -239,7 +242,7 @@ fn main() -> anyhow::Result<()> {
             let (nt, ns) = (&neutrals[ti], &neutrals[si]);
             let gate_dl = (nt.light.lstar_p[4] - ns.light.lstar_p[4]).abs();
             let gate_dc = cast_gap(nt, ns);
-            println!("{:<14} {:<14} away from its neutral render: hybrid {:.1}, his edit {}", name(t), name(s), away, his_away.map_or("(rotated crop)".to_string(), |v| format!("{v:.1}")));
+            println!("{:<14} {:<14} away from its neutral render: hybrid {:.1}, his edit {}; look residual from the SOURCE's look: hybrid {:.2} (how {}); median L* hybrid {:.0}, his {:.0}, neutral {:.0}; L*p5/p95 hybrid {:.0}/{:.0}", name(t), name(s), away, his_away.map_or("(rotated crop)".to_string(), |v| format!("{v:.1}")), from_source, if hk == 4 { "relative" } else { "copy" }, hlook.light.lstar_p[4], own.light.lstar_p[4], neutrals[ti].light.lstar_p[4], hlook.light.lstar_p[1], hlook.light.lstar_p[7]);
             lines.push(Line { changed: dl >= CHANGED, gate_dl, gate_dc, de: aligned.then_some(de), res });
         }
     }

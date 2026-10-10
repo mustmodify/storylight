@@ -274,6 +274,17 @@ pub fn reset_matched(p: &mut PipelineParams) {
 /// lightness gap did harm). Applying a preset carries the look over inside it and copies the numbers outside it.
 pub const SAME_LIGHT_CAST_GAP: f32 = 1.0;
 
+/// The tonal range of a look: L* at the 95th percentile less L* at the 5th.
+pub fn tonal_spread(t: &LookTargets) -> f32 {
+    t.light.lstar_p[7] - t.light.lstar_p[1]
+}
+
+/// A preset's result whose tonal range is under this share of the source's (it comes out flat, "dull") is not put on the
+/// photo (#685). JW rated 12 of the Camille pairs by eye: the four he called dull land at 0.30, 0.39, 0.76 and 0.79 of
+/// the source's range; the seven he called great or eh land at 0.93 to 1.09; one he called "somewhat interesting" lands at
+/// 0.69 (a dark frame) and is skipped too. Twelve photos: a candidate rule to be tried on more.
+pub const FLATTER_THAN_SOURCE: f32 = 0.85;
+
 /// How far apart the casts of two looks are: the distance between their (a*, b*) points.
 pub fn cast_gap(a: &LookTargets, b: &LookTargets) -> f32 {
     ((a.colour.cast_a - b.colour.cast_a).powi(2) + (a.colour.cast_b - b.colour.cast_b).powi(2)).sqrt()

@@ -292,6 +292,8 @@ struct Solves {
     /// How many photos were in the source's light and matched, and how many were copied (other light).
     matched: usize,
     copied: usize,
+    /// The photos left unchanged because their result would be too far from the source's look (file names).
+    skipped: Vec<String>,
     /// How many matched photos could not fully match.
     weak: usize,
 }
@@ -307,16 +309,27 @@ fn copied_settings(preset: &Preset, strength: f32) -> Map<String, Value> {
         .collect()
 }
 
-/// The sentence that says how a batch went: "matched 18, copied the values on 6 (different light); 2 couldn't fully match".
-pub fn how_line(matched: usize, copied: usize, weak: usize) -> String {
+/// The sentence that says how a batch went: "matched 18, copied the values on 6 (different light), left 2 unchanged
+/// because the result would be flat, a good deal narrower in tone than the source (_T1A2899, _T1A2900); 2 couldn't fully match".
+pub fn how_line(matched: usize, copied: usize, weak: usize, skipped: &[String]) -> String {
     let mut out = format!("matched {matched}");
     if copied > 0 {
         out.push_str(&format!(", copied the values on {copied} (different light)"));
+    }
+    if !skipped.is_empty() {
+        let shown: Vec<&str> = skipped.iter().take(5).map(String::as_str).collect();
+        let more = if skipped.len() > 5 { format!(" and {} more", skipped.len() - 5) } else { String::new() };
+        out.push_str(&format!(", left {} unchanged because the result would be flat, a good deal narrower in tone than the source ({}{more})", skipped.len(), shown.join(", ")));
     }
     if weak > 0 {
         out.push_str(&format!("; {weak} couldn't fully match"));
     }
     out
+}
+
+/// A photo's file name without its folder or extension, for a result line.
+fn short_name(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
 /// The middle value of each setting over the photos' solved values: what a stack shares (a burst of near-identical
@@ -341,29 +354,38 @@ fn median_settings(per: &Map<String, Value>) -> Map<String, Value> {
 #[allow(clippy::too_many_arguments)]
 fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, list: &[String], strength: f32, pooled: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
     let mut seen = std::collections::HashSet::new();
-    let mut out = Solves { per: Map::new(), results: Vec::new(), matched: 0, copied: 0, weak: 0 };
+    let mut out = Solves { per: Map::new(), results: Vec::new(), matched: 0, copied: 0, skipped: Vec::new(), weak: 0 };
+    let saved = copied_settings(preset, 1.0);
     for path in list {
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        let t = crate::export::solve_for_preset(cat, path, cancel, &looks.neutral, &looks.developed).map_err(|f| match f {
+        let t = crate::export::solve_for_preset(cat, path, cancel, &looks.neutral, &looks.developed, &saved).map_err(|f| match f {
             Failure::Cancelled => "cancelled".to_string(),
             Failure::Failed(e) => format!("Not applied: {path}: {e}"),
         })?;
         let gap = (f64::from(t.gap) * 10.0).round() / 10.0;
+        let ratio = (f64::from(t.spread_ratio) * 100.0).round() / 100.0;
+        if t.too_flat() {
+            // JW: a dull result is not a good fit; do nothing to that photo.
+            out.skipped.push(short_name(path));
+            out.results.push(json!({ "path": path, "how": "skipped", "cast_gap": gap, "tonal_range_vs_source": ratio, "settings": {}, "reason": format!("the result would be flat: its tonal range is {ratio} of the source's (under {}), so the photo is left unchanged", storylight_pipeline::look::FLATTER_THAN_SOURCE) }));
+            step(out.results.len());
+            continue;
+        }
         match t.solved {
             Some(solved) => {
                 let values = solved_settings(&solved, &preset.groups, strength);
                 let matched = solved.residual <= MATCH_OK;
                 out.matched += 1;
                 out.weak += usize::from(!matched);
-                out.results.push(json!({ "path": path, "how": "matched", "cast_gap": gap, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
+                out.results.push(json!({ "path": path, "how": "matched", "cast_gap": gap, "tonal_range_vs_source": ratio, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));
                 out.per.insert(path.clone(), Value::Object(values));
             }
             None => {
                 let values = copied_settings(preset, strength);
                 out.copied += 1;
-                out.results.push(json!({ "path": path, "how": "copied", "cast_gap": gap, "settings": values }));
+                out.results.push(json!({ "path": path, "how": "copied", "cast_gap": gap, "tonal_range_vs_source": ratio, "settings": values }));
                 out.per.insert(path.clone(), Value::Object(values));
             }
         }
@@ -385,6 +407,10 @@ fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, 
 /// The change that puts the solved values on the photos: what is copied (the saved values less the sliders the
 /// look decides) for all, the solved values per photo, as `develop::many` takes them.
 fn apply_payload(preset: &Preset, list: &[String], per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
+    // A photo with no entry in `per` was left out (too different from the source): it is not touched at all.
+    let keep: std::collections::HashSet<String> = per.keys().map(|k| storylight_catalog::pathkey::canon(k)).collect();
+    let list: Vec<String> = list.iter().filter(|p| keep.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
+    let list = &list[..];
     let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
     let absolute: Map<String, Value> = preset.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "preset": preset.name });
@@ -439,17 +465,26 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
             let solves = solve_all(cat, &preset, &looks, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
+            let n = solves.results.len();
+            let line = how_line(solves.matched, solves.copied, solves.weak, &solves.skipped);
+            if solves.per.is_empty() {
+                return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", preset.name));
+            }
             let payload = apply_payload(&preset, &list, solves.per, actor.as_ref(), seq.as_ref());
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            let n = solves.results.len();
-            Ok(format!("Applied {} to {n} photos: {}", preset.name, how_line(solves.matched, solves.copied, solves.weak)))
+            Ok(format!("Applied {} to {n} photos: {line}", preset.name))
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
     let solves = solve_all(c.cat, preset, looks, &list, strength, pooled, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak, matched, copied) = (solves.results.len(), solves.weak, solves.matched, solves.copied);
+    let (skipped, line) = (solves.skipped.len(), how_line(matched, copied, weak, &solves.skipped));
     if dry {
-        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "matched_count": matched, "copied_count": copied, "couldnt_match": weak, "line": how_line(matched, copied, weak), "strength": strength * 100.0, "results": solves.results })));
+        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "matched_count": matched, "copied_count": copied, "skipped_count": skipped, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results })));
+    }
+    if solves.per.is_empty() {
+        // Every photo would look too different from the source: nothing is written.
+        return Ok(Run::Done(json!({ "changed": 0, "photos": n, "matched_count": matched, "copied_count": copied, "skipped_count": skipped, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results, "matched_look": true })));
     }
     let payload = apply_payload(preset, &list, solves.per, p.get("actor"), p.get("seq"));
     let results = solves.results;
@@ -461,7 +496,8 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
                 reply["matched_look"] = json!(true);
                 reply["matched_count"] = json!(matched);
                 reply["copied_count"] = json!(copied);
-                reply["line"] = json!(how_line(matched, copied, weak));
+                reply["skipped_count"] = json!(skipped);
+                reply["line"] = json!(line);
                 reply["couldnt_match"] = json!(weak);
                 reply["strength"] = json!(strength * 100.0);
                 reply["results"] = Value::Array(results);
@@ -630,22 +666,32 @@ mod tests {
         assert_eq!(payload["settings"], json!({ "sharpen_amount": 30 }), "the sliders the look decides are not copied; detail is");
         develop::check_settings(payload["per_photo"][&path].as_object().unwrap()).expect("the solved values are valid settings");
 
-        // A photo in other light (a strong blue cast against the source's neutral one) is not solved: it is given the
-        // saved values, scaled by the strength, and says so.
+        // A photo in other light (a strong blue cast against the source's neutral one) is not solved: it would be given the
+        // saved values, but a very dark one comes out much flatter than the source, so the photo is left unchanged and named.
         let mut blue = image::RgbImage::new(160, 120);
         for (x, _, px) in blue.enumerate_pixels_mut() {
-            let g = 30.0 + 190.0 * x as f32 / 159.0;
+            let g = 3.0 + 22.0 * x as f32 / 159.0;
             *px = image::Rgb([(g * 0.45) as u8, (g * 0.7) as u8, g as u8]);
         }
         let other = root.join("b.jpg");
         blue.save(&other).unwrap();
         let other_path = other.to_string_lossy().into_owned();
         let copies = solve_all(&cat, &preset, &looks, &[other_path.clone()], 0.5, false, &cancel, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((copies.matched, copies.copied), (0, 1), "{:?}", copies.results);
-        assert_eq!(copies.results[0]["how"], json!("copied"));
-        assert_eq!(copies.per[&other_path]["exposure"].as_f64(), Some(0.25), "the saved +0.5 EV at half strength");
-        assert!(copies.per[&other_path].get("sharpen_amount").is_none(), "the absolute groups are copied by the change itself, not per photo");
+        assert_eq!((copies.matched, copies.copied, copies.skipped.len()), (0, 0, 1), "{:?}", copies.results);
+        assert_eq!(copies.results[0]["how"], json!("skipped"));
+        assert!(copies.results[0]["tonal_range_vs_source"].as_f64().unwrap() < f64::from(storylight_pipeline::look::FLATTER_THAN_SOURCE));
+        assert!(copies.per.is_empty(), "nothing is put on a skipped photo");
+        assert_eq!(copies.skipped, ["b"]);
+        // A photo left out has no entry in `per` and is not even in the change's paths.
+        let untouched = apply_payload(&preset, &[other_path.clone(), path.clone()], solves_per_for(&path), None, None);
+        assert_eq!(untouched["paths"], json!([path]));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn solves_per_for(path: &str) -> Map<String, Value> {
+        let mut per = Map::new();
+        per.insert(path.to_string(), json!({ "exposure": 0.5 }));
+        per
     }
 
     /// The values copied to a photo in other light are the saved ones for the sliders a look decides, scaled by the
@@ -660,8 +706,13 @@ mod tests {
         assert!(copied_settings(&p, 0.0).values().all(|v| v.as_f64() == Some(0.0)));
         let colour_only = Preset { groups: vec!["colour".into()], ..p.clone() };
         assert!(copied_settings(&colour_only, 1.0).contains_key("temp") && !copied_settings(&colour_only, 1.0).contains_key("exposure"));
-        assert_eq!(how_line(18, 0, 0), "matched 18");
-        assert_eq!(how_line(18, 6, 2), "matched 18, copied the values on 6 (different light); 2 couldn't fully match");
+        assert_eq!(how_line(18, 0, 0, &[]), "matched 18");
+        assert_eq!(how_line(18, 6, 2, &[]), "matched 18, copied the values on 6 (different light); 2 couldn't fully match");
+        let two = ["_T1A2899".to_string(), "_T1A2900".to_string()];
+        assert_eq!(how_line(1, 0, 0, &two), "matched 1, left 2 unchanged because the result would be flat, a good deal narrower in tone than the source (_T1A2899, _T1A2900)");
+        let many: Vec<String> = (1..=7).map(|i| format!("p{i}")).collect();
+        assert!(how_line(0, 0, 0, &many).contains("(p1, p2, p3, p4, p5 and 2 more)"));
+        assert_eq!(short_name("E:/shoot/_T1A2899.CR3"), "_T1A2899");
     }
 
     /// A stack shares the middle value of each setting: one frame that went its own way does not move it.
