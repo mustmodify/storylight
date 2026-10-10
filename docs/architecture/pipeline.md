@@ -14,8 +14,13 @@ edited — onto a **native window**, not into the webview.
 window handle and builds a wgpu **DX12** surface on it. That handle belongs to a
 Win32 child window the shell creates inside the Tauri window
 (@app/src-tauri/src/main.rs, `create_viewport_child`). The web UI positions a
-`<div id="viewport">` and tells Rust where it is via `set_viewport_rect`; Rust
-`MoveWindow`s the child to match.
+`<div id="viewport">` and tells Rust where it is via `set_viewport_rect`; the
+**render thread** (@app/src-tauri/src/render.rs) owns the `Viewport` and moves the
+child to match with `SetWindowPos(HWND_TOP, SWP_NOACTIVATE | SWP_SHOWWINDOW |
+SWP_ASYNCWINDOWPOS)`, *posted*, not sent. **Never `MoveWindow` the child from
+another thread**: that call hung every time it was tried across threads
+(@CONTRIBUTING.md section 6b; the seam section of @docs/architecture/shell.md has
+the rest).
 
 Two traps, both learned the hard way and worth not re-learning:
 
@@ -26,7 +31,7 @@ Two traps, both learned the hard way and worth not re-learning:
 2. **Clear before decode.** The decode is ~1 s; if you don't `clear()` and
    present a blank frame first, the *previous* photo sits on screen during the
    load. `open_image` clears, presents, then decodes — unless `open_preview`
-   (#128) already painted the camera's embedded preview (~250 ms), which then
+   (#128; the full view and the preview view call it before `open_image`) already painted the camera's embedded preview (~250 ms), which then
    stays up as the loading visual. A frame the wanted list has already decoded
    (@app/src-tauri/src/decodes.rs: the open photo's neighbours, raw or not)
    skips the decode entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
@@ -34,8 +39,9 @@ Two traps, both learned the hard way and worth not re-learning:
    the same working texture, converted to linear light on the GPU
    (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
 
-Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
-budget. The seam is not the bottleneck; the raw decode is.
+Measured (2026-08-23, CONTRIBUTING section 6b): a slider-drag render ~3 ms, a
+viewport move + resize + render ~4.5 ms, against a 50 ms budget. The seam is not
+the bottleneck; the raw decode is.
 
 ## The op chain
 

@@ -304,11 +304,15 @@ key via xorshift so a stack looks **identical on every render** rather than
 reshuffling as you scroll; the top sheet sits at exactly 0°.
 
 Users can name a stack (naming a draft **promotes it to a kept stack**), drag one
-stack onto another to gather them (a dragged member of a checkbox selection
-brings the selection with it), and shift-click a frame to split there. All of it
-persists in the catalog and is re-applied on rescan — splits before merges,
-since a split can create the anchor a merge refers to. A dissolved stack or a
-frame dragged out stays apart: grouping never re-stacks a photo the user placed.
+stack onto another to gather them, rubber-band or Shift-click (a range) and Ctrl-click
+(toggle) frames in the drawer, carve the selected frames into a new stack, and drag a
+frame out to unstack it. There is no checkbox and no split-at-a-frame gesture. Every
+stack edit is one `stack.set` request (a membership write); stacks are stored as
+entries and read when the collection opens, with no replay on a rescan. A dissolved
+stack or a frame dragged out stays apart: grouping never re-stacks a photo the user
+placed. (Merges and splits of *import events*, applied splits-before-merges since a
+split can create the anchor a merge refers to, are the Import screen's; the
+grouping merges and splits an older build stored are read-only migrated data.)
 
 **Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
 drawer, Winnow, preview-view, the grid's stack cards). The only colours are red (a rejected photo), green (a picked photo, and
@@ -462,7 +466,7 @@ The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
 Tauri window, rendered by wgpu on a DX12 swapchain, positioned from the web UI
 via a `ResizeObserver`.
 
-**Measured: 0.5 ms core render, 2.4 ms round-trip** against a 50 ms target.
+**Measured** (2026-08-23, CONTRIBUTING section 6b): a slider-drag render ~3 ms, a viewport move + resize + render ~4.5 ms, against a 50 ms target.
 
 Two traps worth knowing:
 

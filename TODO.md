@@ -23,10 +23,9 @@ installed, its tool list has no dev tools until it restarts; the program itself
 answers on stdin if you need it sooner (`target/debug/storylight-dev-mcp.exe
 --help`).
 
-**Until the store exists** (it is created, and the old list imported into it,
-by the first dev-tool call), the import source @docs/old/TODO-2026-08-29.md is still the list:
-an edit there is imported. Once `todo_list` answers, edit todos only with
-the tools; the file is ignored from then on.
+The store was created on 2026-08-30 from the list as it stood at 53fc4a2, and
+@docs/old/TODO-2026-08-29.md was imported into it once. That file is read-only
+history now: **editing it changes nothing**. Edit todos only with the tools.
 
 The data is in `storylight-dev.sqlite` in the repo's `.git` folder
 (`C:\Users\jw\storylight\.git\` on JW's machine), not in the photo catalog. The
