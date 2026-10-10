@@ -21,6 +21,8 @@ fn main() -> anyhow::Result<()> {
     let lr = std::path::PathBuf::from(args.next().expect("the Lightroom export"));
     let out = std::path::PathBuf::from(args.next().expect("an output directory"));
     std::fs::create_dir_all(&out)?;
+    let facts = storylight_ingest::capture::read_exif(&raw);
+    println!("read_exif multi_exposure: {:?}", facts.map(|f| f.multi_exposure));
     let mut vp = Viewport::new_offscreen(1280, 800, wgpu::TextureFormat::Rgba8Unorm)?;
     vp.load_image(&raw)?;
     vp.render()?;
