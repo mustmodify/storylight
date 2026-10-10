@@ -152,7 +152,11 @@ mod tests {
         // the history, oldest first: add, the flag the test set, rename, remove
         let undo = Message::backend("history.undo", json!({ "scope": "library" }));
         let redo = Message::backend("history.redo", json!({ "scope": "library" }));
-        let undo1 = || execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+        let undo1 = || {
+            let r = execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
+            assert_ne!(r["status"], "conflict", "an undo of ours is never a conflict: {r}");
+            r
+        };
         undo1();
         assert_eq!(names(), vec!["Elk Falls 2026"], "undo of the remove brings it back, named as it was");
         undo1();

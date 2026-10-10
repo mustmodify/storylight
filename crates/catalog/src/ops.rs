@@ -558,6 +558,9 @@ impl Op {
             (Op::AddCollection { path: p, name: a, .. }, Op::AddCollection { path: q, name: b, .. }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::RenameCollection { path: p, name: a }, Op::RenameCollection { path: q, name: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCollectionRemoved { path: p, removed: a }, Op::SetCollectionRemoved { path: q, removed: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            // Adding a collection and bringing it back are one state change: the inverse of the add's inverse is the add (#55).
+            (Op::AddCollection { path: p, .. }, Op::SetCollectionRemoved { path: q, removed: false })
+            | (Op::SetCollectionRemoved { path: q, removed: false }, Op::AddCollection { path: p, .. }) => pathkey::canon(p) == pathkey::canon(q),
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
             }
