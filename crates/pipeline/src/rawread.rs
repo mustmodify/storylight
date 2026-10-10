@@ -226,7 +226,7 @@ pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImag
 /// only when a multiple exposure is on. A CR2's MultiExp is not read: its blend has not been measured.
 fn multi_exposure_of(decoder: &dyn rawler::decoders::Decoder) -> Option<Vec<u16>> {
     use rawler::analyze::FormatDump;
-    use rawler::formats::tiff::TiffReader;
+    use rawler::formats::tiff::reader::TiffReader;
     if decoder.format_hint() != rawler::decoders::FormatHint::CR3 {
         return None;
     }
@@ -243,7 +243,7 @@ fn multi_exposure_of(decoder: &dyn rawler::decoders::Decoder) -> Option<Vec<u16>
 /// metadata stays as the camera wrote it (the matrix solve, As Shot, auto white balance and the eyedropper read it).
 ///
 /// A clipped red or blue site then sits below the white level, so the decode leaves four white levels (the white level,
-/// then the clip points of red, green and blue: `storylight_library::channel_whites`).
+/// then the clip points of red, green and blue: [`channel_whites`]).
 ///
 /// Measured only for control 1 (the average of the shots, `multi[2]`); the other blends (additive, bright, dark) may
 /// store their data differently, so the mode is logged and a file of another mode that looks wrong is to be measured
@@ -270,6 +270,16 @@ fn unbake_multiple_exposure(raw: &mut RawImage, multi: &[u16]) {
     let b0 = black_at(0, 0);
     let clip = |m: f32| (b0 + (white as f32 - b0) / m).round() as u32;
     raw.whitelevel = rawler::rawimage::WhiteLevel(vec![white, clip(mult[0]), clip(mult[1]), clip(mult[2])]);
+}
+
+/// The clip point of each colour of a decoded raw: `[red, green, blue]`. One white level for every channel, unless the
+/// decode left four ([`unbake_multiple_exposure`]). The same rule as the library's `channel_whites`, which the library's
+/// raw clip probe uses (the library cannot depend on this crate).
+pub fn channel_whites(raw: &RawImage) -> [u32; 3] {
+    match raw.whitelevel.0.as_slice() {
+        [_, r, g, b] => [*r, *g, *b],
+        w => [w.first().copied().unwrap_or(u16::MAX as u32); 3],
+    }
 }
 
 /// `v' = black + (v - black) / mult[colour]` over a `w` x `h` plane; `colour_at` is 0 red, 2 blue, anything else green.

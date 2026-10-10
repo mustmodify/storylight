@@ -2880,7 +2880,7 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
-        let white = storylight_library::channel_whites(&raw);
+        let white = rawread::channel_whites(&raw);
         let crop = raw
             .crop_area
             .or(raw.active_area)
