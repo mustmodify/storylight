@@ -890,7 +890,7 @@ fn rcd_bands(w: u32, h: u32, budget: u64) -> Vec<(u32, u32)> {
 
 /// The RCD passes over the window `rect`, a band of rows at a time (`rcd_bands`), into the window's texture (bound in
 /// `bind`, group 0). The intermediate buffers are made for this window and go with it.
-fn encode_rcd(device: &wgpu::Device, queue: &wgpu::Queue, demosaic: &DemosaicPass, encoder: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, u: &DemosaicUniform, rect: [u32; 4], budget: u64) {
+fn encode_rcd(device: &wgpu::Device, queue: &wgpu::Queue, demosaic: &DemosaicPass, encoder: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, u: &DemosaicUniform, rect: [u32; 4], budget: u64, match_amount: f32) {
     let pass = demosaic.rcd.get_or_init(|| RcdPass::new(device, &demosaic.bind_layout));
     let (w, h) = (rect[2], rect[3]);
     let bands = rcd_bands(w, h, budget);
@@ -907,7 +907,7 @@ fn encode_rcd(device: &wgpu::Device, queue: &wgpu::Queue, demosaic: &DemosaicPas
     let (cfa, vh, tmp, g, x) = (buf("rcd-cfa"), buf("rcd-vh"), buf("rcd-tmp"), buf("rcd-green"), buf("rcd-x"));
     // the white balance gains over the largest, so the white balanced mosaic stays inside 0..1 (as RCD wants)
     let k = u.wb[0].max(u.wb[1]).max(u.wb[2]).max(1e-6);
-    let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k, RCD_MATCH_AMOUNT];
+    let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k, match_amount];
     for (r0, r1) in bands {
         let y0 = r0.saturating_sub(RCD_FOOTPRINT);
         let y1 = (r1 + RCD_FOOTPRINT).min(h);
@@ -1915,6 +1915,8 @@ struct Detail {
     rect: [u32; 4],
     /// How it was demosaiced: a change of the method builds it again.
     method: DemosaicMethod,
+    /// the matched sharpening it was built with
+    match_amount: f32,
 }
 
 impl Detail {
@@ -2100,6 +2102,8 @@ pub struct Viewport {
     /// How the full-resolution window is demosaiced (#711): the 100% view in Develop, and an export from this viewport
     /// take it from the app's settings. A change builds the window again.
     pub demosaic_method: DemosaicMethod,
+    /// The matched sharpening after RCD ([`RCD_MATCH_AMOUNT`] unless a measurement example sets another).
+    pub rcd_match_amount: f32,
     /// The GPU refused the working image's denoised copy for this photo: it
     /// shows without noise reduction, and the copy isn't tried again (every
     /// frame) until another photo loads.
@@ -2348,6 +2352,7 @@ impl Viewport {
             detail: None,
             detail_refused: None,
             demosaic_method: DemosaicMethod::Mhc,
+            rcd_match_amount: RCD_MATCH_AMOUNT,
             denoise_refused: false,
             no_detail,
             no_base,
@@ -2810,7 +2815,7 @@ impl Viewport {
         let needed = sensor_rect(need, extent, 0.0)?;
         let noise = [self.params.noise_luminance, self.params.noise_color];
         let method = self.demosaic_method;
-        let rect = if self.detail.as_ref().is_some_and(|d| reuse_window(d.rect, needed) && d.method == method) {
+        let rect = if self.detail.as_ref().is_some_and(|d| reuse_window(d.rect, needed) && d.method == method && d.match_amount == self.rcd_match_amount) {
             self.denoise_window(noise);
             self.detail.as_ref().expect("checked above").rect
         } else {
@@ -2836,7 +2841,7 @@ impl Viewport {
                 return None;
             };
             let view = texture.create_view(&Default::default());
-            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method });
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, match_amount: self.rcd_match_amount });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -2883,7 +2888,7 @@ impl Viewport {
         let float_raw = u.black_range[2] > 0.5;
         let min_side = 2 * RCD_FOOTPRINT + 1;
         if method == DemosaicMethod::Rcd && !float_raw && rect[2] >= min_side && rect[3] >= min_side {
-            encode_rcd(&self.device, &self.queue, &self.demosaic, &mut encoder, &bind, &u, rect, RCD_BAND_PX);
+            encode_rcd(&self.device, &self.queue, &self.demosaic, &mut encoder, &bind, &u, rect, RCD_BAND_PX, self.rcd_match_amount);
         } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("demosaic-full"),
@@ -7425,7 +7430,7 @@ mod tests {
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("test") });
         if full && method == DemosaicMethod::Rcd {
-            encode_rcd(device, queue, &pass, &mut encoder, &bind, &uniform, uniform.window, budget);
+            encode_rcd(device, queue, &pass, &mut encoder, &bind, &uniform, uniform.window, budget, RCD_MATCH_AMOUNT);
         } else {
             let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("test-demosaic"),
