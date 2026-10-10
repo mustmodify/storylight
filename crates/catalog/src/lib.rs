@@ -60,7 +60,7 @@ pub mod ops;
 pub mod timing;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit};
+pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -582,6 +582,29 @@ impl CatalogTx<'_> {
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), caption.unwrap_or("")],
         )?;
+        Ok(())
+    }
+
+    /// A photo's hand score (#710), in hundredths, if it has one.
+    pub fn score_of(&self, path: &str) -> Result<Option<u16>> {
+        Ok(self
+            .tx
+            .query_row("SELECT score FROM score_edits WHERE path=?1", params![pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .map(|s| s as u16))
+    }
+
+    /// Set (or, with None, clear) a photo's hand score (#710). The photo must exist (the Op checks it): a score never
+    /// makes a row. Catalog only: nothing reaches the sidecar, and a re-measure leaves it alone.
+    pub fn set_score(&self, path: &str, score: Option<u16>) -> Result<()> {
+        match score {
+            Some(s) => self.tx.execute(
+                "INSERT INTO score_edits(path, score) VALUES (?1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET score=excluded.score, at=unixepoch('subsec')",
+                params![pathkey::canon(path), s as i64],
+            )?,
+            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![pathkey::canon(path)])?,
+        };
         Ok(())
     }
 
@@ -1870,7 +1893,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path")]
         {
             tx.execute(
                 &format!(
@@ -1943,7 +1966,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2164,6 +2187,24 @@ impl Catalog {
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
             out.insert(p, c);
+        }
+        Ok(out)
+    }
+
+    /// The hand scores of the photos under `dir` (the whole catalog when `dir` is empty), by canonical path, in
+    /// hundredths (#710).
+    pub fn scores_under(&self, dir: &str) -> Result<BTreeMap<String, u16>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, score FROM score_edits WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        let mut out = BTreeMap::new();
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (p, s) = row?;
+            out.insert(p, s as u16);
         }
         Ok(out)
     }
@@ -3270,6 +3311,7 @@ impl Catalog {
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.

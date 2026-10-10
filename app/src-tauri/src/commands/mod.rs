@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, stack, sync, tag};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, mask, models, name, order, preset, score, stack, sync, tag};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -148,6 +148,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Caption { path, caption } => caption::publish_changed(path, caption.as_deref()),
             Fact::Label { path, slot } => label::publish_changed(path, *slot),
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
+            Fact::Score { path, score } => score::publish_changed(path, *score),
         }
     }
 }
@@ -309,6 +310,11 @@ const CAPTION_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
 };
 
+const SCORE_AGENT: Agent = Agent {
+    about: "Score photos by hand: a decimal from 0 to 4.3 (the best-of-stack scale is 0 to 4), or null to clear it back to the measured score. A hand score replaces both of a photo's measured scores (the quality badge and the best-of-stack rank), so it orders the stack and can win the trophy; re-measuring never overwrites it, and it stays in the catalog (not the Lightroom sidecar). frame_list and stack_rank_get show it as `1.24 (yours)`. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to score photos.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames","score"],"additionalProperties":false}"#,
+};
+
 const TAG_AGENT: Agent = Agent {
     about: "Correct the tags of photos by hand: `add` gives photos a tag the analysis did not (bird, spoon: a word the detectors do not know is fine), `remove` takes away one it gave (a wrong dark-corners or person), `clear` puts a tag back to what the analysis says. Tags are lower case with hyphens (Sports Ball is sports-ball). Corrections live in the catalog (not the Lightroom sidecar), survive re-measuring, and show in photo_search, frame_list (a hand-added tag reads `bird (yours)`, a removed one `removed: bear`) and the Analysis Tags card. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to correct tags.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
@@ -361,6 +367,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
+    },
+    CommandSpec {
+        id: "photo.score.set",
+        label: "Score by hand",
+        menu: &[],
+        bindings: &[
+            Binding { action: "score0", label: "Score 0", keys: &["0"], params: r#"{"score":0}"# },
+            Binding { action: "score1", label: "Score 1", keys: &["1"], params: r#"{"score":1}"# },
+            Binding { action: "score2", label: "Score 2", keys: &["2"], params: r#"{"score":2}"# },
+            Binding { action: "score3", label: "Score 3", keys: &["3"], params: r#"{"score":3}"# },
+            Binding { action: "score4", label: "Score 4", keys: &["4"], params: r#"{"score":4}"# },
+        ],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"actor":{"type":"string"}},"required":["paths","score"]}"#,
+        enabled: always,
+        run: |c| score::run(c),
+        mcp: Some(SCORE_AGENT),
     },
     CommandSpec {
         id: "photo.tag.set",

@@ -1058,6 +1058,8 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
     let flags = pathkey::parent(&stack.paths[0])
         .map(|dir| cat.flags_under(dir).unwrap_or_default())
         .unwrap_or_default();
+    // A score the user set by hand replaces the measured one (#710).
+    let hand = pathkey::parent(&stack.paths[0]).map(|dir| cat.scores_under(dir).unwrap_or_default()).unwrap_or_default();
 
     struct Row {
         name: String,
@@ -1070,6 +1072,8 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         flag: i8,
         /// Nothing could be measured (an unreadable file): last, and never the winner (#373).
         unmeasured: bool,
+        /// The score the user set by hand, if any, and the measured rank it replaced.
+        hand: Option<(f32, f32)>,
     }
     // Each frame is judged in its burst (the stack's frames with their capture
     // times), as the app's own ranking does.
@@ -1082,13 +1086,21 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         .into_iter()
         .zip(stack.paths.iter().zip(stack.files.iter()))
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
-            let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+            let mut accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
             let flag = flag_in(&flags, path);
-            let unmeasured = issues.iter().any(|i| i.kind == "unmeasured");
-            Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag, unmeasured }
+            let mut unmeasured = issues.iter().any(|i| i.kind == "unmeasured");
+            let mut rank = rank;
+            let mut hand_row = None;
+            if let Some(h) = hand.get(&pathkey::canon(path)) {
+                let h = f32::from(*h) / 100.0;
+                hand_row = Some((h, rank));
+                (rank, accept, unmeasured) = (h, h, false);
+            }
+            Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag, unmeasured, hand: hand_row }
         })
         .collect();
-    // Best first; ties broken by sharpness then filename (stable), per best-of-stack.
+    // Best first; ties broken by sharpness then filename (stable), per best-of-stack. A rejected frame sorts by its
+    // rank like any other but never wins (storylight_library::winner).
     rows.sort_by(|a, b| {
         a.unmeasured
             .cmp(&b.unmeasured)
@@ -1096,6 +1108,9 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
             .then(b.sharp.partial_cmp(&a.sharp).unwrap_or(std::cmp::Ordering::Equal))
             .then(a.name.cmp(&b.name))
     });
+    let contenders: Vec<storylight_library::winner::Contender> =
+        rows.iter().map(|r| storylight_library::winner::Contender { rank: (!r.unmeasured).then_some(r.rank), rejected: r.flag == -1 }).collect();
+    let winner = storylight_library::winner::decide(&contenders).winner;
 
     let total = rows.len();
     let mut out = format!(
@@ -1107,21 +1122,27 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
     // 3.15 vs 3.15 decide "winners"): mark every frame within RANK_TIE of the
     // top as tied, so the caller knows to choose by eye.
     const RANK_TIE: f32 = 0.05;
-    let top = rows.iter().find(|r| !r.unmeasured).map(|r| r.rank).unwrap_or(0.0);
-    let tied = rows.iter().filter(|r| !r.unmeasured && top - r.rank <= RANK_TIE).count();
+    let top = winner.map(|w| rows[w].rank).unwrap_or(0.0);
+    let eligible = |r: &Row| !r.unmeasured && r.flag != -1;
+    let tied = rows.iter().filter(|r| eligible(r) && top - r.rank <= RANK_TIE).count();
     for (i, r) in rows.iter().take(limit).enumerate() {
-        let tag = match (i, !r.unmeasured && tied > 1 && top - r.rank <= RANK_TIE) {
+        let tag = match (Some(i) == winner, eligible(r) && tied > 1 && top - r.rank <= RANK_TIE) {
             _ if r.unmeasured => " [unmeasured: could not be read]",
+            _ if r.flag == -1 => " [rejected]",
             (_, true) => " [tied for top]",
-            (0, false) => " [winner]",
+            (true, false) => " [winner]",
             _ => "",
         };
+        let rank_text = match r.hand {
+            Some((h, measured)) => format!("{h:.2} (yours; measured {measured:.2})"),
+            None => format!("{:.2}", r.rank),
+        };
         out.push_str(&format!(
-            "{}{} | {} | {:.2} ({}) | {:.2} {:.2} {:.2} {:.2} | {:.1} ({}) | {}\n",
+            "{}{} | {} | {} ({}) | {:.2} {:.2} {:.2} {:.2} | {:.1} ({}) | {}\n",
             i + 1,
             tag,
             r.name,
-            r.rank,
+            rank_text,
             Score::new(r.rank).letter(),
             r.sharp,
             r.exp,
@@ -1136,7 +1157,7 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         out.push_str(&format!("... and {} more\n", total - limit));
     }
     out.push_str(
-        "\nrank = weighted composite (sharpness .60 / exposure .20 / contrast .12 / colour .08), 0-4; the four sub-scores are 0-1. accept = weakest-issue acceptability, 0-4. [winner] marks the suggested #1; [tied for top] means the top scores are within 0.05 - noise, so choose among them by eye. The score sees sharpness and tone, not expression, gesture or closed eyes. See docs/design/best-of-stack.md.\n",
+        "\nrank = weighted composite (sharpness .60 / exposure .20 / contrast .12 / colour .08), 0-4; the four sub-scores are 0-1. accept = weakest-issue acceptability, 0-4. [winner] marks the suggested #1, the best frame that is not rejected (a rejected frame is listed in rank order, marked [rejected], and never wins); a score you set by hand reads `1.24 (yours; measured ...)` and replaces the measured one; [tied for top] means the top scores are within 0.05 - noise, so choose among them by eye. The score sees sharpness and tone, not expression, gesture or closed eyes. See docs/design/best-of-stack.md.\n",
     );
     Ok(text_reply(out))
 }
@@ -1317,6 +1338,7 @@ fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         return Err("filenames is required (one or more frame filenames in the collection).".into());
     }
     let flags = cat.flags_under(&dir).unwrap_or_default();
+    let hand_scores = cat.scores_under(&dir).unwrap_or_default();
     let mut out = String::new();
     let mut accepts: Vec<f32> = Vec::new();
     for name in filenames {
@@ -1327,7 +1349,10 @@ fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         let path_str = path.to_string_lossy().into_owned();
         let (sharp, exp, con, col, rank) = storylight_library::rank_breakdown(&path_str);
         let issues = storylight_library::frame_issues(&path_str);
-        let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+        let measured_accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+        // A score the user set by hand replaces both (#710).
+        let hand = hand_scores.get(&pathkey::canon(&path_str)).map(|h| f32::from(*h) / 100.0);
+        let (accept, rank_shown) = hand.map_or((measured_accept, rank), |h| (h, h));
         accepts.push(accept);
         let flag = flag_in(&flags, &path_str);
         out.push_str(&format!("{name}\n"));
@@ -1335,10 +1360,13 @@ fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -
             "  acceptability {:.1} ({})   rank {:.2} ({})   flag: {}\n",
             accept,
             Score::new(accept).letter(),
-            rank,
-            Score::new(rank).letter(),
+            rank_shown,
+            Score::new(rank_shown).letter(),
             flag_word(flag)
         ));
+        if hand.is_some() {
+            out.push_str(&format!("  score {:.2} (yours; measured acceptability {measured_accept:.1}, rank {rank:.2})\n", rank_shown));
+        }
         out.push_str(&format!(
             "  rank sub-scores (0-1): sharp {:.2}, exposure {:.2}, contrast {:.2}, colour {:.2}\n",
             sharp, exp, con, col
@@ -2467,6 +2495,37 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Changed tags on {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
             };
             Ok(text_reply(if lines.is_empty() { head } else { format!("{head}\nphoto | tag | now\n{}", lines.join("\n")) }))
+        }
+        "photo.score.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to score (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            if let Some(v) = args.and_then(|a| a.get("score")) {
+                payload["score"] = v.clone();
+            }
+            let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
+            if dry_run {
+                payload["dry_run"] = json!(true);
+            }
+            let reply = bus_request(crate::mutations::score::TOPIC, payload)?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let score = args.and_then(|a| a.get("score")).and_then(Value::as_f64);
+            let said = score.map_or("Cleared the hand score of".to_string(), |s| format!("Scored {s} on"));
+            Ok(text_reply(if dry_run {
+                format!("Dry run, nothing written: would change the score of {n} of {} photo(s).", names.len())
+            } else if n == 0 {
+                format!("Nothing changed: {} photo(s) already had that score.", names.len())
+            } else {
+                format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            }))
         }
         "stack.cover.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;

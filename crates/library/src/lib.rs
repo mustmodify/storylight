@@ -40,6 +40,7 @@ pub mod rubric;
 pub mod presenter;
 pub mod sheet;
 pub mod tags;
+pub mod winner;
 pub mod tone;
 
 use std::collections::BTreeMap;

@@ -1026,6 +1026,16 @@ pub fn library_labels(
     cat.0.labels_under(&dir).map_err(err)
 }
 
+/// The hand scores of the photos under a collection folder, keyed like [`library_flags`], as the number (0 to 4.3, #710).
+/// Only photos that have one are in it.
+#[tauri::command(async)]
+pub fn library_scores(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    Ok(cat.0.scores_under(&dir).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
+}
+
 /// Stored display-oriented dimensions for photos under a collection folder,
 /// keyed by canonical path, as `[width, height]` (#141). The UI loads this
 /// beside `library_flags` when a collection opens and uses it instead of

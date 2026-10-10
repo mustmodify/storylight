@@ -30,6 +30,7 @@ pub mod name;
 pub mod order;
 pub mod preset;
 pub mod stack;
+pub mod score;
 pub mod tag;
 
 use serde_json::Value;
