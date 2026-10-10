@@ -38,21 +38,27 @@ pub fn ingest_settings(cat: tauri::State<'_, CatalogState>) -> Result<ing::Setti
 
 /// Scan a card: group by time gap, then re-apply stored merges, names, and
 /// import records so the screen looks the way the user left it.
-#[tauri::command(async)]
-pub fn ingest_scan(
+#[tauri::command]
+pub async fn ingest_scan(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let settings = cat.0.settings();
-    let groups = ing::scan(&root, &volume_id, settings.gap_secs).map_err(err)?;
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || ingest_scan_now(&cat, &root, &volume_id)).await
+}
+
+/// The blocking scan behind `ingest_scan` (a card's folder read), run on the blocking pool (#260).
+fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &str) -> Result<Vec<ing::Group>, String> {
+    let settings = cat.settings();
+    let groups = ing::scan(root, volume_id, settings.gap_secs).map_err(err)?;
     // Splits first: a split can create the event a later merge refers to.
-    let splits = cat.0.splits(SCOPE).map_err(err)?;
-    let merges = cat.0.merges(SCOPE).map_err(err)?;
-    let groups = ing::apply_splits(groups, &splits, &volume_id);
-    let mut groups = ing::apply_merges(groups, &merges, &volume_id);
-    let names = cat.0.names(SCOPE).map_err(err)?;
-    let imports = cat.0.imports().map_err(err)?;
+    let splits = cat.splits(SCOPE).map_err(err)?;
+    let merges = cat.merges(SCOPE).map_err(err)?;
+    let groups = ing::apply_splits(groups, &splits, volume_id);
+    let mut groups = ing::apply_merges(groups, &merges, volume_id);
+    let names = cat.names(SCOPE).map_err(err)?;
+    let imports = cat.imports().map_err(err)?;
     ing::decorate(&mut groups, &names, &imports);
     Ok(groups)
 }
@@ -75,68 +81,84 @@ pub(crate) fn set_event_name(cat: &storylight_catalog::Catalog, key: &str, name:
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn ingest_merge(
+#[tauri::command]
+pub async fn ingest_merge(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     keys: Vec<String>,
 ) -> Result<Vec<ing::Group>, String> {
-    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    ing::record_merge(&mut merges, &keys);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    ingest_scan(cat, root, volume_id)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merges = cat.merges(SCOPE).map_err(err)?;
+        ing::record_merge(&mut merges, &keys);
+        cat.set_merges(SCOPE, &merges).map_err(err)?;
+        ingest_scan_now(&cat, &root, &volume_id)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn ingest_unmerge(
+#[tauri::command]
+pub async fn ingest_unmerge(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    ing::forget_merge(&mut merges, &key);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    ingest_scan(cat, root, volume_id)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merges = cat.merges(SCOPE).map_err(err)?;
+        ing::forget_merge(&mut merges, &key);
+        cat.set_merges(SCOPE, &merges).map_err(err)?;
+        ingest_scan_now(&cat, &root, &volume_id)
+    })
+    .await
 }
 
 /// Split an event before `filename`, so one shoot that the hour rule welded
 /// together can be pulled apart without lowering the threshold everywhere.
-#[tauri::command(async)]
-pub fn ingest_split(
+#[tauri::command]
+pub async fn ingest_split(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
     filename: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
-    ing::record_split(&mut merges, &mut splits, &key, &filename);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
-    ingest_scan(cat, root, volume_id)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merges = cat.merges(SCOPE).map_err(err)?;
+        let mut splits = cat.splits(SCOPE).map_err(err)?;
+        ing::record_split(&mut merges, &mut splits, &key, &filename);
+        cat.set_merges(SCOPE, &merges).map_err(err)?;
+        cat.set_splits(SCOPE, &splits).map_err(err)?;
+        ingest_scan_now(&cat, &root, &volume_id)
+    })
+    .await
 }
 
 /// Undo manual merges/splits for one event.
-#[tauri::command(async)]
-pub fn ingest_forget_edits(
+#[tauri::command]
+pub async fn ingest_forget_edits(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
-    ing::forget_edits(&mut merges, &mut splits, &key);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
-    ingest_scan(cat, root, volume_id)
+    let cat = cat.0.clone();
+    crate::tasks::blocking(move || {
+        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merges = cat.merges(SCOPE).map_err(err)?;
+        let mut splits = cat.splits(SCOPE).map_err(err)?;
+        ing::forget_edits(&mut merges, &mut splits, &key);
+        cat.set_merges(SCOPE, &merges).map_err(err)?;
+        cat.set_splits(SCOPE, &splits).map_err(err)?;
+        ingest_scan_now(&cat, &root, &volume_id)
+    })
+    .await
 }
 
 /// Point an import record at a folder that has moved. The delete-from-card
