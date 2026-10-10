@@ -149,7 +149,7 @@ mod tests {
         assert!(send(REMOVE, json!({ "path": path })).is_err(), "it is not there to remove");
         assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "its photos' flags are still stored");
 
-        // the history, oldest first: add, the flag the test set, rename, remove
+        // the history, oldest first: add, rename, remove (the flag the test set directly is no step)
         let undo = Message::backend("history.undo", json!({ "scope": "library" }));
         let redo = Message::backend("history.redo", json!({ "scope": "library" }));
         let undo1 = || {
@@ -161,16 +161,15 @@ mod tests {
         assert_eq!(names(), vec!["Elk Falls 2026"], "undo of the remove brings it back, named as it was");
         undo1();
         assert_eq!(names(), vec!["Elk Falls"], "undo of the rename");
-        undo1(); // the flag
         undo1();
         assert!(names().is_empty(), "undo of the add: the collection is gone again");
         assert!(photo.exists() && folder.is_dir(), "and still no file touched");
-        let expected: [Vec<&str>; 4] = [vec!["Elk Falls"], vec!["Elk Falls"], vec!["Elk Falls 2026"], vec![]];
+        let expected: [Vec<&str>; 3] = [vec!["Elk Falls"], vec!["Elk Falls 2026"], vec![]];
         for expect in expected {
             execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
             assert_eq!(names(), expect.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "redo");
         }
-        assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "the photo's flag came back with its redo, and was never lost with the collection");
+        assert_eq!(cat.flags_under(&path).unwrap().len(), 1, "the photo's flag was never lost with the collection");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
