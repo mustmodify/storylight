@@ -32,7 +32,7 @@ fn foreground(frame: &Path, probes: usize) -> Vec<f64> {
     (0..probes)
         .map(|_| {
             let t = Instant::now();
-            lib::measure_probe(frame.to_str().unwrap());
+            lib::measure_probe(frame);
             t.elapsed().as_secs_f64() * 1000.0
         })
         .collect()
