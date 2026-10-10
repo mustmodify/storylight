@@ -109,8 +109,17 @@ So in this catalog the 2 s window and the 1 EV minimum lose no real bracket. Cav
 chain, not `brackets::detect`, and the Estatoe set JW named is not in the catalog copy. Proposal: keep 2 s
 and 1 EV; if long brackets matter, allow the gap to be 2 s plus the previous frame's shutter.
 
-**#11 Eye cap (6 faces).** Not measured: it needs a build and the group_blinks run on Gertrude and Beer
-Choir with the cap at 20.
+**#11 Eye cap (6 faces).** `crates/library/examples/eye_cap.rs`, faces found live (the Oak Chorus records
+are not analysed yet), the first 40 frames of Asheville Oak Chorus Concert and of FSI Christmas Concert,
+80 frames: **9** have more than 6 faces that count (all in the first Oak Chorus run, 8-10 faces each).
+At the cap of 6 the eyes of 6 faces are read; at 20 all of them: **36 more faces** over the 9 frames. In
+**5 of the 9** the larger cap finds a blink (an eyes score under 4.0) that the cap of 6 never reads
+(for example 1 blink read against 3, and 2 against 4 or 5). The extra reading costs **+35 ms** a frame
+(631 ms at 6, 666 ms at 20, about 5%), because only faces of at least 64 px are read at all. Caveats:
+a score under 4.0 also covers held lids and looking down, which `eyes_call` does not penalise, so
+"blink" here is "possible blink"; and whether any stack's winner changes is not measured (it needs the
+rank run on re-analysed records). Proposal: raise `MAX_EYE_FACES` to 20 (the cost scales with the faces
+actually there); then re-run `group_blinks --stacks` on the choir stacks to see the winners.
 
 ## The twelve I'd measure first
 
