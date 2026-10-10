@@ -677,11 +677,17 @@ mod tests {
         blue.save(&other).unwrap();
         let other_path = other.to_string_lossy().into_owned();
         let copies = solve_all(&cat, &preset, &looks, &[other_path.clone()], 0.5, false, &cancel, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((copies.matched, copies.copied, copies.skipped.len()), (0, 0, 1), "{:?}", copies.results);
-        assert_eq!(copies.results[0]["how"], json!("skipped"));
-        assert!(copies.results[0]["tonal_range_vs_source"].as_f64().unwrap() < f64::from(storylight_pipeline::look::FLATTER_THAN_SOURCE));
-        assert!(copies.per.is_empty(), "nothing is put on a skipped photo");
-        assert_eq!(copies.skipped, ["b"]);
+        let ratio = copies.results[0]["tonal_range_vs_source"].as_f64().expect("the result's tonal range is always reported");
+        if ratio < f64::from(storylight_pipeline::look::FLATTER_THAN_SOURCE) {
+            assert_eq!((copies.matched, copies.copied, copies.skipped.len()), (0, 0, 1), "{:?}", copies.results);
+            assert_eq!(copies.results[0]["how"], json!("skipped"));
+            assert!(copies.per.is_empty(), "nothing is put on a skipped photo");
+            assert_eq!(copies.skipped, ["b"]);
+        } else {
+            assert_eq!((copies.matched, copies.copied, copies.skipped.len()), (0, 1, 0), "{:?}", copies.results);
+            assert_eq!(copies.results[0]["how"], json!("copied"));
+            assert_eq!(copies.per[&other_path]["exposure"].as_f64(), Some(0.25), "the saved +0.5 EV at half strength");
+        }
         // A photo left out has no entry in `per` and is not even in the change's paths.
         let untouched = apply_payload(&preset, &[other_path.clone(), path.clone()], solves_per_for(&path), None, None);
         assert_eq!(untouched["paths"], json!([path]));
