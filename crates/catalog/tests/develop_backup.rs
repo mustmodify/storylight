@@ -50,5 +50,7 @@ fn the_plain_save_keeps_a_mistyped_row_as_well() {
     let cat = open("save");
     cat.develop_set(IMG, r#"{"exposure":"loud"}"#).unwrap();
     cat.develop_set(IMG, r#"{"exposure":0.2}"#).unwrap();
-    assert_eq!(backup(&cat).as_deref(), Some(r#"{"exposure":"loud"}"#));
+    // the first save also stamped the lens choice into the row, so compare the field that made it unreadable
+    let kept: serde_json::Value = serde_json::from_str(&backup(&cat).expect("the unreadable row was kept")).unwrap();
+    assert_eq!(kept["exposure"], "loud");
 }
