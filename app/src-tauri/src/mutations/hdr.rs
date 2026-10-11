@@ -428,8 +428,8 @@ fn job_render(task: u64, req: &Request, by: &str, file: &Path, mosaic: &hdr_regi
 // ------------------------------------------------------------------ undo and redo (D1)
 //
 // An HDR merge makes a file, so its history entry is more than a stack edit (hdr-merge-plan.md D1):
-// undo takes the file out of the stack and DELETES it for good (not the Recycle Bin), after "Are
-// you sure? This can't be undone." (the history handler asks first, see `history::handle`), and
+// undo takes the file out of the stack and sends it to the Recycle Bin (nothing a person can see is
+// deleted for good, #55), after "Are you sure?" (the history handler asks first, see `history::handle`), and
 // redo makes the merge again from its recipe. The recipe is a small JSON file in the app's local
 // data (keyed by the entry's message id), not a catalog row: it holds what the request held.
 
@@ -517,14 +517,16 @@ pub fn output_of(by: &str) -> Option<PathBuf> {
     read_recipe(by).map(|(_, f)| f)
 }
 
-/// After an undo of the merge `by`: delete its file for good and forget its catalog row. A file
-/// that is already gone is not an error (nothing is left to delete). Returns the path.
-pub fn delete_output(cat: &Catalog, by: &str) -> Option<PathBuf> {
+/// After an undo of the merge `by`: send its file to the Recycle Bin and forget its catalog row. A file that is already
+/// gone is nothing to recycle. A file the bin will not take (a drive with none, a file in use) stays where it is, with its
+/// row, and the undo says so. Returns the path and whether the file is gone.
+pub fn recycle_output(cat: &Catalog, by: &str) -> Option<(PathBuf, bool)> {
     let file = output_of(by)?;
-    match std::fs::remove_file(&file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => crate::applog::warn("proc", &format!("hdr merge undo: could not delete {} ({e})", file.display())),
+    if file.exists() {
+        if let Err(e) = super::photo_export::bin(&file) {
+            crate::applog::warn("proc", &format!("hdr merge undo: could not recycle {} ({e}); it stays where it is", file.display()));
+            return Some((file, false));
+        }
     }
     if let Err(e) = cat.photo_forget(&pathkey::from_path(&file)) {
         crate::applog::warn("proc", &format!("hdr merge undo: could not forget {} ({e})", file.display()));
@@ -533,7 +535,7 @@ pub fn delete_output(cat: &Catalog, by: &str) -> Option<PathBuf> {
     if let Err(e) = cat.hdr_mosaic_delete(by) {
         crate::applog::warn("proc", &format!("hdr merge undo: could not forget the mosaic of {by} ({e})"));
     }
-    Some(file)
+    Some((file, true))
 }
 
 /// Redo of the merge `by` (the history asks for it): make its file again from the recipe, as a
@@ -863,10 +865,10 @@ mod tests {
         Message::backend(history::UNDO, p)
     }
 
-    /// D1: undoing a merge deletes its file for good, so the history asks first; nothing is touched
-    /// until the answer is yes, and a yes deletes the file and forgets its row.
+    /// D1: undoing a merge sends its file to the Recycle Bin, so the history asks first; nothing is touched
+    /// until the answer is yes, and a yes recycles the file (never deletes it for good, #55) and forgets its row.
     #[test]
-    fn undo_asks_before_it_deletes_the_merged_file_and_a_yes_deletes_it_for_good() {
+    fn undo_asks_before_it_takes_the_merged_file_and_a_yes_sends_it_to_the_bin() {
         let m = merged("undo");
         let asked = history::handle(&m.c, &undo_msg(None), false).unwrap();
         assert_eq!(asked["status"], "confirm", "{asked}");
@@ -884,8 +886,11 @@ mod tests {
 
         let done = history::handle(&m.c, &undo_msg(Some(true)), false).unwrap();
         assert_eq!(done["status"], "applied", "{done}");
-        assert_eq!(done["deleted"], m.dng.to_string_lossy().as_ref());
-        assert!(!m.dng.exists(), "deleted for good, not moved to the Recycle Bin");
+        assert_eq!(done["recycled"], m.dng.to_string_lossy().as_ref());
+        assert!(!m.dng.exists(), "gone from the collection");
+        let in_bin = std::env::temp_dir().join("sl-test-bin").join(format!("{}-b-SL-HDR.dng", std::process::id()));
+        assert!(in_bin.is_file(), "it went to the bin (the test's), not out of existence");
+        let _ = std::fs::remove_file(&in_bin);
         assert!(!m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap(), "its row is gone");
         assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_none(), "and so is its mosaic: the merge is gone, there is nothing to edit");
         assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "and it left the stack");
@@ -1142,14 +1147,14 @@ mod tests {
         }
         assert!(dng.exists(), "the merge's file stays");
 
-        // Undo (asked, then confirmed): the file is deleted for good and leaves the stack; redo makes it
+        // Undo (asked, then confirmed): the file goes to the bin and leaves the stack; redo makes it
         // again from the recipe, and the entry is back.
         let undo = |confirmed| Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": confirmed }));
         assert_eq!(history::handle(&cat, &undo(false), false).unwrap()["status"], "confirm");
         assert!(dng.exists());
         let undone = history::handle(&cat, &undo(true), false).unwrap();
         assert_eq!(undone["status"], "applied", "{undone}");
-        assert!(!dng.exists(), "deleted");
+        assert!(!dng.exists(), "recycled");
         let r = history::handle(&cat, &Message::backend(history::REDO, json!({ "scope": "library" })), true).unwrap();
         assert_eq!(r["status"], "working", "{r}");
         let redo_task = r["task"].as_u64().unwrap();
