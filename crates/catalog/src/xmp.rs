@@ -184,23 +184,12 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             out.push(("crs", "CropTop", Some(format!("{t:.6}"))));
             out.push(("crs", "CropRight", Some(format!("{:.6}", 1.0 - r))));
             out.push(("crs", "CropBottom", Some(format!("{:.6}", 1.0 - b))));
-            // The sign is unverified against a real Lightroom (dev-store todo #92:
-            // that test has not been run). Adobe's CropAngle is believed to
-            // be the angle the *image* turns counter-clockwise, and our
-            // `straighten` is positive-clockwise, so it is negated here.
-            //
-            // Corroboration, not proof (2026-08-23): darktable's Lightroom
-            // importer negates it too — `data->pc.angle = -CropAngle` in
-            // `src/develop/lightroom.c`. So an independent implementation also
-            // treats Adobe's sign as opposite to its own internal one. That is
-            // evidence the negation is the right instinct; it is NOT a check of
-            // OUR convention, because it says nothing about how darktable's own
-            // angle relates to ours. Settling it properly needs one photo
-            // cropped here and opened there — and only that.
-            //
-            // If a round-trip ever shows a photo straightened the wrong way,
-            // this line is why.
-            out.push(("crs", "CropAngle", Some(format!("{:.4}", -angle))));
+            // Written as it is: JW compared the two apps (2026-10-11, #738) and
+            // Lightroom's Angle +5 turns the picture clockwise, which is what
+            // `straighten` +5 does now. (Before then the pipeline turned it the
+            // other way and this line negated; a sidecar from then holds
+            // CropAngle = -straighten, which reads back as the same picture.)
+            out.push(("crs", "CropAngle", Some(format!("{angle:.4}"))));
             out.push(("crs", "CropConstrainToWarp", Some("1".into())));
         }
     }
@@ -564,8 +553,7 @@ fn crs_to_json_key(local: &str) -> Option<&'static str> {
     }
     // Crop: collected under our key names, then converted by `convert_crs_crop`
     // once the whole file has been read — Right/Bottom are coordinates in
-    // Lightroom and insets here, and the angle's sign is flipped, so neither is
-    // a value that can be passed straight through.
+    // Lightroom and insets here, so they are not values that can be passed straight through.
     if let Some(k) = match local {
         "CropLeft" => Some("crop_left"),
         "CropTop" => Some("crop_top"),
@@ -603,9 +591,9 @@ fn convert_crs_crop(crs: &mut std::collections::BTreeMap<&'static str, f64>, has
             *v = v.clamp(0.0, 0.9);
         }
     }
-    // See the sign note on the writer.
+    // The angle has the same sign in both apps (see the note on the writer).
     if let Some(v) = crs.get_mut("straighten") {
-        *v = (-*v).clamp(-45.0, 45.0);
+        *v = v.clamp(-45.0, 45.0);
     }
 }
 
@@ -1346,12 +1334,26 @@ mod crop_interop_tests {
     }
 
     /// A straighten alone is a crop as far as Lightroom is concerned, and the
-    /// angle's sign is flipped (see the note on the writer).
+    /// angle is written as it is: +N turns the picture clockwise in both apps (#738).
     #[test]
     fn a_straighten_alone_still_writes_the_crop_block() {
         let x = fresh_sidecar(&cropped_state(r#"{"straighten":2.5}"#));
         assert!(x.contains(r#"crs:HasCrop="True""#), "{x}");
-        assert!(x.contains(r#"crs:CropAngle="-2.5000""#), "{x}");
+        assert!(x.contains(r#"crs:CropAngle="2.5000""#), "{x}");
+    }
+
+    /// #738: a sidecar written before the sign was matched to Lightroom's holds CropAngle = -(old straighten), which
+    /// under the new convention is exactly the straighten that gives the same picture.
+    #[test]
+    fn a_crop_angle_reads_back_as_the_same_straighten() {
+        let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
+        crs.insert("straighten", 5.0);
+        convert_crs_crop(&mut crs, Some(true));
+        assert!((crs["straighten"] - 5.0).abs() < 1e-9, "{crs:?}");
+        let mut old: std::collections::BTreeMap<&'static str, f64> = Default::default();
+        old.insert("straighten", -5.0); // the old code's file for an old +5
+        convert_crs_crop(&mut old, Some(true));
+        assert!((old["straighten"] + 5.0).abs() < 1e-9, "{old:?}");
     }
 
     /// Reading Lightroom's coordinates back gives our insets again — the pair
@@ -1364,7 +1366,7 @@ mod crop_interop_tests {
         crs.insert("crop_top", 0.2);
         crs.insert("crop_right", 0.75); // coordinate -> inset 0.25
         crs.insert("crop_bottom", 0.95); // coordinate -> inset 0.05
-        crs.insert("straighten", -2.5);
+        crs.insert("straighten", 2.5);
         convert_crs_crop(&mut crs, Some(true));
         assert!((crs["crop_left"] - 0.1).abs() < 1e-9, "{crs:?}");
         assert!((crs["crop_right"] - 0.25).abs() < 1e-9, "{crs:?}");
