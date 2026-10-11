@@ -176,7 +176,7 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
 - **Baseline exposure by ISO (#544)**: fitted on 17 R5 frames (`tools/lr-calibration/baseline_by_iso.py`,
   frames in `baseline_by_iso_frames.tsv`). Before, the EV that made our median match Lightroom's zeroed export was
   about +0.2 at ISO 125 to 200, 0 at ISO 100 (one usable frame), and -0.05 to -0.14 from ISO 400 up; after
-  `ISO_BASELINE` it is within 0.01 EV on 13 of the 16 frames with a usable median. **The fit is in-sample**: the same
+  `ISO_BASELINE` it is within 0.01 EV on 12 of the 16 frames with a usable median and within 0.1 on 15. **The fit is in-sample**: the same
   frames set the table's rows, so the residual says the rows read back, not that they predict a new frame. Open:
   ISO 6400 and the step between 200 and 400 (nothing measured; Lightroom's own table steps at 250); two outliers,
   `_T1A0257-2` (ISO 200, +0.09) and `_T1A6246-2` (ISO 12800, lens on, -0.27, where the lens gain at the centre is
