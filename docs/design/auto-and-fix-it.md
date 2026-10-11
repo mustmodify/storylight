@@ -233,6 +233,36 @@ condition (no gate catches 7 of the 9 with at most 1 wrong) the measure stops he
 enough, or what else could tell a stage frame from a daylight one (the hour of the shot, the brightest tenth's chroma and the sky share did
 not separate them by eye).
 
+#### The amounts (2026-10-11, #739): no fraction passes
+
+`examples/auto_wb.rs` (committed in f7bd65d and removed in the next commit) renders each of the 31 raws with the Auto WB export's eight sliders and
+only the white balance changed, at 256 px, and holds the render against Lightroom's Auto WB export (mean dE76 over the middle 60%). Two estimates
+of the light's colour, each made neutral by `color::white_balance_for_neutral` and then applied 50, 75 or 100% of the way: **grey** (mean linear
+colour of the mid-tone, low-chroma pixels) and **bright** (mean linear colour of the brightest tenth that is not clipped). The fraction scales the
+colour's log-ratio to grey, which is linear in mired (Wien's approximation), not the gains. b* is the middle 60%'s mean b* move from the as-shot
+render, against Lightroom's own (negative is cooler).
+
+| frame (gated) | LR b* move | dE as shot | grey 50 / 75 / 100 | grey b* at 100 | bright 50 / 75 / 100 | bright b* at 100 |
+|---|---|---|---|---|---|---|
+| _T1A6160-3 | -39.0 | 37.26 | 39.69 / 41.02 / 42.40 | +4.4 | 37.26 / 37.26 / 37.26 | 0.0 (refused) |
+| _T1A7405-5 | -13.7 | 18.14 | 16.03 / 15.05 / 14.14 | -5.2 | 14.62 / 13.23 / 12.36 | -8.4 |
+| _T1A7407 | -12.2 | 13.07 | 11.52 / 10.79 / 10.11 | -2.9 | 9.49 / 8.17 / 7.52 | -7.6 |
+| _T1A6246-4 | -8.5 | 20.70 | 21.34 / 22.05 / 22.97 | -0.9 | 19.96 / 19.89 / 20.01 | -3.8 |
+| _T1A7420 | -8.0 | 12.97 | 12.15 / 11.87 / 11.69 | -1.0 | 11.78 / 11.28 / 10.83 | -2.7 |
+| _T1A3445 | -7.8 | 11.96 | 10.34 / 9.60 / 8.91 | -3.0 | 12.04 / 12.09 / 12.13 | +0.1 |
+| _T1A6115-4 | +13.1 | 10.99 | 12.70 / 14.19 / 15.97 | +4.3 | 11.54 / 12.01 / 12.59 | +2.1 |
+| _T1A1081-2 (wrongly gated) | -8.1 | 15.19 | 17.24 / 18.78 / 20.62 | +2.0 | 15.19 / 15.19 / 15.19 | 0.0 (refused) |
+| _T1A7295 (wrongly gated) | -1.6 | 13.78 | 14.15 / 14.36 / 14.59 | -1.7 | 14.26 / 14.59 / 14.97 | -3.3 |
+| _T1A7251-3 (wrongly gated) | +2.8 | 10.18 | 10.64 / 10.93 / 11.24 | -1.0 | 11.51 / 12.28 / 13.12 | -4.4 |
+
+Over the 10 gated frames the mean dE as shot is 16.42; grey 16.58 / 16.86 / 17.26, bright 15.76 / 15.60 / 15.60. Either estimate improves 4 of the 10, and
+its b* move has Lightroom's sign on 7 (grey) or 6 (bright) of the 10. Against the Tech Lead's condition for the three wrongly gated frames (each
+no further from Lightroom's Auto WB export than as shot, and not moving the opposite way to Lightroom's small move): **no fraction of either
+estimate passes**. Grey makes 1081, 7295 and 7251 all worse at every fraction (and moves 1081 the wrong way); bright makes 7295 and 7251 worse
+and does not move 1081 at all (it refuses, as it does on 6160). On the frames JW cared about, bright at 100% lands warmer than Lightroom on
+7407 (-7.6 against -12.2) and grey cools 3445 (-3.0), but neither does both. Stop, as the todo says; nothing is built into Auto fix. The gate's
+threshold was fitted on these same 31 frames, so a gate that passed here would still be only JW's eye to confirm.
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across
