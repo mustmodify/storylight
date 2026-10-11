@@ -14,6 +14,7 @@ mod devtools;
 mod export;
 mod health;
 mod mcp;
+mod mcp_pipe;
 mod mutations;
 mod previews;
 mod process_lock;
