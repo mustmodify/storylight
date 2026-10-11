@@ -5985,6 +5985,16 @@
         ok("the Draft is in the main area (over thumb://)", !!draft && /req-50\.draft-1\.jpg/.test(decodeURIComponent(draft.src)), draft && draft.src);
         const cards = [...document.querySelectorAll("#hdr-panel .hdr-reg")];
         ok("every active region is listed with its share and tiles", cards.length === 2 && /50%/.test(cards[0].textContent) && /18 tiles/.test(cards[0].textContent) && /1 tile\b/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+        {
+          const t = $("hdr-sources-toggle");
+          const was = $("hdr-sources").getBoundingClientRect().width;
+          t.click();
+          ok("Hide sources gives the picture the sources column, and Show sources brings it back", was > 0 && $("hdr-sources").getBoundingClientRect().width === 0 && /Show sources/.test(t.textContent), `${was} ${t.textContent}`);
+          t.click();
+          ok("...and back", $("hdr-sources").getBoundingClientRect().width > 0 && /Hide sources/.test(t.textContent));
+        }
+        ok("the tab leads with one sentence and the problems, and the region list is behind All regions", /You only need this tab to fix a problem area/.test($("hdr-panel").textContent) && /What the automatic merge had trouble with/.test($("hdr-panel").textContent) && !!document.querySelector("#hdr-panel details.hdr-all summary") && /All regions \(2\)/.test(document.querySelector("#hdr-panel details.hdr-all summary").textContent), $("hdr-panel").textContent.slice(0, 300));
+        ok("regions are named by what they are, not by number", !/Region \d/.test(cards.map((c) => c.textContent).join(" ")) && cards.every((c) => /\d+(\.\d+)?%/.test(c.querySelector("b").textContent)), cards.map((c) => c.querySelector("b").textContent).join(" | "));
         ok("nothing is picked yet and the tab says so", hdrState.elig.selected === null && /No region picked yet/.test($("hdr-panel").textContent));
 
         // a click on the left of the picture is region 0: the map sends it
