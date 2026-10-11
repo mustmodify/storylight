@@ -992,7 +992,7 @@ mod tests {
         assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
-    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render";
+    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render cancel";
 
     fn tool_well_named(name: &str) -> bool {
         let parts: Vec<&str> = name.split('_').collect();
