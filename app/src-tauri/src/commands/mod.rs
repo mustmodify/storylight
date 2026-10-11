@@ -205,6 +205,11 @@ const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
 
+const TASK_CANCEL_AGENT: Agent = Agent {
+    about: "Stop a task Claude started (a render, a merge, a download, a sync), by the id its tool replied with. Only tasks Claude started: one the user started is theirs to stop. The task ends as cancelled; what it had finished stays. Says whether there was anything running to cancel.",
+    params: r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id, from the reply of the tool that started it."}},"required":["task"],"additionalProperties":false}"#,
+};
+
 const MODELS_LIST_AGENT: Agent = Agent {
     about: "The models Storylight uses for its AI features (the AI masks, face and people detection): for each its id, what it is for, its size in bytes, whether it is installed, and whether it ships with the app (`bundled`: nothing to download), plus the free space on the drive a download would use. Read this before offering a download: the sizes are real (the subject model is 224 MB).",
     params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
@@ -821,9 +826,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| {
             let id = c.msg.payload.get("task").and_then(Value::as_u64).ok_or("task (the task's id) is required")?;
+            if crate::mutations::actor_of(&c.msg.payload) == Actor::Assistant && !crate::tasks::started_by_assistant(id) {
+                return Err(format!("Task {id} was not started by Claude; only the user can cancel it."));
+            }
             Ok(Run::Done(json!({ "cancelled": crate::tasks::cancel(id) })))
         },
-        mcp: None,
+        mcp: Some(TASK_CANCEL_AGENT),
     },
 ];
 
@@ -994,7 +1002,7 @@ mod tests {
         assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
-    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render";
+    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render cancel";
 
     fn tool_well_named(name: &str) -> bool {
         let parts: Vec<&str> = name.split('_').collect();
