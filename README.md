@@ -211,8 +211,8 @@ are:
   decode + the GPU image pipeline that is the Develop engine), `ingest` (getting
   photos off a card safely), `catalog` (the SQLite state store + XMP sidecars),
   `library` (grouping a shoot into stacks, culling, quality scoring), `metrics`
-  (system-health sensing), `bus` (the message bus — a broadcast/subscribe
-  transport both the core and the UI ride), and `cli` (`slcli`, the same core
+  (system-health sensing), `bus` (the message bus — broadcasts for facts and
+  requests for work, both the core and the UI ride it), and `cli` (`slcli`, the same core
   driven headlessly).
 - **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
   the core, and — the one clever bit — composites a **native GPU window** inside
@@ -255,8 +255,10 @@ touches it; skip it unless you're building an album.
 - **Sharpness/quality scoring**: 0–4 per frame (0 worst, 4 best — the same
   report-card score the system-health metrics use, where 4 is an A and 0 an F),
   validated against hand-labelled examples, structured as a composite of
-  "issues" (the frame's score is its weakest issue) so more than sharpness can
-  be added later.
+  "issues" (the frame's score is its weakest issue): soft, blown, and, from the
+  person and face passes, subject-blown, face-dark/bright, face-darker-than-
+  background, face-uneven-light, face-soft and eyes-closed. It cannot see
+  expression, gesture or the moment.
 - The full **Basic develop panel** runs per-pixel in one WGSL shader, fed by a
   **GPU compute demosaic** (a few ms; the old CPU loop was ~950 ms). Edits
   persist per photo in the catalog and mirror to LR-compatible XMP sidecars.
@@ -264,12 +266,16 @@ touches it; skip it unless you're building an album.
   thread pool, keep running when you navigate away, stream partial results
   (stacks form on screen mid-scan), and are all visible in the header Tasks
   button. The design and the Lightroom research behind it: @docs/async.md.
-- **A message bus** (`crates/bus`) carries "what's happening in the system" as
-  broadcast/subscribe messages — alive only, no replay — that both Rust code and
-  the JS UI subscribe to. It's the transport behind JW's "everything is a
-  message" model (@docs/design/task-system.md §3); the grouping scan and task
-  registry are the first producers, and converting the rest of the actions to it
-  (then the throttle) is what's next. @docs/async.md "The message bus".
+- **A message bus** (`crates/bus`) has two modes. *Broadcasts* carry facts
+  ("what's happening in the system") to every subscriber, Rust code and the JS
+  UI alike — alive only, no replay. *Requests* carry work: one receiver per
+  topic does it and answers with a reply (`<topic>/done` or `/failed`). It's the
+  transport behind JW's "everything is a message" model
+  (@docs/design/task-system.md §3). User actions (flags, stack edits, names,
+  cover, order, Reset to drafts, Develop edits and more) are request receivers
+  in @app/src-tauri/src/mutations/ (the list of request topics is
+  @docs/design/messaging.md), and the health gate that paces background work is
+  built. @docs/async.md "The message bus".
 - **Culling basics**: click a stack to open a **drawer** (a bottom sheet — the
   collection grid stays visible and interactive above it, so dragging a photo
   out onto another stack works), arrow keys to move, P/X/U to pick/reject/
@@ -284,8 +290,9 @@ touches it; skip it unless you're building an album.
   neighbour-pixel blur. Encrisp is a second, spatially-adaptive dehaze
   (dark-channel-prior-style) alongside the original single-setting Dehaze. A
   256-bucket histogram runs as a GPU compute shader sharing the exact same
-  grading math as the display shader. Develop edits are undoable (Ctrl+Z),
-  kept per photo for the session even if you leave and come back.
+  grading math as the display shader. Develop edits are undoable (Ctrl+Z), with one
+  persisted history per photo in the catalog that survives restarts and that the
+  MCP `history_*` tools step too (@docs/design/messaging.md).
 
 ## What's known-unknown, or left undone
 
@@ -319,7 +326,8 @@ Be honest with yourself about these; they're where the dragons are.
   See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
   spec envisions; its cross-time merge only reaches ~8 minutes.
-- **UI state is in memory**: reopening returns to Home.
+- **UI state is mostly in memory**: the app opens on Home, and only the last
+  collection is remembered (@docs/app.md, "Home").
 - Quality thresholds are absolute and fitted to one collection — they'll want
   recalibration, and sensor noise inflates the sharpness metric on high-ISO
   frames.

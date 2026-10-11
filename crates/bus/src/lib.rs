@@ -1,12 +1,13 @@
-//! The message bus — Storylight's one broadcast/subscribe transport.
+//! The message bus — Storylight's one transport, with two modes: broadcasts
+//! (facts, one-to-many) and requests (work, one receiver and a reply).
 //!
 //! JW's model (design `task-system.md` §3, "everything is a message"): work and
 //! status are expressed as **messages that are published and reacted to**, not
 //! as blocking calls that await a return value. A publisher emits a message; any
 //! number of subscribers — Rust code *and* the JS UI — react to it. Nobody
-//! awaits anybody. This is the substrate that the fan-out/completion accounting
-//! (§5) and the scheduler's throttle (§7) will later plug into; on its own it is just
-//! the transport.
+//! awaits anybody. User actions are request receivers in
+//! `app/src-tauri/src/mutations/` (topics listed in `docs/design/messaging.md`);
+//! the health gate (§7) is built on top of it.
 //!
 //! ## What it is, precisely
 //!

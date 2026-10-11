@@ -139,7 +139,7 @@ should be acknowledged so nobody tries:
 An earlier design summary (from a pre-2026-08-09 session, not in the repo) defined Action as `image + params → image`
 (rotate, dehaze, saturation…). **That describes a destructive editor
 Storylight deliberately isn't.** Verified in code: rotation is applied in the
-display shader (`display.wgsl:70`, "rotated images cost nothing to display");
+display shader (`display.wgsl`, "rotated images cost nothing to display");
 dehaze/exposure/contrast and the whole Basic panel are shader uniforms pushed
 into the `Viewport` (`main.rs` `apply_edit`/`set_params`). Changing dehaze is a
 number handed to the GPU and a ~0.5 ms redraw — **not a job at all.** It never
@@ -550,7 +550,8 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 > trickle at orange, and wait at red with no time limit (the C5/O4 floor was
 > removed by JW 2026-08-23; a 15-minute banner explains the hold instead),
 > publishing `job.throttle.waiting` / `job.throttle.started`. It throttles the `run_job` chores
-> (sharpness, EXIF read, image stats, import) today. Still the scheduler pass: the **AIMD cap** on an
+> (sharpness, EXIF read, image stats, post-import analysis) today; import is an Action, paced
+> (`tasks::pace`), not a gated chore. Still the scheduler pass: the **AIMD cap** on an
 > endogenous signal (O2/O3), per-resource **queues** with an action lane, and
 > mid-flight cooperative throttling of the interactive grouping scan (§6). Metric
 > thresholds are still the placeholders above (#47).
@@ -680,7 +681,7 @@ it touches updated in the same commit.
 
 1. ~~`busy_timeout` + a read connection split on the catalog (§7).~~ **Built
    2026-08-15.** Writes keep the single `Mutex<Connection>`; reads use a
-   read-only connection pool (`Catalog::read`); `busy_timeout` set on every
+   read-only connection pool (the private `Catalog::reader()`); `busy_timeout` set on every
    connection. The single-writer *thread* (#18) was not built — writes still
    commit on the caller's thread under the mutex; revisit only if measured.
 2. ~~**The 0–4 frame-score remap** (§10).~~ **Built 2026-08-09.**
@@ -722,7 +723,7 @@ unified behind `tasks::run_job` — `docs/async.md`).
 | 2 | Mid-flight cleanup required (via `Drop`) | JW (need) / this session (Drop) | `rawler` panics, not `Err`; an explicit cleanup path doesn't run on panic, Drop does | A cheaper cooperative-cleanup path that's panic-safe |
 | 3 | Actions / DataProducts split | JW (**not firm**) | Different safety contracts; tells you what's hard (mutation ordering) vs free (pure recompute) | Enough real cases don't fit that the split costs more than it clarifies |
 | 4 | + Reconciliation as a third contract | this session | Idempotent-but-mutating (sidecar seeding, LR interop) fits neither box | A cleaner two-box framing that absorbs it |
-| 5 | Mutations are not `image→params→image` | this session | Verified: rotate/dehaze/etc. are shader uniforms, not jobs (`display.wgsl:70`, `apply_edit`) | A destructive-edit feature that genuinely produces new pixel files at edit time |
+| 5 | Mutations are not `image→params→image` | this session | Verified: rotate/dehaze/etc. are shader uniforms, not jobs (`display.wgsl`, `apply_edit`) | A destructive-edit feature that genuinely produces new pixel files at edit time |
 | 6 | Everything-is-a-message tree; no fork-join | JW | Parents that await children deadlock a bounded pool | — (JW's model; mechanism confirmed against code) |
 | 7 | Merge/accumulate via `ScanBuffer`, not a return queue | this session | Neither forking nor a return queue avoids a waiting parent; the accumulator does, and streams partials (principle 1) | — |
 | 8 | Two wrappers (lifecycle + fan-out) | this session | Kinds multiply, machinery shouldn't; 3 contracts → 2 code paths | A kind needs a third code path that can't be an option on the two |
@@ -742,7 +743,7 @@ unified behind `tasks::run_job` — `docs/async.md`).
 | 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
 | 23 | Message bus is a leaf crate (`crates/bus`), alive-only, RAII subscriptions, drop-on-flood, one dispatcher thread | this session (JW asked for "broadcast/subscribe, alive messages only, JS + backend subscribers") | A leaf crate keeps it below all subsystems (finding #36 can't bite); alive-only matches #1/#9 (no durable queue); non-blocking publish serves principle 1, bounded drop-on-flood serves principle 2 | A measured need for at-least-once delivery or replay (would force a durable log — reopens #1); or the wire shape (`{topic, payload, origin}`) proving too thin once real reactors exist |
 | 24 | `Actor::Assistant` + a `SeqId` seam threaded through the flag write; MCP `update_frame` mints/threads a sequence, "create one if it isn't set" | JW (add actor + "get a sequence id if it isn't set") / this session (shape) | Attribution + a chaining/cancellation id (§5/§6) belong on a mutation from the start, so the completion layer is threaded not retrofitted; a reversible flag is the safe first write to carry them | The audit contract — where actor/seq are actually *stored*, and whether MCP writes need confirm/undo — lands differently; the type or its home (`crates/catalog`) could move |
-| 25 | **No chores at red, ever** — the throttle holds a chore at red with no time limit (the review's C5/O4 forward-progress floor, built as "admit after 20 s", is removed); after 15 min of continuous red with a chore waiting, a dismissable banner says background work is on hold (2026-08-23) | JW (rule + banner text) / this session (per-resource red clock, `redNotice` on `health://tick`) | Running at red makes a struggling machine worse — principles 1–2; another app's bad behaviour is not a reason to break them. Telling the user beats a silent escape hatch | JW deciding a specific chore must progress even at red — reclassify that task (e.g. import as an action), not a global floor |
+| 25 | **No chores at red, ever** — the throttle holds a chore at red with no time limit (the review's C5/O4 forward-progress floor, built as "admit after 20 s", is removed); after 15 min of continuous red with a chore waiting, a dismissable banner says background work is on hold (2026-08-23) | JW (rule + banner text) / this session (per-resource red clock, `redNotice` on `health://tick`) | Running at red makes a struggling machine worse — principles 1–2; another app's bad behaviour is not a reason to break them. Telling the user beats a silent escape hatch | JW deciding a specific chore must progress even at red — reclassify that task as an action (import already is one, paced by `tasks::pace`), not a global floor |
 
 ---
 
@@ -847,4 +848,7 @@ pool (#42, 2026-08-15), one-transaction `set_flag` (#44, 2026-08-15), and the
 merge weld (#43, 2026-08-16: the UI's stack actions go through
 `library_update_stack`, a write plus a cheap `read_stacks`, no clustering; the old
 `library_merge_groupings` / `library_split_grouping` commands ended in a full
-`library_scan`; all of them are gone now, replaced by the `stack.set` request).
+`library_scan`; all of them are gone now, replaced by the `stack.set` request). Not gone, and flagged for
+deletion by the 2026-08-30 audit: `library_new_stack` and `library_dissolve_stack`
+(`library_cmds.rs`) have no UI caller, write the catalog directly and leave no
+undo entry.

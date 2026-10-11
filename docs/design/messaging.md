@@ -4,7 +4,7 @@ Status (2026-08-23): **flags, stack edits, stack/single names, collection cover,
 Reset to drafts and Develop edits are requests and undoable** (Develop with one
 history per photo). Not yet tried in the running app. Labels still to move once
 they have a UI setter (today they only arrive from sidecars). Code: `crates/bus` (Requests),
-`app/src-tauri/src/mutations/`, schema v13 (`crates/catalog/src/schema.rs`).
+`app/src-tauri/src/mutations/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
 
 ## Why this exists
 
@@ -33,16 +33,23 @@ into the dev store when developer mode is on. A **span** is the gap between two
 of a command's log events, a **hop** the gap between a span's end and the next
 span's start: docs/design/command-timing.md.
 
-Every message has an `id` (v4 GUID). A request's reply goes to the sender that
-waits for it over a private channel (reliable), and is also broadcast so the
-log and the Ctrl+Shift+M panel see it.
+Every message has an `id` (v4 GUID). A reply is handed to the dispatcher
+whatever the backlog (`deliver`), so it is never dropped even when broadcasts
+are (best-effort). It goes to a Rust sender that waits (`call`) over a private
+channel, and is also broadcast so the UI, the log and the Ctrl+Shift+M panel see
+it.
 
 - **Rust:** `bus().receive(topic, handler)` registers the receiver (a second
   receiver for the same topic panics at startup — a wiring bug).
   `bus().request(msg)` sends; `bus().call(msg, timeout)` sends and waits.
 - **JS:** `Bus.request(topic, payload)` returns a promise of the reply. Under
-  it, `bus_request` is a *synchronous* Tauri command (they run in call order,
-  which is what keeps P-then-X in order) and `bus_await` collects the reply.
+  it, `bus_request` (@app/src-tauri/src/bus_bridge.rs) is a *synchronous* Tauri
+  command (they run in call order, which is what keeps P-then-X in order) that
+  only queues the request under a UUID the UI mints. The promise settles when
+  the bridged `<topic>/done` or `<topic>/failed` broadcast arrives; no reply in
+  10 s is logged, none in 60 s rejects (`ui/bus.js`). Nothing waits in Rust (the
+  old `bus_await` is deleted). Rust's `bus().call` (a private reply channel) is
+  only for callers that must wait, such as MCP tools: CONTRIBUTING.md §6b.
 - **MCP** tools send the same requests the UI does (`photo_flag_set` →
   `photo.flag.set`), so there is one code path per change.
 

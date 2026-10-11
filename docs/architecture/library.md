@@ -97,9 +97,12 @@ score and the overall score are **decimals on 0.0 (worst) .. 4.0 (best)** (`f32`
 — scores get computed continuously, "4.0 less 0.1 per…", so an integer would
 lose the fractions) — the same report-card scale as the `crates/metrics` health
 scores (4 = an A, 0 = an F) — and the frame's score is its **lowest** issue
-score (the weakest link), or 4.0 when it has no issues. Adding exposure,
-closed-eyes, or composition later is a one-line push into that vec, and the
-score + UI badge fold it in automatically.
+score (the weakest link), or 4.0 when it has no issues. The issue kinds today are `soft`, `blown`, and the
+person/face kinds `subject-blown`, `face-dark`, `face-bright`,
+`face-darker-than-background`, `face-uneven-light`, `face-soft` and
+`eyes-closed` (`issues_in` / `subject_issues` in @crates/library/src/lib.rs); a
+new one is a one-line push into that vec, and the score + UI badge fold it in
+automatically.
 
 Sharpness itself is **variance of Laplacian on the camera preview** (not the
 grid thumbnail — a frame can look crisp small yet be soft enlarged), scored by
@@ -219,5 +222,5 @@ The full model (and the Lightroom research behind it): @docs/async.md.
 - Collections are folders + catalog rows; there is no collection *split*, only
   event and stack splits (@docs/architecture/data.md).
 - Grouping's pass-2 merge only reaches ~8 minutes in time.
-- Library view state is in memory; reopening lands on Home (@ui/main.js
-  `showHome` at startup), not the collection you had open.
+- Library view state is mostly in memory: the app opens on Home and the first
+  Library visit reopens the last collection (@docs/app.md, "Home").

@@ -24,8 +24,10 @@ the Storylight repo.
   within a collection. Never guess ids - list first.
 - **Scores** are one 0-4 report-card scale: 4 A, 3 B, 2 C, 1 D, below 0.7 F.
   **3.0 / B is healthy** - don't treat anything under an A as a problem.
-  - *acceptability* = "is this frame usable?" - its weakest issue (today:
-    sharpness and blown highlights). This is what `min_score` filters on. Its thresholds are fitted
+  - *acceptability* = "is this frame usable?" - its weakest issue: sharpness, blown
+    area, and (from the person and face passes) the main person's and face's
+    light and sharpness, and closed eyes. It cannot see expression, gesture or the
+    moment. `frame_analysis_get` says why a frame got its grade. This is what `min_score` filters on. Its thresholds are fitted
     to detailed subjects: fog, haze, sky, and shallow depth of field or a blurred
     foreground can grade D/F while the subject is sharp. Judge with your eyes.
     Blown highlights are judged on the raw once it has been checked (every colour
@@ -95,7 +97,9 @@ Tags only exist after the collection has been opened in the app once.
    moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame stack can
    take a minute), so rank the stacks you care about, not all of them.
 3. **Check finalists.** `frame_metrics_get` on the chosen filenames. Its
-   acceptability grade is sharpness-only and **misreads two kinds of photo**:
+   acceptability grade is its weakest issue (sharpness, blown area, the main
+   person's and face's light and sharpness; `frame_analysis_get` names the issue
+   behind a grade), and it **misreads two kinds of photo**:
    low-texture scenes (fog, haze, sky) and **shallow depth of field or shots
    through a crowd** (the blurred foreground drags it down) - sharp frames
    grade D/F. When a grade is in doubt, look: `crop_get` on the eyes or the
