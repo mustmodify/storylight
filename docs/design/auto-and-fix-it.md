@@ -197,6 +197,42 @@ sliders on every render). The estimate is a grey world over the mid-tone, low-ch
   the pairs file): by eye, the big Lightroom moves are the dark indoor and stage frames at ISO 1600 to 12800; the chroma and sky facts did
   not separate them (not fitted).
 
+### The gate for a partial cooling (2026-10-11, #739)
+
+JW judged the side by side (as shot next to Lightroom's Auto WB) on the 9 frames where Lightroom moved Temp by 1000 K or more: Lightroom's
+version good or better on 6160, 7420, 7405; fine either way on 6246, 6115, 4883; too cool on 3152 and 7407; still too warm on 3445. So: cool the
+dark, high-ISO indoor and stage frames, by less than Lightroom does, and leave every other frame as shot. The measure, on the same 31 pairs (no
+build): which frames could a gate of ISO and darkness (mean stops from middle grey of the neutral render) let through?
+
+| gate | gated | of the 9 big moves | of the 7 that Lightroom cooled | wrongly let through |
+|---|---|---|---|---|
+| ISO 1600 or more AND mean stops -1.6 or darker | 10 | 7 | 6 | 3 |
+| ISO 1600 or more only | 12 | 8 | 7 | 4 |
+| ISO 2000 or more AND stops -2.5 or darker | 2 | 1 | 0 | 1 |
+
+Tightening past -1.6 stops loses hits faster than it drops wrong ones; no ISO or stops threshold reaches 7 of the 9 with at most 1 wrong.
+The best gate's 10 frames (a wrong one is a frame where Lightroom moved Temp by under 1000 K):
+
+| frame | ISO | stops | Lightroom Temp (K) | |
+|---|---|---|---|---|
+| _T1A6160-3 | 12800 | -2.26 | 7300 to 2850 | hit |
+| _T1A3445 | 8000 | -1.69 | 6500 to 4550 | hit |
+| _T1A7407 | 1600 | -3.57 | 4050 to 2950 | hit |
+| _T1A7420 | 2500 | -2.05 | 4350 to 3250 | hit |
+| _T1A6246-4 | 12800 | -2.24 | 6100 to 5050 | hit |
+| _T1A7405-5 | 2000 | -2.43 | 4050 to 3000 | hit |
+| _T1A6115-4 | 12800 | -3.11 | 5200 to 6500 | hit (Lightroom warmed it; JW: both fine) |
+| _T1A1081-2 | 8000 | -2.38 | 3350 to 2850 | wrong (-500 K) |
+| _T1A7295 | 6400 | -4.02 | 4000 to 3650 | wrong (-350 K) |
+| _T1A7251-3 | 12800 | -2.24 | 4350 to 4500 | wrong (+150 K) |
+
+Missed: _T1A3152 (ISO 4000, stops -0.24; Lightroom -1200 K, and JW found it too cool) and _T1A4883-2-2 (ISO 160, stops +0.31, Lightroom
++1400 K; JW: fine either way). The darkness number cannot see 3152, but JW does not want 3152 cooled that far anyway.
+The three wrong ones are frames where Lightroom moved little; an estimate that moves them little too costs little. By the todo's stop
+condition (no gate catches 7 of the 9 with at most 1 wrong) the measure stops here until the Tech Lead decides whether this gate is good
+enough, or what else could tell a stage frame from a daylight one (the hour of the shot, the brightest tenth's chroma and the sky share did
+not separate them by eye).
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across
