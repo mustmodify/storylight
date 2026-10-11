@@ -56,9 +56,126 @@ use serde_json::{json, Value};
 /// namespace, so it is not affected by the MSIX %APPDATA% redirection.
 const PIPE: &str = r"\\.\pipe\storylight-mcp";
 
+/// The one program the relay will talk to: the Storylight app. Matched by file name, so a build in any folder works.
+const SERVER_EXE: &str = "storylight.exe";
+
+/// Who answers the pipe (#394). Opening a pipe by name connects to whoever created it, so before a request goes anywhere
+/// the relay asks Windows which process is on the other end: it must be `storylight.exe`, run by the user the relay runs
+/// as. Anything else could read the session's tool calls and write its replies.
+#[cfg(windows)]
+mod server_check {
+    use std::fs::File;
+    use std::os::windows::io::AsRawHandle;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// `Ok` when the process serving `file` (a pipe the relay opened) is a program named `expected_exe`, run by the user
+    /// this process runs as.
+    pub fn check(file: &File, expected_exe: &str) -> Result<(), String> {
+        let pipe = HANDLE(file.as_raw_handle() as _);
+        let mut pid = 0u32;
+        unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.map_err(|e| format!("could not tell which program answers the pipe ({e})"))?;
+        let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map(Owned)
+            .map_err(|e| format!("could not look at the program that answers the pipe (process {pid}: {e})"))?;
+        let image = image_name(server.0)?;
+        let name = std::path::Path::new(&image).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !name.eq_ignore_ascii_case(expected_exe) {
+            return Err(format!("the program answering the pipe is {name}, not {expected_exe}"));
+        }
+        if user_of(server.0)? != user_of(unsafe { GetCurrentProcess() })? {
+            return Err(format!("{name} (process {pid}) answers the pipe but runs as another user"));
+        }
+        Ok(())
+    }
+
+    /// Closes the handle when it goes out of scope.
+    struct Owned(HANDLE);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The full path of the program a process runs.
+    fn image_name(process: HANDLE) -> Result<String, String> {
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+            .map_err(|e| format!("could not read the name of the program that answers the pipe ({e})"))?;
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+
+    /// The SID (as bytes) of the user a process runs as.
+    fn user_of(process: HANDLE) -> Result<Vec<u8>, String> {
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(|e| format!("could not read who runs the program that answers the pipe ({e})"))?;
+        let token = Owned(token);
+        let mut buf = vec![0u8; 512];
+        let mut needed = 0u32;
+        unsafe { GetTokenInformation(token.0, TokenUser, Some(buf.as_mut_ptr() as _), buf.len() as u32, &mut needed) }
+            .map_err(|e| format!("could not read who runs the program that answers the pipe ({e})"))?;
+        let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+        let len = unsafe { GetLengthSid(sid) } as usize;
+        Ok(unsafe { std::slice::from_raw_parts(sid.0 as *const u8, len) }.to_vec())
+    }
+}
+
 const APP_DOWN: &str = "Storylight is not running. Open the Storylight app and try \
     again — the tools live in the running app; this relay stays connected and reaches \
     them the moment it is up.";
+
+/// Reads the app's pipe without sitting in a blocking read (#394, found while testing it). On Windows a read that is waiting
+/// on a pipe handle holds up every write on the same handle, a duplicate included, so a `notifications/cancelled` written
+/// while the relay waits for a reply would stay stuck until the reply came and the cancel would be useless. This asks first
+/// how many bytes are waiting (`PeekNamedPipe`, which returns at once) and reads only those, napping 1 ms and then up to
+/// 20 ms between looks. A pipe the app has closed reads as the end of input.
+#[cfg(windows)]
+mod pipe_read {
+    use std::fs::File;
+    use std::io::{self, Read};
+    use std::os::windows::io::AsRawHandle;
+    use std::time::Duration;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::PeekNamedPipe;
+
+    pub struct PipeReader(pub File);
+
+    impl Read for PipeReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let mut nap = Duration::from_millis(1);
+            loop {
+                let mut waiting = 0u32;
+                if unsafe { PeekNamedPipe(HANDLE(self.0.as_raw_handle() as _), None, 0, None, Some(&mut waiting), None) }.is_err() {
+                    return Ok(0);
+                }
+                if waiting > 0 {
+                    return (&self.0).read(buf);
+                }
+                std::thread::sleep(nap);
+                nap = (nap * 2).min(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// What to tell the caller when no request got through: the app is not running, or something else holds its pipe.
+fn down_text(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        e.to_string()
+    } else {
+        APP_DOWN.to_string()
+    }
+}
 
 /// Fallback answer to `tools/list` while the app is down. The app's `tools()`
 /// parses this same file, so there is one definition of every tool, not two. Used
@@ -137,8 +254,15 @@ impl Pipe {
                 Err(e) => return Err(e),
             }
         };
+        // Whoever created the name answered; make sure it is the app, run by this user, before anything is sent.
+        #[cfg(windows)]
+        server_check::check(&file, SERVER_EXE).map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, format!("Storylight's MCP pipe is served by the wrong program, so nothing was sent: {why}.")))?;
         let writer = file.try_clone()?;
-        Ok(Pipe::new(Box::new(BufReader::new(file)), Box::new(writer)))
+        #[cfg(windows)]
+        let reader: Box<dyn BufRead + Send> = Box::new(BufReader::new(pipe_read::PipeReader(file)));
+        #[cfg(not(windows))]
+        let reader: Box<dyn BufRead + Send> = Box::new(BufReader::new(file));
+        Ok(Pipe::new(reader, Box::new(writer)))
     }
 
     /// Send one request line and read its single reply line (returned with its
@@ -264,8 +388,8 @@ fn cli(args: &[String]) -> i32 {
             let mut pipe = None;
             let raw = match forward(&mut pipe, &req.to_string(), &Pipe::connect) {
                 Ok(r) => r,
-                Err(_) => {
-                    eprintln!("{APP_DOWN}");
+                Err(e) => {
+                    eprintln!("{}", down_text(&e));
                     return 3; // distinct from a tool error, so a script can tell them apart
                 }
             };
@@ -479,7 +603,7 @@ fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect
                                 }));
                             }
                         }
-                        Err(_) => match method.as_str() {
+                        Err(e) => match method.as_str() {
                             "tools/list" => {
                                 owes_refresh.store(true, SeqCst);
                                 reply(&mut out, &id, json!({ "tools": fallback_tools() }));
@@ -487,10 +611,10 @@ fn relay_with(input: impl BufRead, mut out: Out, connect: std::sync::Arc<Connect
                             // A tool call while down is tool output, not a protocol error,
                             // so the model reads the reason and can retry once the app is up.
                             "tools/call" => reply(&mut out, &id, json!({
-                                "content": [{ "type": "text", "text": APP_DOWN }],
+                                "content": [{ "type": "text", "text": down_text(&e) }],
                                 "isError": true
                             })),
-                            _ => error(&mut out, &id, -32603, APP_DOWN),
+                            _ => error(&mut out, &id, -32603, &down_text(&e)),
                         },
                     }
                 }));
@@ -681,6 +805,68 @@ mod tests {
         }
         drop(tx);
         relay.join().unwrap();
+    }
+
+    /// #394: the relay talks only to `storylight.exe` run by its own user. A pipe served by this test program is the right
+    /// user and the wrong program, until the program is named for what it is.
+    #[cfg(windows)]
+    #[test]
+    fn mcp_pipe_server_must_be_the_named_program_run_by_the_same_user() {
+        use std::os::windows::io::FromRawHandle;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let name = format!(r"\\.\pipe\storylight-relay-check-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let server = unsafe { CreateNamedPipeW(PCWSTR(wide.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 4, 4096, 4096, 0, None) };
+        let _server = unsafe { std::fs::File::from_raw_handle(server.0 as _) };
+        let client = OpenOptions::new().read(true).write(true).open(&name).unwrap();
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(server_check::check(&client, &me), Ok(()), "this program, this user");
+        assert_eq!(server_check::check(&client, &me.to_uppercase()), Ok(()), "file names do not differ by case");
+        let e = server_check::check(&client, SERVER_EXE).unwrap_err();
+        assert!(e.contains(&me) && e.contains(SERVER_EXE), "it says who answered and who was expected: {e}");
+    }
+
+    /// #394: a line written to the app while the relay waits for a reply goes out at once (a `notifications/cancelled`
+    /// for the request being waited on), instead of waiting behind the read.
+    #[cfg(windows)]
+    #[test]
+    fn mcp_pipe_a_write_is_not_held_up_by_the_read_that_waits_for_the_reply() {
+        use std::os::windows::io::FromRawHandle;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let name = format!(r"\\.\pipe\storylight-relay-duplex-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let server = unsafe { CreateNamedPipeW(PCWSTR(wide.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 4, 4096, 4096, 0, None) };
+        let server = unsafe { std::fs::File::from_raw_handle(server.0 as _) };
+        let app = std::thread::spawn(move || {
+            let _ = unsafe { ConnectNamedPipe(windows::Win32::Foundation::HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&server) as _), None) };
+            let mut lines = BufReader::new(&server);
+            let mut request = String::new();
+            lines.read_line(&mut request).unwrap();
+            let mut cancel = String::new();
+            lines.read_line(&mut cancel).unwrap(); // the cancel arrives while the "tool" is still running
+            (&server).write_all(b"{\"id\":1}\n").unwrap();
+            (request, cancel)
+        });
+        let file = OpenOptions::new().read(true).write(true).open(&name).unwrap();
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(file.try_clone().unwrap()));
+        let mut pipe = Pipe::new(Box::new(BufReader::new(pipe_read::PipeReader(file))), Box::new(writer.lock().unwrap().try_clone().unwrap()));
+        let cancel_writer = writer.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cancel_writer.lock().unwrap().write_all(b"cancel\n").unwrap();
+        });
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(pipe.request("request"));
+        });
+        let reply = answer.recv_timeout(std::time::Duration::from_secs(5)).expect("the cancel was held up by the read that waits for the reply").unwrap();
+        assert_eq!(reply, "{\"id\":1}\n");
+        canceller.join().unwrap();
+        assert_eq!(app.join().unwrap(), ("request\n".to_string(), "cancel\n".to_string()));
     }
 
     #[test]

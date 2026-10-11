@@ -5322,6 +5322,7 @@ name = "storylight-mcp"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "windows 0.61.3",
 ]
 
 [[package]]

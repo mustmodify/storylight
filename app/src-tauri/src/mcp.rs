@@ -16,7 +16,7 @@
 //! needs a relay that reads the pipe on its own thread and routes lines by id
 //! (replies to the waiting request, id-less lines to stdout): todo #241's scope.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -3377,51 +3377,48 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
 /// whole life, so each connection gets its own thread while the loop goes
 /// straight back to accepting.
 /// A pipe-creation failure is not fatal: the feature goes dark and we back off.
+///
+/// The pipe is open to this user and SYSTEM only, and the first instance is made as the first of its name (#394): a name
+/// another process already holds is refused (and said so in the log, once) instead of joined. The next instance is made
+/// before the connected one is handed off, so the name always has a listener and nobody can take it in a gap.
 #[cfg(windows)]
 pub fn serve_pipe(ctx: McpCtx) {
     use std::os::windows::io::FromRawHandle;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
-    // PIPE_ACCESS_* live under Storage::FileSystem (as in uistate.rs); the pipe
-    // TYPE/MODE flags live under System::Pipes.
-    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-    use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::ConnectNamedPipe;
     // Must match crates/mcp-proxy. NT object namespace — not %APPDATA%-redirected.
-    const PIPE_NAME: PCWSTR = w!(r"\\.\pipe\storylight-mcp");
+    const PIPE_NAME: &str = r"\\.\pipe\storylight-mcp";
 
     crate::applog::sys("MCP pipe server starting");
+    let (mut first, mut warned) = (true, false);
+    let mut listening: Option<HANDLE> = None;
     loop {
-        let handle = unsafe {
-            CreateNamedPipeW(
-                PIPE_NAME,
-                PIPE_ACCESS_DUPLEX,
-                // Local relays only; the pipe is never meant to be reached over SMB.
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                65536,
-                65536,
-                0,
-                None,
-            )
+        let handle = match listening.take() {
+            Some(h) => h,
+            None => match crate::mcp_pipe::create_instance(PIPE_NAME, first) {
+                Ok(h) => {
+                    (first, warned) = (false, false);
+                    h
+                }
+                Err(e) => {
+                    if !warned {
+                        warned = true;
+                        crate::applog::warn(
+                            "sys",
+                            &format!("MCP is off: the pipe {PIPE_NAME} could not be made ({e}). If another program already holds that name, close it; trying again every 5 s"),
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    continue;
+                }
+            },
         };
-        if handle == INVALID_HANDLE_VALUE {
-            crate::applog::warn(
-                "sys",
-                &format!("MCP pipe unavailable: {}", std::io::Error::last_os_error()),
-            );
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            continue;
-        }
         // Block until the relay connects. ERROR_PIPE_CONNECTED (a client that
         // raced in) is success, so we ignore the result like the UI pipe does.
         let _ = unsafe { ConnectNamedPipe(handle, None) };
+        listening = crate::mcp_pipe::create_instance(PIPE_NAME, false).ok();
         // Own the handle as a std File for line-framed JSON-RPC I/O; dropping it
-        // when the client disconnects closes this instance. The loop makes the
-        // next instance as soon as this one is handed off, so a client arriving
-        // in that gap finds none or a busy one; the relay retries briefly.
+        // when the client disconnects closes this instance.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
         let conn_ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
@@ -3433,14 +3430,24 @@ pub fn serve_pipe(ctx: McpCtx) {
     }
 }
 
-/// Serve one connected client: JSON-RPC, one object per line, until EOF.
+/// Serve one connected client: JSON-RPC, one object per line, until EOF, an oversize line, or the connection has been
+/// idle for [`crate::mcp_pipe::IDLE_LIMIT`].
 #[cfg(windows)]
 fn serve_conn(file: std::fs::File, ctx: &McpCtx) {
+    serve_conn_idle(file, ctx, crate::mcp_pipe::IDLE_LIMIT);
+}
+
+/// [`serve_conn`] with its own idle limit (a test uses a short one).
+#[cfg(windows)]
+fn serve_conn_idle(file: std::fs::File, ctx: &McpCtx, limit: std::time::Duration) {
     let writer = match file.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
-    serve_lines(std::io::BufReader::new(file), writer, ctx);
+    let idle = Arc::new(crate::mcp_pipe::Idle::new());
+    // The reader never waits inside a read (see PipeReader): a reply written from a call thread is not held up by it.
+    let reader = std::io::BufReader::new(crate::mcp_pipe::PipeReader::new(&file, Some((&idle, limit))));
+    serve_lines_watched(reader, writer, ctx, &idle);
 }
 
 /// One reply, as one line, under the writer's lock (calls running side by side answer in whatever order they
@@ -3461,12 +3468,29 @@ fn write_line<W: Write>(writer: &std::sync::Mutex<W>, reply: &Value) -> bool {
 /// sides (an older app reads the line after the call and ignores it as an unknown notification). When the
 /// client goes, every call still running is cancelled.
 fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx) {
+    serve_lines_watched(reader, writer, ctx, &Arc::new(crate::mcp_pipe::Idle::new()));
+}
+
+/// [`serve_lines`] that tells `idle` what the client is doing (a line arrived, a call started or ended). A line longer than
+/// [`crate::mcp_pipe::MAX_LINE`] ends the connection (#394).
+fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx, idle: &Arc<crate::mcp_pipe::Idle>) {
     use std::sync::{Arc, Mutex};
     let writer = Arc::new(Mutex::new(writer));
     let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
     let mut warned_no_id = false;
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
+    for line in crate::mcp_pipe::capped_lines(reader, crate::mcp_pipe::MAX_LINE) {
+        let line = match line {
+            Ok(line) => line,
+            Err(e) => {
+                match e.kind() {
+                    std::io::ErrorKind::InvalidData => crate::applog::warn("sys", &format!("MCP: a client was dropped: {e}")),
+                    std::io::ErrorKind::TimedOut => crate::applog::sys(&format!("MCP: closed a connection that was {e}")),
+                    _ => {}
+                }
+                break;
+            }
+        };
+        idle.touch();
         if line.trim().is_empty() {
             continue;
         }
@@ -3516,7 +3540,8 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
                     crate::tasks::register_cancel(task.id(), flag.clone());
                     task
                 });
-                let (writer, running, ctx) = (writer.clone(), running.clone(), ctx.clone());
+                let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
+                idle.call_started();
                 let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
                     running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
@@ -3534,8 +3559,10 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
                         let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
                         let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
                     }
+                    idle_call.call_ended();
                 });
                 if let Err(e) = spawned {
+                    idle.call_ended();
                     crate::applog::warn("sys", &format!("MCP call thread failed: {e}"));
                 }
             }
@@ -3561,6 +3588,71 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #394: a pipe connection that sends nothing is closed after the idle limit, but not while a call of its own is running.
+    #[cfg(windows)]
+    #[test]
+    fn an_idle_pipe_connection_is_closed_but_not_while_a_call_runs() {
+        use std::io::BufRead;
+        use std::os::windows::io::FromRawHandle;
+        use std::time::Duration;
+        use windows::Win32::System::Pipes::ConnectNamedPipe;
+        let dir = std::env::temp_dir().join(format!("sl-mcp-idle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let name = format!(r"\\.\pipe\storylight-mcp-test-idle-{}", std::process::id());
+        let raw = crate::mcp_pipe::create_instance(&name, true).unwrap().0 as isize;
+        let server = std::thread::spawn(move || {
+            let h = windows::Win32::Foundation::HANDLE(raw as _);
+            let _ = unsafe { ConnectNamedPipe(h, None) };
+            let file = unsafe { std::fs::File::from_raw_handle(h.0 as _) };
+            serve_conn_idle(file, &ctx, Duration::from_millis(400));
+        });
+        // The whole exchange runs on a thread so a hang fails the test instead of stalling it.
+        let stage = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let at = stage.clone();
+        let exchange = std::thread::spawn(move || {
+            let mut conn = std::io::BufReader::new(std::fs::OpenOptions::new().read(true).write(true).open(&name).unwrap());
+            let mut say = |conn: &mut std::io::BufReader<std::fs::File>, line: &str| writeln!(conn.get_mut(), "{line}").map_err(|e| format!("could not write: {e}"));
+            let mut hear = |conn: &mut std::io::BufReader<std::fs::File>| {
+                let mut l = String::new();
+                match conn.read_line(&mut l) {
+                    Ok(0) | Err(_) => None,
+                    Ok(_) => Some(l),
+                }
+            };
+            say(&mut conn, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)?;
+            at.store(1, std::sync::atomic::Ordering::SeqCst);
+            if !hear(&mut conn).is_some_and(|l| l.contains(r#""id":1"#)) {
+                return Err("a ping was not answered".to_string());
+            }
+            // A call that waits for its cancel, for longer than the idle limit.
+            say(&mut conn, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zz_wait_for_cancel","arguments":{}}}"#)?;
+            at.store(2, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1200));
+            at.store(3, std::sync::atomic::Ordering::SeqCst);
+            say(&mut conn, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"#).map_err(|e| format!("the connection closed while its call was running ({e})"))?;
+            at.store(4, std::sync::atomic::Ordering::SeqCst);
+            if !hear(&mut conn).is_some_and(|l| l.contains("stopped by cancel")) {
+                return Err("the call was not there to cancel".to_string());
+            }
+            // Now nothing runs and nothing is sent: the app closes the connection.
+            at.store(5, std::sync::atomic::Ordering::SeqCst);
+            match hear(&mut conn) {
+                None => Ok(()),
+                Some(l) => Err(format!("expected the connection to close, got {l}")),
+            }
+        });
+        let t = std::time::Instant::now();
+        while !exchange.is_finished() {
+            assert!(t.elapsed() < Duration::from_secs(20), "the exchange hung at stage {}", stage.load(std::sync::atomic::Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        exchange.join().unwrap().unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #393: a relative out_dir is refused, not resolved against the app's working
     /// folder; an absolute one is used as given; none gives a temporary folder.
