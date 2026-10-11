@@ -14,9 +14,11 @@ mimalloc = { version = "=0.1.52", default-features = false }
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # rawler 0.8.0 plus mid-decode cancellation (#533 Phase 2): vigoo's "cooperative cancellation" commit (github.com/vigoo/dnglab e7a2ad7f, not yet upstream) and a per-line check with a typed Cancelled error, on JW's fork branch `cancel`, plus full-quality Lightroom HDR DNGs (#545) and a flat-buffer Canon decode (#533). Pinned by commit; drop this patch when upstream rawler has it.
 [patch.crates-io]
