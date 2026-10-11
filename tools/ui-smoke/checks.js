@@ -3159,6 +3159,10 @@
       ok("the actions are Filter, Sort and Stack, and the secondary ones (Utilities and the rest) follow to their right", !!main && !!more && main.right <= more.left + 1 && !!R("#menu-sort", $("library-body").querySelector(".actions-main")) && !!R("#menu-utilities", $("library-body").querySelector(".actions-more")));
       const rightmost = Math.max(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().right));
       ok("the secondary group ends at the right-most stack tile's right edge", near(more.right, rightmost), `${more.right} vs ${rightmost}`);
+      // #726: the leaning sheets of the first row clear the buttons by at least 20px
+      const firstTop = Math.min(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().top));
+      const sheetTops = [...document.querySelectorAll("#library-body .groupings .grouping")].filter((g) => g.getBoundingClientRect().top === firstTop).flatMap((g) => [...g.querySelectorAll(".sheet")].map((s) => s.getBoundingClientRect().top));
+      ok("the highest sheet of the first row is at least 20px below the buttons", sheetTops.length > 0 && Math.min(...sheetTops) - actions.bottom >= 20, `${Math.min(...sheetTops)} vs ${actions.bottom} (${sheetTops.length} sheets)`);
     } finally {
       body.innerHTML = saved.html;
       $("library-crumbs").innerHTML = saved.crumbs;
