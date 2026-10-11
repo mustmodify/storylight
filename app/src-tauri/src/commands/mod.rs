@@ -778,6 +778,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(HDR_MERGE_AGENT),
     },
     CommandSpec {
+        id: "hdr.preview.run",
+        label: "HDR merge preview",
+        menu: &[],
+        bindings: &[],
+        params: HDR_MERGE_PARAMS,
+        enabled: always,
+        run: hdr::preview_run,
+        mcp: None,
+    },
+    CommandSpec {
         id: "hdr.merge.get",
         label: "HDR merge result",
         menu: &[],

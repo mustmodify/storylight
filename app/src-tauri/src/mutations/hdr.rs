@@ -159,6 +159,82 @@ pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "task": id, "by": ctx.msg.id })))
 }
 
+// ------------------------------------------------------------------------------------- the preview
+
+/// Make the lower-resolution merge the screen shows on opening (#723 step 6): `hdr.preview.run`, the same request as the
+/// merge. Every other Bayer quad of every frame (a quarter of the pixels), merged, drawn as the merge's half-size picture,
+/// turned upright and kept as a JPEG; nothing is registered or recorded. A chore, so it waits its turn under the throttle.
+/// Answers `{ task }`; the task is done with the picture's path.
+pub const PREVIEW: &str = "hdr.preview.run";
+
+/// Every `PREVIEW_K`th quad: measured on a 45 MP bracket of three at 1.4 s against 5.6 s for the full merge (0.4 s at 4).
+const PREVIEW_K: usize = 2;
+
+static PREVIEWING: AtomicBool = AtomicBool::new(false);
+
+/// The preview picture on disk now: the next one replaces it.
+static PREVIEW_FILE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn preview_run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
+    let req = parse(&ctx.msg.payload)?;
+    refuse_blended(&req.files)?;
+    let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
+    check(&req, &tags)?;
+    if RUNNING.load(Ordering::SeqCst) {
+        return Err("A merge is already running".into());
+    }
+    if PREVIEWING.swap(true, Ordering::SeqCst) {
+        return Err("A preview is already being made".into());
+    }
+    let spec = tasks::Spec {
+        kind: "hdr-preview",
+        label: format!("HDR preview {}", base_name(&req.base)),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Chore,
+        total: req.files.len() + 2,
+    };
+    let id = tasks::spawn_job_task(spec, move |task| {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                PREVIEWING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done;
+        preview_job(task, &req)
+    });
+    Ok(Run::Done(json!({ "task": id })))
+}
+
+fn preview_job(task: u64, req: &Request) -> anyhow::Result<String> {
+    let cancel = CancelFlag::default();
+    tasks::register_cancel(task, cancel.clone());
+    let mut done = 0usize;
+    let mut frames = Vec::new();
+    for f in &req.files {
+        cancel.check()?;
+        let src = load(f)?.0;
+        frames.push(src.reduced(PREVIEW_K).ok_or_else(|| anyhow::anyhow!("{}: not a raw the preview can reduce", src.name))?);
+        done += 1;
+        tasks::progress(task, done);
+    }
+    let base = req.files.iter().position(|f| same_file(f, &req.base)).expect("parse checked that the base is a file");
+    let mut run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| {})?;
+    cancel.check()?;
+    let samples = std::mem::take(&mut run.merged.e);
+    let merged_raw = hdr::merged_raw(&run.frames[base].raw, samples);
+    let picture = super::hdr_orient::orient_image(hdr::preview(&merged_raw, 0.0)?, super::hdr_orient::of_base(&req.base));
+    tasks::progress(task, req.files.len() + 1);
+    let dir = recipe_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("preview-{}.jpg", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
+    picture.save(&path)?;
+    if let Some(old) = PREVIEW_FILE.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// A merge Claude starts must be undoable (#55: a write Claude cannot undo is not exposed to it), and only a merge whose Base
 /// is in a stack records a history step (see the module doc). The user's own merge of a loose bracket stays allowed.
 pub fn refuse_unundoable(cat: &Catalog, req: &Request) -> Result<(), String> {
@@ -1039,6 +1115,40 @@ mod tests {
     /// the Estatoe Falls set (E:\Photography, JW's), copied to a scratch folder; run by hand with
     /// `cargo test -p storylight -- --ignored an_estatoe_bracket`. It is not in the default run (it
     /// needs the files, about 15 s and 600 MB of disk).
+    /// #723 step 6, the measure: how long a merge of the bracket takes at full size and with every `k`th Bayer quad kept
+    /// in each direction (a preview-sized merge), and where the time goes. By hand: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "needs JW's Greenland Creek Falls bracket on E:; run by hand"]
+    fn probe_how_long_a_preview_merge_takes() {
+        let dir = Path::new(r"E:\Photography\2026\Greenland Creek Falls");
+        let files: Vec<PathBuf> = ["_T1A8101.CR3", "_T1A8102.CR3", "_T1A8103.CR3"].iter().map(|n| dir.join(n)).collect();
+        if !files.iter().all(|f| f.exists()) {
+            eprintln!("the bracket is not on this machine; nothing to run");
+            return;
+        }
+        let t = std::time::Instant::now();
+        let loaded: Vec<Src> = files.iter().map(|f| load(f).unwrap().0).collect();
+        eprintln!("PROBE6 load three raws: {:.2} s ({}x{})", t.elapsed().as_secs_f64(), loaded[0].raw.width, loaded[0].raw.height);
+        for k in [1usize, 2, 4] {
+            let frames: Vec<Src> = loaded.iter().map(|s| s.reduced(k).unwrap()).collect();
+            let (w, h) = (frames[0].raw.width, frames[0].raw.height);
+            let t = std::time::Instant::now();
+            let mut last = std::time::Instant::now();
+            let run = hdr::merge_set(frames, 0, false, &CancelFlag::default(), &mut |stage, _| {
+                eprintln!("PROBE6   k={k} stage {stage}: {:.2} s", last.elapsed().as_secs_f64());
+                last = std::time::Instant::now();
+            })
+            .unwrap();
+            let total = t.elapsed().as_secs_f64();
+            let t2 = std::time::Instant::now();
+            let mut run = run;
+            let samples = std::mem::take(&mut run.merged.e);
+            let merged_raw = hdr::merged_raw(&run.frames[0].raw, samples);
+            let _ = hdr::preview(&merged_raw, 0.0).unwrap();
+            eprintln!("PROBE6 k={k} ({w}x{h}): merge_set {total:.2} s, merged raw + preview picture {:.2} s", t2.elapsed().as_secs_f64());
+        }
+    }
+
     /// #723 step 8, the measure: which of the merged picture's routes is soft? Mean gradient (Sobel, luma, whole picture)
     /// of the same view at 1024 px from: the merged DNG's thumbnail route (what the HDR screen shows), the Base CR3's
     /// thumbnail route, and the merge's own half-size picture of each (`hdr::preview`, where a soft merge shows). Writes
