@@ -2296,7 +2296,7 @@
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
       // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add"))).map((c) => c.cmd);
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -2308,7 +2308,7 @@
       ok("three tabs, Automatic the only one open before a merge",
         tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility after the merge,Contribution after the merge" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
         tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
-      ok("one Merge HDR button, and nothing computed (opening asked the backend for nothing)",
+      ok("one Merge HDR button, and nothing computed but the preview (opening asks the backend for that and nothing else)",
         $("hdr-merge").textContent.trim() === HDR_WORDS.merge && !$("hdr-merge").disabled && strayCalls().length === 0,
         `${$("hdr-merge").outerHTML} calls ${JSON.stringify((window.__SL_CALLS || []).slice(callsBefore))}`);
       cards[0].click();
@@ -5953,6 +5953,36 @@
         };
         openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3"), fr("m1.jpg")] };
         openCollection = { path: "C:/p", name: "p" };
+        // #723 step 6: opening the screen starts a low-resolution merge; it shows when it lands
+        window.__SL_BUS_REPLY = { "hdr.preview.run": { task: 31 }, "hdr.merge.run": { task: 45, by: "req-45" }, "task.cancel": { cancelled: true } };
+        hdrState.merge = hdrNewMerge();
+        hdrOpen("m1.CR3");
+        await wait(30);
+        {
+          const asked = requests("hdr.preview.run").filter((x) => x.collection === "C:/p");
+          ok("opening the screen asks for the preview merge of the bracket", asked.length === 1 && asked[0].bracket === "m1.CR3" && asked[0].base === "C:/p/m1.CR3" && asked[0].files.length === 3, JSON.stringify(asked));
+          ok("while it is made the Base stays on show with a 'Preparing the merge' line", hdrState.preview.status === "running" && /Preparing the merge/.test($("hdr-panel").textContent) && $("hdr-main").querySelector("img").alt === "m1.CR3", $("hdr-panel").textContent);
+          fact("task/done", { id: 99, label: "x", detail: "C:/lib/other.jpg" });
+          ok("another task's end is not the preview's", hdrState.preview.status === "running");
+          fact("task/done", { id: 31, label: "HDR preview m1.CR3", detail: "C:/lib/hdr-recipes/preview-1.jpg" });
+          await wait(30);
+          ok("when it lands the preview takes the main area, with a card of its own and a note that it is lower resolution",
+            hdrState.preview.status === "done" && /preview-1\.jpg/.test(decodeURIComponent($("hdr-main").querySelector("img").src)) && !!document.querySelector('#hdr-sources .hdr-source[data-path="preview"]') && /lower resolution/.test($("hdr-panel").textContent),
+            $("hdr-panel").textContent);
+          document.querySelector('#hdr-sources .hdr-source:not(.result)').click();
+          ok("a source card still shows that exposure", $("hdr-main").querySelector("img").alt === "m2.CR3" || $("hdr-main").querySelector("img").alt === "m1.CR3");
+          // Merge HDR stops a preview still being made
+          hdrOpen("m1.CR3");
+          await wait(30);
+          window.__SL_BUS_REPLY["hdr.preview.run"] = { task: 32 };
+          hdrState.preview = { status: "running", task: 32, image: null };
+          $("hdr-merge").click();
+          await wait(30);
+          ok("Merge HDR cancels a preview that is still being made", requests("task.cancel").some((x) => x.task === 32), JSON.stringify(requests("task.cancel")));
+          fact("task/error", { id: 45, label: "HDR merge", detail: "cancelled" });
+          await wait(10);
+        }
+        window.__SL_CALLS.length = 0;
         window.__SL_BUS_REPLY = { "hdr.merge.run": { task: 41, by: "req-41" }, "task.cancel": { cancelled: true } };
         hdrState.merge = hdrNewMerge();
         hdrOpen("m1.CR3");
