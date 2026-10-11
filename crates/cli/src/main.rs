@@ -155,9 +155,27 @@ struct RawExtra {
     exp: Exposure,
 }
 
+/// Runs a rawler call on `path` the way the app does (#399): a raw whose header is not a raw container is refused
+/// before rawler sees it (a zeroed header makes rawler try a multi-GB allocation, which aborts the process), and a
+/// panic inside rawler becomes an `Err`, so one bad file is skipped and the run goes on.
+fn guarded<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if is_raw_path(path) && !storylight_ingest::looks_like_raw(path) {
+        anyhow::bail!("not a raw file (corrupt or truncated header): {}", path.display());
+    }
+    let _quiet = storylight_ingest::PanicQuiet::new();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!("raw decode panicked (corrupt or unusual raw metadata): {}", path.display()),
+    }
+}
+
 /// Metadata for raw formats via rawler (kamadak-exif can't parse CR3's
 /// ISO-BMFF container). Reads headers only — no pixel decode.
 fn raw_extra(path: &Path) -> Option<RawExtra> {
+    guarded(path, || Ok(raw_extra_inner(path))).ok().flatten()
+}
+
+fn raw_extra_inner(path: &Path) -> Option<RawExtra> {
     let rawfile = rawler::rawsource::RawSource::new(path).ok()?;
     let decoder = rawler::get_decoder(&rawfile).ok()?;
     let md = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
@@ -643,6 +661,32 @@ fn exposure_summary(path: &Path) -> (String, Exposure) {
     (parts.join("  "), exp)
 }
 
+/// A raw's pixels: the camera's embedded preview, else a full decode and a quick demosaic. Call it through
+/// [`guarded`].
+fn load_raw_rgb(path: &Path) -> Result<RgbImage> {
+    // Fast path: camera-rendered embedded JPEG preview.
+    Ok(match rawler::analyze::extract_preview_pixels(path, &Default::default()) {
+        Ok(preview) => preview.into_rgb8(),
+        Err(_) => {
+            // Fallback: full raw decode + quick demosaic.
+            let raw = rawler::decode_file(path)
+                .with_context(|| format!("raw decode failed: {}", path.display()))?;
+            let (rgb, w, h) = storylight_pipeline::demosaic_half(&raw)?;
+            let mut img = RgbImage::new(w, h);
+            for (i, px) in img.pixels_mut().enumerate() {
+                let encode =
+                    |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+                *px = Rgb([
+                    encode(rgb[i * 3]),
+                    encode(rgb[i * 3 + 1]),
+                    encode(rgb[i * 3 + 2]),
+                ]);
+            }
+            img
+        }
+    })
+}
+
 fn load_rgb(path: &Path, orientation: u32) -> Result<RgbImage> {
     let ext = path
         .extension()
@@ -650,27 +694,7 @@ fn load_rgb(path: &Path, orientation: u32) -> Result<RgbImage> {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     let img = if RAW_EXTS.contains(&ext.as_str()) {
-        // Fast path: camera-rendered embedded JPEG preview.
-        match rawler::analyze::extract_preview_pixels(path, &Default::default()) {
-            Ok(preview) => preview.into_rgb8(),
-            Err(_) => {
-                // Fallback: full raw decode + quick demosaic.
-                let raw = rawler::decode_file(path)
-                    .with_context(|| format!("raw decode failed: {}", path.display()))?;
-                let (rgb, w, h) = storylight_pipeline::demosaic_half(&raw)?;
-                let mut img = RgbImage::new(w, h);
-                for (i, px) in img.pixels_mut().enumerate() {
-                    let encode =
-                        |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
-                    *px = Rgb([
-                        encode(rgb[i * 3]),
-                        encode(rgb[i * 3 + 1]),
-                        encode(rgb[i * 3 + 2]),
-                    ]);
-                }
-                img
-            }
-        }
+        guarded(path, || load_raw_rgb(path))?
     } else {
         image::open(path)
             .with_context(|| format!("image open failed: {}", path.display()))?
@@ -841,4 +865,52 @@ fn render_sheet(
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
     sheet.write_with_encoder(encoder)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("slcli-guard-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    /// #399: a raw with a zeroed header (a failed card copy) must never reach rawler, which would try a multi-GB
+    /// allocation and abort the whole run.
+    #[test]
+    fn a_zeroed_header_raw_is_refused_before_rawler_is_called() {
+        let p = temp_file("zeroed.CR2", &[0u8; 64]);
+        let called = Cell::new(false);
+        let r = guarded(&p, || {
+            called.set(true);
+            Ok(1)
+        });
+        assert!(r.is_err() && !called.get(), "rawler was called on a zeroed header: {r:?}");
+        assert!(raw_extra(&p).is_none());
+        assert!(load_rgb(&p, 1).is_err());
+    }
+
+    /// #399: a panic inside rawler becomes an error, so the next file is still read.
+    #[test]
+    fn a_panic_in_a_raw_decode_is_an_error_not_the_end_of_the_run() {
+        let mut ok = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        ok.resize(64, 0);
+        let p = temp_file("looks-ok.CR2", &ok);
+        let r: Result<u8> = guarded(&p, || panic!("index out of bounds"));
+        assert!(r.is_err());
+        let next = guarded(&p, || Ok(7)).unwrap();
+        assert_eq!(next, 7);
+    }
+
+    /// A file that is not a raw by extension is not held to the raw header check.
+    #[test]
+    fn a_non_raw_is_not_held_to_the_raw_header_check() {
+        let p = temp_file("a.jpg", &[0u8; 16]);
+        assert_eq!(guarded(&p, || Ok(3)).unwrap(), 3);
+    }
 }
