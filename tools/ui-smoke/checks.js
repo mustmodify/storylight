@@ -6943,6 +6943,58 @@
         const focused = drawer().querySelector(`figure[data-file="${focusFile}"]`);
         const sc = R(drawer().querySelector(".loupe-scroll"));
         ok("the focused frame stays in view after 30 right arrows in a 40-frame stack", !!focused && R(focused).top >= sc.top - 1 && R(focused).bottom <= sc.bottom + 1 && focusFile === "c0-30.cr3", `${focusFile} ${focused && R(focused).top}..${focused && R(focused).bottom} in ${sc.top}..${sc.bottom}`);
+        // #730: the clicked frame slides to a third of the way down the frame column, the rest around it
+        {
+          const scrollEl = () => drawer().querySelector(".loupe-scroll");
+          const figOf = (n) => drawer().querySelector(`figure[data-file="c0-${n}.cr3"]`);
+          const fracOf = (fig) => (R(fig).top - R(scrollEl()).top) / R(scrollEl()).height;
+          window.__SL_MOTION = true;
+          const finish = () => document.getAnimations().forEach((a) => a.finish());
+          press("Escape"); // level 3 to 2 with c0-30 shown
+          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await settle();
+          finish();
+          const shown = figOf(30);
+          ok("back to level 2 the shown frame sits a third of the way down the drawer (#730)", !previewViewIsOpen() && near(fracOf(shown), PV_FRAME_FRAC, 0.05), `${fracOf(shown)}`);
+          // spy on the slides to see where each starts
+          const starts = new Map();
+          const realAnimate = Element.prototype.animate;
+          Element.prototype.animate = function (kf, o) {
+            if (this.tagName === "FIGURE" && Array.isArray(kf) && kf[0] && kf[0].transform) starts.set(this, kf[0].transform);
+            return realAnimate.call(this, kf, o);
+          };
+          const target = figOf(25);
+          target.scrollIntoView({ block: "center" }); // a frame has to be in view to be clicked
+          await wait(30);
+          const level2 = R(target);
+          const topBefore = R(scrollEl()).top;
+          target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          await wait(PV_DOUBLE_CLICK_MS + 40);
+          const scrollTop0 = scrollEl().scrollTop;
+          
+          const startKf = starts.get(figOf(25)) || "";
+          Element.prototype.animate = realAnimate;
+          await wait(500);
+          finish();
+          await settle();
+          finish();
+          const level3 = R(figOf(25)); // the final place, with no slide left on it
+          ok("opening level 3 from a frame deep in a 40-frame stack puts it a third of the way down the column (#730)", previewViewIsOpen() && near(fracOf(figOf(25)), PV_FRAME_FRAC, 0.04), `${fracOf(figOf(25))}`);
+          const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(startKf);
+          ok("...its slide starts where it was at level 2 (no jump at the start)", !!m && near(level3.left + parseFloat(m[1]), level2.left, 2) && near(level3.top + parseFloat(m[2]), level2.top, 2), `${starts.get(figOf(25))} level2 ${level2.left},${level2.top} level3 ${level3.left},${level3.top}`);
+          ok("...and the column does not move once the slide ends (no jump at the end)", near(scrollEl().scrollTop, scrollTop0, 1), `${scrollTop0} -> ${scrollEl().scrollTop}`);
+          // a frame in the first row clamps to the top
+          press("Escape");
+          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await settle();
+          finish();
+          figOf(0).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          await wait(PV_DOUBLE_CLICK_MS + 500);
+          await settle();
+          finish();
+          ok("a frame in the first row clamps to the top of the column", previewViewIsOpen() && scrollEl().scrollTop === 0, `${scrollEl().scrollTop}`);
+          window.__SL_MOTION = false;
+        }
         // a shrunk card is a drop target from the frame column too
         {
           const other = visibleOther();
