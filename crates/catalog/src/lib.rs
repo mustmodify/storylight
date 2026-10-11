@@ -324,6 +324,9 @@ pub struct StatsRow {
     pub stats_json: String,
 }
 
+/// The meta key a folder's sidecar seed leaves its signature under (`seed_signature`).
+const SEED_GATE_PREFIX: &str = "sidecar_seed:";
+
 /// What a seed from sidecars changed ([`Catalog::seed_dir_from_sidecars`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Seeded {
@@ -336,6 +339,8 @@ pub struct Seeded {
     /// The id the seed put in the history guard of each of those flags (`sidecar-<uuid>`), the
     /// `by` of that fact.
     pub by: String,
+    /// Sidecars it read and parsed. 0 when the folder's sidecars and rows were as the last seed left them (#94).
+    pub parsed: usize,
 }
 
 impl Seeded {
@@ -3973,7 +3978,8 @@ impl Catalog {
             side_ms: i64,
             read: xmp::SidecarRead,
         }
-        let mut found: Vec<Found> = Vec::new();
+        // Stat every sidecar first (cheap), then parse only when the folder is not as the last seed left it (#94).
+        let mut stats: Vec<(PathBuf, i64)> = Vec::new();
         for entry in rd.filter_map(|e| e.ok()) {
             let media = entry.path();
             if !media.is_file() || !ing::is_media_path(&media) {
@@ -3987,6 +3993,21 @@ impl Catalog {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
+            stats.push((media, side_ms));
+        }
+        if stats.is_empty() {
+            return Ok(Seeded::default());
+        }
+        let dir_key = pathkey::canon(&dir.to_string_lossy());
+        let gate_key = format!("{SEED_GATE_PREFIX}{dir_key}");
+        let before = self.seed_signature(&stats, &dir_key);
+        if self.reader().query_row("SELECT value FROM meta WHERE key=?1", [&gate_key], |r| r.get::<_, String>(0)).optional()?.as_deref()
+            == Some(before.as_str())
+        {
+            return Ok(Seeded::default());
+        }
+        let mut found: Vec<Found> = Vec::new();
+        for (media, side_ms) in stats.iter().cloned() {
             #[cfg(test)]
             seed_hook::at_sidecar_read(self);
             let Some(read) = xmp::read_sidecar(&media) else { continue };
@@ -3994,9 +4015,7 @@ impl Catalog {
             let key = pathkey::canon(&path);
             found.push(Found { media, key, side_ms, read });
         }
-        if found.is_empty() {
-            return Ok(Seeded::default());
-        }
+        let parsed = found.len();
         // Phase 2: one transaction for the whole directory (findings #21/#86),
         // holding the lock only for the freshness checks and the writes. The first
         // open of a sidecar'd collection used to autocommit up to two writes per
@@ -4136,7 +4155,31 @@ impl Catalog {
             }
         }
         tx.commit()?;
-        Ok(Seeded { rows: flags, edits, flag_changes, by })
+        drop(conn);
+        // Remember the folder as this seed left it; the next open with nothing new in it parses nothing. Taken after
+        // the commit, since the seed itself adds rows.
+        let after = self.seed_signature(&stats, &dir_key);
+        let _ = self.meta_set(&gate_key, &after);
+        Ok(Seeded { rows: flags, edits, flag_changes, by, parsed })
+    }
+
+    /// What a seed of `dir_key` compares to skip itself (#94): the sidecars (how many, the newest time, the sum of
+    /// their times, so a copy in with an old time still shows) and how many photo rows and develop edits the catalog
+    /// holds under the folder (so a forgotten photo is seeded again). Equal to what the last seed stored means
+    /// nothing in or under the folder changed that could change what a seed does: a row only gets fresher, and the
+    /// freshness check is the same as it was.
+    fn seed_signature(&self, stats: &[(PathBuf, i64)], dir_key: &str) -> String {
+        let lo = pathkey::dir_prefix(dir_key);
+        let lo = lo.as_str();
+        let hi = format!("{}0", &lo[..lo.len() - 1]); // '0' is the character after '/'
+        let count = |table: &str| -> i64 {
+            self.reader()
+                .query_row(&format!("SELECT count(*) FROM {table} WHERE path >= ?1 AND path < ?2"), [lo, hi.as_str()], |r| r.get(0))
+                .unwrap_or(-1)
+        };
+        let newest = stats.iter().map(|s| s.1).max().unwrap_or(0);
+        let sum = stats.iter().fold(0i64, |a, s| a.wrapping_add(s.1));
+        format!("{}:{newest}:{sum}:{}:{}", stats.len(), count("photos"), count("develop_edits"))
     }
 
     // ---------------------------------------------------------------- backup

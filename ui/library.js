@@ -3412,6 +3412,34 @@ function stackColumnCardWidth() {
 /// The line under every photo tile (name, trophy, flag; --tile-line in index.html, #719): a tile is the photo and this much.
 const TILE_LINE = 22;
 
+/// Level 3's frame column is this many times the shrunk stack card's width. JW 2026-10-04: "In the preview view, let's
+/// make the second column (individual images) about 50% wider" (#722).
+const FRAME_COL_SCALE = 1.5;
+document.documentElement.style.setProperty("--frame-col-scale", String(FRAME_COL_SCALE));
+
+/// The rows of the level-3 frame column, for frames of the aspect ratios `ars` in stack order (#722). A horizontal frame
+/// (ratio 1 or more, squares too) fills the column. Two vertical frames that come next to each other share a row, each
+/// half the column less the gap; a vertical frame with no vertical neighbour after it sits alone at half width,
+/// left-aligned. The order is never changed to make pairs. Each row is { at: [frame indexes], w: [widths], h } with h
+/// the photo height of its tallest frame, the line under the photo not included.
+function frameColumnRows(ars, colW, gap) {
+  const rows = [];
+  const half = Math.floor((colW - gap) / 2);
+  for (let i = 0; i < ars.length; ) {
+    if (ars[i] >= 1) {
+      rows.push({ at: [i], w: [colW], h: Math.floor(colW / ars[i]) });
+      i += 1;
+    } else if (i + 1 < ars.length && ars[i + 1] < 1) {
+      rows.push({ at: [i, i + 1], w: [half, half], h: Math.max(Math.floor(half / ars[i]), Math.floor(half / ars[i + 1])) });
+      i += 2;
+    } else {
+      rows.push({ at: [i], w: [half], h: Math.floor(half / ars[i]) });
+      i += 1;
+    }
+  }
+  return rows;
+}
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3421,11 +3449,23 @@ function layoutDrawer() {
     grid.classList.remove("winnow");
     grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
     const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
-    const cardW = stackColumnCardWidth();
-    for (const fig of colFigs) {
-      const ar = Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5));
-      fig.style.width = Math.floor(cardW) + "px";
-      fig.style.height = Math.floor(cardW / ar) + TILE_LINE + "px";
+    // the drawer is 1.5 cards wide plus its scrollbar's lane (reserved, so the column is the same width scrolling or not)
+    const scroll = grid.closest(".loupe-scroll");
+    if (scroll) {
+      const sbw = scroll.offsetWidth - scroll.clientWidth;
+      if (document.body.style.getPropertyValue("--pv-sbw") !== sbw + "px") {
+        document.body.style.setProperty("--pv-sbw", sbw + "px");
+        placePreviewView();
+      }
+    }
+    const colW = Math.floor(stackColumnCardWidth() * FRAME_COL_SCALE);
+    const ars = colFigs.map((fig) => Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5)));
+    for (const row of frameColumnRows(ars, colW, 8)) {
+      row.at.forEach((k, n) => {
+        // each frame keeps its own shape; a pair's row is as tall as the taller one
+        colFigs[k].style.width = row.w[n] + "px";
+        colFigs[k].style.height = Math.floor(row.w[n] / ars[k]) + TILE_LINE + "px";
+      });
     }
     fitDrawerTiles(grid);
     alignDrawerChrome();
@@ -4482,7 +4522,8 @@ window.addEventListener("keydown", (e) => {
   if (move === "next" || move === "prev") {
     const dir = move === "next" ? 1 : -1;
     e.preventDefault();
-    return moveFocus(e.key === "ArrowDown" || e.key === "ArrowUp" ? rowStep(panel, dir) : dir);
+    // at level 3 the arrows all step one frame in stack order (a row can hold two verticals, #722)
+    return moveFocus((e.key === "ArrowDown" || e.key === "ArrowUp") && !previewViewIsOpen() ? rowStep(panel, dir) : dir);
   }
   switch (e.key) {
     case "PageDown":   if (winnowOn()) { e.preventDefault(); return winnowMovePage(1); } break;
