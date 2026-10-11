@@ -559,17 +559,17 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.run",
-        label: "Auto",
+        label: "Auto fix",
         menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: auto::run,
         mcp: Some(AUTO_AGENT),
     },
     CommandSpec {
         id: "develop.auto.strength.set",
-        label: "Auto strength",
+        label: "Auto fix strength",
         menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
@@ -1076,6 +1076,13 @@ mod tests {
             assert_eq!(v["type"], "object", "{}", c.id);
             assert!(!a.about.is_empty(), "{}", c.id);
         }
+    }
+
+    /// Auto is "Auto fix" in the palette too, and its strength is "Auto fix strength" (JW, 2026-10-11, #737).
+    #[test]
+    fn auto_fix_is_called_auto_fix_in_the_palette() {
+        assert_eq!(find("develop.auto.run").expect("Auto fix is a command").label, "Auto fix");
+        assert_eq!(find("develop.auto.strength.set").expect("Auto fix strength is a command").label, "Auto fix strength");
     }
 
     /// Copy and paste of Develop settings are commands like the rest (#647): in the palette, with keys that can be rebound.

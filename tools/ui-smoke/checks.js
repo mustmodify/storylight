@@ -1168,7 +1168,7 @@
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
-      ok("Auto is a row of Develop's Utilities menu", !!document.getElementById("util-auto"));
+      ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
       views.develop.classList.add("active");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
@@ -4150,15 +4150,30 @@
       ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
-      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos", !!card.querySelector('[data-act="auto-stack"]') && !!card.querySelector('[data-act="auto-selected"]'));
+      ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
+        /^Auto fix: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto fix: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && ![...card.querySelectorAll("button")].some((b) => /^Auto:/.test(b.textContent.trim())));
+      // the strength slider sits right under the Auto fix buttons (#737)
+      const strengthIn = card.querySelector('[data-util="auto-strength"]'), lastBtn = card.querySelector('[data-act="auto-selected"]').getBoundingClientRect(), sRow = strengthIn?.closest("label")?.getBoundingClientRect();
+      ok("a Strength slider sits right under the Auto fix buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
+      ok("...at 100% to begin with", strengthIn && strengthIn.value === "100" && /100%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
-      const a0 = autoCalls().length;
+      let a0 = autoCalls().length;
       card.querySelector('[data-act="auto-stack"]').click();
       const whole = autoCalls().slice(a0);
       ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
+      ok("...and at 100% it sends no strength", whole[0].args.payload.strength === undefined);
+      strengthIn.value = "40";
+      strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("moving the slider shows its percent", /40%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
+      card.querySelector('[data-act="auto-stack"]').click();
+      const at40 = autoCalls().slice(a0 + 1);
+      ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
+      strengthIn.value = "100";
+      strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
+      a0 += 1;
       frameSelection.clear();
       card.querySelector('[data-act="auto-selected"]').click();
-      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      ok("Auto fix: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
       frameSelection.add("E:/x/b.cr3");
       frameSelection.add("E:/x/d.cr3");
       card.querySelector('[data-act="auto-selected"]').click();

@@ -420,7 +420,7 @@ pub fn merge_groups(groups: Vec<Group>, keys: &[String], volume_id: &str) -> Vec
 /// unusual embedded-thumbnail metadata (`index out of bounds` deep in its DNG
 /// decoder). A panic unwinds straight past ordinary `Result` handling, so
 /// every caller of this function — the thumb:// protocol, collection
-/// scanning, slcli — would otherwise need its own `catch_unwind` to avoid
+/// scanning — would otherwise need its own `catch_unwind` to avoid
 /// that one file taking down whatever background task touched it. Caught
 /// once, here, at the source instead.
 pub fn thumbnail_jpeg(path: &str, max_px: u32) -> Result<Vec<u8>> {

@@ -310,3 +310,70 @@ fn v14_moves_memberships_into_entries_without_touching_edited_at() {
         assert_eq!(edited, was, "photo {id}: v14 leaves edited_at alone");
     }
 }
+
+/// Every table's columns (name, type, NOT NULL, default, primary key) and every index and trigger name, as one sorted list
+/// of lines, so two catalogs can be compared (#386).
+fn shape_of(db: &std::path::Path) -> Vec<String> {
+    let conn = Connection::open(db).unwrap();
+    let mut out = Vec::new();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    for t in tables {
+        let mut q = conn.prepare(&format!("PRAGMA table_info('{t}')")).unwrap();
+        let cols = q
+            .query_map([], |r| {
+                Ok(format!(
+                    "table {t}.{} {} notnull={} default={:?} pk={}",
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?
+                ))
+            })
+            .unwrap();
+        out.extend(cols.map(|c| c.unwrap()));
+    }
+    for (kind, name) in conn
+        .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+    {
+        out.push(format!("{kind} {name}"));
+    }
+    out.sort();
+    out
+}
+
+/// A catalog migrated from the v1 shape and a fresh one must come out the same (#386): the base `SCHEMA` text has gained
+/// columns and defaults since v1 shipped, and the next column added there without a migration passes the fresh-catalog
+/// tests and fails on an upgraded user's catalog (v9 was exactly that).
+#[test]
+fn a_catalog_migrated_from_v1_has_the_shape_of_a_fresh_one() {
+    let fresh_db = tmpdir("shape-fresh").join("catalog.slcat");
+    drop(Catalog::open_at(&fresh_db, None, None).unwrap());
+    let old_db = tmpdir("shape-v1").join("catalog.slcat");
+    {
+        let conn = Connection::open(&old_db).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
+        conn.execute_batch("INSERT INTO meta(key,value) VALUES('schema_version','1');").unwrap();
+    }
+    drop(Catalog::open_at(&old_db, None, None).unwrap());
+    assert_eq!(version_of(&old_db), schema::CURRENT_VERSION);
+    // The known difference (measured 2026-10-11, still open in #386): the base text gave every table `created_at` and
+    // `updated_at` as NOT NULL with a `unixepoch()` default (and photos `edited_at`), which the v1 shape never had and no
+    // migration adds, because SQLite cannot add such a column in place. Everything else must match, so a new column or
+    // index that only the base text gets fails here.
+    let known = |l: &&String| l.contains(".created_at ") || l.contains(".updated_at ") || l.contains(".edited_at ");
+    let (fresh, old) = (shape_of(&fresh_db), shape_of(&old_db));
+    let only_fresh: Vec<&String> = fresh.iter().filter(|l| !old.contains(l)).filter(|l| !known(l)).collect();
+    let only_old: Vec<&String> = old.iter().filter(|l| !fresh.contains(l)).filter(|l| !known(l)).collect();
+    assert!(only_fresh.is_empty() && only_old.is_empty(), "fresh only: {only_fresh:#?}\nmigrated only: {only_old:#?}");
+}

@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 26;
+pub const CURRENT_VERSION: i64 = 27;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -125,6 +125,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         24 => v24_search(tx),
         25 => v25_score_edits(tx),
         26 => v26_collection_removed(tx),
+        27 => v27_photos_collection_index(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1105,6 +1106,13 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v27 — the photos-by-collection index (#386): the base text (`SCHEMA`) creates `idx_photos_collection`, but a catalog the
+/// pre-ladder code left at v1 never ran it, and no later arm made it. Idempotent, so a catalog that has it is unchanged.
+fn v27_photos_collection_index(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_photos_collection ON photos(collection_id);")?;
     Ok(())
 }
 

@@ -146,6 +146,12 @@ there's no table or schema step.
 - After an edit, dragging strength re-applies the proposal to Auto's 8
   sliders only, as one undo step. White balance and the other sliders stay as
   they are. `[show auto]` reveals the proposal without applying it.
+- **The button is "Auto fix", under Utilities, with a Strength slider beside it (JW, 2026-10-11, #737).** In the stack
+  drawer's Utilities panel the slider sits right under "Auto fix: whole stack" and "Auto fix: selected photos"
+  (JW: "Actually, can't hurt. Just put it underneath or to the side of the 'auto fix' button in the 'utilities' panel").
+  Auto fix puts that percent of the proposal on the sliders in the same single request (`develop.auto.run { strength }`,
+  100 when left out), and keeps the whole proposal, so Develop's Auto fix strength can raise it later. Develop's
+  Utilities row is "Auto fix" too and uses the same value. The value is remembered on this computer.
 - Auto again overwrites the field and Reset clears it. Per-stack Auto writes
   the same proposal to every frame.
 - Copy and paste, presets and the sidecar's crs: mapping all leave it out.
