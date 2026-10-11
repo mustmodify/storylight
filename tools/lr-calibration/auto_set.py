@@ -49,12 +49,13 @@ PHOTOS = os.environ.get("PHOTOS", "E:/Photography")
 
 def on_disk(raw, when):
     """The raw by name and by its sidecar's capture time, for shoots the catalog copy does not hold (frame numbers repeat)."""
-    out = []
+    out, unchecked = [], []
     for p in glob.glob(PHOTOS + "/*/*/*"):
         if os.path.basename(p).lower() != raw.lower():
             continue
         side = os.path.splitext(p)[0] + ".xmp"
         if not os.path.exists(side):
+            unchecked.append(p.replace("\\", "/"))  # no sidecar to read the time from
             continue
         m = re.search(r'DateTimeOriginal="(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)([+-]\d\d):?(\d\d)?', open(side, encoding="utf-8", errors="replace").read())
         if not m:
@@ -64,7 +65,7 @@ def on_disk(raw, when):
         # the sidecar may hold the local time or the UTC time with the offset written beside it: either is the shot
         if when in (naive, naive + off):
             out.append(p.replace("\\", "/"))
-    return out
+    return out or (unchecked if len(unchecked) == 1 and not out else [])  # a raw with no sidecar, if its name is the only one
 
 
 def classify(v):
