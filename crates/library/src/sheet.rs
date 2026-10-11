@@ -5,7 +5,8 @@
 //! **thumbnail cache**, not from full raw decodes. `slcli` decodes every frame
 //! (~1 s each), which is fine for a batch export but hopeless for an on-demand
 //! request — a 63-frame stack would take a minute. Here every tile is an
-//! already-cached JPEG, so a sheet takes milliseconds.
+//! already-cached JPEG at the default tile size ([`DEFAULT_TILE`]), so a sheet takes milliseconds; a larger tile misses the
+//! cache and decodes the camera's preview, about 60 ms a tile.
 //!
 //! The two renderers should eventually converge; `slcli`'s has richer
 //! per-frame analysis (bracketing, shake risk) that this one has no source for.
@@ -15,6 +16,11 @@ use anyhow::Result;
 use image::{imageops, Rgb, RgbImage};
 use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut, text_size};
 use imageproc::rect::Rect;
+
+/// The default tile, in pixels: the size the grid and the analysis cache thumbnails at, so a default sheet reads the cache
+/// (#58: at 420 px every tile missed it and decoded the camera's preview, 60 ms a tile cold against 2 ms from the cache,
+/// measured on 8 CR3s of a 45 MP body). A larger tile is asked for with `tile`.
+pub const DEFAULT_TILE: u32 = crate::analysis::THUMB_PX;
 
 /// One frame on a sheet.
 pub struct SheetFrame {

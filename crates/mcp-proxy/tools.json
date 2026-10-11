@@ -90,7 +90,7 @@
         },
         "tile": {
           "type": "integer",
-          "description": "Pixel size of each tile (default 420, max 1024). Raise it with a small count to judge detail."
+          "description": "Pixel size of each tile (default 320, max 1024; the default is served from the grid's cache, a larger one decodes each frame's preview, about 60 ms a tile). Raise it with a small count to judge detail."
         }
       },
       "additionalProperties": false

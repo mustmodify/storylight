@@ -3150,7 +3150,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         sheet_get(
                             &ctx.catalog,
                             src,
-                            int("tile").unwrap_or(420).clamp(120, 1024) as u32,
+                            int("tile").unwrap_or(storylight_library::sheet::DEFAULT_TILE as i64).clamp(120, 1024) as u32,
                             int("count").unwrap_or(30).max(1) as usize,
                             int("offset").unwrap_or(0).max(0) as usize,
                         )
