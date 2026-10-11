@@ -1,7 +1,7 @@
 # Colour profiles — design and decisions
 
 Status: **built and verified on GPU and CPU**, selectable in Develop; the
-choice is not yet remembered (#124).
+choice is remembered per photo (#124, built).
 Attribution follows @docs/design/task-system.md §12 — who decided, why, what
 would reverse it.
 
@@ -11,8 +11,11 @@ whole chain in the demosaic shader. `open_image` takes a profile name and
 returns the one used plus the ones available.
 
 The picker is built too (`renderProfilePicker` / `setProfile` in
-`ui/develop.js`; #123). Left: remembering the choice — it resets on reopen
-(#124).
+`ui/develop.js`; #123). The choice is remembered too (#124): `DevelopEdit.profile` lives in the
+`develop_edits` params blob, so it persists and reaches the XMP sidecar, and it
+is read before the file is decoded. `ui/develop.js` keeps it outside Reset and
+undo on purpose (changing a profile re-decodes the file, and it says which
+picture you are looking at, not how it is edited).
 
 ## What a profile is
 
@@ -79,7 +82,10 @@ since 2018 is an XMP Look, so we cannot read it; harmless for JW (his sidecars
 all name "Adobe Standard") but a newer Lightroom user's default will be
 missing. And **untested beyond one GPU** (#126; see "Portability").
 
-## Dual illuminant — done
+## Dual illuminant — done (matrix); DCP blending landed 2026-08-29
+
+The 2026-09 work covered the camera matrix only. A DCP's own two calibrations
+were blended for the shot's light later, on 2026-08-29 (see "Default look").
 
 A camera is characterised twice, under tungsten and under daylight, and the
 right matrix lies between them. We now solve for the scene the way the DNG spec
@@ -168,15 +174,34 @@ so `slcli` renders correctly with no usable GPU at all. (#126.) Cameras are
 covered: Canon R5 (CR3) and 5D Mark III (CR2) both pass, including GPU/CPU
 parity.
 
+## Default look (2026-08-29)
+
+JW found Develop "dull and darker" than Lightroom; the full entry is the
+2026-08-29 default-render entry in @docs/DECISIONS-TO-REVIEW.md.
+
+- **Adobe Standard is the default profile** when it is installed
+  (`color::DEFAULT_PROFILE`). A photo where "Camera neutral" was picked by name
+  keeps the camera matrix.
+- **A fitted base tone curve** ends the display (`display_encode`,
+  @crates/pipeline/src/base_tone.rs), fitted to a Lightroom export. A profile
+  with no curve of its own, Adobe Standard and "Camera neutral" among them,
+  gets it; one that carries its own curve does not (`gets_base_look` in
+  @crates/pipeline/src/lib.rs).
+- **The default profile never waits for the profile index**:
+  `dcp::adobe_standard_direct` reads the camera's Adobe Standard straight from
+  where Adobe installs it.
+- **A DCP's two calibrations are blended for the shot's light**
+  (`ColorProfile::from_dcp_for_light` in @crates/pipeline/src/color.rs):
+  matrices and hue/saturation maps, linear in mireds.
+
 ## Still undecided
 
 - **What our own taste layers should be**, and what to call them. JW wants it
   "named and accessible"; current internal names are "Camera neutral" and
   "Camera (no profile available)", which have not been reviewed for an amateur
   audience.
-- **Where the choice is stored.** Investigation recommends the `develop_edits`
-  params JSON blob (additive, no migration, reaches the XMP sidecar for free)
-  over a column, which would require rebuilding the v6 `_edited` trigger.
+- ~~Where the choice is stored~~ — **built (#124)** in the `develop_edits`
+  params JSON blob (additive, no migration, reaches the XMP sidecar for free).
 - ~~What happens to edits made before this landed~~ — **settled 2026-08-15
   (JW): "I do not care about storylight edits."** There were five. No migration,
   no `params_version` work; they shift and that is fine.

@@ -230,9 +230,10 @@ with the model code unchanged. Unverified.
   example after that: 4 min 29 s. The example exe is 26.9 MB (ONNX Runtime is
   linked statically; no DLL is copied next to it).
 - `Cargo.lock` gains ~25 packages (ort, ort-sys, ureq, native-tls/openssl
-  family, ...); no existing package's version changed. They only build for
-  `-p storylight-vision`, because the crate is outside `default-members` and
-  nothing depends on it.
+  family, ...); no existing package's version changed. (At the time of the trial
+  they only built for `-p storylight-vision`, because the crate was outside
+  `default-members` and nothing depended on it; today it is in the default build,
+  see "What was built".)
 
 ## Tests
 

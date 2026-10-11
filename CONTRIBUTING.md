@@ -692,7 +692,7 @@ So:
      (`<topic>/done` / `<topic>/failed`, `reply_to` = the request id, or a
      message about the subject). For work exactly one owner must do and that
      must not be lost (requests are never dropped and run in order).
-  3. **Anything that waits, blocks or locks** (`bus_await`, `Bus::call`,
+  3. **Anything that waits, blocks or locks** (`Bus::call`,
      `PendingReply::wait`, an awaited invoke of slow work): last resort, only
      where the caller truly can't continue without the answer (an MCP tool
      call, whose client is itself waiting; a test that must know when to

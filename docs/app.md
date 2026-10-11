@@ -77,7 +77,10 @@ accent colour. The line wraps inside the dropdown's fixed width.
 
 ### Home (`library.js`, `home_data` in `library_cmds.rs`)
 
-The landing screen: a **packed, gap-filling grid** (packery-style, done natively
+The landing screen (the app always opens on Home; the first Library visit of a
+session reopens the last collection you had open, `restoreLocationOnce` in
+`library.js`, and only the selection is lost; a collection that is gone lands at
+the Library root): a **packed, gap-filling grid** (packery-style, done natively
 with CSS grid dense-flow — no library). In priority order — an Import tile,
 recent **collections** (a crossfading slideshow cover with a strip of **square**
 per-scene nominee chips over its lower edge), kept **stacks** (the same
@@ -595,10 +598,13 @@ then from `is_raw` in the open reply).
 Edits persist per photo: saved to the catalog on slider release (debounced),
 applied before the first paint on reopen, and mirrored to the photo's XMP
 sidecar ~2 s later. Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo/redo one slider
-drag or reset action at a time, kept per photo for the life of the app
-session — leave a photo and come back and its history is still there — but
-not persisted across a restart (the catalog stores only the latest edit per
-photo, not a history; see @TODO.md). Sliders use a power-curve position
+drag or reset action at a time. Develop keeps ONE history per photo, persisted
+in the catalog's `history` table (scope `image:<path>`), so it survives leaving
+the photo and restarting the app. Each gesture records only the settings it
+changed, so the colour profile (saved without an undo step) is never reverted by
+an undo. The MCP tools `history_list`, `history_undo` and `history_redo` (with
+`collection_id` + `filename`) step the same history. Design:
+@docs/design/messaging.md. Sliders use a power-curve position
 mapping, not a linear one: fine control near the default, coarse near the
 extremes. It is applied when a slider's default sits at the centre of a
 symmetric range (gamma 1.32: the middle half of the travel reaches about 40% of
@@ -929,26 +935,20 @@ of here — this list is what's built but incomplete or approximate.
 - **Demosaic is simple**: the whole image is a 2×2 quad collapse at half
   resolution (~950 ms CPU → a few ms GPU); zoomed in, the visible area is
   demosaiced at full resolution with Malvar-He-Cutler. Neither is
-  AMaZE/RCD-grade, and there is no base tone curve yet, so a raw looks flatter
-  than the camera's JPEG.
+  AMaZE/RCD-grade.
 - Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
   pyramid built per image load, sampled as local contrast — see
   `crates/pipeline/src/shaders/mipgen.wgsl`), noise reduction and capture
   sharpening. The tone-curve *graph* (only the region sliders exist) and HSL
   still need their own passes.
-- **Flags only half pay off**: picks/rejects persist and a session-only filter
-  (Picks only / Hide rejects) exists, but there is no auto-advance culling mode
-  and no export — the cull → deliver loop is open at the deliver end.
 - Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
   later stays in separate stacks. The descriptor is hand-rolled, not the CLIP
   embedding SPEC L-5.9b calls for.
-- Thumbnail cache never evicts.
 - No split for a *collection*, only for events and groupings.
-- Quality is sharpness-only so far (a composite Issue model is in place; exposure/eyes/composition are future one-line additions). Absolute VoL thresholds want recalibration across more collections; sensor noise inflates VoL.
+- Quality thresholds are absolute and fitted to a few collections: they want recalibration across more, and sensor noise inflates the sharpness number. A score cannot see expression, gesture or the moment (see People and faces for what it does read).
 - New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
 - Frame drag-to-stack "moves" via a union stack; built without live testing.
-- Library state is in memory: reopening the app returns to Home.
-- **Auto-tags are camera-fact + develop-state only.** On opening a collection,
+- **Auto-tags are camera-fact, develop-state and people.** On opening a collection,
   two background passes read each frame once and store the results: a metadata
   pass (camera/lens/ISO/shutter/focal/orientation/capture time) and an
   image-analysis pass (exposure, contrast, clipping, chroma, colour balance:
@@ -958,5 +958,6 @@ of here — this list is what's built but incomplete or approximate.
   (`underexposed`, `flat`, `muted`, `warm-cast`, …), searchable via the MCP
   `photo_search`. Two limits: the develop-state tags read the camera JPEG
   preview, so they describe how a frame looks *as shot* (coarse for absolute raw
-  latitude), their thresholds are first-pass, and the **scene tags** (`face`,
-  `landscape`, `silhouette`, …) aren't built — they need the local model (#80).
+  latitude), their thresholds are first-pass, and the **scene tags** (`landscape`,
+  `silhouette`, …) aren't built. (`person`, `people`, `face` and `no-people`
+  come from the subject passes, see People and faces.)

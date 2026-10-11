@@ -44,8 +44,11 @@ min-issue or also show the composite.)
 ### v1 — computable now, no ML model (this session targets these)
 
 Each signal returns a 0..1 sub-score (measured by `analysis::measure`, scored by
-the rubrics in @crates/library/src/rubric/: `SharpnessRamp`, `rubric::tone`;
-the formulas and constants of the table below live there, not in the
+the rubrics in @crates/library/src/rubric/ (see `rank_parts_in` in
+@crates/library/src/lib.rs): `SharpnessRamp` (or, with a judged face,
+`rubric::face::FaceSharpnessRank` capped by `eyes_call`'s blink grade),
+`rubric::tone` (exposure, contrast, colour), `rubric::blown::score_area` and
+`subject_light_score` (both only ever lower the exposure term); the formulas and constants of the table below live there, not in the
 measurement code). The analysis record stores the measurements (sharpness,
 and the one tone measurement `stats`, `tone::ImageStats` from the 320 px
 thumbnail, which the develop-state tags read too), not these sub-scores (JW,
@@ -126,19 +129,12 @@ face rank; JW said weights aren't due yet):
 The person detector (RT-DETR) plays no part in any of this: everything above
 works with YuNet alone (`subjects::ModelSet`).
 
-### Deferred — need a model (documented, not built this session)
+### Deferred — not built
 
-The Issue model is already a **composite**, so these slot in as new issues/terms
-without reshaping anything:
+The Issue model is already a **composite**, so this slots in as a new issue/term
+without reshaping anything (faces and eyes-open were built 2026-08-30, see
+above):
 
-- **Faces + eyes-open + subject sharpness.** (Built 2026-08-30, above; this
-  paragraph is the original plan.) The single highest-value signal for
-  people shots ("eyes open if there are people"), and the one that most changes a
-  ranking. Needs a face/landmark detector — ties to **#80** (ONNX Runtime +
-  DirectML) and the embeddings stack (SPEC §L-5.9b). Until then, people-heavy
-  bursts rank on global sharpness/exposure only, which is a real limitation to
-  call out in the UI ("ranked on image quality; faces not yet considered").
-  **JW greenlit this as the next step, two-tier (see "Face model plan" below).**
 - **Subject framing / composition.** Rule-of-thirds / headroom / subject
   centering needs subject or saliency detection. A weak proxy (where the
   high-detail region sits) is possible but noisy; deferring rather than shipping a
@@ -160,7 +156,8 @@ already the shape SPEC anticipates:
   heavy model must be a *Release asset*, never a committed repo file. The light
   model (single-digit MB) can ship inside the app.
 
-**Tier 1 — light, bundled, always available.** A tiny face detector + a cheap
+**Tier 1 — light, bundled, always available (whether the installer bundles it
+is undecided, todo #175: how a release ships the models).** A tiny face detector + a cheap
 eyes-open read, shipped in the installer so ranking works offline on first run:
 - Detector candidates: **YuNet** (~0.3 MB ONNX, OpenCV's, fast on CPU) or
   **BlazeFace** (~1.5 MB). 
@@ -172,7 +169,7 @@ eyes-open read, shipped in the installer so ranking works offline on first run:
 in hard light, dense groups, profiles; proper landmark/attribute model (eyes-open
 confidence, gaze, maybe expression). 100 MB – 2 GB.
 - *Proposal (this session's, not built, not a JW decision):* downloaded on first
-  use to `%LOCALAPPDATA%\Storylight\models\<name>-<ver>/`, **verified by blake3**
+  use to `%LOCALAPPDATA%\Storylight\models\<name>-<ver>/`, **verified by sha256**
   against a manifest, cached; **falls back to Tier 1** when absent or offline. A
   models manifest (name, url, sha, bytes) ships with the app. **Risk:** a process
   launched with an MSIX package identity (e.g. from a Claude agent shell) has
@@ -194,11 +191,6 @@ was not needed.
 @docs/design/auto-and-fix-it.md needs (the `face`/`faces` tags, bounding boxes,
 skin-aware sharpening). One shared design and one runtime seam (#80), not two
 detectors.
-
-**Not built tonight** (scope honesty): the ONNX runtime seam, the model download/
-verify/cache path, and the detectors are the #80 body of work — a real multi-step
-effort. Tonight leaves the ranking composite ready to receive the face term and
-this plan recorded.
 
 ## Winner + ordering behavior
 
@@ -227,8 +219,11 @@ productionization step.
   A+ ceiling) is canonical in the README; `Score::band` gained a **teal** band and `score.js` is re-anchored to
   match (A→teal, B→green, C→yellow, D→orange, F→red).
 - **Weights (done):** sharpness dominates — 0.60/0.20/0.12/0.08 (see above).
-- **Faces (greenlit):** two-tier — light bundled + heavy from GitHub Releases (see
-  "Face model plan"); the #80 body of work.
+- **Faces (built 2026-08-30):** the detectors run on the ONNX runtime in
+  `crates/vision` (YuNet; RT-DETR optional), and their models are fetched and
+  sha256-checked by `fetch-models.ps1` (crates/vision/MODELS.md). The two-tier
+  plan ("Face model plan") is the original direction; how a release ships the
+  models is undecided (todo #175).
 - **Auto-order (done):** drawer only; the collection grid keeps its own order
   (capture time, or the user's drag: #131/#140).
 - **Cover = winner — yes; but the rest of the preview is NOT by rank.** A stack's

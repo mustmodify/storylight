@@ -16,12 +16,12 @@ so a crash mid-migration retries losslessly).
 
 ```
 catalog ─┬─ collection (a folder on disk = one imported shoot)
-         │     └─ grouping (a run of similar frames; drawn as a stack)
+         │     └─ stack (a run of similar frames, or one you made)
          │           └─ image (one file)
          └─ …
 ```
 
-"Library" is the UI's word for the catalog. A *grouping* is derived
+"Library" is the UI's word for the catalog. A *stack* is derived
 (clustering + user edits), not a folder. See @docs/architecture/library.md.
 
 ## On disk
@@ -35,19 +35,21 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by path+mtime+size; written atomically |
-| Sharpness cache | `%LOCALAPPDATA%\Storylight\sharpness\<blake3>.txt` | two floats per frame |
+| Analysis cache | `%LOCALAPPDATA%\Storylightnalysis\<key>.json` | one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
 | Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by path+mtime+size (@crates/library/src/lib.rs) |
 | Logs | `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log` | daily files, pruned after 5 days (@app/src-tauri/src/applog.rs) |
 
-## The schema (v12, one line each)
+## The schema (one line each; the current version is `CURRENT_VERSION` in @crates/catalog/src/schema.rs)
 
 - `settings` — key/value; the app settings as one JSON blob under `app`.
 - `collections` — path (UNIQUE NOCASE), display name, source (`import` or
-  `registered`), `missing_since` (v22, #686: the unix time a Synchronize first
+  `registered`), `cover_path` (the photo chosen as the collection's cover),
+  `missing_since` (v22, #686: the unix time a Synchronize first
   found the folder gone from the disk, NULL while it is there; nothing is
   deleted for it, and it clears when the folder returns).
 - `photos` — path (UNIQUE NOCASE, stored lowercased), flag (−1/0/1),
-  `label_slot`, `xmp_dirty`, collection back-reference, plus per-photo analysis
+  `label_slot`, `xmp_dirty`, `decode_error` (why a file would not decode, NULL
+  when it does), collection back-reference, plus per-photo analysis
   written by the background passes: `captured_at` (EXIF capture time, v8),
   `camera_model` + `exif` (a JSON blob of camera/lens/ISO/shutter/focal/…, v10),
   `stats` (a JSON blob of develop-state analysis — exposure/contrast/clipping/
@@ -157,8 +159,8 @@ develop edit to each photo failed (`NOT NULL constraint failed`) and was silentl
 dropped; SQLite can't ALTER a column default, hence a table rebuild. **v10** adds
 `photos.camera_model` + `photos.exif`; **v11** adds `photos.stats` — the analysis
 blobs above, both non-content. **v12** adds `photos.width`/`height` (see the
-`photos` note above). Current schema version is **15** (`CURRENT_VERSION` in
-@crates/catalog/src/schema.rs); a new migration is **v16+**. v13 added the undo
+`photos` note above). The current schema version is `CURRENT_VERSION` in
+@crates/catalog/src/schema.rs; a new migration is the next number after it. v13 added the undo
 `history` table and `last_change` (per photo and field, the id of the last
 message that changed it); **v15** recreated `history` to hold each change as an
 `Op` and its inverse (`op`, `inverse`, `prev`, and `effects_undo`/`effects_redo`

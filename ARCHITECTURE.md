@@ -67,7 +67,7 @@ Each crate is a subsystem with its own architecture note:
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual stacks, quality scoring | @docs/architecture/library.md |
 | `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
-| `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
+| `bus` | the message bus — broadcasts (facts, alive messages only) and requests (one receiver, a reply) that any subsystem and the JS UI ride; user actions are request receivers in `app/src-tauri/src/mutations/` (topics listed in @docs/design/messaging.md); a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
 | `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A dependency of `library` (its `subjects` module runs RT-DETRv2 + YuNet on the CPU inside the analysis decode); ONNX Runtime is downloaded at build time and linked statically; the models are downloaded, not in git (@crates/vision/MODELS.md). Also the masking trial's ADE20K semantic segmentation, BiRefNet foreground masks and guided-filter / colour-key edge refinement (`segment`, `refine`, `tile`, `ade20k`; compiled in, called only by the `mask_trial` example) | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
@@ -178,8 +178,10 @@ The old JSON ledger migrates automatically on first run.
    `pipeline_common.wgsl` onto a stage-specific entry point at shader-module
    build time — wgpu/WGSL has no `#include`, so this is how the display shader
    and the histogram stay in lockstep instead of hand-duplicated and drifting).
-   Edits persist per photo in the catalog (saved on slider release, undoable
-   with Ctrl+Z for the life of the session) and mirror to XMP sidecars.
+   Edits persist per photo in the catalog (saved on slider release) and mirror to
+   XMP sidecars. Each photo has one persisted undo history in the catalog's
+   `history` table (scope `image:<path>`, only the settings each gesture changed;
+   Ctrl+Z and the MCP `history_*` tools step it; @docs/design/messaging.md).
 
 ## What is proven, and what is scaffolding
 
