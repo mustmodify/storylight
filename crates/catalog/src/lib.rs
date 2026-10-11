@@ -1507,20 +1507,28 @@ impl Catalog {
         // A corrupt catalog is set aside, never silently zeroed (the old
         // ledger's failure mode). The sidecars + a library walk re-seed most of
         // what a fresh catalog can't know.
+        // Only a verdict of damage sets it aside (#388): a catalog that could not be checked (locked, unreadable, a disk
+        // error) stops the start with that error and is left exactly as it is. The set-aside takes the -wal and -shm along
+        // (a WAL left beside a fresh catalog would be replayed into it), and a set-aside that fails stops the start too.
         if db_path.exists() {
-            if let Err(e) = Self::integrity_ok(db_path) {
+            // The messages carry their cause: the app shows `to_string()` of this error in its start-up dialog, and an anyhow
+            // context alone would show only its outer line.
+            let verdict = Self::integrity_verdict(db_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "Storylight could not check its catalog at {} ({e:#}). The catalog has not been changed. If another copy of Storylight is running, close it; otherwise restart the computer or check that the drive is working.",
+                    db_path.display()
+                )
+            })?;
+            if let Some(why) = verdict {
                 let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
                 let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
-                let _ = std::fs::rename(db_path, &aside);
-                for suffix in ["-wal", "-shm"] {
-                    let mut s = db_path.as_os_str().to_owned();
-                    s.push(suffix);
-                    let _ = std::fs::remove_file(PathBuf::from(s));
-                }
-                recovery = Some(format!(
-                    "catalog failed integrity_check ({e}); set aside as {} and rebuilt fresh",
-                    aside.display()
-                ));
+                Self::set_aside(db_path, &aside).map_err(|e| {
+                    anyhow::anyhow!(
+                        "Storylight's catalog at {} is damaged ({why}) and could not be set aside ({e:#}). Nothing was deleted. Close anything that has the file open and start again.",
+                        db_path.display()
+                    )
+                })?;
+                recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
             }
         }
 
@@ -1786,15 +1794,42 @@ impl Catalog {
         Ok(())
     }
 
-    fn integrity_ok(db_path: &Path) -> Result<()> {
+    /// `Ok(None)`: the catalog is sound. `Ok(Some(why))`: it is damaged (SQLite says the file is corrupt or not a database, or
+    /// `quick_check` finds a problem). `Err`: it could not be checked (a lock that did not clear, an unreadable file), which is
+    /// no verdict on the catalog.
+    fn integrity_verdict(db_path: &Path) -> Result<Option<String>> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
         let conn = Connection::open(db_path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // `quick_check`, not `integrity_check`, on every open (finding #24):
         // it runs on launch, and the full check is O(DB) — it re-walks index vs.
         // content for the whole file. `quick_check` skips that cross-verification
         // (the expensive part) while still catching structural corruption, which
         // is what the rebuild-fresh recovery path below actually acts on.
-        let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-        anyhow::ensure!(verdict == "ok", "quick_check: {verdict}");
+        match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+            Ok(v) if v == "ok" => Ok(None),
+            Ok(v) => Ok(Some(format!("quick_check: {v}"))),
+            Err(e) if damaged(&e) => Ok(Some(e.to_string())),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Move the damaged catalog and its -wal and -shm to `aside` (and `aside-wal`, `aside-shm`). Nothing is deleted; if the
+    /// catalog itself cannot be moved nothing has changed.
+    fn set_aside(db_path: &Path, aside: &Path) -> Result<()> {
+        let beside = |p: &Path, suffix: &str| {
+            let mut s = p.as_os_str().to_owned();
+            s.push(suffix);
+            PathBuf::from(s)
+        };
+        std::fs::rename(db_path, aside).with_context(|| format!("move {} to {}", db_path.display(), aside.display()))?;
+        for suffix in ["-wal", "-shm"] {
+            let from = beside(db_path, suffix);
+            if from.exists() {
+                std::fs::rename(&from, beside(aside, suffix)).with_context(|| format!("move {}", from.display()))?;
+            }
+        }
         Ok(())
     }
 
