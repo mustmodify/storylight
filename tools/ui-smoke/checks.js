@@ -2180,7 +2180,7 @@
       ok("the picture shows the Base before any merge", !!mainImg && mainImg.alt === "m1.CR3", mainImg && mainImg.alt);
       const tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
       ok("three tabs, Automatic the only one open before a merge",
-        tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility,Contribution" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
+        tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility after the merge,Contribution after the merge" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
         tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
       ok("one Merge HDR button, and nothing computed (opening asked the backend for nothing)",
         $("hdr-merge").textContent.trim() === HDR_WORDS.merge && !$("hdr-merge").disabled && strayCalls().length === 0,
@@ -5942,6 +5942,15 @@
         hdrOpen("m1.CR3");
         let tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
         ok("before a merge Eligibility is off", tabs[1].disabled && tabs[2].disabled);
+        ok("...and the tab says why, in words you can see", /after the merge/.test(tabs[1].textContent) && /after the merge/.test(tabs[2].textContent) && !/after the merge/.test(tabs[0].textContent), tabs.map((t) => t.textContent).join("|"));
+        // One rule: the tabs follow hdrHasMerge() in every state the merge can be in.
+        for (const st of [{ status: "idle" }, { status: "running", by: "r1" }, { status: "failed" }, { status: "done", by: null }, { status: "done", by: "r1" }]) {
+          hdrState.merge = { ...hdrNewMerge(), ...st };
+          hdrRenderSide();
+          const tt = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
+          ok(`the tabs follow the one rule while the merge is ${st.status}${st.by === null ? " without its id" : ""}`, tt[1].disabled === !hdrHasMerge() && tt[2].disabled === !hdrHasMerge() && !tt[0].disabled, st.status);
+        }
+        hdrState.merge = hdrNewMerge();
         hdrState.merge = { ...hdrNewMerge(), status: "done", by: "req-50", result: "C:/p/m1-SL-HDR.dng" };
         hdrState.shown = "C:/p/m1-SL-HDR.dng";
         hdrRenderSide();

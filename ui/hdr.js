@@ -27,6 +27,7 @@ const HDR_WORDS = {
     { id: "contrib", name: "Contribution", hint: "How much each exposure counts" },
   ],
   later: "Available once the merge has been made",
+  laterNote: "after the merge",
   sources: "Exposures",
   base: "Base",
   baseTitle: "The reference frame: the mid exposure, the one the others are lined up to",
@@ -292,14 +293,20 @@ function hdrPercent(share) {
   return `${v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)}%`;
 }
 
+/// The one rule for Eligibility and Contribution (#723): they work as soon as the screen has a merge to show.
+/// Today that is a finished merge with its id; the low-resolution preview (design section 3) joins it when it exists.
+function hdrHasMerge() {
+  const m = hdrState.merge;
+  return m.status === "done" && !!m.by;
+}
+
 function hdrRenderSide() {
   const t = HDR_WORDS.tabs.find((x) => x.id === hdrState.tab) || HDR_WORDS.tabs[0];
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
-      const merged = hdrState.merge.status === "done" && !!hdrState.merge.by;
-      const later = (x.id === "contrib" || x.id === "elig") && !merged;
+      const later = (x.id === "contrib" || x.id === "elig") && !hdrHasMerge();
       return `<button type="button" role="tab" class="hdr-tab${x.id === t.id ? " active" : ""}" data-tab="${x.id}" aria-selected="${x.id === t.id}"
-                ${later ? ` disabled title="${esc(HDR_WORDS.later)}"` : ` title="${esc(x.hint)}"`}>${esc(x.name)}</button>`;
+                ${later ? ` disabled title="${esc(HDR_WORDS.later)}"` : ` title="${esc(x.hint)}"`}>${esc(x.name)}${later ? ` <small class="hdr-tab-wait">${esc(HDR_WORDS.laterNote)}</small>` : ""}</button>`;
     })
     .join("");
   $("hdr-tabs").querySelectorAll(".hdr-tab").forEach((b) => {
@@ -559,7 +566,7 @@ function hdrEligMultiHtml(regs) {
 function hdrEligHtml() {
   const e = hdrState.elig;
   const m = hdrState.merge;
-  if (!(m.status === "done" && m.by)) return `<p>${esc(HDR_WORDS.later)}</p>`;
+  if (!hdrHasMerge()) return `<p>${esc(HDR_WORDS.later)}</p>`;
   if (e.status === "opening") {
     const total = Math.max(e.total, 1);
     return `<p class="hdr-status"><b>${esc(HDR_WORDS.eligOpening)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.done, total), total))}</p><progress max="${total}" value="${Math.min(e.done, total)}"></progress>`;
@@ -664,7 +671,7 @@ async function hdrEligSelect(id) {
 async function hdrEligOpen() {
   const m = hdrState.merge;
   const e = hdrState.elig;
-  if (!(m.status === "done" && m.by)) return;
+  if (!hdrHasMerge()) return;
   if (e.merge === m.by && (e.status === "ready" || e.status === "opening")) return hdrRenderSide();
   Object.assign(e, hdrNewElig(), { merge: m.by, status: "opening" });
   hdrRenderSide();
