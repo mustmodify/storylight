@@ -2430,7 +2430,7 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the
-           right-most stack tile's edge (alignCollectionChrome). -->
+           header's right edge. -->
       <div class="actions actions-split">
         <div class="actions-main">
           ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
@@ -2527,7 +2527,6 @@ function renderCollection(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
-  alignCollectionChrome();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -3393,14 +3392,6 @@ function rightmostInset(box, els, keep = 0, fallback = 20) {
   return Math.min(Math.max(0, Math.round(box.right - right)), room);
 }
 
-/// Line the collection header's secondary actions up with its right-most stack tile (#673).
-function alignCollectionChrome() {
-  const head = document.querySelector("#library-body .collection-head");
-  if (!head) return;
-  const tiles = document.querySelectorAll("#library-body .groupings .grouping");
-  head.style.setProperty("--chrome-inset", `${rightmostInset(head.getBoundingClientRect(), tiles, 0, 0)}px`);
-}
-
 /// Line Winnow's pages up with the drawer's photos (STYLE.md, #672): they end where the right-most photo ends, not at
 /// the drawer's edge. The header's buttons do not: the close button ends at the header's edge (#736). Runs after every
 /// layout, so S/M/L, a resize, a Winnow page and a stack switch all re-align it.
@@ -3572,7 +3563,6 @@ function fitDrawerTiles(grid) {
 
 window.addEventListener("resize", () => {
   if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
-  alignCollectionChrome();
 });
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can

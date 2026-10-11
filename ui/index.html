@@ -781,8 +781,8 @@
        256px tile (plus 2px of hover lift). 52px is the grid's own row gap (.groupings), which leaves room for the same lean
        between rows. JW: "I need a bit more padding below the buttons on the collection view." */
     .collection-head { margin-bottom: 52px; }
-    /* actions | secondary actions: the second group ends at the right-most stack tile (--chrome-inset, #673) */
-    .collection-head .actions-split { justify-content: space-between; padding-right: var(--chrome-inset, 0px); }
+    /* actions | secondary actions: the second group ends at the header's right edge (JW, 2026-10-11, #736) */
+    .collection-head .actions-split { justify-content: space-between; }
     .collection-head .actions-main, .collection-head .actions-more { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     /* a screen with nothing above the name: the name row, then the actions row (the Library list, #673) */
     .screen-head { margin-bottom: 18px; }

@@ -3157,8 +3157,18 @@
         above(crumbs, name) && above(name, meta) && above(meta, actions) && above(actions, tiles), JSON.stringify([crumbs, name, meta, actions, tiles].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
       const main = R(".collection-head .actions-main"), more = R(".collection-head .actions-more");
       ok("the actions are Filter, Sort and Stack, and the secondary ones (Utilities and the rest) follow to their right", !!main && !!more && main.right <= more.left + 1 && !!R("#menu-sort", $("library-body").querySelector(".actions-main")) && !!R("#menu-utilities", $("library-body").querySelector(".actions-more")));
-      const rightmost = Math.max(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().right));
-      ok("the secondary group ends at the right-most stack tile's right edge", near(more.right, rightmost), `${more.right} vs ${rightmost}`);
+      // the header's right edge (JW, 2026-10-11, #736): everything on the right ends there, not at the right-most tile
+      const headBox = $("library-body").querySelector(".collection-head");
+      const headRight = headBox.getBoundingClientRect().right - parseFloat(getComputedStyle(headBox).paddingRight);
+      ok("the secondary group ends at the header's right edge", near(more.right, headRight), `${more.right} vs ${headRight}`);
+      // ...also when the tiles do not fill the row: one stack, and the group is well to the right of it
+      groupings = [mk(3, "a", "10:00")];
+      renderCollection();
+      const lone = Math.max(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().right));
+      const more1 = R(".collection-head .actions-more");
+      ok("...with one stack the secondary group is at least 100 px right of it, at the header's edge", more1.right - lone >= 100 && near(more1.right, headRight), `${more1.right} vs ${lone} vs ${headRight}`);
+      groupings = [mk(3, "a", "10:00"), mk(2, "b", "10:10"), mk(2, "c", "10:20")];
+      renderCollection();
       // #726: the leaning sheets of the first row clear the buttons by at least 20px
       const firstTop = Math.min(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().top));
       const sheetTops = [...document.querySelectorAll("#library-body .groupings .grouping")].filter((g) => g.getBoundingClientRect().top === firstTop).flatMap((g) => [...g.querySelectorAll(".sheet")].map((s) => s.getBoundingClientRect().top));
