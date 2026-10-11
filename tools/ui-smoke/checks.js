@@ -1641,31 +1641,45 @@
       previewViewOpen("E:/x/a.cr3", g);
       const grey = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return !!m && Math.abs(m[1] - m[2]) < 8 && Math.abs(m[2] - m[3]) < 8 && +m[1] > 0x20 && +m[1] < 0xa0; };
       ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
-      const foot = () => el().querySelector(".pv-foot");
       const pic = () => el().querySelector(".pv-pic");
-      ok("the filename is in the line under the image, not in the bar at the top", foot().contains(el().querySelector(".pv-name")) && !el().querySelector(".pv-bar").contains(el().querySelector(".pv-name")) && el().querySelector(".pv-name").textContent === "a.cr3");
-      ok("...below the picture", foot().getBoundingClientRect().top >= pic().getBoundingClientRect().bottom - 1, `${foot().getBoundingClientRect().top} vs ${pic().getBoundingClientRect().bottom}`);
-      const icon = () => el().querySelector(".pv-flag");
-      const vis = (n) => getComputedStyle(n).display !== "none";
-      ok("a picked photo has a 14 x 14 pick icon (#719)", vis(icon()) && icon().dataset.flag === "pick" && icon().getBoundingClientRect().width === 14 && icon().getBoundingClientRect().height === 14, JSON.stringify(icon().getBoundingClientRect()));
+      const info = () => el().querySelector(".pv-info");
+      ok("the filename is the first line of the info block, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
+      ok("no outline is drawn around the whole panel", getComputedStyle(el(), "::before").content === "none");
+      const word = () => el().querySelector(".pv-flagword").textContent;
+      const flagCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set");
+      ok("the flag control reads Picked for a pick", word() === "Picked", word());
       previewViewShow("E:/x/b.cr3");
-      ok("...a rejected one a 14 x 14 reject icon, a different one", vis(icon()) && icon().dataset.flag === "reject" && icon().textContent !== "⚑" && icon().getBoundingClientRect().width === 14);
+      ok("...Rejected for a reject", word() === "Rejected" && el().querySelector(".pv-name").textContent === "b.cr3", word());
       previewViewShow("E:/x/c.cr3");
-      ok("...an unflagged one none, and still its name", !vis(icon()) && el().querySelector(".pv-name").textContent === "c.cr3");
+      ok("...Unflagged for neither", word() === "Unflagged" && el().querySelector(".pv-name").textContent === "c.cr3", word());
       focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
       paintFrameSelection(document.querySelector(".stack-loupe"));
       press("p");
-      ok("pressing P shows the icon at once", vis(icon()) && icon().dataset.flag === "pick", `${icon().dataset.flag} ${previewView && previewView.path} focus=${focusFile} sel=${[...frameSelection]} map=${JSON.stringify(flagMap)}`);
+      ok("pressing P changes it at once", word() === "Picked", `${word()} ${previewView && previewView.path} focus=${focusFile} sel=${[...frameSelection]} map=${JSON.stringify(flagMap)}`);
       window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: "E:/x/c.cr3", before: 1, after: -1 }] }, origin: "backend" });
-      ok("...and a flag changed from elsewhere (an undo, Claude) repaints it", icon().dataset.flag === "reject");
+      ok("...and a flag changed from elsewhere (an undo, Claude) repaints it", word() === "Rejected", word());
 
-      // #671: the X at 16 x 16 (the swap button went with the dock, #705)
-      const close = el().querySelector(".pv-close svg");
-      ok("the X is 16 x 16", !!close && close.getBoundingClientRect().width === 16 && close.getBoundingClientRect().height === 16);
-      ok("...with a tooltip, and no swap button beside it (#705)", !!el().querySelector(".pv-close").title && !el().querySelector(".pv-flip"));
-      el().querySelector(".pv-close").click();
-      ok("the X closes preview-view and leaves the drawer open", !previewViewIsOpen() && !!document.querySelector(".stack-loupe"));
-      previewViewOpen("E:/x/a.cr3", g);
+      // #731: a click opens the menu, whose keys come from KEYMAP and show only while it is open
+      const menu = () => el().querySelector(".pv-flagmenu");
+      const btn = () => el().querySelector(".pv-flagbtn");
+      ok("the menu is closed and shows no key letters", menu().hidden && menu().textContent === "" && !/\b[PXU]\b/.test(btn().textContent));
+      btn().click();
+      const items = () => [...menu().querySelectorAll("[data-flag]")].map((b) => `${b.children[0].textContent} ${b.children[1].textContent}`);
+      ok("a click opens it: Pick, Reject and Unflag with P, X and U", !menu().hidden && items().join("|") === "Pick P|Reject X|Unflag U", items().join("|"));
+      ok("...the current state is highlighted", menu().querySelector(".current").dataset.flag === "-1");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the menu and stays in preview-view", menu().hidden && previewViewIsOpen());
+      btn().click();
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      ok("an outside click closes it too", menu().hidden && previewViewIsOpen());
+      delete flagMap["e:/x/c.cr3"];
+      previewViewPaintFlag();
+      const n0 = flagCalls().length;
+      btn().click();
+      menu().querySelector('[data-flag="-1"]').click();
+      ok("choosing Reject flags the photo in one request, reads Rejected and closes the menu", flagMap["e:/x/c.cr3"] === -1 && flagCalls().length === n0 + 1 && word() === "Rejected" && menu().hidden, `${flagMap["e:/x/c.cr3"]} ${flagCalls().length - n0} ${word()}`);
+      ok("the Edit button is still there", !!el().querySelector(".pv-edit"));
+
       ok("close is a palette word, swap is not", PALETTE_WORDS.some((w) => w.view === "previewClose") && !PALETTE_WORDS.some((w) => w.view === "previewFlip"));
       previewViewClose();
 
@@ -1694,21 +1708,82 @@
       ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
       // the real drawer tiles: the name, trophy and flag are in a line under the photo, and no figcaption or overlay badge is left
       ok("a real drawer tile has its name in the line under the photo, no hover caption", fig("b").querySelector(".tile-line .tl-name").textContent === "b.cr3" && !fig("b").querySelector("figcaption"));
-      // preview-view (the shown photo is the active one): its border follows the flag, and the line under the picture is name left, icons right
+      // preview-view (the shown photo is the active one, #719, #731): the outline is on the picture's own box and follows the flag
       const pvEl = document.getElementById("preview-view");
+      const pvPhoto = pvEl.querySelector(".pv-photo");
       previewViewOpen("E:/x/b.cr3", g);
+      const pvOutline = () => { const cs = getComputedStyle(pvPhoto); return cs.outlineStyle === "none" || !parseFloat(cs.outlineWidth) ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} ${parseFloat(cs.outlineOffset)}`; };
       flagMap["e:/x/b.cr3"] = -1;
       previewViewPaintFlag();
-      const pvBorder = () => { const cs = getComputedStyle(pvEl, "::before"); return `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
-      ok("preview-view: a rejected photo has a 2px red border", pvBorder() === `2 ${RED}`, pvBorder());
+      ok("preview-view: a rejected photo has a 2px red outline with a 2px gap", pvOutline() === `2 ${RED} 2`, pvOutline());
       flagMap["e:/x/b.cr3"] = 1;
       previewViewPaintFlag();
-      ok("...a picked one 2px green", pvBorder() === `2 ${GREEN}`, pvBorder());
+      ok("...a picked one the same in green", pvOutline() === `2 ${GREEN} 2`, pvOutline());
       delete flagMap["e:/x/b.cr3"];
       previewViewPaintFlag();
-      ok("...an unflagged one 2px gold", pvBorder() === `2 ${GOLD}`, pvBorder());
-      const pvName = pvEl.querySelector(".pv-name").getBoundingClientRect(), pvMark = pvEl.querySelector(".pv-mark").getBoundingClientRect();
-      ok("preview-view: the name is on the left and the icons are on the right, under the picture", pvName.left < pvMark.left && pvMark.right > pvEl.getBoundingClientRect().right - 40, JSON.stringify([pvName, pvMark]));
+      ok("...an unflagged one none (green only when it is the stack's winner)", pvOutline() === (pvEl.dataset.trophy === "1" ? `2 ${GREEN} 2` : "none"), pvOutline());
+
+      // placement (#731): beside when the room left beside the photo holds the column and its gap, else under
+      const R = (n) => n.getBoundingClientRect();
+      const was = dimsMap["e:/x/b.cr3"];
+      const setPane = (w, h, dims) => {
+        dimsMap["e:/x/b.cr3"] = dims;
+        pvEl.style.cssText = `left:0;top:0;width:${w}px;height:${h}px`;
+        pvPlaceInside(pvEl);
+      };
+      setPane(1400, 800, [4000, 6000]);
+      let ph = R(pvPhoto), inf = R(pvEl.querySelector(".pv-info"));
+      ok("a wide pane and a tall photo: the info is right of the photo, top-aligned, and the photo is the pane's height less two margins", pvEl.dataset.layout === "beside" && inf.left >= ph.right && Math.abs(inf.top - ph.top) <= 1 && Math.abs(ph.height - (800 - 2 * PV_MARGIN)) <= 1 && Math.round(inf.width) === PV_INFO_W, JSON.stringify([ph, inf]));
+      ok("...with the details and the flag control in the column", getComputedStyle(pvEl.querySelector(".pv-details")).display !== "none" && inf.bottom >= R(pvEl.querySelector(".pv-flagctl")).bottom - 1);
+      setPane(500, 800, [4000, 6000]);
+      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
+      const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
+      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines and no details", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2] && getComputedStyle(pvEl.querySelector(".pv-details")).display === "none", JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      setPane(1000, 800, [6000, 4000]);
+      ok("a wide photo: the info goes under it too", pvEl.dataset.layout === "under", pvEl.dataset.layout);
+      const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
+      pvCap.saved = longCap;
+      pvCaptionPaint();
+      const capEl = pvEl.querySelector(".pv-cap");
+      ok("under the photo a long caption is one line cut with an ellipsis", getComputedStyle(capEl).textOverflow === "ellipsis" && getComputedStyle(capEl).whiteSpace === "nowrap" && R(capEl).height <= 34, JSON.stringify([getComputedStyle(capEl).textOverflow, R(capEl).height]));
+      pvCap.saved = "";
+      pvCaptionPaint();
+      if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
+
+      // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
+      previewViewShow("E:/x/b.cr3");
+      const capSets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.caption.set");
+      ok("at rest the caption is text, not a field", capEl.tagName === "DIV" && !capEl.querySelector("input, textarea"));
+      ok("...an uncaptioned photo shows its place in the stack, dim", capEl.textContent === "2 of 3" && capEl.classList.contains("dim"), capEl.textContent);
+      const c0 = capSets().length;
+      capEl.click();
+      let fld = capEl.querySelector("input");
+      ok("a click opens a one-line field", !!fld && fld.type === "text");
+      fld.dispatchEvent(new Event("blur"));
+      ok("leaving it with nothing typed writes nothing", capSets().length === c0 && !capEl.querySelector("input, textarea") && capEl.textContent === "2 of 3");
+      capEl.click();
+      fld = capEl.querySelector("input");
+      fld.value = "0123456789abcdef"; // 16 characters
+      fld.setSelectionRange(16, 16);
+      fld.dispatchEvent(new Event("input", { bubbles: true }));
+      const area = capEl.querySelector("textarea");
+      ok("past 15 characters it becomes a textarea with the text and the cursor kept", !!area && !capEl.querySelector("input") && area.value === "0123456789abcdef" && area.selectionStart === 16, area && area.value);
+      area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ok("Enter saves it in one request and it reads as text again", capSets().length === c0 + 1 && capSets()[c0].args.payload.caption === "0123456789abcdef" && capSets()[c0].args.payload.paths[0] === "E:/x/b.cr3" && !capEl.querySelector("textarea") && capEl.textContent === "0123456789abcdef", JSON.stringify(capSets().slice(c0).map((c) => c.args.payload)));
+      window.__SL_EMIT("bus://message", { topic: "photo.caption.changed", payload: { path: "e:/x/b.cr3", caption: "set elsewhere, later on" }, origin: "backend" });
+      ok("a caption changed any other way shows (the same listener the Info card uses)", capEl.textContent === "set elsewhere, later on", capEl.textContent);
+      capEl.click();
+      ok("a caption longer than 15 characters opens as a textarea", !!capEl.querySelector("textarea"));
+      capEl.querySelector("textarea").value = "zzz";
+      capEl.querySelector("textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc cancels: nothing saved, the old text back, preview-view still open", capSets().length === c0 + 1 && capEl.textContent === "set elsewhere, later on" && previewViewIsOpen());
+      capEl.click();
+      const typing = capEl.querySelector("textarea");
+      const pKey = new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true });
+      const flagBefore = flagMap["e:/x/b.cr3"];
+      typing.dispatchEvent(pKey);
+      ok("pressing P while editing is the field's: it neither flags nor is cancelled", flagMap["e:/x/b.cr3"] === flagBefore && !pKey.defaultPrevented);
+      typing.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       previewViewClose();
     } finally {
       window.__SL_CALLS.splice(mark);
