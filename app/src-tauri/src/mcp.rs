@@ -2525,6 +2525,21 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 pathkey::display(&dir)
             )))
         }
+        "photo.collection.set" => {
+            let from = collection_dir(&ctx.catalog, text("from_collection_id").ok_or("from_collection_id is required (see collection_list).")?)?;
+            let to = collection_dir(&ctx.catalog, text("to_collection_id").ok_or("to_collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to move (see frame_list).".into());
+            }
+            let reply = bus_request(crate::mutations::photo_collection::SET, json!({ "from": from, "to": to, "files": names, "actor": Actor::Assistant }))?;
+            let left: Vec<String> = reply.get("left_in_source").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let mut t = format!("Moved {} photo(s) from {} to {}. ONE undoable step in the library history (history_undo moves the files back).", names.len(), pathkey::display(&from), pathkey::display(&to));
+            if !left.is_empty() {
+                t.push_str(&format!("\nThese originals could not be sent to the Recycle Bin (the drive has none, or the file is in use), so they are still in {} as well: {}.", pathkey::display(&from), left.join(", ")));
+            }
+            Ok(text_reply(t))
+        }
         "photo.score.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let names = strings("filenames");

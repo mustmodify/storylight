@@ -29,6 +29,7 @@ pub mod mask;
 pub mod models;
 pub mod name;
 pub mod order;
+pub mod photo_collection;
 pub mod preset;
 pub mod stack;
 pub mod collection;

@@ -1900,7 +1900,7 @@ pub(crate) fn new_collection_from(
     }
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle)?;
+    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None)?;
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
@@ -1916,21 +1916,12 @@ pub(crate) fn new_collection_from(
     Ok(c)
 }
 
-/// The steps of "New collection from N photos" once the destination is chosen
-/// and the names are validated. It relocates a user's originals, so the order
-/// guarantees the worst case is a duplicate, never a loss:
-///   1. copy every photo, and the sidecar it owns, to the destination and
-///      verify each by content hash; any failure removes what was copied and
-///      the source is untouched,
-///   2. register the collection and re-key everything the catalog holds for the
-///      photos (flags, labels, edits, recents) in one transaction; a failure
-///      removes the copies,
-///   3. only then send the source originals and their sidecars to the Recycle Bin
-///      (`recycler`, the shell's in the app; never a permanent delete, #55); a
-///      failure here (a drive with no bin, a file in use) leaves a duplicate,
-///      which is reported.
-/// Returns the new collection's path and the files whose originals could not
-/// be removed.
+/// The steps of "New collection from N photos" once the destination is chosen and the names are validated: the same move
+/// as `photo.collection.set` (mutations/photo_collection.rs), which it is, so it is one undoable step in the library history.
+/// It relocates a user's originals, so the worst case is a duplicate, never a loss: each file is copied and verified by hash
+/// (or, on one volume, linked into place) before the catalog changes, the catalog changes before the source goes, and the
+/// source then goes to the Recycle Bin (`recycler`, the shell's in the app), never for good (#55).
+/// Returns the new collection's path and the files whose originals could not be sent to the bin.
 fn move_to_new_collection(
     cat: &storylight_catalog::Catalog,
     src: &Path,
@@ -1938,86 +1929,21 @@ fn move_to_new_collection(
     files: &[String],
     name: &str,
     recycler: &dyn Fn(&Path) -> Result<(), String>,
+    same_volume: Option<bool>,
 ) -> Result<(String, Vec<String>), String> {
-    let source_path = src.to_string_lossy().into_owned();
-    let dest_str = dest.to_string_lossy().into_owned();
-
-    // The sidecar a photo owns (Lightroom's convention: same stem, .xmp), found
-    // by a case-insensitive stem match so `img_0001.xmp` goes with `IMG_0001.CR3`
-    // on a case-sensitive filesystem too. A photo that does not own its stem's
-    // sidecar (a JPEG next to its raw) leaves it where it is.
-    let xmps: std::collections::HashMap<String, String> = std::fs::read_dir(src)
-        .map(|d| {
-            d.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.to_ascii_lowercase().ends_with(".xmp"))
-                .map(|n| (n[..n.len() - 4].to_ascii_lowercase(), n))
-                .collect()
-        })
-        .unwrap_or_default();
-    let sidecar_of = |f: &str| -> Option<String> {
-        if !storylight_catalog::xmp::owns_sidecar(&src.join(f)) {
-            return None;
-        }
-        let stem = Path::new(f).file_stem()?.to_string_lossy().to_ascii_lowercase();
-        xmps.get(&stem).cloned()
+    let (from, to) = (src.to_string_lossy().into_owned(), dest.to_string_lossy().into_owned());
+    let msg_id = format!("ui-move-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let plan = crate::mutations::photo_collection::Plan {
+        from: &from,
+        to: &to,
+        files,
+        to_name: Some(name),
+        actor: storylight_catalog::Actor::User,
+        label: format!("Move {} photo(s) to \u{201c}{name}\u{201d}", files.len()),
+        msg_id: &msg_id,
     };
-
-    // (1) Copy + verify all, before deleting anything. Refuse same-name clobber.
-    let mut copied: Vec<String> = Vec::new();
-    // (photo, its sidecar) for the sidecars that were copied.
-    let mut sidecars: Vec<(String, String)> = Vec::new();
-    for f in files {
-        for n in std::iter::once(Some(f.clone())).chain(std::iter::once(sidecar_of(f))).flatten() {
-            let to = dest.join(&n);
-            if to.exists() {
-                cleanup(dest, &copied);
-                return Err(format!("A file named {n} already exists at the destination."));
-            }
-            if let Err(e) = ing::copy_verified(&src.join(&n), &to) {
-                cleanup(dest, &copied);
-                return Err(format!("Copy of {n} could not be verified ({e}); nothing was moved."));
-            }
-            copied.push(n.clone());
-            if n != *f {
-                sidecars.push((f.clone(), n));
-            } else {
-                // The new path starts with the caches the old one had (#315).
-                lib::carry_caches(&src.join(&n), &to);
-            }
-        }
-    }
-
-    // (2) Register the collection and carry the photos' catalog state over —
-    // at this point files exist in BOTH places, which is safe.
-    if let Err(e) = cat.collection_adopt_files(&source_path, &dest_str, name, files) {
-        cleanup(dest, &copied);
-        return Err(format!("Could not register the new collection ({e}); nothing was moved."));
-    }
-
-    // (3) Send the now-verified source originals and their sidecars to the Recycle Bin, never a
-    // permanent delete. A failure here is a duplicate, not a loss, so report it rather than aborting.
-    let mut orphaned = Vec::new();
-    let mut removed: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for f in files {
-        match recycler(&src.join(f)) {
-            Ok(()) => {
-                removed.insert(f.as_str());
-            }
-            Err(e) => {
-                applog::warn("proc", &format!("moved {f} but could not recycle the original in {source_path}: {e}"));
-                orphaned.push(f.clone());
-            }
-        }
-    }
-    // A sidecar belongs to its photo: it leaves only when the photo has.
-    for (owner, n) in &sidecars {
-        if removed.contains(owner.as_str()) && recycler(&src.join(n)).is_err() {
-            orphaned.push(n.clone());
-        }
-    }
-
-    Ok((dest_str, orphaned))
+    let left = crate::mutations::photo_collection::perform(cat, &plan, &crate::mutations::photo_collection::Disk { recycler, same_volume })?;
+    Ok((to, left))
 }
 
 /// One move out of a collection at a time, in the order they were asked for
@@ -2110,13 +2036,6 @@ pub fn moves_in_progress() -> usize {
 pub fn queued_moves() -> usize {
     let queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
     queues.iter().map(|(_, q)| q.count.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(1)).sum()
-}
-
-/// Remove partial destination files after an aborted new-collection copy.
-fn cleanup(dest: &Path, files: &[String]) {
-    for f in files {
-        let _ = std::fs::remove_file(dest.join(f));
-    }
 }
 
 // "Reset to drafts" is a message now: the `stack.reset` request, received by
@@ -2217,7 +2136,7 @@ fn recycle_flags() -> u16 {
     (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16
 }
 
-fn recycle(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn recycle(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{SHFileOperationW, FO_DELETE, SHFILEOPSTRUCTW};
 
@@ -2703,7 +2622,7 @@ mod new_collection_tests {
     fn the_source_originals_go_to_the_bin_and_a_drive_with_no_bin_keeps_both_copies() {
         let (root, cat, src, dest) = setup("bin");
         let before = std::fs::read(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&root.0.join("bin")), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the originals and their sidecars are in the bin");
         assert_eq!(std::fs::read(root.0.join("bin").join("IMG_0001.CR3")).unwrap(), before, "the binned original is whole");
@@ -2712,7 +2631,7 @@ mod new_collection_tests {
         // a drive with no bin: the recycler refuses; both copies stay, the files are named, no sidecar is touched
         let (root, cat, src, dest) = setup("nobin");
         let refuse = |_: &Path| -> Result<(), String> { Err("this drive has no Recycle Bin".into()) };
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse, Some(false)).unwrap();
         assert_eq!(orphaned, two(), "both originals are reported as still in the source");
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "nothing left the source");
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the verified copies are there");
@@ -2722,7 +2641,7 @@ mod new_collection_tests {
     #[test]
     fn the_move_takes_sidecars_and_catalog_state_with_the_photos() {
         let (_root, cat, src, dest) = setup("takes");
-        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0)).unwrap();
+        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"]);
         assert_eq!(names(&src), vec!["IMG_0003.CR3"], "photos and their sidecars left the source");
@@ -2743,7 +2662,7 @@ mod new_collection_tests {
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0001.CR3"), 320, b"one");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0002.CR3"), 320, b"two");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0003.CR3"), 320, b"three");
-        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
         let at = |f: &str| storylight_ingest::thumbnail_cache_try(&key(&dest, f), 320);
         assert_eq!(at("IMG_0001.CR3").as_deref(), Some(&b"one"[..]), "the moved photo kept its thumbnail");
         assert_eq!(at("IMG_0002.CR3").as_deref(), Some(&b"two"[..]));
@@ -2755,7 +2674,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("fails");
         // A photo row already at one of the new paths makes the catalog step fail.
         cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
-        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0));
+        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false));
         assert!(r.is_err(), "the clash must fail the move");
         assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
         assert_eq!(
@@ -2770,7 +2689,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("jpeg");
         std::fs::write(src.join("IMG_0001.JPG"), vec![9u8; 2048]).unwrap();
         // Only the JPEG moves; the raw (the sidecar's owner) stays.
-        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0), Some(false)).unwrap();
         assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
         assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
     }
@@ -2938,7 +2857,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("owner");
         // Readable, but not deletable.
         let _hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
         assert_eq!(orphaned, vec!["IMG_0001.CR3".to_string()]);
         assert!(src.join("img_0001.xmp").exists(), "the sidecar of the photo that stayed stays");
         assert!(!src.join("IMG_0002.xmp").exists(), "the other photo left, and so did its sidecar");
@@ -2972,7 +2891,7 @@ mod new_collection_tests {
         scan_now(&cat, &path, None).unwrap();
         assert_eq!(drafts(&cat).iter().map(|d| d.len()).max(), Some(3), "the twins form one stack of three: {:?}", drafts(&cat));
 
-        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root)).unwrap();
+        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root), Some(false)).unwrap();
         scan_now(&cat, &path, None).unwrap();
         let after = drafts(&cat);
         assert_eq!(after.iter().map(|d| d.len()).max(), Some(2), "a and b are still a stack: {after:?}");
