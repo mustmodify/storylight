@@ -1337,6 +1337,11 @@
     .hdr .fit { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; background: #0c0c0e; overflow: hidden; }
     .hdr .fit img { display: block; width: min(100cqw, calc(100cqh * var(--ar, 1.5))); aspect-ratio: var(--ar, 1.5); height: auto; object-fit: contain; }
     .hdr-main { border-radius: 8px; }
+    .hdr-stack { position: relative; width: min(100cqw, calc(100cqh * var(--ar, 1.5))); aspect-ratio: var(--ar, 1.5); cursor: crosshair; }
+    .hdr .fit .hdr-stack img { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; }
+    .hdr .fit .hdr-stack .hdr-tint { opacity: .6; pointer-events: none; }
+    .hdr-problem-hint { margin: 8px 0 0; font-size: 11px; color: var(--dim); }
+    .hdr-problem-at { margin: 4px 0 0; font-size: 12px; color: var(--text); min-height: 1.2em; }
     .hdr-source { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 2px solid var(--line); border-radius: 7px; overflow: hidden; background: #0c0c0e; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
     .hdr-source.shown { border-color: var(--accent); }
     .hdr-undo { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 420px; }

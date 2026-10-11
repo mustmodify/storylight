@@ -57,6 +57,8 @@ const HDR_WORDS = {
     { key: "moved", color: "#ff961e", text: "Something moved: the Base was kept" },
     { key: "other", color: "#ffe63c", text: "No frame was usable" },
   ],
+  problemAtNone: "Nothing marked here: the merge had a frame to take this place from.",
+  problemsHint: "Click the picture to see what the merge did at that place.",
   problemsNone: "Nothing marked: every part of the picture had a frame to take it from.",
   undoTitle: "Undo the HDR merge?",
   undoSure: "Are you sure? This can't be undone.",
@@ -253,7 +255,17 @@ function hdrRenderMain() {
     return;
   }
   host.classList.toggle("compare", !!merged && hdrState.view === "compare" && !!hdrState.camera);
-  if (merged && hdrState.view === "problems" && m.problems && m.problems.image) {
+  if (merged && hdrState.view === "problems" && m.problems && m.problems.layer) {
+    // the tint on its own, laid over the merged photo: both are the same size and upright, so every pixel lines up
+    host.innerHTML = `<div class="hdr-stack"><img alt="${esc(hdrFileName(m.result))}" draggable="false" src="${esc(thumbSrc(m.result, 1024))}"><img class="hdr-tint" alt="Problems" draggable="false" src="${esc(m.problems.layer)}"></div>`;
+    const stack = host.querySelector(".hdr-stack");
+    const photo = stack.querySelector("img");
+    const set = () => photo.naturalWidth && stack.style.setProperty("--ar", String(photo.naturalWidth / photo.naturalHeight));
+    if (photo.complete) set();
+    else photo.addEventListener("load", set, { once: true });
+    stack.onclick = (ev) => hdrProblemAt(ev, stack.querySelector(".hdr-tint"));
+    return;
+  } else if (merged && hdrState.view === "problems" && m.problems && m.problems.image) {
     host.innerHTML = `<img alt="Problems" draggable="false" src="${esc(thumbSrc(m.problems.image, 1024))}">`;
   } else if (merged && hdrState.view === "compare" && hdrState.camera) {
     const cam = hdrState.camera;
@@ -283,8 +295,31 @@ function hdrViewsHtml() {
     legend = rows.length
       ? `<ul class="hdr-legend">${rows.map((r) => `<li><i style="background:${r.color}"></i>${esc(r.text)} <b>${esc(hdrPercent(p[r.key]))}</b></li>`).join("")}</ul>`
       : `<p>${esc(HDR_WORDS.problemsNone)}</p>`;
+    legend += `<p class="hdr-problem-hint">${esc(HDR_WORDS.problemsHint)}</p><p id="hdr-problem-at" class="hdr-problem-at"></p>`;
   }
   return `<div class="hdr-views" role="tablist">${buttons}</div>${legend}`;
+}
+
+/// A click in the Problems view: what the tint says about the place clicked, shown under the legend.
+function hdrProblemAt(ev, tint) {
+  const note = $("hdr-problem-at");
+  if (!note || !tint.naturalWidth) return;
+  const box = tint.getBoundingClientRect();
+  const x = Math.min(tint.naturalWidth - 1, Math.max(0, Math.floor(((ev.clientX - box.left) / box.width) * tint.naturalWidth)));
+  const y = Math.min(tint.naturalHeight - 1, Math.max(0, Math.floor(((ev.clientY - box.top) / box.height) * tint.naturalHeight)));
+  const c = document.createElement("canvas");
+  c.width = c.height = 1;
+  const cx = c.getContext("2d", { willReadFrequently: true });
+  cx.drawImage(tint, x, y, 1, 1, 0, 0, 1, 1);
+  const [r, g, b, a] = cx.getImageData(0, 0, 1, 1).data;
+  const row = a > 0 ? HDR_WORDS.problemRows.find((k) => hdrColorIs(k.color, r, g, b)) : null;
+  note.textContent = row ? row.text : HDR_WORDS.problemAtNone;
+}
+
+/// Whether the css colour "#rrggbb" is the one the tint layer holds (within a rounding step).
+function hdrColorIs(hex, r, g, b) {
+  const v = parseInt(hex.slice(1), 16);
+  return Math.abs((v >> 16) - r) < 4 && Math.abs(((v >> 8) & 255) - g) < 4 && Math.abs((v & 255) - b) < 4;
 }
 
 /// A share of the picture as a percentage, with two significant figures at least ("0.39%", "12%").
