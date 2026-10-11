@@ -106,11 +106,36 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             });
         }
     }
-    match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
+    // A move is files (#55): they go back (or again) before the catalog steps, and are put as they were if it does not.
+    let mover = cat
+        .transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) })
+        .ok()
+        .flatten()
+        .filter(|e| e.topic == super::photo_collection::SET);
+    let moved = match &mover {
+        Some(e) => match super::photo_collection::step_disk(e, redo, &super::photo_collection::real_disk()) {
+            Ok(m) => Some(m),
+            Err(why) => return Ok(json!({ "status": "refused", "scope": scope, "label": e.label, "redo": redo, "why": why })),
+        },
+        None => None,
+    };
+    let stepped = step(cat, scope, redo, actor);
+    let left_in_place = match moved {
+        Some(m) if matches!(stepped, Ok(Outcome::Applied { .. })) => m.finish(&super::photo_collection::real_disk()),
+        Some(m) => {
+            m.rollback();
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    match stepped.map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
         Outcome::Applied { label, facts, msg_id } => {
             crate::commands::publish_facts(&facts, &msg.id, actor, cause);
             let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
+            if !left_in_place.is_empty() {
+                reply["left_in_source"] = json!(left_in_place);
+            }
             // The entry peeked at above is the one that was stepped, or another command got in
             // between and the file is not this step's to delete.
             if let Some(e) = hdr.as_ref().filter(|e| e.msg_id == msg_id) {
@@ -143,6 +168,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["collection"] = json!({ "path": path, "name": name, "removed": removed });
                     }
+                    Fact::Moved { from, to, files } => reply["moved"] = json!({ "from": from, "to": to, "files": files }),
                 }
             }
             Ok(reply)

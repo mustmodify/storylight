@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
-use crate::mutations::collection;
+use crate::mutations::{collection, photo_collection};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -151,6 +151,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
+            Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
         }
     }
 }
@@ -322,6 +323,11 @@ const COLLECTION_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string","description":"The collection's name; the folder's name when left out."}},"required":["path"],"additionalProperties":false}"#,
 };
 
+const PHOTO_COLLECTION_AGENT: Agent = Agent {
+    about: "Move photos from one collection to another: the files (and the sidecars they own) move on disk, and their flags, scores and edits go with them. One undoable step in the library history (history_undo, no scope) that moves the files back. Never overwrites: a name taken in the destination refuses the whole move. Across drives each file is copied and verified first and the original goes to the Recycle Bin; a drive with no bin keeps both copies and the reply names them. Moves the user's originals - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"from_collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"to_collection_id":{"type":"string","description":"The collection to move them to (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."}},"required":["from_collection_id","to_collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const COLLECTION_RENAME_AGENT: Agent = Agent {
     about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
@@ -419,6 +425,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection::remove(c),
         mcp: Some(COLLECTION_REMOVE_AGENT),
+    },
+    CommandSpec {
+        id: "photo.collection.set",
+        label: "Move photos to a collection",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`)."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","to","files"]}"#,
+        enabled: always,
+        run: |c| photo_collection::run(c),
+        mcp: Some(PHOTO_COLLECTION_AGENT),
     },
     CommandSpec {
         id: "photo.score.set",

@@ -158,6 +158,14 @@ first build is just cold.
   posts `BUILDS 1` and the setting goes back to one place.
   **Disk floor:** below 50 GB free on C:, remove your merged worktrees
   (their `target/` goes with them) before taking a lease.
+  **Debug info is line tables only** (#706): `[profile.dev] debug = "line-tables-only"` and
+  `[profile.dev.package."*"] debug = false` in the workspace `Cargo.toml`. A panic's backtrace
+  still names our file and line (`crates/catalog/tests/backtrace_lines.rs`); nobody steps through
+  a debugger, and every test and example exe's PDB shrank (measured 2026-10-11: a fresh
+  `target\debug` 25 GB against 42 GB, warm rebuild 63 s against 110 s). Dependencies have no
+  debug info, so a backtrace shows their function names but no lines. The change makes every
+  worktree's first build cold once; refresh the seed (`scripts\worktree.cmd seed`) after the
+  first green batch on it.
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
   under an hour.
