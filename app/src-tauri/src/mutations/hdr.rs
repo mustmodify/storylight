@@ -482,7 +482,9 @@ fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::
     }
     if let Some((picture, stats)) = problems {
         let at = problems_path(by);
-        if picture.save(&at).is_ok() {
+        // upright, like the photo beside it (#723 step 1): the merge works in sensor orientation
+        let upright = super::hdr_orient::orient_image(picture.clone(), super::hdr_orient::of_base(&req.base));
+        if upright.save(&at).is_ok() {
             json["problems"] = json!({
                 "image": at, "clipped": stats.clipped, "crushed": stats.crushed, "moved": stats.moved, "other": stats.other,
             });

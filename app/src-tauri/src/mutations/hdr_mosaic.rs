@@ -122,6 +122,11 @@ pub fn open(ctx: &Ctx) -> Result<Run, String> {
 
 /// The mosaic as the tab shows it.
 pub fn summary(mosaic: &Mosaic) -> Value {
+    summary_in(mosaic, 1)
+}
+
+/// [`summary`] with the map and the picture's size turned to EXIF orientation `o`, as the screen shows the picture.
+pub fn summary_in(mosaic: &Mosaic, o: u32) -> Value {
     let total = (mosaic.w * mosaic.h).max(1) as f64;
     let regions: Vec<Value> = mosaic
         .regions
@@ -143,13 +148,15 @@ pub fn summary(mosaic: &Mosaic) -> Value {
     // which region each cell of a coarse grid is in, as u16 region ids (65535: none), little endian
     let (mw, mh) = (MAP_CELLS, (MAP_CELLS * mosaic.h / mosaic.w.max(1)).max(1));
     let cells = mosaic.pixel_regions(mw, mh);
+    let (cells, mw, mh) = super::hdr_orient::orient_grid(&cells, mw, mh, o);
+    let (ww, wh) = super::hdr_orient::oriented_dims(o, mosaic.w, mosaic.h);
     let bytes: Vec<u8> = cells
         .iter()
         .flat_map(|&i| mosaic.regions.get(i as usize).map_or(u16::MAX, |r| r.id as u16).to_le_bytes())
         .collect();
     json!({
         "sources": mosaic.sources,
-        "working": { "w": mosaic.w, "h": mosaic.h },
+        "working": { "w": ww, "h": wh },
         "limits": {
             "clipped": (CLIPPED_MAX * 100.0).round(),
             "crushed": (CRUSHED_MAX * 100.0).round(),
@@ -164,7 +171,7 @@ pub fn summary(mosaic: &Mosaic) -> Value {
 pub fn get(ctx: &Ctx) -> Result<Run, String> {
     let merge = merge_of(&ctx.msg.payload)?;
     let mosaic = mosaic_of(ctx.cat, &merge)?;
-    let mut v = summary(&mosaic);
+    let mut v = summary_in(&mosaic, super::hdr_orient::of_merge(&merge));
     v["merge"] = json!(merge);
     let draft = draft_of(&merge);
     v["ready"] = json!(draft.is_some());
@@ -265,13 +272,18 @@ fn render_crop(draft: &Draft, mosaic: &Mosaic, merge: &str, id: u32) -> Result<R
     let index = mosaic.regions.iter().position(|r| r.id == id && r.active).ok_or("no such region")?;
     let region_of = mosaic.pixel_regions(draft.w, draft.h);
     let (x, y, w, h) = crop_box(&region_of, draft.w, draft.h, index as u32, CROP_LEAST).ok_or("the region is too small to show")?;
-    let rgb = cut(&draft.render(mosaic), draft.w, (x, y, w, h));
+    let o = super::hdr_orient::of_merge(merge);
+    let (rgb, tw, th) = super::hdr_orient::orient_rgb(cut(&draft.render(mosaic), draft.w, (x, y, w, h)), w, h, o);
+    // the box, in the Draft as the screen shows it (turned like the picture)
+    let (ax, ay) = super::hdr_orient::oriented_point(o, draft.w, draft.h, x, y);
+    let (bx, by) = super::hdr_orient::oriented_point(o, draft.w, draft.h, x + w - 1, y + h - 1);
+    let (bx0, by0) = (ax.min(bx), ay.min(by));
     let path = super::hdr::recipe_dir().join(format!("{}.crop-{}.jpg", super::hdr::safe_name(merge), stamp()));
-    write_jpeg(&path, w as u32, h as u32, rgb)?;
+    write_jpeg(&path, tw as u32, th as u32, rgb)?;
     if let Some(old) = CROPPED.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
         let _ = std::fs::remove_file(old);
     }
-    Ok(Run::Done(json!({ "image": path, "width": w, "height": h, "box": { "x": x, "y": y, "w": w, "h": h } })))
+    Ok(Run::Done(json!({ "image": path, "width": tw, "height": th, "box": { "x": bx0, "y": by0, "w": tw, "h": th } })))
 }
 
 pub fn render(ctx: &Ctx) -> Result<Run, String> {
@@ -296,14 +308,15 @@ pub fn render(ctx: &Ctx) -> Result<Run, String> {
             outline(&mut rgb, draft.w, draft.h, &region_of, index as u32);
         }
     }
+    let (rgb, tw, th) = super::hdr_orient::orient_rgb(rgb, draft.w, draft.h, super::hdr_orient::of_merge(&merge));
     let path = super::hdr::recipe_dir().join(format!("{}.draft-{}.jpg", super::hdr::safe_name(&merge), stamp()));
-    write_jpeg(&path, draft.w as u32, draft.h as u32, rgb)?;
+    write_jpeg(&path, tw as u32, th as u32, rgb)?;
     // the picture before this one is no longer shown
     if let Some(old) = RENDERED.lock().unwrap_or_else(|e| e.into_inner()).replace(path.clone()) {
         let _ = std::fs::remove_file(old);
     }
     crate::applog::perf("hdr draft render", t.elapsed().as_secs_f64() * 1000.0, 300.0);
-    Ok(Run::Done(json!({ "image": path, "width": draft.w, "height": draft.h })))
+    Ok(Run::Done(json!({ "image": path, "width": tw, "height": th })))
 }
 
 #[cfg(test)]
@@ -319,6 +332,33 @@ mod tests {
         let stat: Vec<Vec<TileStat>> = (0..36).map(|t| vec![TileStat::default(), if t % 6 < 3 { crushed } else { TileStat::default() }]).collect();
         let feat: Vec<[f32; 5]> = (0..36).map(|t| [-3.0, 0.0, 0.0, ((t % 6) as f32 + 0.5) * 16.0, ((t / 6) as f32 + 0.5) * 16.0]).collect();
         Mosaic::build(&label, 36, w, h, stat, feat)
+    }
+
+    /// #723 step 1: a portrait bracket's map is turned like the picture, so a click on a known region still hits it.
+    #[test]
+    fn the_map_is_turned_with_the_picture_so_a_click_hits_the_same_region() {
+        let m = mosaic();
+        let ids = |v: &Value| -> (usize, usize, Vec<u16>) {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(v["map"]["ids"].as_str().unwrap()).unwrap();
+            let w = v["map"]["w"].as_u64().unwrap() as usize;
+            let h = v["map"]["h"].as_u64().unwrap() as usize;
+            (w, h, bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        };
+        let (w, h, flat) = ids(&summary_in(&m, 1));
+        // (this mosaic is square, so a quarter turn keeps the map's size; hdr_orient's tests cover the swap)
+        assert!(w > 0 && h > 0);
+        for o in [2u32, 3, 4, 5, 6, 7, 8] {
+            let v = summary_in(&m, o);
+            let (tw, th, turned) = ids(&v);
+            assert_eq!((tw, th), super::super::hdr_orient::oriented_dims(o, w, h), "orientation {o}");
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w / 3, h / 2), (w - 1, h - 1)] {
+                let (nx, ny) = super::super::hdr_orient::oriented_point(o, w, h, x, y);
+                assert_eq!(turned[ny * tw + nx], flat[y * w + x], "orientation {o}: cell ({x}, {y}) is ({nx}, {ny}) in the turned map");
+            }
+        }
+        // the working size is turned too
+        let v6 = summary_in(&m, 6);
+        assert_eq!((v6["working"]["w"].as_u64(), v6["working"]["h"].as_u64()), (Some(m.h as u64), Some(m.w as u64)));
     }
 
     #[test]
