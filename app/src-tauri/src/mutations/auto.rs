@@ -1,6 +1,6 @@
 //! Auto (#71): put Lightroom-like Light and Colour sliders on photos, as ONE change in the library history.
 //!
-//! `develop.auto.run { paths, pooled?, dry_run?, actor? }` (`dry_run` answers with the values per photo and writes nothing). Each photo is read once (`export::auto_reading`: its developed
+//! `develop.auto.run { paths, pooled?, strength?, dry_run?, actor? }` (`strength` is the percent of the proposal put on the sliders, 100 when left out; `dry_run` answers with the values per photo and writes nothing). Each photo is read once (`export::auto_reading`: its developed
 //! picture with the lens correction and the white balance it has, the sliders Auto sets at zero) and
 //! `pipeline::auto::values` turns the reading into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance
 //! and Saturation. White balance is never touched (its own button). With `pooled` (a stack) every photo gets the
@@ -45,10 +45,12 @@ fn median(mut v: Vec<f32>) -> f32 {
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
-fn settings_of(stat: f32) -> Map<String, Value> {
-    let mut m: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-    // What Auto proposed, kept with the photo so its strength can be changed later (#71).
-    m.insert("auto".into(), proposal(&m, 100.0));
+fn settings_of(stat: f32, strength: f64) -> Map<String, Value> {
+    let full: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    // What Auto proposed, kept with the photo so its strength can be changed later (#71); the sliders get `strength` percent of it.
+    let kept = proposal(&full, strength);
+    let mut m: Map<String, Value> = full.iter().map(|(k, v)| (k.clone(), json!(applied(k, v.as_f64().unwrap_or(0.0), strength)))).collect();
+    m.insert("auto".into(), kept);
     m
 }
 
@@ -80,13 +82,13 @@ pub fn is_edited(edit: &crate::DevelopEdit) -> bool {
 }
 
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
-fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, actor: Option<&Value>, seq: Option<&Value>) -> (Value, Vec<Value>) {
+fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64, actor: Option<&Value>, seq: Option<&Value>) -> (Value, Vec<Value>) {
     let mut payload = json!({ "paths": list, "mode": "set", "auto": true });
-    let shared = settings_of(median(readings.iter().map(|(_, s)| *s).collect()));
+    let shared = settings_of(median(readings.iter().map(|(_, s)| *s).collect()), strength);
     if pooled {
         payload["settings"] = Value::Object(shared.clone());
     } else {
-        let per: Map<String, Value> = readings.iter().map(|(p, s)| (p.clone(), Value::Object(settings_of(*s)))).collect();
+        let per: Map<String, Value> = readings.iter().map(|(p, s)| (p.clone(), Value::Object(settings_of(*s, strength)))).collect();
         payload["per_photo"] = Value::Object(per);
     }
     for (key, v) in [("actor", actor), ("seq", seq)] {
@@ -97,7 +99,7 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, actor: Option
     let shown = |m: Map<String, Value>| -> Map<String, Value> { m.into_iter().filter(|(k, _)| k != "auto").collect() };
     let results = readings
         .iter()
-        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": shown(if pooled { shared.clone() } else { settings_of(*s) }) }))
+        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": shown(if pooled { shared.clone() } else { settings_of(*s, strength) }) }))
         .collect();
     (payload, results)
 }
@@ -110,6 +112,10 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         return Err("paths is required (a list of photo paths)".into());
     }
     let pooled = p.get("pooled").and_then(Value::as_bool).unwrap_or(false);
+    let strength = match p.get("strength") {
+        None | Some(Value::Null) => 100.0,
+        Some(v) => v.as_f64().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)).ok_or("strength is 0 to 100 (percent of Auto's proposal); leave it out for 100.")?,
+    };
     let distinct = list.iter().map(|x| storylight_catalog::pathkey::canon(x)).collect::<std::collections::HashSet<_>>().len();
     for path in &list {
         if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
@@ -137,14 +143,14 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let readings = read_all(cat, &list, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
-            let (payload, _) = plan(&list, &readings, pooled, actor.as_ref(), seq.as_ref());
+            let (payload, _) = plan(&list, &readings, pooled, strength, actor.as_ref(), seq.as_ref());
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
             Ok(format!("Auto applied to {} photos", readings.len()))
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
     let readings = read_all(c.cat, &list, &CancelFlag::default(), &mut |_| {})?;
-    let (payload, results) = plan(&list, &readings, pooled, p.get("actor"), p.get("seq"));
+    let (payload, results) = plan(&list, &readings, pooled, strength, p.get("actor"), p.get("seq"));
     if dry {
         return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
     }
@@ -255,14 +261,14 @@ mod tests {
     fn auto_writes_its_proposal_with_the_sliders_and_the_run_reply_leaves_it_out() {
         let list = vec!["a.cr3".to_string(), "b.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), 0.5)];
-        let (each, results) = plan(&list, &readings, false, None, None);
+        let (each, results) = plan(&list, &readings, false, 100.0, None, None);
         let a = &each["per_photo"]["a.cr3"];
         assert_eq!(a["auto"]["strength"], json!(100.0));
         assert_eq!(a["auto"]["proposed"]["contrast"], a["contrast"], "the proposal is the values it put");
         assert_eq!(a["auto"]["proposed"].as_object().unwrap().len(), 8, "the eight sliders");
         assert!(a["auto"]["proposed"].get("temp").is_none(), "never white balance");
         assert!(results.iter().all(|r| r["settings"].get("auto").is_none()), "the answer lists sliders, not the proposal");
-        let (pooled, _) = plan(&list, &readings, true, None, None);
+        let (pooled, _) = plan(&list, &readings, true, 100.0, None, None);
         assert!(pooled["settings"]["auto"]["proposed"].is_object(), "a stack writes the same proposal to every frame");
     }
 
@@ -270,16 +276,33 @@ mod tests {
     fn a_stack_gets_the_middle_readings_values_and_single_photos_their_own() {
         let list = vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), -0.5), ("c.cr3".to_string(), 2.0)];
-        let (pooled, results) = plan(&list, &readings, true, None, None);
+        let (pooled, results) = plan(&list, &readings, true, 100.0, None, None);
         assert!(pooled.get("per_photo").is_none());
-        let expect = settings_of(-0.5);
+        let expect = settings_of(-0.5, 100.0);
         assert_eq!(pooled["settings"], Value::Object(expect.clone()));
         let sliders: Map<String, Value> = expect.iter().filter(|(k, _)| k.as_str() != "auto").map(|(k, v)| (k.clone(), v.clone())).collect();
         assert!(results.iter().all(|r| r["settings"] == Value::Object(sliders.clone())), "every frame of a stack shows the same values");
-        let (each, _) = plan(&list, &readings, false, None, None);
+        let (each, _) = plan(&list, &readings, false, 100.0, None, None);
         assert!(each.get("settings").is_none());
-        assert_eq!(each["per_photo"]["a.cr3"], Value::Object(settings_of(-1.0)));
+        assert_eq!(each["per_photo"]["a.cr3"], Value::Object(settings_of(-1.0, 100.0)));
         assert_ne!(each["per_photo"]["a.cr3"], each["per_photo"]["c.cr3"]);
+    }
+
+    #[test]
+    fn a_run_at_half_strength_puts_half_the_proposal_and_keeps_all_of_it() {
+        let list = vec!["a.cr3".to_string()];
+        let readings = vec![("a.cr3".to_string(), -1.0f32)];
+        let (full, _) = plan(&list, &readings, false, 100.0, None, None);
+        let (half, results) = plan(&list, &readings, false, 50.0, None, None);
+        let (f, h) = (&full["per_photo"]["a.cr3"], &half["per_photo"]["a.cr3"]);
+        assert_eq!(h["auto"]["strength"], json!(50.0));
+        assert_eq!(h["auto"]["proposed"], f["auto"]["proposed"], "the kept proposal is the full one, so the strength can be raised later");
+        for key in ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"] {
+            assert_eq!(h[key].as_f64().unwrap(), applied(key, f[key].as_f64().unwrap(), 50.0), "{key}");
+        }
+        assert_eq!(results[0]["settings"]["contrast"], h["contrast"], "the answer lists what was put");
+        let stored: crate::DevelopEdit = serde_json::from_value(h.clone()).unwrap();
+        assert!(!is_edited(&stored), "a run at 50% is not 'edited'");
     }
 
     #[test]
@@ -290,7 +313,7 @@ mod tests {
 
     #[test]
     fn auto_never_writes_white_balance() {
-        let m = settings_of(0.3);
+        let m = settings_of(0.3, 100.0);
         assert!(!m.contains_key("temp") && !m.contains_key("tint"));
         assert!(m.contains_key("vibrance") && m.contains_key("saturation") && m.contains_key("exposure"));
     }

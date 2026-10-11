@@ -3370,8 +3370,9 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
 function stackUtilitiesCardHtml(g) {
   return `<label class="hrow"><input type="checkbox" data-util="winnow"> Winnow <kbd>W</kbd></label>` +
-    `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto: whole stack</button>` +
-    `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto: selected photos</button>` +
+    `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto fix on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto fix: whole stack</button>` +
+    `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto fix on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto fix: selected photos</button>` +
+    `<label class="hrow auto-fix-strength" title="${esc(AUTO_WORDS.strengthTitle)}">${esc(AUTO_WORDS.strength)} <input type="range" data-util="auto-strength" min="0" max="100" step="5" value="${autoFixStrength}"> <output data-util="auto-strength-out">${autoFixStrength}%</output></label>` +
     (g.uuid
       ? `<button type="button" class="btn hrow-btn" data-act="dissolve" title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>`
       : "");
@@ -3935,7 +3936,12 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector(".loupe-rename").onclick = () => {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
   };
-  // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
+  // Auto fix (#71) from the drawer: the whole stack pooled, or the selected frames one by one, at the strength beside them
+  const afs = loupe.querySelector('[data-util="auto-strength"]');
+  afs.oninput = () => {
+    setAutoFixStrength(Number(afs.value));
+    loupe.querySelector('[data-util="auto-strength-out"]').textContent = `${autoFixStrength}%`;
+  };
   loupe.querySelector('[data-act="auto-stack"]').onclick = () => {
     closeHeaderMenus();
     const paths = (g.frames || []).map((f) => f.path);
@@ -3943,7 +3949,7 @@ function expandStack(g0, stackEl, keep) {
   };
   loupe.querySelector('[data-act="auto-selected"]').onclick = () => {
     closeHeaderMenus();
-    if (!frameSelection.size) return showKeyHint("Select some frames of the stack to run Auto on, or use Auto: whole stack.");
+    if (!frameSelection.size) return showKeyHint("Select some frames of the stack to run Auto fix on, or use Auto fix: whole stack.");
     autoRun([...frameSelection], false);
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');

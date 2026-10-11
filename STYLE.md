@@ -94,6 +94,9 @@ pagination
   outermost. They end at the header's right edge, the same edge as the other
   header rows (the flag legend, the S/M/L picker); first tried over the
   right-most photo (#672), JW, 2026-10-11: header edge (#736).
+- Auto is called **Auto fix** wherever it is a button (Utilities in the stack
+  drawer and in Develop). Its Strength slider sits right under the buttons in
+  the Utilities panel (JW, 2026-10-11, #737).
 - Pagination is the exception: where the content is a grid of photos it is
   lined up with the right edge of the right-most photo, not the panel's edge
   (#672).

@@ -42,10 +42,22 @@ const PRESET_WORDS = {
 };
 
 const AUTO_WORDS = {
-  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
-  running: (n) => `Auto on ${n} photos (see Tasks)`,
-  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
+  running: (n) => `Auto fix on ${n} photos (see Tasks)`,
+  done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  strength: "Strength",
+  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
 };
+
+/// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
+/// Develop's Utilities row; it is a convenience, so it comes back next time.
+let autoFixStrength = 100;
+try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
+if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
+function setAutoFixStrength(pct) {
+  autoFixStrength = Math.min(100, Math.max(0, Math.round(pct)));
+  try { localStorage.setItem("autoFixStrength", String(autoFixStrength)); } catch (e) {}
+}
 
 /// Read the presets again from the backend.
 async function loadPresets() {
@@ -67,7 +79,7 @@ function presetTargetPaths() {
   return t ? t.paths : [];
 }
 
-/// Auto (#71): Lightroom-like Light, Vibrance and Saturation values for the open photo, the selected photos, or
+/// Auto fix (#71): Lightroom-like Light, Vibrance and Saturation values for the open photo, the selected photos, or
 /// the selected stack (one set of values for all its frames, so a burst does not flicker). One request, one step
 /// in the history; white balance is left alone.
 async function autoTone() {
@@ -85,8 +97,8 @@ async function autoTone() {
   return autoRun(paths, pooled);
 }
 
-/// Auto on `paths`: with `pooled` one set of values for all of them (a stack). The stack drawer's Auto buttons and
-/// the Utilities menu both end here.
+/// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
+/// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
 async function autoRun(paths, pooled = false) {
   paths = [...new Set(paths)].filter(Boolean);
   if (!paths.length) {
@@ -94,7 +106,9 @@ async function autoRun(paths, pooled = false) {
     return false;
   }
   try {
-    const r = await Bus.request("develop.auto.run", pooled ? { paths, pooled } : { paths });
+    const req = pooled ? { paths, pooled } : { paths };
+    if (autoFixStrength < 100) req.strength = autoFixStrength;
+    const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
       showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
       return true;
