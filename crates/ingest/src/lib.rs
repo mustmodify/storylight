@@ -945,6 +945,9 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
 /// metrics/rank tools were another). For a forward-slash path `canon` is just
 /// the lowercasing that was already here, so every key the grid and the
 /// fingerprint use is unchanged; only the spellings that missed now hit.
+/// Mixed into a DNG thumbnail's cache key (#723): the copies made when the thumbnail route returned the small reduced image.
+const DNG_PREVIEW_MARKER: &[u8] = b"dng-preview-1";
+
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -955,6 +958,11 @@ fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     h.update(&max_px.to_le_bytes());
     if let Some(m) = multiexp::marker(path) {
         h.update(&m);
+    }
+    // A DNG's thumbnail was its 120 px reduced image whatever the size asked (#723): those copies miss and are drawn again
+    // from the preview. Only DNGs carry the marker; every other photo's key is what it was.
+    if ext_of(Path::new(path)).as_deref() == Some("dng") {
+        h.update(DNG_PREVIEW_MARKER);
     }
     Some(h.finalize().to_hex().to_string())
 }
@@ -2511,6 +2519,29 @@ mod cr3_prvw_tests {
             fs::write(&file, &bytes).unwrap();
             assert!(cr3_prvw_jpeg(&file).is_err(), "{why}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dng_thumbnail_key_differs_from_the_one_made_before_the_preview_fix_and_other_photos_keep_theirs() {
+        let dir = std::env::temp_dir().join(format!("sl-dngkey-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old_key = |p: &Path, px: u32| {
+            let md = fs::metadata(p).unwrap();
+            let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+            let mut h = blake3::Hasher::new();
+            h.update(pathkey::canon(&p.to_string_lossy()).as_bytes());
+            h.update(&mtime.as_secs().to_le_bytes());
+            h.update(&md.len().to_le_bytes());
+            h.update(&px.to_le_bytes());
+            h.finalize().to_hex().to_string()
+        };
+        let (dng, jpg) = (dir.join("a-SL-HDR.dng"), dir.join("b.jpg"));
+        fs::write(&dng, b"x").unwrap();
+        fs::write(&jpg, b"y").unwrap();
+        assert_ne!(thumb_cache_key(&dng.to_string_lossy(), 1024).unwrap(), old_key(&dng, 1024), "a DNG's cached 120 px copy misses");
+        assert_eq!(thumb_cache_key(&jpg.to_string_lossy(), 1024).unwrap(), old_key(&jpg, 1024), "another photo's key is unchanged");
         let _ = fs::remove_dir_all(&dir);
     }
 
