@@ -89,6 +89,9 @@ def main(out):
             continue
         v = [float(s) for s in vals]
         raw = tag(x, "RawFileName")
+        if raw and not raw.lower().endswith((".cr3", ".cr2", ".dng", ".nef", ".arw", ".raf", ".orf", ".rw2")):
+            rows.append(dict(file=os.path.basename(f), kind="not-a-raw", wb=tag(x, "WhiteBalance"), paths=[]))  # a camera JPEG: no raw to fit
+            continue
         when = exif_time(f)
         paths = []
         if raw and when:
