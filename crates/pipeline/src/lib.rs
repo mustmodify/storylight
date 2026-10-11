@@ -119,7 +119,7 @@ pub struct PipelineParams {
     pub crop_y: f32,
     pub crop_w: f32, // 0..1, fraction of the display width
     pub crop_h: f32,
-    pub straighten: f32, // degrees, -45..45 (positive = content turns clockwise)
+    pub straighten: f32, // degrees, -45..45 (positive = content turns clockwise, as Lightroom's Crop Angle)
     /// Quarter-turns clockwise the user added on top of the EXIF orientation,
     /// 0..3. Composed with it via [`compose_quarter_turns`] rather than applied
     /// separately, so it stays free (a UV swizzle) exactly like EXIF rotation.
@@ -265,15 +265,23 @@ struct FrameGeometry {
     lens: Option<lens::LensCorrection>,
 }
 
+/// The cos and sin the display and histogram shaders (and [`FrameGeometry`]) rotate the sampling coordinate by for
+/// a straighten of `degrees`. The coordinate turns the opposite way to the picture, so the sine is negated: a
+/// positive straighten turns the picture clockwise, as Lightroom's Crop Angle does (#738).
+fn straighten_cos_sin(degrees: f32) -> (f32, f32) {
+    let th = degrees.to_radians();
+    (th.cos(), -th.sin())
+}
+
 impl FrameGeometry {
     /// `aspect` is the image's display aspect and `orientation` the composed
     /// one, exactly as `render` hands them to the shader.
     fn new(p: &PipelineParams, aspect: f32, orientation: u32, lens: Option<lens::LensCorrection>) -> Self {
-        let th = p.straighten.to_radians();
+        let (cos, sin) = straighten_cos_sin(p.straighten);
         FrameGeometry {
             crop: p.effective_crop(aspect),
-            cos: th.cos(),
-            sin: th.sin(),
+            cos,
+            sin,
             aspect: aspect.max(1e-6),
             cropping: p.crop_overlay,
             flip_h: p.flip_h,
@@ -3843,12 +3851,12 @@ impl Viewport {
         // The embedded preview is the camera's own JPEG — already oriented, and
         // blitted straight through — so geometry must not touch it. Write the
         // identity instead of branching for it in the shader.
-        let (crop, th, flags) = if preview {
-            (EffectiveCrop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0, 0)
+        let (crop, (cos, sin), flags) = if preview {
+            (EffectiveCrop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, (1.0, 0.0), 0)
         } else {
             (
                 p.effective_crop(aspect),
-                p.straighten.to_radians(),
+                straighten_cos_sin(p.straighten),
                 // geom.w packs flip H | flip V | crop guides on | the guide
                 // (2 bits) | the default look for a raw (base_tone.rs).
                 (p.flip_h as i32)
@@ -3877,7 +3885,7 @@ impl Viewport {
             // crop (effective, i.e. already shrunk to survive the straighten)
             crop.x, crop.y, crop.w, crop.h,
             // geom: cos/sin of the straighten, display aspect, packed flags
-            th.cos(), th.sin(), aspect, flags as f32,
+            cos, sin, aspect, flags as f32,
             // view: the part of the frame this pane shows (zoom)
             view[0], view[1], view[2], view[3],
             // outline: the next zoom level's area, zw <= 0 for none
@@ -7807,6 +7815,21 @@ mod tests {
         let tilted = PipelineParams { straighten: 10.0, ..PipelineParams::default() };
         let r = FrameGeometry::new(&tilted, 1.5, 1, None).image_rect([0.4, 0.4, 0.2, 0.2]);
         assert!(r[2] > 0.2 * 0.5 && r[0] < 0.5 && r[0] + r[2] > 0.5, "{r:?}");
+    }
+
+    /// #738: a positive straighten turns the picture clockwise on screen, as Lightroom's Crop Angle does. A marker
+    /// at the picture's top-right moves down; so the pixel the screen's top-right corner shows comes from higher up.
+    #[test]
+    fn a_positive_straighten_turns_the_picture_clockwise() {
+        let p = PipelineParams { straighten: 5.0, crop_overlay: true, ..PipelineParams::default() };
+        let g = FrameGeometry::new(&p, 1.0, 1, None);
+        let from = g.to_image([0.9, 0.1]);
+        assert!(from[1] < 0.1 && from[0] < 0.9, "{from:?}: the top-right corner shows content from higher up");
+        let back = FrameGeometry::new(&PipelineParams { straighten: -5.0, ..p }, 1.0, 1, None).to_image([0.9, 0.1]);
+        assert!(back[1] > 0.1, "{back:?}: a negative straighten turns it the other way");
+        // What the shaders receive agrees with the CPU mapping.
+        let (c, s) = straighten_cos_sin(5.0);
+        assert!((c - g.cos).abs() < 1e-6 && (s - g.sin).abs() < 1e-6);
     }
 
     /// #604: a pane at the frame's left edge, once a barrel lens is corrected, reads

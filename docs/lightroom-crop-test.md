@@ -1,8 +1,9 @@
 # Lightroom crop and rotation test (todo #92, about 10 minutes)
 
 What it settles: whether a photo you straighten, rotate or flip in Storylight comes out the same way in
-Lightroom. Today Storylight writes the straighten angle to the sidecar with its sign flipped (an educated guess,
-never checked), and writes the crop edges with no rotation or flip at all. If either is wrong, every photo Storylight
+Lightroom. Since #738 Storylight's Straighten +5 turns the picture clockwise as Lightroom's Angle does, and writes
+the angle to the sidecar as it is (an earlier build wrote it with the sign flipped, a guess that this test's first
+run disproved), and writes the crop edges with no rotation or flip at all. If either is wrong, every photo Storylight
 hands back to Lightroom leans the wrong way or has its crop on the wrong edges. Nothing else in Storylight changes
 because of this test; it only reads what Lightroom shows.
 
