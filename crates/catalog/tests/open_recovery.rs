@@ -42,7 +42,8 @@ fn a_catalog_that_cannot_be_read_is_left_alone_and_the_start_stops() {
     let db = d.join("catalog.slcat");
     std::fs::create_dir_all(&db).unwrap(); // SQLite cannot open a folder as a database
     let r = Catalog::open_at(&db, None, None);
-    assert!(r.is_err(), "no fresh catalog on top of something that could not be checked");
+    let msg = r.err().expect("no fresh catalog on top of something that could not be checked").to_string();
+    assert!(msg.contains("could not check its catalog") && msg.contains("catalog.slcat") && msg.contains("has not been changed"), "a plain message with the place: {msg}");
     assert_eq!(names(&d), vec!["catalog.slcat".to_string()], "nothing was moved or made");
     assert!(db.is_dir());
     let _ = std::fs::remove_dir_all(&d);

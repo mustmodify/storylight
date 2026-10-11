@@ -1511,10 +1511,23 @@ impl Catalog {
         // error) stops the start with that error and is left exactly as it is. The set-aside takes the -wal and -shm along
         // (a WAL left beside a fresh catalog would be replayed into it), and a set-aside that fails stops the start too.
         if db_path.exists() {
-            if let Some(why) = Self::integrity_verdict(db_path).with_context(|| format!("could not check the catalog at {}", db_path.display()))? {
+            // The messages carry their cause: the app shows `to_string()` of this error in its start-up dialog, and an anyhow
+            // context alone would show only its outer line.
+            let verdict = Self::integrity_verdict(db_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "Storylight could not check its catalog at {} ({e:#}). The catalog has not been changed. If another copy of Storylight is running, close it; otherwise restart the computer or check that the drive is working.",
+                    db_path.display()
+                )
+            })?;
+            if let Some(why) = verdict {
                 let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
                 let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
-                Self::set_aside(db_path, &aside).with_context(|| format!("the catalog is damaged ({why}) and could not be set aside"))?;
+                Self::set_aside(db_path, &aside).map_err(|e| {
+                    anyhow::anyhow!(
+                        "Storylight's catalog at {} is damaged ({why}) and could not be set aside ({e:#}). Nothing was deleted. Close anything that has the file open and start again.",
+                        db_path.display()
+                    )
+                })?;
                 recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
             }
         }
