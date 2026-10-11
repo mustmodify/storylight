@@ -211,10 +211,18 @@ fn history_scope(
 // `stack.changed` fact. Nothing here writes the catalog directly.
 
 fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
-    storylight_bus::bus().call(
+    let by_claude = payload.get("actor").and_then(Value::as_str) == Some("assistant");
+    let reply = storylight_bus::bus().call(
         storylight_bus::Message::backend(topic, payload),
         std::time::Duration::from_secs(30),
-    )
+    )?;
+    // A task Claude started is one Claude may cancel (`task_cancel`).
+    if by_claude && topic != "task.cancel" {
+        if let Some(task) = reply.get("task").and_then(Value::as_u64) {
+            crate::tasks::mark_assistant(task);
+        }
+    }
+    Ok(reply)
 }
 
 /// Name (or clear the name of) the stack `uuid` in `dir`. The name is keyed by
@@ -2524,6 +2532,31 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Removed {} from the library. Nothing was deleted: its photos, flags and edits are still stored and no file was touched. ONE undoable step in the library history (history_undo brings it back).",
                 pathkey::display(&dir)
             )))
+        }
+        "task.cancel" => {
+            let task = args.and_then(|a| a.get("task")).and_then(Value::as_u64).ok_or("task is required: the id a tool replied with.")?;
+            let reply = bus_request("task.cancel", json!({ "task": task, "actor": Actor::Assistant }))?;
+            let cancelled = reply.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+            Ok(text_reply(if cancelled {
+                format!("Asked task {task} to stop. It ends as cancelled at its next stopping point; what it had finished stays.")
+            } else {
+                format!("Nothing to cancel: task {task} is not running, or it cannot be cancelled.")
+            }))
+        }
+        "photo.collection.set" => {
+            let from = collection_dir(&ctx.catalog, text("from_collection_id").ok_or("from_collection_id is required (see collection_list).")?)?;
+            let to = collection_dir(&ctx.catalog, text("to_collection_id").ok_or("to_collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to move (see frame_list).".into());
+            }
+            let reply = bus_request(crate::mutations::photo_collection::SET, json!({ "from": from, "to": to, "files": names, "actor": Actor::Assistant }))?;
+            let left: Vec<String> = reply.get("left_in_source").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let mut t = format!("Moved {} photo(s) from {} to {}. ONE undoable step in the library history (history_undo moves the files back).", names.len(), pathkey::display(&from), pathkey::display(&to));
+            if !left.is_empty() {
+                t.push_str(&format!("\nThese originals could not be sent to the Recycle Bin (the drive has none, or the file is in use), so they are still in {} as well: {}.", pathkey::display(&from), left.join(", ")));
+            }
+            Ok(text_reply(t))
         }
         "photo.score.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;

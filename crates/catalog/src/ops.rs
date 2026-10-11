@@ -136,8 +136,32 @@ pub enum Op {
     /// The regions of an HDR merge's mosaic (#626 4c-2), as their text: the user's choices, Refine and
     /// Recombine. The tiles and their statistics never change, so an edit's record stays small.
     SetHdrRegions { merge: String, regions: String },
+    /// Move the rows of `files` (bare filenames) from collection `from` to collection `to`, with everything the catalog keys by
+    /// their path (#55); the files on disk are moved by the caller (the app), which also checks that undoing is safe. `to_name`
+    /// registers `to` (or brings it back) under that name when it is not there; `hide_from` removes `from` from the library
+    /// afterwards. The inverse is the move back: it hides `to` when this made it and brings `from` back when this hid it.
+    ///
+    /// `guard` is what the moved files looked like where they landed (name, size, time); the app's undo refuses when one has
+    /// changed. It is a record, not state: `same_effect` leaves it out, and the inverse carries it.
+    MoveFiles {
+        from: String,
+        to: String,
+        files: Vec<String>,
+        to_name: Option<String>,
+        hide_from: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        guard: Vec<FileGuard>,
+    },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
+}
+
+/// One moved file as it landed, for [`Op::MoveFiles`]: an undo only moves a file that is still this one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileGuard {
+    pub name: String,
+    pub size: u64,
+    pub mtime_ms: i64,
 }
 
 /// Who applies an Op: the flag write carries them (not yet persisted).
@@ -219,6 +243,8 @@ pub enum Fact {
     Score { path: String, score: Option<u16> },
     /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
     Collection { path: String, name: String, removed: bool },
+    /// These photos (bare filenames) are now in collection `to`, no longer in `from` (#55).
+    Moved { from: String, to: String, files: Vec<String> },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -432,6 +458,36 @@ impl Op {
                 tx.develop_write(path, &serde_json::to_string(&current)?)?;
                 Ok(Op::SetDevelop { path: path.clone(), keys: before })
             }
+            Op::MoveFiles { from, to, files, to_name, hide_from, guard } => {
+                if files.is_empty() {
+                    return Ok(Op::none());
+                }
+                let Some((from_name, _)) = tx.collection_state(from)? else {
+                    return Err(Conflict { paths: vec![pathkey::canon(from)] }.into());
+                };
+                let to_state = tx.collection_state(to)?;
+                let mut created = false;
+                if !matches!(to_state, Some((_, false))) {
+                    let Some(name) = to_name else {
+                        return Err(Conflict { paths: vec![pathkey::canon(to)] }.into());
+                    };
+                    if to_state.is_some() {
+                        tx.collection_set_removed(to, false)?;
+                        tx.collection_set_name(to, name)?;
+                    } else {
+                        tx.collection_insert(to, name, "registered")?;
+                    }
+                    created = true;
+                }
+                tx.move_photos(from, to, files)?;
+                let hidden = if *hide_from {
+                    tx.collection_set_removed(from, true)?;
+                    Some(from_name)
+                } else {
+                    None
+                };
+                Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
+            }
             Op::Batch { ops } => {
                 let mut inverse = Vec::with_capacity(ops.len());
                 for op in ops {
@@ -507,7 +563,8 @@ impl Op {
                 }
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
-                Op::Batch { .. } => {}
+                // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
+                Op::MoveFiles { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -561,6 +618,9 @@ impl Op {
             // Adding a collection and bringing it back are one state change: the inverse of the add's inverse is the add (#55).
             (Op::AddCollection { path: p, .. }, Op::SetCollectionRemoved { path: q, removed: false })
             | (Op::SetCollectionRemoved { path: q, removed: false }, Op::AddCollection { path: p, .. }) => pathkey::canon(p) == pathkey::canon(q),
+            (Op::MoveFiles { from: a, to: b, files: f, to_name: n, hide_from: h, .. }, Op::MoveFiles { from: c, to: d, files: g, to_name: m, hide_from: i, .. }) => {
+                pathkey::canon(a) == pathkey::canon(c) && pathkey::canon(b) == pathkey::canon(d) && as_set(f) == as_set(g) && n == m && h == i
+            }
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
             }
@@ -672,6 +732,13 @@ impl Op {
                         None => Map::new(),
                     };
                     out.push(Fact::Develop { path: pathkey::canon(path), edit });
+                }
+                Op::MoveFiles { from, to, files, .. } => {
+                    out.push(Fact::Moved { from: pathkey::canon(from), to: pathkey::canon(to), files: files.clone() });
+                    for c in [from, to] {
+                        let (name, removed) = tx.collection_state(c)?.unwrap_or_default();
+                        out.push(Fact::Collection { path: pathkey::canon(c), name, removed });
+                    }
                 }
                 Op::Batch { .. } => {}
             }
@@ -959,6 +1026,61 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// #55: a move re-keys the photos' rows and their edits to the other collection; its inverse is the move back, applying
+    /// the inverse returns the move (so the history's state check holds), and a collection the move made is hidden by undo and
+    /// brought back by redo. A name clash at the destination fails the whole move.
+    #[test]
+    fn moving_photos_round_trips_and_a_new_collection_comes_and_goes_with_it() {
+        let c = cat("move");
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        let (dest, a_new, b_new) = ("C:/keepers", "c:/keepers/a.cr3", "c:/keepers/b.cr3");
+        c.transaction(|tx| {
+            for p in [A, B, C] {
+                tx.set_flag(p, 1, Actor::User, SeqId::next())?;
+            }
+            Op::SetScore { path: A.into(), score: Some(300) }.apply(tx, &by())?;
+            Ok(())
+        })
+        .unwrap();
+        let names = |c: &Catalog| c.collections().unwrap().into_iter().map(|x| x.1).collect::<Vec<_>>();
+        let flag = |c: &Catalog, p: &str| c.transaction(|tx| tx.flag_of(p)).unwrap();
+        let go = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: Some("Keepers".into()), hide_from: false, guard: vec![] };
+
+        let back = c.transaction(|tx| go.apply(tx, &by())).unwrap();
+        assert!(!c.photo_exists(A).unwrap() && !c.photo_exists(B).unwrap(), "the rows left the old paths");
+        assert!(c.photo_exists(C).unwrap() && c.photo_exists(a_new).unwrap() && c.photo_exists(b_new).unwrap());
+        assert_eq!(flag(&c, a_new), 1, "the flag came along");
+        assert_eq!(c.transaction(|tx| tx.score_of(a_new)).unwrap(), Some(300), "so did the hand score");
+        assert_eq!(names(&c), vec!["Shoot", "Keepers"], "the destination was registered");
+
+        // the inverse is the move back, and applying it returns the move: the state check of an undo
+        let again = c.transaction(|tx| back.apply(tx, &by())).unwrap();
+        assert!(again.same_effect(&go), "{again:?} vs {go:?}");
+        assert!(c.photo_exists(A).unwrap() && c.photo_exists(B).unwrap() && !c.photo_exists(a_new).unwrap());
+        assert_eq!(flag(&c, A), 1);
+        assert_eq!(c.transaction(|tx| tx.score_of(A)).unwrap(), Some(300));
+        assert_eq!(names(&c), vec!["Shoot"], "undo hid the collection the move made");
+        // redo
+        c.transaction(|tx| again.apply(tx, &by())).unwrap();
+        assert_eq!(names(&c), vec!["Shoot", "Keepers"], "redo brought it back");
+        assert!(c.photo_exists(b_new).unwrap());
+        c.transaction(|tx| back.apply(tx, &by())).unwrap();
+
+        // a photo row already at a new path fails the whole move and changes nothing
+        c.transaction(|tx| tx.set_flag(b_new, -1, Actor::User, SeqId::next())).unwrap();
+        let both = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        assert!(c.transaction(|tx| both.apply(tx, &by())).is_err(), "a name clash is refused");
+        assert!(c.photo_exists(A).unwrap() && c.photo_exists(B).unwrap() && !c.photo_exists(a_new).unwrap(), "nothing moved");
+        // a destination that is not there, with no name to register it under, is a conflict; so is a source that is not
+        let nowhere = Op::MoveFiles { from: COLL.into(), to: "C:/nowhere".into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        assert!(c.transaction(|tx| nowhere.apply(tx, &by())).unwrap_err().downcast_ref::<Conflict>().is_some());
+        let lost = Op::MoveFiles { from: "C:/lost".into(), to: dest.into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        assert!(c.transaction(|tx| lost.apply(tx, &by())).unwrap_err().downcast_ref::<Conflict>().is_some());
+        // no files is no change
+        let empty = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec![], to_name: None, hide_from: false, guard: vec![] };
+        assert!(c.transaction(|tx| empty.apply(tx, &by())).unwrap().is_empty());
     }
 
     /// What gets recorded is what changed: a photo already at the flag is not

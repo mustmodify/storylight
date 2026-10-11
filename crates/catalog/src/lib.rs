@@ -630,6 +630,19 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
+    /// Move the rows of `files` (bare filenames) from collection `from` to collection `to`, with everything the catalog
+    /// keys by their path (#55). Both must be registered; a photo row already at a new path is a conflict. The files on disk
+    /// are the caller's.
+    pub fn move_photos(&self, from: &str, to: &str, files: &[String]) -> Result<()> {
+        let (from, to) = (pathkey::canon_keep_case(from), pathkey::canon_keep_case(to));
+        let dest_id: i64 = self
+            .tx
+            .query_row("SELECT id FROM collections WHERE path=?1 COLLATE NOCASE", [&to], |r| r.get(0))
+            .optional()?
+            .context("the destination collection is not registered")?;
+        Catalog::rekey_photos_tx(&self.tx, &from, &to, dest_id, files)
+    }
+
     /// A photo's hand score (#710), in hundredths, if it has one.
     pub fn score_of(&self, path: &str) -> Result<Option<u16>> {
         Ok(self
@@ -3375,11 +3388,20 @@ impl Catalog {
             params![dest_path, name],
         )?;
         let dest_id: i64 = tx.query_row("SELECT id FROM collections WHERE path=?1", [&dest_path], |r| r.get(0))?;
+        Self::rekey_photos_tx(&tx, &source_path, &dest_path, dest_id, files)?;
+        tx.commit()?;
+        Ok(dest_id)
+    }
+
+    /// The photos' rows and everything keyed by their path, moved from `source_path` to `dest_path` (already a row, `dest_id`).
+    /// Shared by [`Catalog::collection_adopt_files`] and [`CatalogTx::move_photos`] (#55). A photo row already at a new path
+    /// fails the whole thing: the caller's transaction rolls back.
+    fn rekey_photos_tx(tx: &rusqlite::Transaction, source_path: &str, dest_path: &str, dest_id: i64, files: &[String]) -> Result<()> {
         let src_id: Option<i64> = tx
             .query_row("SELECT id FROM collections WHERE path=?1", [&source_path], |r| r.get(0))
             .optional()?;
         if let Some(src) = src_id {
-            Self::detach_files_tx(&tx, src, files)?;
+            Self::detach_files_tx(tx, src, files)?;
         }
         for f in files {
             let old = pathkey::canon(&pathkey::join(&source_path, f));
@@ -3432,8 +3454,7 @@ impl Catalog {
                 )?;
             }
         }
-        tx.commit()?;
-        Ok(dest_id)
+        Ok(())
     }
 
     /// Stacks of one collection (lowercased path key), creation order.

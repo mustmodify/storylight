@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
-use crate::mutations::collection;
+use crate::mutations::{collection, photo_collection};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -151,6 +151,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
+            Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
         }
     }
 }
@@ -203,6 +204,11 @@ const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"
 const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
+
+const TASK_CANCEL_AGENT: Agent = Agent {
+    about: "Stop a task Claude started (a render, a merge, a download, a sync), by the id its tool replied with. Only tasks Claude started: one the user started is theirs to stop. The task ends as cancelled; what it had finished stays. Says whether there was anything running to cancel.",
+    params: r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id, from the reply of the tool that started it."}},"required":["task"],"additionalProperties":false}"#,
+};
 
 const MODELS_LIST_AGENT: Agent = Agent {
     about: "The models Storylight uses for its AI features (the AI masks, face and people detection): for each its id, what it is for, its size in bytes, whether it is installed, and whether it ships with the app (`bundled`: nothing to download), plus the free space on the drive a download would use. Read this before offering a download: the sizes are real (the subject model is 224 MB).",
@@ -322,6 +328,11 @@ const COLLECTION_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string","description":"The collection's name; the folder's name when left out."}},"required":["path"],"additionalProperties":false}"#,
 };
 
+const PHOTO_COLLECTION_AGENT: Agent = Agent {
+    about: "Move photos from one collection to another: the files (and the sidecars they own) move on disk, and their flags, scores and edits go with them. One undoable step in the library history (history_undo, no scope) that moves the files back. Never overwrites: a name taken in the destination refuses the whole move. Across drives each file is copied and verified first and the original goes to the Recycle Bin; a drive with no bin keeps both copies and the reply names them. Moves the user's originals - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"from_collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"to_collection_id":{"type":"string","description":"The collection to move them to (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."}},"required":["from_collection_id","to_collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const COLLECTION_RENAME_AGENT: Agent = Agent {
     about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
@@ -419,6 +430,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection::remove(c),
         mcp: Some(COLLECTION_REMOVE_AGENT),
+    },
+    CommandSpec {
+        id: "photo.collection.set",
+        label: "Move photos to a collection",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`)."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","to","files"]}"#,
+        enabled: always,
+        run: |c| photo_collection::run(c),
+        mcp: Some(PHOTO_COLLECTION_AGENT),
     },
     CommandSpec {
         id: "photo.score.set",
@@ -795,9 +816,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| {
             let id = c.msg.payload.get("task").and_then(Value::as_u64).ok_or("task (the task's id) is required")?;
+            if crate::mutations::actor_of(&c.msg.payload) == Actor::Assistant && !crate::tasks::started_by_assistant(id) {
+                return Err(format!("Task {id} was not started by Claude; only the user can cancel it."));
+            }
             Ok(Run::Done(json!({ "cancelled": crate::tasks::cancel(id) })))
         },
-        mcp: None,
+        mcp: Some(TASK_CANCEL_AGENT),
     },
 ];
 
@@ -968,7 +992,7 @@ mod tests {
         assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
-    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render";
+    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render cancel";
 
     fn tool_well_named(name: &str) -> bool {
         let parts: Vec<&str> = name.split('_').collect();

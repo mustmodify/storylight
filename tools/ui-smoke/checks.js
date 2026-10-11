@@ -5854,7 +5854,7 @@
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
         window.__SL_BUS_REPLY["hdr.merge.get"] = {
           file: "C:/p/m1-SL-HDR.dng",
-          problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
+          problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", layer: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4r6HxnwEEABFTAk/1acaNAAAAAElFTkSuQmCC", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
         };
         $("hdr-merge").click();
         await wait(30);
@@ -5870,20 +5870,32 @@
         const views = [...document.querySelectorAll("#hdr-panel .hdr-view")];
         ok("after a merge the panel offers Photo, Problems and Compare, Photo first", views.map((b) => b.textContent.trim()).join(",") === "Photo,Problems,Compare" && views[0].classList.contains("active") && !views[2].disabled, views.map((b) => b.textContent).join(","));
         views[1].click();
-        ok("Problems shows the tinted picture the merge kept", /req-42\.problems\.jpg/.test(decodeURIComponent(document.querySelector("#hdr-main img").src)), document.querySelector("#hdr-main img") && document.querySelector("#hdr-main img").src);
+        {
+          // #723 step 2: the tint is a layer over the merged photo, and a click says what is under it
+          const imgs = [...document.querySelectorAll("#hdr-main .hdr-stack img")];
+          ok("Problems lays the tint over the merged photo, not a second picture", imgs.length === 2 && imgs[0].alt === "m1-SL-HDR.dng" && imgs[1].classList.contains("hdr-tint"), imgs.map((i) => i.alt).join(","));
+          await wait(80);
+          const tint = imgs[1];
+          const box = tint.getBoundingClientRect();
+          const click = (fx) => document.querySelector("#hdr-main .hdr-stack").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * fx, clientY: box.top + box.height / 2 }));
+          click(0.25);
+          ok("a click on a tinted place names the problem", /Too bright in every frame/.test($("hdr-problem-at").textContent), $("hdr-problem-at").textContent);
+          click(0.75);
+          ok("a click on an untinted place says nothing is marked", /Nothing marked here/.test($("hdr-problem-at").textContent), $("hdr-problem-at").textContent);
+        }
         const legend = [...document.querySelectorAll("#hdr-panel .hdr-legend li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
         ok("...and says what each colour is and how much of the picture it covers (only the ones present)",
-          legend.length === 2 && /Too bright in every frame 0\.01%/.test(legend[0]) && /Something moved: the Base was kept 0\.39%/.test(legend[1]), JSON.stringify(legend));
+          legend.length === 2 && /Too bright in every frame — 0\.01% of the picture/.test(legend[0]) && /Something moved: only the Base \(0 EV\) was used here — 0\.39% of the picture/.test(legend[1]), JSON.stringify(legend));
         document.querySelectorAll("#hdr-panel .hdr-view")[2].click();
         const cmp = [...document.querySelectorAll("#hdr-main .hdr-cmp")];
-        ok("Compare puts the merge beside the camera's JPG, labelled as a reference and not an input",
-          cmp.length === 2 && /m1-SL-HDR\.dng/.test(cmp[0].querySelector("img").alt) && /m1\.jpg/i.test(cmp[1].querySelector("img").alt) && /tone-mapped reference, not an input/.test(cmp[1].textContent), cmp.map((c) => c.textContent).join(" | "));
+        ok("Compare puts the merge beside its Base frame and the camera's JPG, the JPG labelled as a reference and not an input",
+          cmp.length === 3 && /m1-SL-HDR\.dng/.test(cmp[0].querySelector("img").alt) && /^m1\.CR3$/.test(cmp[1].querySelector("img").alt) && /Base \(0 EV\)/.test(cmp[1].textContent) && /m1\.jpg/i.test(cmp[2].querySelector("img").alt) && /tone-mapped reference, not an input/.test(cmp[2].textContent), cmp.map((c) => c.textContent).join(" | "));
         document.querySelectorAll("#hdr-panel .hdr-view")[0].click();
         ok("Photo goes back to the merged picture", document.querySelector("#hdr-main img").alt === "m1-SL-HDR.dng");
         bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
         openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
         hdrOpen("m1.CR3");
-        ok("a bracket with no camera JPG has Compare off, with the reason", hdrState.camera === null && (hdrState.merge.status !== "done" || document.querySelectorAll("#hdr-panel .hdr-view")[2].disabled));
+        ok("a bracket with no camera JPG still has Compare (the merge beside its Base)", hdrState.camera === null && (hdrState.merge.status !== "done" || !document.querySelectorAll("#hdr-panel .hdr-view")[2].disabled));
 
         hdrState.merge = hdrNewMerge();
         hdrRenderSide();
@@ -5973,6 +5985,16 @@
         ok("the Draft is in the main area (over thumb://)", !!draft && /req-50\.draft-1\.jpg/.test(decodeURIComponent(draft.src)), draft && draft.src);
         const cards = [...document.querySelectorAll("#hdr-panel .hdr-reg")];
         ok("every active region is listed with its share and tiles", cards.length === 2 && /50%/.test(cards[0].textContent) && /18 tiles/.test(cards[0].textContent) && /1 tile\b/.test(cards[1].textContent), cards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+        {
+          const t = $("hdr-sources-toggle");
+          const was = $("hdr-sources").getBoundingClientRect().width;
+          t.click();
+          ok("Hide sources gives the picture the sources column, and Show sources brings it back", was > 0 && $("hdr-sources").getBoundingClientRect().width === 0 && /Show sources/.test(t.textContent), `${was} ${t.textContent}`);
+          t.click();
+          ok("...and back", $("hdr-sources").getBoundingClientRect().width > 0 && /Hide sources/.test(t.textContent));
+        }
+        ok("the tab leads with one sentence and the problems, and the region list is behind All regions", /You only need this tab to fix a problem area/.test($("hdr-panel").textContent) && /What the automatic merge had trouble with/.test($("hdr-panel").textContent) && !!document.querySelector("#hdr-panel details.hdr-all summary") && /All regions \(2\)/.test(document.querySelector("#hdr-panel details.hdr-all summary").textContent), $("hdr-panel").textContent.slice(0, 300));
+        ok("regions are named by what they are, not by number", !/Region \d/.test(cards.map((c) => c.textContent).join(" ")) && cards.every((c) => /\d+(\.\d+)?%/.test(c.querySelector("b").textContent)), cards.map((c) => c.querySelector("b").textContent).join(" | "));
         ok("nothing is picked yet and the tab says so", hdrState.elig.selected === null && /No region picked yet/.test($("hdr-panel").textContent));
 
         // a click on the left of the picture is region 0: the map sends it
