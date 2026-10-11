@@ -183,8 +183,9 @@ sliders on every render). The estimate is a grey world over the mid-tone, low-ch
 - **What Lightroom's Auto WB does, in its own units**: it moves Temp by a median of +50 K but 500 K in either direction (range -4450 to +1400; the
   big drops are tungsten and stage light taken toward 2850-3250 K), and it sets Tint to 0 on most photos (as-shot tint median +12, Auto median 0).
 - **Twilight**: on _T1A5864 (blue hour) Lightroom's Auto WB moves Temp 5850 to 6750 K, b* by +2.3, and the estimate by -2.0 (the wrong way); neither is a large move.
-- Scene facts per photo (mean chroma of the brightest tenth, top-third blue sky share, mean stops) are in the table; none separates the photos where
-  Lightroom moves a lot from those where it does not (the big moves are the dark indoor and stage frames, ISO 1600 to 12800).
+- Scene facts per photo (mean chroma of the brightest tenth, top-third blue sky share, mean stops, and ISO, aperture, shutter and hour in
+  the pairs file): by eye, the big Lightroom moves are the dark indoor and stage frames at ISO 1600 to 12800; the chroma and sky facts did
+  not separate them (not fitted).
 
 ## Per stack and per frame
 
