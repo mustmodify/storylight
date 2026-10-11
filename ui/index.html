@@ -1282,12 +1282,12 @@
     body.stack-col .grouping-cap { margin-top: 6px; }
     body.stack-col .grouping-name { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     body.stack-col .stack .count { transform: scale(.8); transform-origin: top right; }
-    /* Level 3: the frames are a column, each one shrunk-card wide; only the stack's name and its close button stay. */
-    body.preview-view-open .stack-loupe { right: auto; width: calc(var(--sc-card) + 32px); }
+    /* Level 3: the frames are a column 1.5 shrunk cards wide (FRAME_COL_SCALE; horizontals fill it, verticals go two across); only the stack's name and its close button stay. */
+    body.preview-view-open .stack-loupe { right: auto; width: calc(var(--sc-card) * var(--frame-col-scale, 1.5) + 36px + var(--pv-sbw, 0px)); }
     body.preview-view-open .stack-loupe .loupe-meta, body.preview-view-open .stack-loupe .loupe-actions,
     body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }
     body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 10px; }
-    body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px; scrollbar-gutter: auto; }
+    body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px; scrollbar-gutter: stable; } /* the column keeps its width whether or not it scrolls (#722) */
     /* The labels on a frame's tile (the HDR badge and the DNG label), centred at its
        top, side by side. */
     .badge-row { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 6; display: flex; gap: 4px; }
