@@ -195,6 +195,9 @@ pub fn decode_chunked(path: &Path, cancel: &CancelFlag) -> Result<(RawImage, Exi
     decode_reader(&mut f, path, cancel)
 }
 
+/// Where `decode_source` leaves the frame's ISO in `raw.dng_tags` (a number outside the DNG tags, in the private range).
+pub const ISO_TAG: u16 = 0xFFE1;
+
 /// rawler's header and metadata, then the decompress, on bytes already in memory.
 /// A file whose metadata will not read decodes anyway, with no EXIF (the
 /// orientation falls back to none), as the mapped decode does.
@@ -213,6 +216,10 @@ pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImag
         // float DNG needs it (`baseline_gain` in lib.rs).
         if let Some(stops) = baseline_exposure_of(decoder.as_ref()) {
             raw.dng_tags.insert(DngTag::BaselineExposure as u16, Value::Float(vec![stops]));
+        }
+        // The ISO rides along for the baseline exposure by ISO (`iso_baseline_gain` in lib.rs, #544).
+        if let Some(iso) = exif.iso_speed.or(exif.iso_speed_ratings.map(u32::from)).filter(|&i| i > 0) {
+            raw.dng_tags.insert(ISO_TAG, Value::Float(vec![iso as f32]));
         }
         if let Some(multi) = multi_exposure_of(decoder.as_ref()) {
             unbake_multiple_exposure(&mut raw, &multi);

@@ -99,7 +99,8 @@ fn upright(px: &[[f32; 3]], w: u32, h: u32, orientation: u32) -> (Vec<[f32; 3]>,
 }
 
 fn load_source(path: &Path, width: u32) -> Result<Source> {
-    let raw = rawler::decode_file(path).map_err(|e| anyhow!("decode {}: {e:?}", path.display()))?;
+    // The app's own decode, which leaves the ISO on the raw for the baseline exposure by ISO (#544).
+    let (raw, _) = rawread::decode_chunked(path, &CancelFlag::default())?;
     if raw.cpp != 1 {
         return Err(anyhow!("{} is not a Bayer raw", path.display()));
     }
