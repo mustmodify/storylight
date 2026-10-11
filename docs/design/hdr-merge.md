@@ -199,6 +199,16 @@ have **stable ids** so overrides survive a re-run, and the saved overrides must
 survive the preview-to-full-resolution scale (record region membership, not
 preview pixel positions).
 
+Ruling (Tech Lead, 2026-10-11): the region tabs (Eligibility, Contribution) edit
+the saved merge; the preview is for looking only. The mosaic is built from the
+full merge and kept under the merge's id, so undo, render and the stale-file
+report all work on it as they do. The preview has no merge id and no mosaic (a
+second, unrecorded merge lifecycle whose regions would be cut from a quarter of
+the pixels). Before a merge the two tabs open on one line, "Merge HDR first, then
+choose which exposures to use where.", with the Merge HDR button. Revisit only if
+the owner finds merge-first in the way; the later option is a mosaic keyed by the
+bracket and built from the preview, not a preview merge id.
+
 ## 5. The engine
 
 ### 5.1 Inputs and alignment
