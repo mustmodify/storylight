@@ -105,6 +105,21 @@ pagination
 - Pagination sits below the content, at the lower right, under the same
   right edge.
 
+### Where each screen stands (#673 inventory, 2026-10-11)
+
+| Screen | Rows today | Status |
+|---|---|---|
+| Home (Welcome) | none: a wall of tiles | exception, no header (comment in `index.html`) |
+| Import | per card: name, metadata, actions, photos | in order (smoke: "an Import card's rows") |
+| Library list | name, actions, cards | in order, no breadcrumbs at the top level |
+| A collection | breadcrumbs, name, metadata, actions \| secondary actions, stacks | in order; the secondary group ends at the header edge (#736) |
+| Stack view, levels 2 and 3 (drawer, preview-view) | collection link, name + size + close, metadata, actions, photos | in order; close ends at the header edge; level 3 shows only name and close (#729) |
+| Develop | the photo and a panel; the Info card carries the name and links | exception, a tool and not a header (comment in `index.html`) |
+| Analysis | a photo beside a report | exception, no name, actions or close (comment in `index.html`) |
+| HDR merge | name + Back, tabs as the actions row, work area | in order; Back outermost on the name row |
+| Full-view | the bare photo, an overlay bar | exception (comment in `fullview.js`) |
+| Settings | name row, sections, open section | a tab (#674), in order |
+
 ## Photo borders (JW, 2026-10-04, #719)
 
 One rule for every photo tile (the stack drawer, Winnow, preview-view, the grid's stack cards): the only colours are red
