@@ -6,6 +6,8 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = { workspace = true }
+# The one raw-header check (ingest::looks_like_raw, #413), which decode_raw calls before rawler sees a file.
+storylight-ingest = { path = "../ingest" }
 wgpu = "25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
@@ -43,7 +45,6 @@ walkdir = "2"
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
 storylight-library = { path = "../library" }
-storylight-ingest = { path = "../ingest" }
 # The Lightroom HDR comparison (examples/hdr_vs_lr.rs) decodes its JPEG XL tiles
 # (the version rawler already pulls in, Cargo.lock).
 jxl-oxide = "0.12.6"
