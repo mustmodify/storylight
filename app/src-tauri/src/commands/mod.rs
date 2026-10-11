@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
-use crate::mutations::{collection, photo_collection};
+use crate::mutations::{collection, photo_collection, photo_export};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -333,6 +333,11 @@ const PHOTO_COLLECTION_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"from_collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"to_collection_id":{"type":"string","description":"The collection to move them to (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."}},"required":["from_collection_id","to_collection_id","filenames"],"additionalProperties":false}"#,
 };
 
+const PHOTO_EXPORT_AGENT: Agent = Agent {
+    about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const COLLECTION_RENAME_AGENT: Agent = Agent {
     about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
@@ -440,6 +445,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_collection::run(c),
         mcp: Some(PHOTO_COLLECTION_AGENT),
+    },
+    CommandSpec {
+        id: "photo.export.run",
+        label: "Export photos",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| photo_export::run(c),
+        mcp: Some(PHOTO_EXPORT_AGENT),
     },
     CommandSpec {
         id: "photo.score.set",
@@ -903,6 +918,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
     ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
     hdr::init(cat.clone());
+    photo_export::init(cat.clone());
     sync::init(cat.clone());
     crate::exif_queue::init(cat.clone());
     crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info

@@ -211,6 +211,34 @@ fn outline(rgb: &mut [u8], w: usize, h: usize, region_of: &[u32], sel: u32) {
     }
 }
 
+/// Colour the regions the screen names: each `tints` entry (a region's index in the mosaic and its colour) is blended
+/// 35% of the way towards its colour; with `dim_others`, every pixel of no tinted region is darkened.
+fn tint(rgb: &mut [u8], region_of: &[u32], tints: &[(u32, [u8; 3])], dim_others: bool) {
+    for (p, &r) in region_of.iter().enumerate() {
+        let px = &mut rgb[p * 3..p * 3 + 3];
+        match tints.iter().find(|(i, _)| *i == r) {
+            Some((_, c)) => {
+                for k in 0..3 {
+                    px[k] = (px[k] as f32 * 0.65 + c[k] as f32 * 0.35) as u8;
+                }
+            }
+            None if dim_others => {
+                for v in px.iter_mut() {
+                    *v = (*v as f32 * 0.35) as u8;
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// `"#rrggbb"` as bytes.
+fn parse_colour(v: &Value) -> Option<[u8; 3]> {
+    let s = v.as_str()?.strip_prefix('#')?;
+    let n = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6)?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
 /// The box `(x, y, w, h)` of the Draft that shows the region at `index` with its surroundings: its bounding box
 /// widened by a quarter of its size each way, at least `least` pixels wide and high, kept inside the picture.
 fn crop_box(region_of: &[u32], w: usize, h: usize, index: u32, least: usize) -> Option<(usize, usize, usize, usize)> {
@@ -302,7 +330,28 @@ pub fn render(ctx: &Ctx) -> Result<Run, String> {
     }
     let t = std::time::Instant::now();
     let mut rgb = draft.render(&mosaic);
-    let region_of = if selected_ids.is_empty() { Vec::new() } else { mosaic.pixel_regions(draft.w, draft.h) };
+    // `tints`: { "<region id>": "#rrggbb" } colours regions by what they may use (the screen decides the colours);
+    // `dim_others`: the regions it names stand out against the rest.
+    let tints: Vec<(u32, [u8; 3])> = ctx
+        .msg
+        .payload
+        .get("tints")
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .filter_map(|(id, c)| {
+                    let id: u32 = id.parse().ok()?;
+                    let at = mosaic.regions.iter().position(|r| r.id == id && r.active)?;
+                    Some((at as u32, parse_colour(c)?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let dim_others = ctx.msg.payload.get("dim_others").and_then(Value::as_bool).unwrap_or(false);
+    let region_of = if selected_ids.is_empty() && tints.is_empty() && !dim_others { Vec::new() } else { mosaic.pixel_regions(draft.w, draft.h) };
+    if !tints.is_empty() || dim_others {
+        tint(&mut rgb, &region_of, &tints, dim_others);
+    }
     for id in &selected_ids {
         if let Some(index) = mosaic.regions.iter().position(|r| r.id == *id && r.active) {
             outline(&mut rgb, draft.w, draft.h, &region_of, index as u32);
@@ -439,6 +488,19 @@ mod tests {
         assert_eq!(parent["active"], json!(false));
         let kids: Vec<&Value> = regions.iter().filter(|r| r["parent"] == json!(right)).collect();
         assert!(kids.len() >= 2 && kids.iter().all(|k| k["active"] == json!(true) && k["choice"] == json!(["auto", "exclude"])));
+    }
+
+    #[test]
+    fn tinted_regions_are_blended_towards_their_colour_and_the_rest_dimmed_on_request() {
+        let mut rgb = vec![100u8; 4 * 3];
+        tint(&mut rgb, &[0, 0, 1, u32::MAX], &[(0, [255, 0, 0])], false);
+        assert_eq!(&rgb[0..3], &[154, 65, 65], "35% of the way to red");
+        assert_eq!(&rgb[6..9], &[100, 100, 100], "an untinted region is left alone");
+        let mut rgb = vec![100u8; 2 * 3];
+        tint(&mut rgb, &[0, 1], &[(0, [255, 0, 0])], true);
+        assert_eq!(&rgb[3..6], &[35, 35, 35], "the rest is darkened");
+        assert_eq!(parse_colour(&json!("#ff9611")), Some([255, 150, 17]));
+        assert_eq!(parse_colour(&json!("red")), None);
     }
 
     #[test]

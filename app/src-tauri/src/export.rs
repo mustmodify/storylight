@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use storylight_catalog::Catalog;
@@ -757,11 +757,11 @@ pub fn cancel(task: u64) -> bool {
     }
 }
 
-/// The folder Export writes to: the `export_folder` setting, made if it is missing. Refused
+/// The folder Export writes to: `out_dir` (Claude's tool may name one), else the `export_folder` setting, made if it is missing. Refused
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
-fn export_dest(cat: &Catalog) -> Result<PathBuf, String> {
-    let dest = PathBuf::from(cat.settings().export_folder.trim());
+fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
+    let dest = PathBuf::from(out_dir.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(cat.settings().export_folder.trim()));
     if !dest.is_absolute() {
         return Err("Choose a folder to export into.".into());
     }
@@ -780,12 +780,18 @@ fn export_dest(cat: &Catalog) -> Result<PathBuf, String> {
 /// (A working name: the command.)
 #[tauri::command]
 pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) -> Result<u64, String> {
+    start_export(cat.0.clone(), paths, None, storylight_catalog::Actor::User)
+}
+
+/// [`photo_export_run`]'s work, for the user's Export control and for Claude's `photo.export.run`. What Claude exported is
+/// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
+/// the user's own exports are not history.
+pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, actor: storylight_catalog::Actor) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
-    let cat = cat.0.clone();
-    let dest_dir = export_dest(&cat)?;
+    let dest_dir = export_dest(&cat, out_dir)?;
     let label = match paths.as_slice() {
         [one] => format!("Export {}", crate::applog::base(one)),
         many => format!("Export {} photos", many.len()),
@@ -794,6 +800,7 @@ pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths:
     let task = active.id();
     let cancel = CancelFlag::default();
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((task, cancel.clone()));
+    crate::tasks::register_cancel(task, cancel.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
         let (mut base_done, mut base_total) = (0usize, 0usize);
@@ -821,8 +828,16 @@ pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths:
         }
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
         let n = written.len();
-        if cancel.is_set() {
+        // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
+        let unrecorded = actor == storylight_catalog::Actor::Assistant
+            && n > 0
+            && crate::mutations::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
+        if unrecorded {
+            active.finish(&format!("{n} exported, but the step could not be recorded, so history_undo cannot remove them"));
+        } else if cancel.is_set() && n == 0 {
             active.fail("cancelled");
+        } else if cancel.is_set() {
+            active.finish(&format!("{n} exported, then cancelled"));
         } else if n == 0 {
             active.fail(&problems.first().map(|(_, why)| why.clone()).unwrap_or_else(|| "nothing was exported".into()));
         } else if problems.is_empty() {
@@ -901,23 +916,23 @@ mod tests {
             s.export_folder = folder.into();
             f.cat.save_settings(&s).unwrap();
         };
-        assert!(export_dest(&f.cat).unwrap_err().contains("Choose a folder"), "unset: the UI is to ask first");
+        assert!(export_dest(&f.cat, None).unwrap_err().contains("Choose a folder"), "unset: the UI is to ask first");
         save("relative/out");
-        assert!(export_dest(&f.cat).is_err(), "a relative folder is refused");
+        assert!(export_dest(&f.cat, None).is_err(), "a relative folder is refused");
         let out = f.dir.join("out").join("deeper");
         save(&out.to_string_lossy());
-        assert_eq!(export_dest(&f.cat).unwrap(), out);
+        assert_eq!(export_dest(&f.cat, None).unwrap(), out);
         assert!(out.is_dir(), "a missing folder is made");
         // Changing the setting (what the Export control does) is the next export's folder.
         let other = f.dir.join("other");
         save(&other.to_string_lossy());
-        assert_eq!(export_dest(&f.cat).unwrap(), other);
+        assert_eq!(export_dest(&f.cat, None).unwrap(), other);
         // A collection's own folder is never an export destination.
         let coll = f.dir.join("coll");
         std::fs::create_dir_all(&coll).unwrap();
         f.cat.collection_add(&storylight_ingest::pathkey::canon_keep_case(&coll.to_string_lossy()), "Coll", "registered").unwrap();
         save(&coll.to_string_lossy());
-        assert!(export_dest(&f.cat).unwrap_err().contains("inside the photo library"), "a collection's folder is refused");
+        assert!(export_dest(&f.cat, None).unwrap_err().contains("inside the photo library"), "a collection's folder is refused");
     }
 
     #[test]
