@@ -119,7 +119,24 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         },
         None => None,
     };
+    // An export Claude made is files too (#55): undo sends them to the bin after the step, redo needs them still there.
+    let exported = cat
+        .transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) })
+        .ok()
+        .flatten()
+        .filter(|e| e.topic == super::photo_export::TOPIC);
+    let to_recycle = match &exported {
+        Some(e) => match super::photo_export::check(e, redo) {
+            Ok(files) => files,
+            Err(why) => return Ok(json!({ "status": "refused", "scope": scope, "label": e.label, "redo": redo, "why": why })),
+        },
+        None => Vec::new(),
+    };
     let stepped = step(cat, scope, redo, actor);
+    let left_exported = match &stepped {
+        Ok(Outcome::Applied { .. }) => super::photo_export::recycle_all(&to_recycle, &crate::library_cmds::recycle),
+        _ => Vec::new(),
+    };
     let left_in_place = match moved {
         Some(m) if matches!(stepped, Ok(Outcome::Applied { .. })) => m.finish(&super::photo_collection::real_disk()),
         Some(m) => {
@@ -135,6 +152,12 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
             if !left_in_place.is_empty() {
                 reply["left_in_source"] = json!(left_in_place);
+            }
+            if !to_recycle.is_empty() {
+                reply["recycled"] = json!(to_recycle.len() - left_exported.len());
+            }
+            if !left_exported.is_empty() {
+                reply["left_exported"] = json!(left_exported);
             }
             // The entry peeked at above is the one that was stepped, or another command got in
             // between and the file is not this step's to delete.

@@ -2543,6 +2543,28 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Nothing to cancel: task {task} is not running, or it cannot be cancelled.")
             }))
         }
+        "photo.export.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to export (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not exported: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            if let Some(d) = text("out_dir") {
+                payload["out_dir"] = json!(d);
+            }
+            let reply = bus_request(crate::mutations::photo_export::TOPIC, payload)?;
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!(
+                "Exporting {} photo(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).",
+                names.len()
+            )))
+        }
         "photo.collection.set" => {
             let from = collection_dir(&ctx.catalog, text("from_collection_id").ok_or("from_collection_id is required (see collection_list).")?)?;
             let to = collection_dir(&ctx.catalog, text("to_collection_id").ok_or("to_collection_id is required (see collection_list).")?)?;

@@ -152,6 +152,10 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guard: Vec<FileGuard>,
     },
+    /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
+    /// undo has sent them to the Recycle Bin. The catalog holds nothing about them, so applying changes nothing and returns the
+    /// same record with `present` flipped; the app checks the files before the history steps and moves them after.
+    SetExported { files: Vec<FileGuard>, present: bool },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
 }
@@ -458,6 +462,7 @@ impl Op {
                 tx.develop_write(path, &serde_json::to_string(&current)?)?;
                 Ok(Op::SetDevelop { path: path.clone(), keys: before })
             }
+            Op::SetExported { files, present } => Ok(Op::SetExported { files: files.clone(), present: !present }),
             Op::MoveFiles { from, to, files, to_name, hide_from, guard } => {
                 if files.is_empty() {
                     return Ok(Op::none());
@@ -564,7 +569,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -620,6 +625,9 @@ impl Op {
             | (Op::SetCollectionRemoved { path: q, removed: false }, Op::AddCollection { path: p, .. }) => pathkey::canon(p) == pathkey::canon(q),
             (Op::MoveFiles { from: a, to: b, files: f, to_name: n, hide_from: h, .. }, Op::MoveFiles { from: c, to: d, files: g, to_name: m, hide_from: i, .. }) => {
                 pathkey::canon(a) == pathkey::canon(c) && pathkey::canon(b) == pathkey::canon(d) && as_set(f) == as_set(g) && n == m && h == i
+            }
+            (Op::SetExported { files: f, present: a }, Op::SetExported { files: g, present: b }) => {
+                a == b && f.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>() == g.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>()
             }
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
@@ -740,7 +748,7 @@ impl Op {
                         out.push(Fact::Collection { path: pathkey::canon(c), name, removed });
                     }
                 }
-                Op::Batch { .. } => {}
+                Op::SetExported { .. } | Op::Batch { .. } => {}
             }
         }
         if let Some(at) = flags_at {
