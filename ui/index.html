@@ -1281,18 +1281,24 @@
     /* Level 2: the stacks are a column down the left, each card half as wide and half as tall; the collection's own
        header and the child-collection strip step aside. The column scrolls on its own. */
     body.stack-col #library-body { position: fixed; left: 0; top: var(--sc-top, 0px); bottom: 0; width: var(--sc-w); box-sizing: border-box; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; padding: 8px var(--sc-pad) 40px; z-index: 1; }
+    /* the stack view has no bar above its columns (#729): the collection's name is a small link over the stack's name */
+    body.stack-col #library-crumbs, body.stack-col .coll-compact { display: none; } /* the compact bar (collection name, Check sharpness) is the collection screen's, level 1 */
+    .loupe-collrow { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; color: var(--dim); }
+    .loupe-coll { background: none; border: 0; padding: 0; color: var(--dim); font: inherit; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .loupe-coll:hover { color: var(--text); text-decoration: underline; }
     body.stack-col #library-body .collection-head, body.stack-col #library-body .child-colls, body.stack-col #library-body .scan-strip { display: none; }
     body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
     body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
     body.stack-col .grouping-cap { margin-top: 6px; }
     body.stack-col .grouping-name { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     body.stack-col .stack .count { transform: scale(.8); transform-origin: top right; }
-    /* Level 3: the frames are a column 1.5 shrunk cards wide (FRAME_COL_SCALE; horizontals fill it, verticals go two across); only the stack's name and its close button stay. */
-    body.preview-view-open .stack-loupe { right: auto; width: calc(var(--sc-card) * var(--frame-col-scale, 1.5) + 36px + var(--pv-sbw, 0px)); }
+    /* Level 3: the frames are a column exactly as wide as the stack column, with its padding and gaps (#728); horizontals fill it, verticals go two across; only the stack's name and its close button stay. */
+    body.preview-view-open .stack-loupe { right: auto; width: var(--sc-w); }
+    body.preview-view-open .stack-loupe .frame-grid { gap: var(--sc-gap-y) var(--sc-gap-x); padding: 0; }
     body.preview-view-open .stack-loupe .loupe-meta, body.preview-view-open .stack-loupe .loupe-actions,
     body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }
-    body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 10px; }
-    body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px; scrollbar-gutter: stable; } /* the column keeps its width whether or not it scrolls (#722) */
+    body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 var(--sc-pad); }
+    body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px var(--sc-pad); scrollbar-gutter: stable; } /* the column keeps its width whether or not it scrolls (#722) */
     /* The labels on a frame's tile (the HDR badge and the DNG label), centred at its
        top, side by side. */
     .badge-row { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 6; display: flex; gap: 4px; }
