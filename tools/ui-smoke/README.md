@@ -24,6 +24,18 @@ rather query them:
 window.__SL_RESULTS.filter(r => !r.pass)
 ```
 
+Headless, from a script (Chrome or Edge; each wants its own `--user-data-dir`, and the timed stack-view checks need the
+150 s of virtual time):
+
+```
+chrome.exe --headless=new --disable-gpu --user-data-dir=<dir> --virtual-time-budget=150000 --dump-dom file:///<path>/ui-smoke.html
+```
+
+The page's size is the runner's (headless Chrome's page is about 1576 x 901, Edge's smaller). Checks must not assume it:
+set up what they need (enough stacks to run past the first screen, a one-card stack column, a scrollbar that is always there)
+instead of reading it off the window. Four that did (#733) now do. Known: at 2200 x 1300 three other checks still fail
+(a frame a third of the way down the drawer, grid Down and Left).
+
 ## How it works
 
 - `build.js` inlines `ui/index.html`'s markup **and** its scripts. Nothing is

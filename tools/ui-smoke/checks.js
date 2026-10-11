@@ -6391,7 +6391,9 @@
         openCollection = { path: "E:/x", name: "x" };
         flagMap = {};
         qualityScores = {};
-        groupings = Array.from({ length: 12 }, (_, i) => mk(`g${i}`, ["a", "b"]));
+        // Enough stacks that some lie below the first screen whatever the runner's window is (a row is at least ~200px, up to five
+        // across): headless Chrome's page is 901px tall, Edge's is shorter, and 12 stacks fit the first screen in one but not the other (#733).
+        groupings = Array.from({ length: Math.max(12, Math.ceil(window.innerHeight / 40)) }, (_, i) => mk(`g${i}`, ["a", "b"]));
         const paint = () => {
           body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
           tagGroupingFrames();
@@ -6982,9 +6984,18 @@
           [0.67, 0.67, 1.5, 0.67].forEach((ar, i) => (figs[i].dataset.ar = String(ar)));
           layoutDrawer();
           {
-            // this window's stack column is one card wide: its verticals go one per row at full width
+            // a one-card stack column, set here rather than assumed from the runner's window (#733): its verticals go one per row at full width
+            const scW1 = document.body.style.getPropertyValue("--sc-w");
+            document.body.style.setProperty("--sc-w", `${R(tile("c3")).width + 2 * SC_PAD + SC_SBAR}px`);
+            layoutDrawer();
+            await wait(400);
+            layoutDrawer();
+            const g1 = getComputedStyle(figs[0].parentElement);
+            const colW1 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g1.paddingLeft) - parseFloat(g1.paddingRight));
             const [p1, p2] = figs.map((f) => R(f));
-            ok("a one-card column puts verticals one per row at the column's inner width", p2.top >= p1.bottom - 1 && near(p1.width, colW, 1) && near(p2.width, colW, 1), JSON.stringify([p1.width, p2.width, colW]));
+            ok("a one-card column puts verticals one per row at the column's inner width", p2.top >= p1.bottom - 1 && near(p1.width, colW1, 1) && near(p2.width, colW1, 1), JSON.stringify([p1.width, p2.width, colW1]));
+            if (scW1) document.body.style.setProperty("--sc-w", scW1);
+            layoutDrawer();
           }
           // a two-card stack column (the plan gives the width; here the one var that carries it)
           const scW0 = document.body.style.getPropertyValue("--sc-w");
@@ -9820,6 +9831,7 @@
         ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
+        views.library.style.overflowY = "scroll"; // a scrollbar that appears when the tiles grow shifts the centred grid by half its width, which depends on the runner's window (#733)
         await wait(40);
         ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
         ok("opening a collection that is being imported into starts no scan", calls("library_scan_progress") === 0);
@@ -9891,6 +9903,7 @@
         inflightScans.delete(A.path);
         groupingsCache.delete(A.path);
         ARRIVE_REGROUP_EVERY_MS = saved.every;
+        views.library.style.overflowY = "";
         for (const k of ["library_open", "library_scan_progress"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
