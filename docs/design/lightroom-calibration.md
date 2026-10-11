@@ -16,7 +16,7 @@ half: what we do with the files.
 | #71 | Lightroom's Auto (tone and white balance) against 28 raws | batch C |
 | #78 | sharpening and noise reduction | batch D |
 | #76 | demosaic, 1:1 comparison | batch E |
-| #544 | baseline exposure by ISO | batch G |
+| #544 | baseline exposure by ISO (`base_tone::ISO_BASELINE`, Canon R5 only) | landed on the 17 zeroed exports JW had already made for other batches; batch G was not needed |
 
 The method below is the one #543 used; the others reuse its habits (deltas
 against Lightroom's own zeroed export, a central crop, embedded settings as the
@@ -173,9 +173,14 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
   comparison does not agree; left as is.
 - **The -100 and +100 ends** of every table are extrapolated until batch H is
   exported and refitted.
-- **Baseline exposure (#544)**: a flat offset of about +6 display levels
-  (Lightroom brighter) at the centre of two of the three photos, a function of
-  ISO we have not separated from the scene. Batch G is the ISO-by-ISO measurement.
+- **Baseline exposure by ISO (#544)**: fitted on 17 R5 frames (`tools/lr-calibration/baseline_by_iso.py`,
+  frames in `baseline_by_iso_frames.tsv`). Before, the EV that made our median match Lightroom's zeroed export was
+  about +0.2 at ISO 125 to 200, 0 at ISO 100 (one usable frame), and -0.05 to -0.14 from ISO 400 up; after
+  `ISO_BASELINE` it is within 0.01 EV on 12 of the 16 frames with a usable median and within 0.1 on 15. **The fit is in-sample**: the same
+  frames set the table's rows, so the residual says the rows read back, not that they predict a new frame. Open:
+  ISO 6400 and the step between 200 and 400 (nothing measured; Lightroom's own table steps at 250); the one frame still
+  off, `_T1A6246-2` (ISO 12800, lens on, -0.27, where the lens gain at the centre is the likely cause); one scene dark enough to be useless (`_T1A5864`). Applies to a Canon EOS R5 only, in
+  `baseline_gain` (lib.rs), which `decode_source` feeds the ISO through `rawread::ISO_TAG`.
 - Only one photo and one value of negative Dehaze, Clarity and positive Dehaze
   were exported.
 - **Lens corrections (#604), vignetting**: `examples/lens_vs_lr.rs` on five batch B raws (Lightroom

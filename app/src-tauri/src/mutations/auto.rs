@@ -15,6 +15,7 @@ use crate::commands::{Ctx, Run};
 use crate::export::Failure;
 
 pub const RUN: &str = "develop.auto.run";
+pub const STRENGTH: &str = "develop.auto.strength.set";
 
 /// More photos than this and Auto is a background task (each takes about as long as a decode).
 const SYNC_MAX: usize = 3;
@@ -45,7 +46,37 @@ fn median(mut v: Vec<f32>) -> f32 {
 }
 
 fn settings_of(stat: f32) -> Map<String, Value> {
-    storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect()
+    let mut m: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+    // What Auto proposed, kept with the photo so its strength can be changed later (#71).
+    m.insert("auto".into(), proposal(&m, 100.0));
+    m
+}
+
+/// The `auto` field of an edit: the full-strength values in `settings` (the eight sliders) and the percent they are applied at.
+fn proposal(settings: &Map<String, Value>, strength: f64) -> Value {
+    let proposed: std::collections::BTreeMap<String, f64> = settings.iter().filter(|(k, _)| k.as_str() != "auto").filter_map(|(k, v)| v.as_f64().map(|x| (k.clone(), x))).collect();
+    json!({ "proposed": proposed, "strength": strength })
+}
+
+/// A slider's value from Auto's proposal at `strength` percent: scaled from neutral (0) and rounded as the slider rounds
+/// (Exposure to the hundredth, the rest whole). The one rule for the strength slider, for "edited", and for the
+/// numbers Auto puts at 100%; `ui/develop.js` `autoApplied` is its twin.
+pub fn applied(key: &str, proposed: f64, strength: f64) -> f64 {
+    let v = proposed * strength / 100.0;
+    let r = if key == "exposure" { (v * 100.0).round() / 100.0 } else { v.round() };
+    r + 0.0 // no negative zero
+}
+
+/// Whether any of the eight sliders of a stored edit differs from its Auto proposal at the strength it was applied at:
+/// the edit says "edited [show auto]". An edit with no proposal is not edited.
+pub fn is_edited(edit: &crate::DevelopEdit) -> bool {
+    let Some(auto) = &edit.auto else { return false };
+    let Ok(Value::Object(now)) = serde_json::to_value(edit) else { return false };
+    auto.proposed.iter().any(|(k, p)| {
+        let have = now.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        // the stored sliders are f32: compare after the same rounding
+        (applied(k, have, 100.0) - applied(k, *p, auto.strength)).abs() > 1e-9
+    })
 }
 
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
@@ -63,9 +94,10 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, actor: Option
             payload[key] = v.clone();
         }
     }
+    let shown = |m: Map<String, Value>| -> Map<String, Value> { m.into_iter().filter(|(k, _)| k != "auto").collect() };
     let results = readings
         .iter()
-        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": if pooled { shared.clone() } else { settings_of(*s) } }))
+        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": shown(if pooled { shared.clone() } else { settings_of(*s) }) }))
         .collect();
     (payload, results)
 }
@@ -132,9 +164,107 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
 }
 
+/// `develop.auto.strength.set { paths, strength, actor? }` (#71): put Auto's stored proposal on the photos again at
+/// `strength` percent (0..100), the eight sliders only, as ONE change in the library history. White balance, the crop
+/// and every other setting stay as they are; a slider the user moved goes back to the proposal. A photo with no proposal
+/// (Auto never ran on it, or Reset cleared it) refuses the whole call.
+pub fn strength(c: &Ctx) -> Result<Run, String> {
+    let p = &c.msg.payload;
+    let list: Vec<String> = p.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if list.is_empty() {
+        return Err("paths is required (a list of photo paths)".into());
+    }
+    let pct = p.get("strength").and_then(Value::as_f64).ok_or("strength is required: 0 to 100 (percent of Auto's proposal).")?;
+    if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+        return Err(format!("strength is 0 to 100 (percent of Auto's proposal), not {pct}."));
+    }
+    let mut per = Map::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in &list {
+        if !seen.insert(storylight_catalog::pathkey::canon(path)) {
+            continue;
+        }
+        if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+            return Err(format!("Not applied: {path} is not in the catalog."));
+        }
+        let stored = c.cat.develop_get(path).map_err(|e| e.to_string())?.and_then(|(j, _)| serde_json::from_str::<crate::DevelopEdit>(&j).ok());
+        let Some(auto) = stored.and_then(|e| e.auto) else {
+            return Err(format!("Not applied: {path} has no Auto to scale (run Auto on it first; Reset clears it)."));
+        };
+        let mut values: Map<String, Value> = auto.proposed.iter().map(|(k, v)| (k.clone(), json!(applied(k, *v, pct)))).collect();
+        values.insert("auto".into(), json!({ "proposed": auto.proposed, "strength": pct }));
+        per.insert(path.clone(), Value::Object(values));
+    }
+    let mut payload = json!({ "paths": list, "settings": {}, "per_photo": per, "mode": "set", "auto": true });
+    for key in ["actor", "seq"] {
+        if let Some(v) = p.get(key) {
+            payload[key] = v.clone();
+        }
+    }
+    develop::many(&payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn edit_with_auto(extra: Value) -> crate::DevelopEdit {
+        let mut v = json!({ "exposure": 0.8, "contrast": 40, "highlights": -20, "vibrance": 30, "auto": { "proposed": { "exposure": 0.8, "contrast": 40, "highlights": -20, "shadows": 0, "whites": 0, "blacks": 0, "vibrance": 30, "saturation": 0 }, "strength": 100 } });
+        for (k, x) in extra.as_object().cloned().unwrap_or_default() {
+            v[k] = x;
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_strength_scales_from_neutral_and_rounds_as_the_slider_does() {
+        assert_eq!(applied("exposure", 0.8, 100.0), 0.8);
+        assert_eq!(applied("exposure", 0.8, 50.0), 0.4);
+        assert_eq!(applied("exposure", 0.37, 33.0), 0.12, "Exposure to the hundredth");
+        assert_eq!(applied("contrast", 41.0, 50.0), 21.0, "20.5 rounds away from zero, a whole slider");
+        assert_eq!(applied("highlights", -41.0, 50.0), -21.0);
+        assert_eq!(applied("shadows", 30.0, 0.0), 0.0);
+        assert!(applied("shadows", 0.0, 100.0).is_sign_positive(), "no negative zero");
+        assert!(applied("blacks", -1.0, 10.0).is_sign_positive(), "-0.1 rounds to 0, not -0");
+    }
+
+    #[test]
+    fn a_fresh_auto_is_not_edited_and_one_moved_slider_is() {
+        assert!(!is_edited(&edit_with_auto(json!({}))), "a fresh Auto: float noise must not read as edited");
+        assert!(is_edited(&edit_with_auto(json!({ "contrast": 41 }))));
+        assert!(is_edited(&edit_with_auto(json!({ "saturation": 5 }))), "a slider Auto left at 0 counts too");
+        let half = edit_with_auto(json!({ "exposure": 0.4, "contrast": 20, "highlights": -10, "vibrance": 15, "auto": { "proposed": { "exposure": 0.8, "contrast": 40, "highlights": -20, "vibrance": 30 }, "strength": 50 } }));
+        assert!(!is_edited(&half), "at 50% the sliders are half the proposal");
+        let none: crate::DevelopEdit = serde_json::from_value(json!({ "exposure": 0.8 })).unwrap();
+        assert!(!is_edited(&none), "an edit with no proposal is not edited");
+    }
+
+    #[test]
+    fn an_edit_stored_without_the_field_loads_and_the_field_is_no_edit() {
+        let old: crate::DevelopEdit = serde_json::from_str(r#"{"exposure":0.5,"masks":[]}"#).expect("an edit from before #71 still reads (and so passes the #267 stash check, which uses this parse)");
+        assert!(old.auto.is_none());
+        let with = edit_with_auto(json!({}));
+        let round: crate::DevelopEdit = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(round.auto, with.auto, "the proposal survives a save and a load");
+        // the proposal alone changes no picture: a photo with only a proposal is not "edited"
+        let only: crate::DevelopEdit = serde_json::from_value(json!({ "auto": { "proposed": { "exposure": 0.8 }, "strength": 100 } })).unwrap();
+        assert!(!develop::is_edited(&serde_json::to_string(&only).unwrap(), true));
+    }
+
+    #[test]
+    fn auto_writes_its_proposal_with_the_sliders_and_the_run_reply_leaves_it_out() {
+        let list = vec!["a.cr3".to_string(), "b.cr3".to_string()];
+        let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), 0.5)];
+        let (each, results) = plan(&list, &readings, false, None, None);
+        let a = &each["per_photo"]["a.cr3"];
+        assert_eq!(a["auto"]["strength"], json!(100.0));
+        assert_eq!(a["auto"]["proposed"]["contrast"], a["contrast"], "the proposal is the values it put");
+        assert_eq!(a["auto"]["proposed"].as_object().unwrap().len(), 8, "the eight sliders");
+        assert!(a["auto"]["proposed"].get("temp").is_none(), "never white balance");
+        assert!(results.iter().all(|r| r["settings"].get("auto").is_none()), "the answer lists sliders, not the proposal");
+        let (pooled, _) = plan(&list, &readings, true, None, None);
+        assert!(pooled["settings"]["auto"]["proposed"].is_object(), "a stack writes the same proposal to every frame");
+    }
 
     #[test]
     fn a_stack_gets_the_middle_readings_values_and_single_photos_their_own() {
@@ -144,7 +274,8 @@ mod tests {
         assert!(pooled.get("per_photo").is_none());
         let expect = settings_of(-0.5);
         assert_eq!(pooled["settings"], Value::Object(expect.clone()));
-        assert!(results.iter().all(|r| r["settings"] == Value::Object(expect.clone())), "every frame of a stack shows the same values");
+        let sliders: Map<String, Value> = expect.iter().filter(|(k, _)| k.as_str() != "auto").map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert!(results.iter().all(|r| r["settings"] == Value::Object(sliders.clone())), "every frame of a stack shows the same values");
         let (each, _) = plan(&list, &readings, false, None, None);
         assert!(each.get("settings").is_none());
         assert_eq!(each["per_photo"]["a.cr3"], Value::Object(settings_of(-1.0)));

@@ -1163,6 +1163,28 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
+    /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
+    /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
+    /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a preset leave it out, and the
+    /// sidecar has no key for it.
+    auto: Option<AutoEdit>,
+}
+
+/// Auto's proposal for one photo (#71). `proposed` is `{ setting: value }` in Develop's units at full strength;
+/// `strength` is the percent (0..100) the sliders were last set at: each slider is the proposal scaled from neutral (0),
+/// rounded as the slider rounds (`mutations::auto::applied`).
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub(crate) struct AutoEdit {
+    pub proposed: std::collections::BTreeMap<String, f64>,
+    pub strength: f64,
+}
+
+impl Default for AutoEdit {
+    fn default() -> Self {
+        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0 }
+    }
 }
 
 /// One mask of an edit, in UI units (percent for the range and Amount, the sliders' own units for

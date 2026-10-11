@@ -1329,7 +1329,12 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
+            // What Auto proposed (#71): shown with whether a slider has been moved since ("edited").
+            let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::mutations::auto::is_edited(&e));
             let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
+            if let Some(edited) = auto_edited {
+                photo["auto_edited"] = json!(edited);
+            }
             if storylight_ingest::is_raw_path(&p) {
                 photo["lens_correction_is"] = json!(if own.is_some() { "the photo's own choice" } else { "the default (Settings: Apply lens corrections to new photos)" });
                 photo["lens_profile"] = json!(crate::lens::matched(cat, &path).map(|(_, n)| n));
@@ -4980,6 +4985,44 @@ mod tests {
         let (t, e) = call(&ctx, "develop_look_run", json!({"collection_id": cid, "from_filename": "b.jpg", "filenames": ["b.jpg"]}));
         assert!(e && t.contains("Nothing to match"), "a photo cannot be matched to itself: {t}");
         assert_eq!(library(), steps_before, "none of those changed anything");
+
+        // Auto strength (#71): the proposal is stored with the sliders; strength scales the eight sliders from it as one step
+        let path_of = |n: &str| coll.join(n).to_string_lossy().into_owned();
+        let proposal = json!({ "proposed": { "exposure": 0.8, "contrast": 40, "highlights": -20, "shadows": 10, "whites": 0, "blacks": 0, "vibrance": 30, "saturation": 0 }, "strength": 100 });
+        cat.develop_set(&path_of("a.jpg"), &json!({ "exposure": 0.8, "contrast": 40, "highlights": -20, "shadows": 10, "vibrance": 30, "temp": 12, "auto": proposal }).to_string()).unwrap();
+        let (g, _) = got(json!(["a.jpg", "c.jpg"]));
+        assert_eq!(g["photos"][0]["auto_edited"], false, "a fresh Auto is not edited: {g}");
+        assert_eq!(g["photos"][0]["settings"]["auto"]["proposed"]["contrast"], 40.0, "develop_get shows the proposal: {g}");
+        assert!(g["photos"][1].get("auto_edited").is_none() && g["photos"][1]["settings"].get("auto").is_none(), "a photo with no proposal shows none: {g}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"auto": {"proposed": {"exposure": 1}, "strength": 100}}}));
+        assert!(e && t.contains("auto"), "the proposal is not set by hand: {t}");
+        let reply = bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 50.0, "actor": Actor::Assistant})).unwrap();
+        assert_eq!(reply["changed"], 1, "{reply}");
+        let eight = || ((value("a.jpg", "exposure") * 100.0).round() / 100.0, value("a.jpg", "contrast"), value("a.jpg", "highlights"), value("a.jpg", "shadows"), value("a.jpg", "vibrance"));
+        assert_eq!(eight(), (0.4, 20.0, -10.0, 5.0, 15.0), "half the proposal");
+        // (a count of the history's entries would not do here: an undo earlier in this test left a step to redo, which this change drops)
+        let (_, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e);
+        assert_eq!(eight(), (0.8, 40.0, -20.0, 10.0, 30.0), "ONE undo takes the whole strength change back");
+        assert_eq!(value("a.jpg", "temp"), 12.0);
+        let (_, e) = call(&ctx, "history_redo", json!({}));
+        assert!(!e);
+        assert_eq!(eight(), (0.4, 20.0, -10.0, 5.0, 15.0), "and one redo puts it back");
+        assert_eq!(value("a.jpg", "temp"), 12.0, "white balance is left alone");
+        let (g, _) = got(json!(["a.jpg"]));
+        assert_eq!(g["photos"][0]["auto_edited"], false, "after a strength change it is not edited: {g}");
+        assert_eq!(g["photos"][0]["settings"]["auto"]["strength"], 50.0);
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"contrast": 21}}));
+        assert!(!e);
+        let (g, _) = got(json!(["a.jpg"]));
+        assert_eq!(g["photos"][0]["auto_edited"], true, "one slider moved by hand: {g}");
+        assert!(bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg"), path_of("c.jpg")], "strength": 50.0})).unwrap_err().contains("c.jpg"), "a photo with no proposal refuses the whole call and is named");
+        assert!(bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 120.0})).is_err(), "strength is 0 to 100");
+        // a paste leaves the proposal out
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "a.jpg", "filenames": ["c.jpg"]}));
+        assert!(!e);
+        let (g, _) = got(json!(["c.jpg"]));
+        assert!(g["photos"][0]["settings"].get("auto").is_none(), "a paste carries the sliders, not the proposal: {g}");
 
         // masks (#147): Claude sets a photo's masks with develop_set; they are stored in the edit, one undo step
         let masks_of =|name: &str| -> Vec<Value> {

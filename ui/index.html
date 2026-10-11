@@ -558,6 +558,11 @@
     .dev-reset:hover { color: var(--text); }
     .dev-section-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 11px; }
     .dev-note { color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+    .dev-auto { margin: 0 0 10px; }
+    .dev-auto[hidden], .dev-auto-shown[hidden] { display: none; }
+    .dev-auto label { display: flex; justify-content: space-between; font-size: 12px; }
+    .dev-auto input[type=range] { width: 100%; }
+    .dev-auto-note, .dev-auto-shown { color: var(--faint); font-size: 11.5px; line-height: 1.4; min-height: 0; }
     /* Crop & rotate: the controls that aren't sliders. */
     .geo-row { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
     .geo-btn { flex: 1; cursor: pointer; padding: 5px 0; font-size: 13px; line-height: 1.2;
@@ -1322,6 +1327,9 @@
       grid-template-columns: minmax(0, 1fr) clamp(230px, 32%, 320px);
       grid-template-rows: clamp(96px, 22%, 190px) minmax(0, 1fr); grid-template-areas: "src src" "main side";
     }
+    .hdr.no-sources .hdr-sources { display: none; }
+    .hdr.layout-left.no-sources .hdr-work { grid-template-columns: minmax(0, 1fr) clamp(250px, 25%, 380px); grid-template-areas: "main side"; }
+    .hdr.layout-top.no-sources .hdr-work { grid-template-rows: minmax(0, 1fr); grid-template-areas: "main side"; }
     .hdr-sources { grid-area: src; display: flex; gap: 8px; min-width: 0; min-height: 0; }
     .hdr.layout-left .hdr-sources { flex-direction: column; }
     .hdr.layout-top .hdr-sources { flex-direction: row; }
@@ -1337,6 +1345,20 @@
     .hdr .fit { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; background: #0c0c0e; overflow: hidden; }
     .hdr .fit img { display: block; width: min(100cqw, calc(100cqh * var(--ar, 1.5))); aspect-ratio: var(--ar, 1.5); height: auto; object-fit: contain; }
     .hdr-main { border-radius: 8px; }
+    .hdr-stack { position: relative; width: min(100cqw, calc(100cqh * var(--ar, 1.5))); aspect-ratio: var(--ar, 1.5); cursor: crosshair; }
+    .hdr .fit .hdr-stack img { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; }
+    .hdr .fit .hdr-stack .hdr-tint { opacity: .6; pointer-events: none; }
+    .hdr-source.filter { outline: 2px solid #4dd0a0; }
+    .hdr-fix { margin: 4px 0 0 0; font-size: 11px; }
+    .hdr-probs li { display: grid; gap: 2px; }
+    .hdr-sub { margin: 12px 0 4px; font-size: 12px; color: var(--dim); font-weight: 600; }
+    .hdr-probs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .hdr-prob { width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; border: 1px solid #333; background: #1a1a1d; color: var(--text); font-size: 12px; cursor: pointer; }
+    .hdr-prob.selected { border-color: var(--accent, #6aa9ff); }
+    .hdr-all { margin-top: 12px; }
+    .hdr-all > summary { cursor: pointer; font-size: 12px; color: var(--dim); }
+    .hdr-problem-hint { margin: 8px 0 0; font-size: 11px; color: var(--dim); }
+    .hdr-problem-at { margin: 4px 0 0; font-size: 12px; color: var(--text); min-height: 1.2em; }
     .hdr-source { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 2px solid var(--line); border-radius: 7px; overflow: hidden; background: #0c0c0e; padding: 0; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
     .hdr-source.shown { border-color: var(--accent); }
     .hdr-undo { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 420px; }
@@ -1354,6 +1376,7 @@
     .hdr-legend i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
     .hdr-legend b { margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
     .hdr-main.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; place-items: stretch; }
+    .hdr-main.compare3 { grid-template-columns: 1fr 1fr 1fr; }
     .hdr-cmp { margin: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
     .hdr-cmp .fit { flex: 1 1 0; }
     .hdr-cmp figcaption { padding: 3px 6px; font-size: 11px; color: var(--dim); text-align: center; background: var(--panel); }
@@ -1807,6 +1830,7 @@
         <div class="hdr-namerow">
           <h2 id="hdr-name" class="hdr-name"></h2>
           <span style="flex:1"></span>
+          <button type="button" id="hdr-sources-toggle" class="btn" aria-pressed="false"></button>
           <button type="button" id="hdr-back" class="btn"></button>
         </div>
         <div id="hdr-tabs" class="hdr-tabs" role="tablist"></div>

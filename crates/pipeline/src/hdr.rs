@@ -1487,11 +1487,21 @@ pub struct ProblemStats {
 /// frame. Blue: crushed in every frame. Orange: something moved, so the Base was kept. Yellow:
 /// no frame was usable. A pixel is counted once, in that order.
 pub fn problems_picture(
-    dominant: &[u8], ghosts: &[Vec<f32>], (w, h): (usize, usize), picture: &image::RgbImage,
+    dominant: &[u8], ghosts: &[Vec<f32>], size: (usize, usize), picture: &image::RgbImage,
 ) -> (image::RgbImage, ProblemStats) {
+    let (out, _, stats) = problems_layers(dominant, ghosts, size, picture);
+    (out, stats)
+}
+
+/// `problems_picture` and, as a layer of its own, the tint alone: the picture's size, transparent where the merge was
+/// fine, the problem's colour (partly see-through) where it was not. The screen draws it over the merged photo (#723).
+pub fn problems_layers(
+    dominant: &[u8], ghosts: &[Vec<f32>], (w, h): (usize, usize), picture: &image::RgbImage,
+) -> (image::RgbImage, image::RgbaImage, ProblemStats) {
     let (hw, hh) = (w / 2, h / 2);
     let mut out = picture.clone();
     let (pw, ph) = (picture.width() as usize, picture.height() as usize);
+    let mut layer = image::RgbaImage::new(pw as u32, ph as u32);
     let mut counts = [0u64; 4];
     for py in 0..ph {
         for px in 0..pw {
@@ -1513,11 +1523,12 @@ pub fn problems_picture(
             for c in 0..3 {
                 px_out.0[c] = (px_out.0[c] as f32 * 0.45 + TINT[k][c] * 0.55) as u8;
             }
+            *layer.get_pixel_mut(px as u32, py as u32) = image::Rgba([TINT[k][0] as u8, TINT[k][1] as u8, TINT[k][2] as u8, 255]);
         }
     }
     let total = (pw * ph).max(1) as f64;
     let f = |n: u64| n as f64 / total;
-    (out, ProblemStats { clipped: f(counts[0]), crushed: f(counts[1]), moved: f(counts[2]), other: f(counts[3]) })
+    (out, layer, ProblemStats { clipped: f(counts[0]), crushed: f(counts[1]), moved: f(counts[2]), other: f(counts[3]) })
 }
 
 /// The merge as a raw: the Base's tags and mosaic with the merged radiance as
@@ -1748,7 +1759,13 @@ mod tests {
         let frames = vec![synthetic("base", w, h, 8.0, 8.0, &calm), synthetic("dark", w, h, 10.0, 8.0, &moved), synthetic("bright", w, h, 6.0, 8.0, &calm)];
         let run = merge_set(frames, 0, false, &CancelFlag::default(), &mut |_, _| {}).unwrap();
         let gray = image::RgbImage::from_pixel((w / 2) as u32, (h / 2) as u32, image::Rgb([100, 100, 100]));
-        let (out, stats) = problems_picture(&run.merged.dominant, &run.ghosts, (w, h), &gray);
+        let (out, layer, stats) = problems_layers(&run.merged.dominant, &run.ghosts, (w, h), &gray);
+        let (plain_out, plain_stats) = problems_picture(&run.merged.dominant, &run.ghosts, (w, h), &gray);
+        assert!(plain_out == out && plain_stats.clipped == stats.clipped, "the picture is the same either way");
+        // the layer is the tint alone: see-through where nothing is marked, the problem's colour where it is
+        assert_eq!(layer.get_pixel(5, 40).0[3], 0);
+        assert_eq!(layer.get_pixel(52, 7).0, [255, 40, 40, 255]);
+        assert_eq!(layer.get_pixel(15, 25).0, [255, 150, 30, 255]);
         let at = |x: u32, y: u32| out.get_pixel(x, y).0;
         let hot_px = at(52, 7); // full-res (104, 14)
         assert!(hot_px[0] > 150 && hot_px[1] < 100 && hot_px[2] < 100, "the spot no frame holds is red: {hot_px:?}");

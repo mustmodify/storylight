@@ -267,7 +267,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
     let size = (frames[base].raw.width, frames[base].raw.height);
     let picture = hdr::preview(&merged_raw, 0.0)?;
     // The Problems view: the picture with what no frame held and what moved tinted over it.
-    let problems = hdr::problems_picture(&merged.dominant, &ghosts, size, &picture);
+    let problems = hdr::problems_layers(&merged.dominant, &ghosts, size, &picture);
     step(1);
     cancel.check()?;
 
@@ -400,7 +400,7 @@ fn job_render(task: u64, req: &Request, by: &str, file: &Path, mosaic: &hdr_regi
     let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
     let size = (frames[base].raw.width, frames[base].raw.height);
     let picture = hdr::preview(&merged_raw, 0.0)?;
-    let problems = hdr::problems_picture(&merged.dominant, &ghosts, size, &picture);
+    let problems = hdr::problems_layers(&merged.dominant, &ghosts, size, &picture);
     step(1);
     cancel.check()?;
     let hdr_samples = match &mut merged_raw.data {
@@ -457,10 +457,15 @@ fn problems_path(by: &str) -> PathBuf {
     recipe_path(by).with_extension("problems.jpg")
 }
 
+/// Where the tint alone (the Problems layer, transparent elsewhere) of the merge `by` is kept.
+fn problems_layer_path(by: &str) -> PathBuf {
+    recipe_path(by).with_extension("problems.png")
+}
+
 /// Remember the merge of history entry `by`: its request, the file it made, the engine that made it
 /// and what its noise matching did (#629), and (when there is one) how much of the picture the Problems
 /// view marks; the Problems picture itself goes beside it.
-fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, hdr::ProblemStats)>, noise: Option<&hdr::NoiseMatch>) {
+fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, image::RgbaImage, hdr::ProblemStats)>, noise: Option<&hdr::NoiseMatch>) {
     let mut json = json!({
         "collection": req.collection, "bracket": req.bracket, "base": req.base, "files": req.files,
         "file": file, "actor": super::actor_name(req.actor),
@@ -480,7 +485,7 @@ fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Some((picture, stats)) = problems {
+    if let Some((picture, layer, stats)) = problems {
         let at = problems_path(by);
         // upright, like the photo beside it (#723 step 1): the merge works in sensor orientation
         let upright = super::hdr_orient::orient_image(picture.clone(), super::hdr_orient::of_base(&req.base));
@@ -488,6 +493,15 @@ fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::
             json["problems"] = json!({
                 "image": at, "clipped": stats.clipped, "crushed": stats.crushed, "moved": stats.moved, "other": stats.other,
             });
+            // the tint on its own, turned the same way, so the screen can lay it over the merged photo
+            let (w, h) = (layer.width() as usize, layer.height() as usize);
+            let (raw, dw, dh) = super::hdr_orient::orient_grid(&layer.pixels().map(|p| p.0).collect::<Vec<_>>(), w, h, super::hdr_orient::of_base(&req.base));
+            if let Some(turned) = image::RgbaImage::from_raw(dw as u32, dh as u32, raw.into_iter().flatten().collect()) {
+                let on = problems_layer_path(by);
+                if turned.save(&on).is_ok() {
+                    json["problems"]["layer"] = json!(on);
+                }
+            }
         }
     }
     if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap_or_default()) {
@@ -509,7 +523,18 @@ pub(super) fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
 pub fn get(msg: &Message) -> Result<Run, String> {
     let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by is required")?;
     let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).map_err(|_| "no such merge".to_string())?).map_err(|e| e.to_string())?;
-    Ok(Run::Done(json!({ "file": v.get("file"), "problems": v.get("problems") })))
+    let mut problems = v.get("problems").cloned();
+    // the tint layer travels as a data address: the picture address the screen uses for photos draws JPEGs, which have no
+    // see-through
+    if let Some(p) = problems.as_mut().filter(|p| p.is_object()) {
+        if let Some(bytes) = p.get("layer").and_then(Value::as_str).and_then(|f| std::fs::read(f).ok()) {
+            use base64::Engine;
+            p["layer"] = json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+        } else {
+            p.as_object_mut().map(|o| o.remove("layer"));
+        }
+    }
+    Ok(Run::Done(json!({ "file": v.get("file"), "problems": problems })))
 }
 
 /// The file the merge of history entry `by` made, if its recipe is there.

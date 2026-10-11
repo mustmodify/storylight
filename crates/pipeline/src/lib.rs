@@ -4102,13 +4102,26 @@ fn linear_f16(px: &[f32], w: usize, h: usize, m: &[[f32; 3]; 3], gain: f32, max_
 /// converted DNG's tag too would count it twice.
 fn baseline_gain(raw: &rawler::RawImage) -> f32 {
     if !matches!(raw.data, rawler::RawImageData::Float(_)) {
-        return 1.0;
+        return iso_baseline_gain(raw);
     }
     raw.dng_tags
         .get(&50730)
         .and_then(|v| v.get_f32(0).ok().flatten())
         .filter(|s| s.is_finite())
         .map_or(1.0, |s| 2f32.powf(s.clamp(-16.0, 16.0)))
+}
+
+/// The gain an integer raw gets for its ISO (#544): `base_tone::iso_baseline_stops` as a factor, for the one camera it was
+/// measured on, a Canon R5. 1.0 for any other camera, or when the decode found no ISO.
+fn iso_baseline_gain(raw: &rawler::RawImage) -> f32 {
+    if raw.clean_make != "Canon" || raw.clean_model != "EOS R5" {
+        return 1.0;
+    }
+    raw.dng_tags
+        .get(&rawread::ISO_TAG)
+        .and_then(|v| v.get_f32(0).ok().flatten())
+        .filter(|iso| iso.is_finite() && *iso > 0.0)
+        .map_or(1.0, |iso| base_tone::iso_baseline_stops(iso).exp2())
 }
 
 /// (R, B) offsets within the top-left 2×2 Bayer quad, derived from the CFA
