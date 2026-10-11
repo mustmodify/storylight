@@ -111,6 +111,22 @@ besides it; always a 2px gap between the photo and its border (the photo is inse
 the pick or reject icon go in a line UNDER the photo (name left, icons right, 14px), not over it. The full rule, and what it
 replaced, is in docs/app.md ("Photo borders").
 
+## Preview-view's picture pane (JW, 2026-10-11, #731)
+
+Two layouts, chosen by `pvGeometry` (ui/previewview.js) from the pane's size and the photo's own shape. **Beside**: when the room
+left beside the photo at the pane's full height holds a 220px column and its 16px gap, the info is that column, top-aligned with
+the photo, and the two are centred as one group. Top to bottom: the file name and the trophy, the caption, dim details (when,
+exposure, lens), the flag control. **Under**: otherwise the info sits under the photo at its width (220px at least), in three
+lines (name and trophy; the caption, one line with an ellipsis; the flag control) and no details. There is no flag icon and no
+panel border: the photo alone has a 2px outline with a 2px gap when it is picked (or the trophy) or rejected, and none when it is
+unflagged (this replaces the gold of "Photo borders" for this one photo). Edit stays the round button at the pane's lower right.
+
+- **The flag control** is one button that says the state in words (Picked green, Rejected red, Unflagged dim) with a chevron.
+  A click opens Pick, Reject, Unflag with their keys right-aligned, read from the keymap; the keys show only while it is open.
+- **The caption reads as text, not a box**: the body font, a faint dotted underline, a text cursor. A click (or Enter) edits it
+  in place with 6px 8px padding at the same font size; past 15 characters the one-line input becomes a growing textarea.
+  Enter saves (Shift+Enter is a new line), a blur saves, Esc cancels. With no caption it shows "3 of 27", dim, never saved.
+
 ## Modals, dropdowns & the drawer
 
 - **`hidden` needs help.** An author `display` (e.g. `display:flex` on a banner)

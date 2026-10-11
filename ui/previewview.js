@@ -22,9 +22,16 @@ const PV_DOUBLE_CLICK_MS = 260;
 const previewViewIsOpen = () => !!previewView;
 const previewViewStackId = (g) => g.uuid || g.key;
 
-/// The bar's button, drawn at 16 x 16 px like the flag icon under the photo (#671).
-const PV_ICON_CLOSE =
-  '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>';
+// The picture pane (#731). JW, 2026-10-11: "we have ALL THIS SPACE on the sides... could we put the info on the
+// left/right and shift it down at certain widths?" The info sits beside the photo when the room left beside it (the photo
+// at the pane's full height) holds the column and its gap, and under the photo when not.
+const PV_INFO_W = 220; // the info column's width beside the photo, and the least width of the block under it
+const PV_GAP = 16; // between the photo and the info column
+const PV_MARGIN = 16; // from the pane's edges to the photo
+const PV_UNDER_H = 112; // the block under the photo: three lines (name, caption, flag control) and their gaps
+const PV_UNDER_GAP = 12; // between the photo and the block under it
+/// JW: "Probably should expand to a text area if the text goes above like 15 characters."
+const PV_CAPTION_LONG = 15;
 
 function previewViewEl() {
   let el = document.getElementById("preview-view");
@@ -33,22 +40,299 @@ function previewViewEl() {
   el.id = "preview-view";
   el.className = "preview-view";
   el.innerHTML =
-    `<img class="pv-thumb" alt="" draggable="false">` +
-    `<img class="pv-pic" alt="" draggable="false">` +
-    `<div class="pv-bar">` +
-    `<button class="pv-close" type="button" title="Close preview-view (Esc)">${PV_ICON_CLOSE}</button></div>` +
-    `<div class="pv-foot"><span class="pv-name"></span><span class="pv-mark"><span class="pv-trophy" title="Best of this stack">🏆</span><span class="pv-flag"></span></span></div>` +
+    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false"></div>` +
+    `<div class="pv-info">` +
+    `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
+    `<div class="pv-cap"></div>` +
+    `<div class="pv-details"><div class="pv-d-time"></div><div class="pv-d-exp"></div><div class="pv-d-lens"></div></div>` +
+    `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
+    `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
+    `</div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
-  el.querySelector(".pv-close").addEventListener("click", () => previewViewClose());
   const pic = el.querySelector(".pv-pic");
   pic.addEventListener("load", () => {
     pic.classList.add("shown");
     paintStale(); // a stale tile of this photo can borrow this picture (#699)
   });
   pic.addEventListener("error", () => pic.classList.remove("shown"));
+  // A photo whose dimensions the catalog has not given yet: the thumbnail's own shape sizes the box (once).
+  const thumb = el.querySelector(".pv-thumb");
+  thumb.addEventListener("load", () => {
+    if (previewView && thumb.naturalWidth && thumb.naturalHeight && !pvKnownAspect(previewView.path)) {
+      pvThumbAspect = thumb.naturalWidth / thumb.naturalHeight;
+      placePreviewView();
+    }
+  });
+  el.querySelector(".pv-flagbtn").addEventListener("click", () => pvFlagMenuToggle());
+  el.querySelector(".pv-flagmenu").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-flag]");
+    if (!b) return;
+    pvFlagMenuClose();
+    applyFlag(+b.dataset.flag);
+  });
+  pvCaptionInit(el.querySelector(".pv-cap"));
   return el;
+}
+
+let pvThumbAspect = 0; // the shown photo's shape from its thumbnail, only when nothing better is known
+
+/// The shown photo's width / height from the catalog's dimensions, or from the drawer's frame; 0 when neither knows.
+function pvKnownAspect(path) {
+  const d = dimsMap[pathKey(path)];
+  if (d && d[0] > 0 && d[1] > 0) return d[0] / d[1];
+  const fig = document.querySelector(`.stack-loupe figure[data-path="${CSS.escape(path)}"]`);
+  const ar = fig ? parseFloat(fig.dataset.ar) : 0;
+  return ar > 0 ? ar : 0;
+}
+
+/// Where the photo and the info go in a pane of `W` x `H` for a photo of shape `ar`: { layout, photo, info } with
+/// rects { x, y, w, h } in the pane's own pixels. Pure, so the tests read the same numbers.
+function pvGeometry(W, H, ar) {
+  const ph = Math.max(40, H - 2 * PV_MARGIN);
+  const pw = Math.floor(ph * ar);
+  if (W - 2 * PV_MARGIN - pw >= PV_INFO_W + PV_GAP) {
+    const x = Math.floor((W - (pw + PV_GAP + PV_INFO_W)) / 2);
+    return { layout: "beside", photo: { x, y: PV_MARGIN, w: pw, h: ph }, info: { x: x + pw + PV_GAP, y: PV_MARGIN, w: PV_INFO_W, h: ph } };
+  }
+  const availW = Math.max(PV_INFO_W, W - 2 * PV_MARGIN);
+  const availH = Math.max(40, H - 2 * PV_MARGIN - PV_UNDER_H - PV_UNDER_GAP);
+  const w = Math.max(40, Math.min(availW, Math.floor(availH * ar)));
+  const h = Math.max(40, Math.floor(w / ar));
+  const infoW = Math.min(Math.max(w, PV_INFO_W), availW);
+  const top = Math.max(PV_MARGIN, Math.floor((H - (h + PV_UNDER_GAP + PV_UNDER_H)) / 2));
+  return {
+    layout: "under",
+    photo: { x: Math.floor((W - w) / 2), y: top, w, h },
+    info: { x: Math.floor((W - infoW) / 2), y: top + h + PV_UNDER_GAP, w: infoW, h: PV_UNDER_H },
+  };
+}
+
+const pvPx = (n) => `${Math.round(n)}px`;
+function pvPlaceInside(el) {
+  if (!previewView) return;
+  const W = el.clientWidth, H = el.clientHeight;
+  if (!W || !H) return;
+  const g = pvGeometry(W, H, pvKnownAspect(previewView.path) || pvThumbAspect || 1.5);
+  el.dataset.layout = g.layout;
+  const put = (n, r) => Object.assign(n.style, { left: pvPx(r.x), top: pvPx(r.y), width: pvPx(r.w), height: pvPx(r.h) });
+  put(el.querySelector(".pv-photo"), g.photo);
+  put(el.querySelector(".pv-info"), g.info);
+}
+
+// ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
+// JW: "the caption should look like normalish text maybe with an underline or something. Click on it and you can edit.
+// Not 'hey this is a text box'". The catalog side is develop.js's captionFetch / captionWrite / onCaptionChanged.
+let pvCap = null; // { host, path, saved, field }
+
+function pvCaptionInit(host) {
+  pvCap = { host, path: null, saved: "", field: null };
+  host.tabIndex = 0;
+  host.setAttribute("role", "button");
+  host.addEventListener("click", () => pvCaptionEdit());
+  host.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !pvCap.field) {
+      e.preventDefault();
+      e.stopPropagation(); // Enter is Develop's key outside the caption
+      pvCaptionEdit();
+    }
+  });
+  onCaptionChanged((p) => {
+    if (!pvCap.path || pathKey(p.path) !== pathKey(pvCap.path)) return;
+    pvCap.saved = p.caption || "";
+    if (!pvCap.field) pvCaptionPaint();
+  });
+}
+
+/// "3 of 27": the shown photo's place in the stack, in stack order. Never saved.
+function pvCaptionDefault() {
+  const frames = (typeof loupeFrames !== "undefined" && loupeFrames.length ? loupeFrames : previewView && previewView.g.frames) || [];
+  const at = previewView ? frames.findIndex((f) => pathKey(f.path) === pathKey(previewView.path)) : -1;
+  return at < 0 ? "" : `${at + 1} of ${frames.length}`;
+}
+
+function pvCaptionPaint() {
+  const { host, saved } = pvCap;
+  host.textContent = saved || pvCaptionDefault();
+  host.classList.toggle("dim", !saved);
+  host.title = "Click to edit the caption";
+}
+
+/// A new photo is shown: end any edit on the old one (saving it), load this one's caption.
+function pvCaptionShow(path) {
+  if (pvCap.field) pvCaptionEnd(true);
+  pvCap.path = path;
+  pvCap.saved = "";
+  pvCaptionPaint();
+  captionFetch(path)
+    .then((c) => {
+      if (pvCap.path !== path) return;
+      pvCap.saved = c;
+      if (!pvCap.field) pvCaptionPaint();
+    })
+    .catch(() => {});
+}
+
+function pvCaptionField(multi, value) {
+  const f = document.createElement(multi ? "textarea" : "input");
+  f.className = "pv-cap-edit";
+  if (multi) f.rows = 2;
+  else f.type = "text";
+  f.maxLength = 2000;
+  f.value = value;
+  f.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // typing here is not a Library or Develop key
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const at = f.selectionStart;
+        const v = f.value.slice(0, at) + "\n" + f.value.slice(f.selectionEnd);
+        if (f.tagName === "INPUT") pvCaptionSwap(true, v, at + 1);
+        else {
+          f.value = v;
+          f.setSelectionRange(at + 1, at + 1);
+          pvCaptionGrow(f);
+        }
+      } else pvCaptionEnd(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      pvCaptionEnd(false);
+    }
+  });
+  f.addEventListener("input", () => {
+    if (f.tagName === "INPUT" && f.value.length > PV_CAPTION_LONG) pvCaptionSwap(true, f.value, f.selectionStart);
+    else if (f.tagName === "TEXTAREA") pvCaptionGrow(f);
+  });
+  f.addEventListener("blur", () => {
+    if (pvCap.field === f) pvCaptionEnd(true); // a swapped-out field's blur is not the end of the edit
+  });
+  return f;
+}
+
+/// An auto-growing textarea: as tall as its text.
+function pvCaptionGrow(f) {
+  f.style.height = "auto";
+  f.style.height = `${f.scrollHeight}px`;
+}
+
+/// One-line input to textarea with the text and the cursor where they were.
+function pvCaptionSwap(multi, value, caret) {
+  const old = pvCap.field;
+  const f = pvCaptionField(multi, value);
+  pvCap.field = f;
+  old.replaceWith(f);
+  f.focus();
+  f.setSelectionRange(caret, caret);
+  if (multi) pvCaptionGrow(f);
+}
+
+function pvCaptionEdit() {
+  if (pvCap.field || !pvCap.path) return;
+  const f = pvCaptionField(pvCap.saved.length > PV_CAPTION_LONG || pvCap.saved.includes("\n"), pvCap.saved);
+  pvCap.field = f;
+  pvCap.host.textContent = "";
+  pvCap.host.classList.add("editing");
+  pvCap.host.appendChild(f);
+  f.focus();
+  f.setSelectionRange(f.value.length, f.value.length);
+  if (f.tagName === "TEXTAREA") pvCaptionGrow(f);
+}
+
+/// End the edit: `keep` saves what was typed (a blur, Enter), otherwise it is thrown away (Esc). Nothing typed on an
+/// uncaptioned photo writes nothing, so no undo step.
+function pvCaptionEnd(keep) {
+  const f = pvCap.field;
+  if (!f) return;
+  pvCap.field = null; // before the field leaves: its blur must find no edit to end
+  const text = f.value.trim();
+  pvCap.host.classList.remove("editing");
+  f.remove();
+  if (keep && text !== pvCap.saved) {
+    pvCap.saved = text;
+    captionWrite(pvCap.path, text);
+  }
+  pvCaptionPaint();
+}
+
+// ---- the details: when it was taken and how (the Technical card's rows) --------------------------------------------
+const pvShotCache = new Map(); // path key -> rows of photo_shot_info
+let pvShotAsk = 0;
+function pvDetailsShow(path) {
+  const ask = ++pvShotAsk;
+  const el = document.getElementById("preview-view");
+  const paint = (rows) => {
+    const row = (k) => (rows.find((r) => r[0] === k) || [])[1];
+    const f = frameOf(path);
+    const exp = ["Shutter", "Aperture", "ISO"].map(row).filter(Boolean).join(" · ");
+    const lens = [row("Lens"), row("Focal length")].filter(Boolean).join(" · ");
+    const set = (sel, text) => {
+      const n = el.querySelector(sel);
+      n.textContent = text || "";
+      n.hidden = !text;
+    };
+    set(".pv-d-time", f && f.captured);
+    set(".pv-d-exp", exp);
+    set(".pv-d-lens", lens);
+  };
+  const hit = pvShotCache.get(pathKey(path));
+  paint(hit || []);
+  if (hit) return;
+  invoke("photo_shot_info", { path })
+    .then((rows) => {
+      rows = Array.isArray(rows) ? rows : [];
+      pvShotCache.set(pathKey(path), rows);
+      if (ask === pvShotAsk && previewView) paint(rows);
+    })
+    .catch(() => {});
+}
+
+// ---- the flag control (#731) ----------------------------------------------------------------------------------
+// JW: "We don't need pick/reject icons. We need just Pick or Rejected or Unflagged. Click on one and you get a 'dropdown
+// like' situation... including the hotkeys like 'Pick (P)' -- those hotkey letters don't appear unless it's in the
+// expanded state."
+const pvFlagMenuOpen = () => !document.querySelector("#preview-view .pv-flagmenu").hidden;
+
+function pvFlagMenuToggle() {
+  if (pvFlagMenuOpen()) pvFlagMenuClose();
+  else pvFlagMenuShow();
+}
+
+function pvFlagMenuShow() {
+  const menu = document.querySelector("#preview-view .pv-flagmenu");
+  const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
+  const now = previewView ? flagWord(previewView.path) : "none";
+  menu.innerHTML = [["pick", 1, "Pick"], ["reject", -1, "Reject"], ["unflag", 0, "Unflag"]]
+    .map(([act, v, word]) => {
+      const cur = (act === "pick" && now === "pick") || (act === "reject" && now === "reject") || (act === "unflag" && now !== "pick" && now !== "reject");
+      return `<button type="button" role="menuitem" data-flag="${v}"${cur ? ' class="current" aria-current="true"' : ""}><span>${word}</span><kbd>${esc(key(act))}</kbd></button>`;
+    })
+    .join("");
+  menu.hidden = false;
+  document.querySelector("#preview-view .pv-flagbtn").setAttribute("aria-expanded", "true");
+  window.addEventListener("keydown", pvFlagMenuKey, true);
+  window.addEventListener("mousedown", pvFlagMenuOutside, true);
+}
+
+function pvFlagMenuClose() {
+  const menu = document.querySelector("#preview-view .pv-flagmenu");
+  if (!menu) return;
+  menu.hidden = true;
+  const btn = document.querySelector("#preview-view .pv-flagbtn");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  window.removeEventListener("keydown", pvFlagMenuKey, true);
+  window.removeEventListener("mousedown", pvFlagMenuOutside, true);
+}
+
+/// Esc closes the menu and stays in preview-view: the key goes no further.
+function pvFlagMenuKey(e) {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  pvFlagMenuClose();
+}
+function pvFlagMenuOutside(e) {
+  if (!e.target.closest || !e.target.closest("#preview-view .pv-flagctl")) pvFlagMenuClose();
 }
 
 /// Put the picture in the room right of the frame column (the drawer, narrowed to one column at level 3). Called
@@ -65,7 +349,44 @@ function placePreviewView() {
   el.hidden = false;
   const r = loupe.getBoundingClientRect();
   el.style.cssText = `left:${Math.round(r.right)}px;right:0;top:${stackColumnTop()}px;bottom:0`;
+  pvPlaceInside(el);
   if (wasHidden && !prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
+}
+
+/// Where the frame that was clicked sits in the frame column once it opens, as a fraction of the column's height. JW
+/// 2026-10-11: "the selected one should slide over to be like 1/3rd of the way down the stack images (second bar) and
+/// everything else should adjust around that." Closing puts the shown frame there in the drawer too.
+const PV_FRAME_FRAC = 1 / 3;
+
+/// The figure of frame `path` in the open drawer.
+function frameFigureOf(path) {
+  const key = pathKey(path);
+  for (const fig of document.querySelectorAll(".stack-loupe .frame-grid figure")) if (pathKey(fig.dataset.path || "") === key) return fig;
+  return null;
+}
+
+/// Scroll the drawer's frames so the top of frame `path` sits `frac` of the way down the visible height (the browser
+/// clamps it to the scroll range: a frame in the first row stays at the top). Set before the slide, so every frame
+/// slides straight to its final place (the stack column does the same, enterStackColumn).
+function scrollFrameColumnTo(path, frac) {
+  const fig = frameFigureOf(path);
+  const scroll = document.querySelector(".stack-loupe:not(.leaving) .loupe-scroll");
+  if (!fig || !scroll) return;
+  const want = scroll.getBoundingClientRect().top + frac * scroll.clientHeight;
+  scroll.scrollTop += fig.getBoundingClientRect().top - want;
+}
+
+/// Keep `fig` in view in its scroll box. At level 3 with a margin of one frame, so the focused frame never sits at the
+/// very edge; otherwise the browser's "nearest".
+function scrollFrameNear(fig) {
+  if (!previewViewIsOpen()) return fig.scrollIntoView({ block: "nearest" });
+  const scroll = fig.closest(".loupe-scroll");
+  if (!scroll) return fig.scrollIntoView({ block: "nearest" });
+  const box = scroll.getBoundingClientRect();
+  const r = fig.getBoundingClientRect();
+  const margin = Math.min(r.height, box.height / 3);
+  if (r.top < box.top + margin) scroll.scrollTop -= box.top + margin - r.top;
+  else if (r.bottom > box.bottom - margin) scroll.scrollTop += r.bottom - (box.bottom - margin);
 }
 
 /// Open preview-view on `path`, a frame of `g` (the open drawer's stack): the drawer's frames become the frame column
@@ -84,8 +405,8 @@ function previewViewOpen(path, g) {
     previewViewShow(path);
     layoutDrawer(); // the drawer is the frame column now
     placePreviewView();
+    scrollFrameColumnTo(path, PV_FRAME_FRAC); // before the slide: the clicked frame slides to a third of the way down
     if (first) flipFrames(loupe, first);
-    previewViewFollowFocus();
     return true;
   }
   previewViewShow(path);
@@ -93,21 +414,21 @@ function previewViewOpen(path, g) {
   return true;
 }
 
-/// The focused frame stays in view in the frame column as the arrows move it.
-function previewViewFollowFocus() {
-  const fig = document.querySelector(`.stack-loupe figure[data-file="${CSS.escape(focusFile || "")}"]`);
-  if (fig) fig.scrollIntoView({ block: "nearest" });
+/// The frame of `path` in the stacks the library holds, or null.
+function frameOf(path) {
+  const key = pathKey(path);
+  for (const g of typeof groupings !== "undefined" ? groupings : []) {
+    const f = (g.frames || []).find((x) => pathKey(x.path) === key);
+    if (f) return f;
+  }
+  return null;
 }
 
 /// The photo's own file name, as stored (`_T1A4272.CR3`): the path the focus holds may be the lowercase canonical key,
 /// so the name is read from the frame, and only falls back to the path's last part (#699).
 function frameNameOf(path) {
-  const key = pathKey(path);
-  for (const g of typeof groupings !== "undefined" ? groupings : []) {
-    const f = (g.frames || []).find((x) => pathKey(x.path) === key);
-    if (f && f.filename) return f.filename;
-  }
-  return String(path).split(/[\\/]/).pop();
+  const f = frameOf(path);
+  return f && f.filename ? f.filename : String(path).split(/[\\/]/).pop();
 }
 
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.
@@ -120,30 +441,29 @@ function previewViewShow(path) {
   el.querySelector(".pv-thumb").src = thumbSrc(path, 1024);
   pic.src = renderedSrc(path);
   el.querySelector(".pv-name").textContent = frameNameOf(path);
+  pvThumbAspect = 0;
+  pvFlagMenuClose();
+  pvCaptionShow(path);
+  pvDetailsShow(path);
   previewViewPaintFlag();
+  pvPlaceInside(el);
   prefetchEdits([path]);
 }
 
 function previewViewPaintFlag() {
   if (!previewView) return;
-  const el = document.querySelector("#preview-view .pv-flag");
-  if (!el) return;
-  // the 16 x 16 icon under the photo: the pick or reject glyph the tiles use, nothing for an unflagged photo (#670).
-  // No glow here (that is full-view's).
-  const word = flagWord(previewView.path);
-  el.textContent = word === "pick" ? "⚑" : word === "reject" ? "✕" : "";
-  el.dataset.flag = word;
-  el.title = word === "pick" ? "Picked" : word === "reject" ? "Rejected" : "";
-  // the photo shown is the active one: its border (green for a pick and the trophy, red for a reject, gold unflagged) and
-  // the trophy on the line under it follow the flag and the stack's winner (#719)
   const root = document.getElementById("preview-view");
-  if (root) {
-    root.dataset.flag = word;
-    const g = typeof openLoupeG !== "undefined" ? openLoupeG : null;
-    const name = frameNameOf(previewView.path);
-    const win = g && g.frames ? rankFrames(g.frames).winner : null;
-    root.dataset.trophy = win && win === name ? "1" : "0";
-  }
+  if (!root) return;
+  // The flag control says it in words (#731); the photo's outline (green for a pick and the trophy, red for a reject,
+  // none unflagged) and the trophy after the name follow the flag and the stack's winner (#719). No glow here (that is
+  // full-view's).
+  const word = flagWord(previewView.path);
+  root.dataset.flag = word;
+  root.querySelector(".pv-flagword").textContent = word === "pick" ? "Picked" : word === "reject" ? "Rejected" : "Unflagged";
+  const g = typeof openLoupeG !== "undefined" ? openLoupeG : null;
+  const name = frameNameOf(previewView.path);
+  const win = g && g.frames ? rankFrames(g.frames).winner : null;
+  root.dataset.trophy = win && win === name ? "1" : "0";
 }
 
 /// The drawer's cursor moved (an arrow, a click): preview-view follows it if it is open.
@@ -181,6 +501,9 @@ function previewViewClose(quiet) {
   if (!previewView) return;
   const loupe = quiet ? null : document.querySelector(".stack-loupe:not(.leaving)");
   const first = loupe ? frameRects(loupe) : null;
+  pvFlagMenuClose();
+  if (pvCap && pvCap.field) pvCaptionEnd(true);
+  const shown = previewView.path;
   previewView = null;
   const el = document.getElementById("preview-view");
   if (el) {
@@ -192,6 +515,7 @@ function previewViewClose(quiet) {
   document.body.classList.remove("preview-view-open");
   if (loupe) {
     layoutDrawer();
+    scrollFrameColumnTo(shown, PV_FRAME_FRAC); // the shown frame a third of the way down the drawer, then the slide
     flipFrames(loupe, first);
   }
 }
