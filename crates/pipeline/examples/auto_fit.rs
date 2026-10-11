@@ -14,7 +14,7 @@
 //!   solve        `look::solve_opts` (white balance kept) against the mean look of the other photos' exports
 //! Reads the raws and the exports only.
 //!
-//! Optional second argument `cand.tsv`: `<export file name>	<8 slider values>` per line (Exposure Contrast Highlights Shadows Whites
+//! Optional second argument `cand.tsv`: `<export file name>\t<8 slider values>` per line (Exposure Contrast Highlights Shadows Whites
 //! Blacks Vibrance Saturation, as in the set); a fifth column "cand" is the dE of those values. `AUTO_FIT_SOLVE=1` runs the slow
 //! `solve` column (off by default: it is far worse than the recipe on this set). `STATS` lines are printed per photo for fitting
 //! the sliders to the picture offline: the neutral render's luminance percentiles in stops from middle grey, the clipped shares and
@@ -36,7 +36,23 @@ struct Seen {
     more: Vec<f32>, // percentiles etc., see [`more_stats`]
 }
 
-const MORE_NAMES: [&str; 12] = ["p01", "p05", "p25", "p50", "p75", "p95", "p99", "p999", "hi", "lo", "chroma", "sd"];
+const MORE_NAMES: [&str; 16] = ["p01", "p05", "p25", "p50", "p75", "p95", "p99", "p999", "hi", "lo", "chroma", "sd", "h99", "h999", "h9999", "hhi"];
+
+/// Highlight headroom: the neutral render two stops darker (so nothing is clipped that the picture only brushes), its p99, p99.9 and
+/// p99.99 luminance in stops from middle grey plus the two stops, and the share of pixels above the stop that is white in the
+/// neutral render. Read off an 8-bit render, so the top is clipped at about +2.47 stops; the dark render moves that out of the way.
+fn headroom(dark: &[u8]) -> [f32; 4] {
+    let mut stops: Vec<f32> = dark
+        .chunks_exact(3)
+        .filter(|px| *px != [0, 0, 0])
+        .map(|px| (0.2126 * lin(px[0]) + 0.7152 * lin(px[1]) + 0.0722 * lin(px[2])).max(1e-4))
+        .map(|y| (y / 0.18).log2() + 2.0)
+        .collect();
+    stops.sort_by(f32::total_cmp);
+    let at = |q: f32| stops[((stops.len() - 1) as f32 * q) as usize];
+    let over = stops.iter().filter(|v| **v > 2.47).count() as f32 / stops.len() as f32;
+    [at(0.99), at(0.999), at(0.9999), over]
+}
 
 fn lin(v: u8) -> f32 {
     let c = v as f32 / 255.0;
@@ -170,7 +186,12 @@ fn main() -> anyhow::Result<()> {
         if !(0.97..1.03).contains(&aspect) {
             println!("note: {} has another aspect than the render ({aspect:.2}); its pixels are stretched", r.jpg);
         }
-        seen.push(Seen { stat: storylight_pipeline::auto::log_mean(&base.rgb).unwrap_or(0.0), look: measure(&small, base.w, base.h, None), more: more_stats(&base.rgb) });
+        vp.params.exposure_ev = -2.0;
+        let dark = vp.export_fit_rgb8(EDGE)?;
+        let mut more = more_stats(&base.rgb);
+        more.extend(headroom(&dark.rgb));
+        vp.params = PipelineParams::default();
+        seen.push(Seen { stat: storylight_pipeline::auto::log_mean(&base.rgb).unwrap_or(0.0), look: measure(&small, base.w, base.h, None), more });
         theirs.push(small);
         dims.push((base.w, base.h));
     }
@@ -183,7 +204,7 @@ fn main() -> anyhow::Result<()> {
                 .lines()
                 .filter(|l| !l.trim().is_empty())
                 .map(|l| {
-                    let f: Vec<&str> = l.split('	').collect();
+                    let f: Vec<&str> = l.split('\t').collect();
                     let mut v = [0.0f32; 8];
                     for (i, slot) in v.iter_mut().enumerate() {
                         *slot = f[1 + i].trim().parse().expect("a number");
@@ -228,7 +249,7 @@ fn main() -> anyhow::Result<()> {
             total[k] += de[k] / rows.len() as f32;
         }
         println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2} {:>8.2}", &name[..name.len().min(34)], de[0], de[1], de[2], de[3], de[4]);
-        println!("STATS	{name}	{:.4}	{}", seen[i].stat, seen[i].more.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join("	"));
+        println!("STATS\t{name}\t{:.4}\t{}", seen[i].stat, seen[i].more.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join("\t"));
         let s = solved;
         println!(
             "    LR: exp {:+.2} con {:+.0} hi {:+.0} sh {:+.0} wh {:+.0} bl {:+.0} vib {:+.0} sat {:+.0} | recipe exp {:+.2} | solve: exp {:+.2} con {:+.0} hi {:+.0} sh {:+.0} wh {:+.0} bl {:+.0} vib {:+.0} sat {:+.0}",
@@ -236,7 +257,7 @@ fn main() -> anyhow::Result<()> {
         );
     }
     println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2} {:>8.2}", "MEAN", total[0], total[1], total[2], total[3], total[4]);
-    println!("STATNAMES	logmean	{}", MORE_NAMES.join("	"));
+    println!("STATNAMES\tlogmean\t{}", MORE_NAMES.join("\t"));
     let stats: Vec<f32> = seen.iter().map(|s| s.stat).collect();
     let exps: Vec<f32> = rows.iter().map(|r| r.lr[0]).collect();
     let (a, b) = line(&stats, &exps);

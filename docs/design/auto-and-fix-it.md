@@ -150,6 +150,24 @@ there's no table or schema step.
   the same proposal to every frame.
 - Copy and paste, presets and the sidecar's crs: mapping all leave it out.
 
+## Refit on batch C (2026-10-11, #734)
+
+Fit set: the 27 Lightroom Auto (As Shot) exports whose tags say so (`tools/lr-calibration/auto_set.py` builds it from the crs: tags,
+not the names, and finds each raw by name and capture time), scored with `examples/auto_fit.rs` and `tools/lr-calibration/auto_refit.py`.
+Mean dE76 against Lightroom's Auto, middle 60%, 256 px: unedited 13.91; the shipped constants 11.30; Lightroom's own slider values put
+on ours 10.73 (the floor; the rest is render differences and lens correction); the leave-one-out recipe 11.25.
+
+- **The whole gap is Exposure.** Lightroom's Exposure with the median of the other sliders scores 10.71; our Exposure with Lightroom's
+  other sliders scores 11.28. The other seven sliders hardly change dE whatever their values.
+- **Exposure follows how bright the photo is and nothing else we measured.** A line through the mean log luminance has a leave-one-out
+  error of 0.17 EV (largest 0.66); no pair of statistics (percentiles, clipped shares, chroma, spread, highlight headroom from a
+  render two stops darker) beats it by more than 0.01 EV.
+- **Whites follow no statistic**: the best single one (spread of the stops) cuts the leave-one-out error by 5%, highlight headroom by
+  less. Whites are -33 .. +50 in Lightroom's Auto with no image statistic we have behind them. Shadows, Blacks and Saturation do
+  follow one (p05, p01, chroma; 20-36% lower error) but fitted per slider they score worse in dE (11.38) than the medians (11.25).
+- **So**: refit the Exposure line and the medians (`-0.24 - 0.30 x`; Contrast 6, Highlights -65, Shadows 55, Whites 6, Blacks -18,
+  Vibrance 20, Saturation 4): 11.18 in sample against 11.30 for the shipped constants. A gain of 0.1 dE at most.
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across
