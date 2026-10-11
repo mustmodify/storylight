@@ -58,7 +58,7 @@ const HDR_WORDS = {
     { key: "other", color: "#ffe63c", text: "No frame was usable" },
   ],
   problemAtNone: "Nothing marked here: the merge had a frame to take this place from.",
-  problemsHint: "Click the picture to see what the merge did at that place.",
+  problemsHint: "These areas got no extra range from the other exposures. Click the picture to see what the merge did at a place.",
   problemsNone: "Nothing marked: every part of the picture had a frame to take it from.",
   undoTitle: "Undo the HDR merge?",
   undoSure: "Are you sure? This can't be undone.",
@@ -75,7 +75,8 @@ const HDR_WORDS = {
   eligHelp: "Each region of the picture says which exposures it may use. Click the picture to pick a region, then say what each exposure may do there.",
   eligOpening: "Preparing the Draft\u2026",
   eligOpeningStep: (done, total) => `step ${done} of ${total}`,
-  eligNone: "This merge has no regions to edit.",
+  eligNone: "no exposure",
+  eligNoRegions: "This merge has no regions to edit.",
   contribHelp: "How much each exposure counts in a region. A bias scales the weight the merge computed there; it never sets a share, and an exposure the merge cannot use stays at nothing.",
   contribNow: (share) => `counts ${Math.round(share * 100)}%`,
   contribBias: (b) => (Math.abs(b - 1) < 0.005 ? "as computed" : `x${b >= 1 ? b.toFixed(b >= 4 ? 0 : 1).replace(/\.0$/, "") : b.toFixed(2).replace(/0$/, "")}`),
@@ -104,7 +105,17 @@ const HDR_WORDS = {
   eligUpdate: "Update the saved picture",
   eligSaving: "Making the saved picture",
   eligFailed: (why) => `The Draft could not be made: ${why}`,
+  hideSources: "Hide sources",
+  showSources: "Show sources",
   eligPick: "No region picked yet.",
+  eligLead: "You only need this tab to fix a problem area. The Automatic merge is usually enough.",
+  eligProblemsHead: "What the automatic merge had trouble with",
+  eligNoProblems: "Nothing: the automatic merge found a frame to take every part of the picture from.",
+  eligAll: "All regions",
+  eligProblemNames: { moved: "Something moved", clipped: "Too bright", crushed: "Too dark" },
+  eligOnly: (names) => `${names} only`,
+  eligAuto: "automatic",
+  eligNameOf: (problem, allowed, area) => `${problem ? `${problem} · ` : ""}${allowed} · ${area}`,
   eligRegion: (id) => `Region ${id}`,
   eligShare: (v) => `${hdrPercent(v)} of the picture`,
   eligTiles: (n) => (n === 1 ? "1 tile" : `${n} tiles`),
@@ -410,6 +421,36 @@ function hdrEligReasons(stat, limits) {
   return out;
 }
 
+/// What went wrong in region `r`, if anything: something moved (in any exposure), else the Base too bright or too dark.
+function hdrEligProblem(r) {
+  const lim = hdrState.elig.limits;
+  const base = Math.max(0, hdrState.sources.findIndex((s) => s.base));
+  if (r.stat.some((st) => st && st.moved >= lim.moved)) return "moved";
+  const b = r.stat[base];
+  if (b && b.clipped >= lim.clipped) return "clipped";
+  if (b && b.crushed >= lim.crushed) return "crushed";
+  return null;
+}
+
+/// Which exposures region `r` may use now, in words: "Base only", "+3 EV, Base" or "automatic" when nothing was changed.
+function hdrEligAllowed(r) {
+  const names = [];
+  r.choice.forEach((c, i) => {
+    if (c !== "exclude" && (r.usable[i] || c === "include")) names.push(i);
+  });
+  const base = hdrState.sources.findIndex((s) => s.base);
+  if (names.length === 1 && names[0] === base) return HDR_WORDS.eligOnly(HDR_WORDS.base);
+  if (!names.length) return HDR_WORDS.eligNone;
+  if (names.length === r.choice.length) return HDR_WORDS.eligAuto;
+  return names.map((i) => (i === base ? HDR_WORDS.base : hdrEligSource(i).name)).join(", ");
+}
+
+/// A region named by what it is, not by number: the problem, the exposures it may use, and its area.
+function hdrEligName(r) {
+  const problem = hdrEligProblem(r);
+  return HDR_WORDS.eligNameOf(problem ? HDR_WORDS.eligProblemNames[problem] : "", hdrEligAllowed(r), hdrPercent(r.area));
+}
+
 /// The picked region cut from the Draft with its surroundings and no outline (plan 4c: a clean zoomed crop).
 function hdrEligCropHtml(r) {
   const c = hdrState.elig.crop;
@@ -419,7 +460,7 @@ function hdrEligCropHtml(r) {
 
 function hdrEligRegionHtml(r, sel) {
   const elig = hdrState.elig;
-  const head = `<div class="hdr-reg-head"><b>${esc(HDR_WORDS.eligRegion(r.id))}</b><span>${esc(HDR_WORDS.eligShare(r.area))} \u00b7 ${esc(HDR_WORDS.eligTiles(r.tiles))}</span></div>`;
+  const head = `<div class="hdr-reg-head"><b title="${esc(HDR_WORDS.eligRegion(r.id))}">${esc(hdrEligName(r))}</b><span>${esc(HDR_WORDS.eligShare(r.area))} \u00b7 ${esc(HDR_WORDS.eligTiles(r.tiles))}</span></div>`;
   if (!sel) return `<button type="button" class="hdr-reg" data-region="${r.id}">${head}</button>`;
   if (hdrState.tab === "contrib") return hdrContribRegionHtml(r, head);
   const at = elig.regions.findIndex((x) => x.id === r.id);
@@ -613,22 +654,29 @@ function hdrEligHtml() {
   if (e.status === "failed") return `<p class="hdr-status failed">${esc(e.note)}</p>`;
   if (e.status !== "ready") return `<p>${esc(HDR_WORDS.eligHelp)}</p>`;
   const active = e.regions.filter((r) => r.active);
-  if (!active.length) return `<p>${esc(HDR_WORDS.eligNone)}</p>`;
+  if (!active.length) return `<p>${esc(HDR_WORDS.eligNoRegions)}</p>`;
   const contrib = hdrState.tab === "contrib";
   const picked = hdrEligPickedRegions();
-  const list = (picked.length > 1 ? hdrEligMultiHtml(picked) : "") + active.map((r) => hdrEligRegionHtml(r, r.id === e.selected)).join("");
+  const rank = (r) => (hdrEligProblem(r) ? 0 : 1);
+  const sorted = active.map((r, i) => [r, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
+  const list = (picked.length > 1 ? hdrEligMultiHtml(picked) : "") + sorted.map((r) => hdrEligRegionHtml(r, r.id === e.selected)).join("");
+  const problems = sorted.filter((r) => hdrEligProblem(r));
+  const probHtml = contrib ? "" : `<h4 class="hdr-sub">${esc(HDR_WORDS.eligProblemsHead)}</h4>${problems.length ? `<ul class="hdr-probs">${problems.map((r) => `<li><button type="button" class="hdr-prob${r.id === e.selected ? " selected" : ""}" data-region="${r.id}">${esc(hdrEligName(r))}</button></li>`).join("")}</ul>` : `<p>${esc(HDR_WORDS.eligNoProblems)}</p>`}`;
   const save = e.saving != null
     ? `<p class="hdr-status"><b>${esc(HDR_WORDS.eligSaving)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.savingDone, Math.max(e.savingTotal, 1)), Math.max(e.savingTotal, 1)))}</p><progress max="${Math.max(e.savingTotal, 1)}" value="${Math.min(e.savingDone, Math.max(e.savingTotal, 1))}"></progress>`
     : e.behind
       ? `<p class="hdr-note">${esc(HDR_WORDS.eligBehind)} <button id="hdr-save-picture" class="hdr-btn">${esc(HDR_WORDS.eligUpdate)}</button></p>`
       : "";
-  return `<p>${esc(contrib ? HDR_WORDS.contribHelp : HDR_WORDS.eligHelp)}</p>${save}${contrib ? `<p><button type="button" id="hdr-reset-all" class="btn" title="${esc(HDR_WORDS.contribResetAllTitle)}">${esc(HDR_WORDS.contribResetAll)}</button></p>` : ""}${e.selected == null && picked.length < 2 ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}${hdrEligCondHtml()}<div class="hdr-regs">${list}</div>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
+  const lead = contrib ? HDR_WORDS.contribHelp : HDR_WORDS.eligLead;
+  const open = e.selected != null || picked.length > 1 || contrib;
+  const regs = `${e.selected == null && picked.length < 2 ? `<p class="hdr-note">${esc(HDR_WORDS.eligPick)}</p>` : ""}${hdrEligCondHtml()}<div class="hdr-regs">${list}</div>`;
+  return `<p>${esc(lead)}</p>${save}${contrib ? `<p><button type="button" id="hdr-reset-all" class="btn" title="${esc(HDR_WORDS.contribResetAllTitle)}">${esc(HDR_WORDS.contribResetAll)}</button></p>` : ""}${probHtml}<details class="hdr-all"${open ? " open" : ""}><summary>${esc(HDR_WORDS.eligAll)} (${active.length})</summary>${regs}</details>${e.note ? `<p class="hdr-status">${esc(e.note)}</p>` : ""}`;
 }
 
 function hdrEligWire() {
   const panel = $("hdr-panel");
   const e = hdrState.elig;
-  panel.querySelectorAll(".hdr-reg[data-region]").forEach((b) => {
+  panel.querySelectorAll(".hdr-reg[data-region], .hdr-prob[data-region]").forEach((b) => {
     if (b.classList.contains("selected")) return;
     b.onclick = () => hdrEligSelect(Number(b.dataset.region));
   });
@@ -1020,6 +1068,18 @@ function hdrAskUndo(file) {
   });
 }
 
+/// "Hide sources" (design 4.1): the picture takes the sources column's room.
+function hdrSourcesToggleLabel() {
+  const hidden = hdrEl().classList.contains("no-sources");
+  const b = $("hdr-sources-toggle");
+  b.textContent = hidden ? HDR_WORDS.showSources : HDR_WORDS.hideSources;
+  b.setAttribute("aria-pressed", String(hidden));
+}
+$("hdr-sources-toggle").onclick = () => {
+  hdrEl().classList.toggle("no-sources");
+  hdrSourcesToggleLabel();
+};
+hdrSourcesToggleLabel();
 $("hdr-back").onclick = () => hdrClose();
 $("hdr-back").title = HDR_WORDS.backTitle;
 $("hdr-back").textContent = HDR_WORDS.back;
