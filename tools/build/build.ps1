@@ -25,10 +25,11 @@
 #      the MCP relay to Storylight\bin (F). Logs the run.
 #
 # RETENTION (JW, #709: like Capistrano's keep_releases). A "build folder" is a target\ under the roots in config.json,
-# the main checkout's included. A target\ whose worktree is already in main and clean (or that git no longer lists) goes
-# first (#725). Each agent keeps the target\ of its two most recently built worktrees; green and staging are always kept;
-# the main checkout's target\ goes; a target\ nobody built from (no lease names its worktree) goes. An agent with no build
-# folder that the limit would refuse takes the place of the oldest folder of an agent holding two or more (#725). Never
+# the main checkout's included. Each agent keeps the target\ of its two most recently built worktrees; green and staging
+# are always kept; the main checkout's target\ goes; a target\ nobody built from (no lease names its worktree) goes. Only
+# when the limit would refuse the build (#725): first a target\ whose worktree is already in main and clean (or that git
+# no longer lists) goes, then an agent with no build folder takes the place of the oldest folder of an agent holding two
+# or more. Never
 # deleted: a target\ whose worktree holds a lease, or that a running program uses (it is skipped, logged as in use, and
 # counted). Only a folder named target directly inside a worktree is ever deleted, never sources, branches, _deps or
 # _pictures. Inside a kept target\ (not green's), build products unused for 2 days go. The limit of 8 build folders is
@@ -211,22 +212,19 @@ function Retain {
         $stamp = [DateTimeOffset]::new($last).ToUnixTimeSeconds()
         $owner = '(none)'
         if ($owners.ContainsKey($w)) { $owner = $owners[$w][0]; if ($owners[$w][1] -gt $stamp) { $stamp = $owners[$w][1] } }
-        $f = [pscustomobject]@{ Tree = $w; Target = $t; Agent = $owner; Stamp = $stamp; Leaf = (Split-Path $w -Leaf); Main = ($w -eq $Main); Landed = $false }
-        $f.Landed = Is-Landed $f $listed
-        $folders += $f
+        $folders += [pscustomobject]@{ Tree = $w; Target = $t; Agent = $owner; Stamp = $stamp; Leaf = (Split-Path $w -Leaf); Main = ($w -eq $Main) }
     }
-    # Landed folders go first and do not use up an agent's two places (#725). Then the newest KeepPerAgent worktrees of
-    # each agent stay. Green and staging always stay. Everything else goes, unless a lease holds its worktree or a program
-    # uses it.
+    # The newest KeepPerAgent worktrees of each agent stay. Green and staging always stay. Everything else goes, unless
+    # a lease holds its worktree or a program uses it.
     $keep = @{}
-    foreach ($g in ($folders | Where-Object { -not $_.Main -and -not $_.Landed -and $AlwaysKept -notcontains $_.Leaf -and $_.Agent -ne '(none)' } | Group-Object Agent)) {
+    foreach ($g in ($folders | Where-Object { -not $_.Main -and $AlwaysKept -notcontains $_.Leaf -and $_.Agent -ne '(none)' } | Group-Object Agent)) {
         $i = 0
         foreach ($f in ($g.Group | Sort-Object Stamp -Descending)) { $i++; if ($i -le $KeepPerAgent) { $keep[$f.Tree] = $true } }
     }
     $kept = @()
-    foreach ($f in ($folders | Sort-Object { -not $_.Landed })) {
+    foreach ($f in $folders) {
         if ((-not $f.Main) -and ($AlwaysKept -contains $f.Leaf -or $keep.ContainsKey($f.Tree))) { $kept += $f; continue }
-        if (Try-Delete $f $(if ($f.Landed) { ', landed in main' } else { '' })) { continue }
+        if (Try-Delete $f) { continue }
         $kept += $f
     }
     return $kept
@@ -250,9 +248,21 @@ if ($RetainOnly) {
 
 $count = $KeptFolders.Count
 if (-not ($KeptFolders | Where-Object { $_.Tree -eq $Top })) { $count++ }   # this build is about to make one
-# #725: an agent with no build folder gets a place. If the limit would refuse it, the oldest folder of an agent that holds
-# two or more goes: never an agent's only folder, never green, staging or the main checkout, never one a lease holds or a
-# program uses.
+# #725, only when the limit would refuse the build: landed folders go first (HEAD in main, tree clean, or no longer a
+# worktree), never this build's own, green, staging or the main checkout, never one a lease holds or a program uses.
+if ($count -gt $MaxBuilds) {
+    $listed = @(foreach ($l in (git -C $Main worktree list --porcelain 2>$null)) { if ($l -like 'worktree *') { Full $l.Substring(9) } })
+    foreach ($f in @($KeptFolders | Sort-Object Stamp)) {
+        if ($count -le $MaxBuilds) { break }
+        if ($f.Tree -eq $Top -or -not (Is-Landed $f $listed)) { continue }
+        if (Try-Delete $f ', landed in main, to make room') {
+            $KeptFolders = @($KeptFolders | Where-Object { $_.Tree -ne $f.Tree })
+            $count--
+        }
+    }
+}
+# Then an agent with no build folder gets a place: the oldest folder of an agent that holds two or more goes. Never an
+# agent's only folder, never green, staging or the main checkout, never one a lease holds or a program uses.
 if ($count -gt $MaxBuilds -and $Agent -and -not ($KeptFolders | Where-Object { $_.Agent -eq $Agent })) {
     $others = { param($f) (-not $f.Main) -and ($AlwaysKept -notcontains $f.Leaf) -and ($f.Agent -ne '(none)') }
     while ($count -gt $MaxBuilds) {
