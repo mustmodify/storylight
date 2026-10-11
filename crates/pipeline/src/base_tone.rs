@@ -49,6 +49,32 @@ pub const PROPHOTO_TO_SRGB: [[f32; 3]; 3] = [
     [-0.008_6, -0.153_3, 1.161_9],
 ];
 
+/// What the default look adds in stops, by ISO, on a Canon R5 (#544): Lightroom brightens a raw by a little that depends
+/// on the ISO, and the curve above was fitted on one frame at ISO 800. Measured on 17 R5 frames (ISO 100 to 12800),
+/// Adobe Standard, Lightroom everything zeroed against ours all zero: the EV at which our median matches Lightroom's, in
+/// the central 40% of the frame (`tools/lr-calibration/baseline_by_iso.py`). Lightroom is about 0.2 EV brighter at ISO
+/// 125 to 200 (0.13 to 0.29 over five frames), level at ISO 100 (one usable frame), and 0.05 to 0.14 darker from ISO 400
+/// up. The step between 200 and 400 is where nothing was measured; Lightroom's own table steps at 250. Linear in log2 of
+/// the ISO between the rows. `(ISO, stops)`.
+pub const ISO_BASELINE: [(f32, f32); 7] =
+    [(100.0, 0.05), (125.0, 0.20), (200.0, 0.20), (250.0, -0.05), (400.0, -0.07), (3200.0, -0.07), (12800.0, -0.13)];
+
+/// [`ISO_BASELINE`] at `iso`, in stops. Below the first row and above the last, the row's value.
+pub fn iso_baseline_stops(iso: f32) -> f32 {
+    let t = &ISO_BASELINE;
+    if !(iso > t[0].0) {
+        return t[0].1;
+    }
+    for w in t.windows(2) {
+        let ((a, va), (b, vb)) = (w[0], w[1]);
+        if iso <= b {
+            let f = (iso.log2() - a.log2()) / (b.log2() - a.log2());
+            return va + (vb - va) * f;
+        }
+    }
+    t[t.len() - 1].1
+}
+
 /// The curve at scene-linear `x`. Below the table it is linear through black;
 /// above it, white.
 pub fn base_tone(x: f32) -> f32 {
@@ -125,6 +151,24 @@ mod tests {
             assert!((b / a - 2.0).abs() < 0.02, "stop {s}: {a} -> {b}");
         }
         assert!(srgb_encode(base_tone(1e-6)) < 1.0 / 255.0, "black stays black");
+    }
+
+    /// The measured rows read back, the steps in between are interpolated in log ISO, and nothing is added off the table.
+    #[test]
+    fn the_baseline_by_iso_reads_back_what_was_measured() {
+        for (iso, stops) in ISO_BASELINE {
+            assert!((iso_baseline_stops(iso) - stops).abs() < 1e-6, "ISO {iso}");
+        }
+        // Lightroom is brighter at ISO 125-200 and darker from ISO 400: the signs are the finding.
+        assert!(iso_baseline_stops(160.0) > 0.15 && iso_baseline_stops(160.0) < 0.25);
+        assert!(iso_baseline_stops(800.0) < 0.0 && iso_baseline_stops(6400.0) < 0.0);
+        // Half way (in stops) between ISO 200 and 250 is between their rows.
+        let mid = iso_baseline_stops((200.0f32 * 250.0).sqrt());
+        assert!(mid < 0.2 && mid > -0.05, "{mid}");
+        // Off the table: the end rows.
+        assert_eq!(iso_baseline_stops(50.0), 0.05);
+        assert_eq!(iso_baseline_stops(51200.0), -0.13);
+        assert_eq!(iso_baseline_stops(f32::NAN), 0.05, "a nonsense ISO falls on the first row, never NaN");
     }
 
     #[test]
