@@ -231,3 +231,50 @@ fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
     cat.sidecar_mark_clean(&key, &stamps).unwrap();
     assert!(cat.sidecar_dirty().unwrap().is_empty());
 }
+
+/// #94: a folder whose sidecars and rows are as the last seed left them is not parsed again; anything that could make a
+/// seed do something is: a new Lightroom edit, a sidecar copied in with an old time, a photo the catalog forgot.
+#[test]
+fn an_unchanged_folder_is_not_parsed_again_but_every_change_is_seen() {
+    let dir = scratch("gate");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let (a, b) = (shoot.join("IMG_0020.CR3"), shoot.join("IMG_0021.CR3"));
+    for m in [&a, &b] {
+        std::fs::write(m, b"raw").unwrap();
+    }
+    let sidecar = |m: &std::path::Path, flag: i8| {
+        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None }).unwrap()
+    };
+    sidecar(&a, 1);
+
+    let first = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(first.parsed, 1);
+    let again = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(again.parsed, 0, "nothing changed: nothing parsed");
+
+    // A new edit made in Lightroom to the already-flagged photo (a newer time) is read and taken.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    sidecar(&a, -1);
+    let edited = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(edited.parsed, 1);
+    assert_eq!(edited.rows, 1, "the new flag was taken");
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().parsed, 0);
+
+    // A sidecar copied in with a time older than the newest one seen: still a change.
+    sidecar(&b, 1);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 30);
+    std::fs::File::options().write(true).open(xmp::sidecar_path(&b)).unwrap().set_modified(old).unwrap();
+    let copied = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(copied.parsed, 2, "a new sidecar, however old it looks, brings the folder back in");
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().parsed, 0);
+
+    // A photo the catalog forgot is seeded again from its sidecar.
+    let key_a = storylight_catalog::canon(&a.to_string_lossy());
+    rusqlite::Connection::open(dir.join("catalog.slcat")).unwrap().execute("DELETE FROM photos WHERE path=?1", [&key_a]).unwrap();
+    let forgotten = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(forgotten.parsed, 2);
+    assert_eq!(forgotten.rows, 1, "its flag came back from the sidecar");
+    let _ = std::fs::remove_dir_all(&dir);
+}
