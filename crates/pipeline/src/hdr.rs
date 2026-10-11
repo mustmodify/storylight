@@ -80,6 +80,33 @@ pub struct Src {
 }
 
 impl Src {
+    /// The frame with every `k`th Bayer quad kept in each direction (a quarter of the pixels at `k` 2): the same colours
+    /// at the same places in their quads, so the merge runs on it as on a whole frame, in about 1/`k`^2 of the time. For
+    /// the preview the HDR screen shows before the merge is made (#723). `None` for a raw that is not 16-bit integer.
+    pub fn reduced(&self, k: usize) -> Option<Src> {
+        let RawImageData::Integer(d) = &self.raw.data else { return None };
+        let k = k.max(1);
+        let (w, h) = (self.raw.width, self.raw.height);
+        let (nw, nh) = ((w / (2 * k)) * 2, (h / (2 * k)) * 2);
+        if nw < 2 || nh < 2 || d.len() < w * h {
+            return None;
+        }
+        let mut out = Vec::with_capacity(nw * nh);
+        for y in 0..nh {
+            let sy = (y / 2) * 2 * k + y % 2;
+            for x in 0..nw {
+                out.push(d[sy * w + (x / 2) * 2 * k + x % 2]);
+            }
+        }
+        let mut raw = self.raw.clone();
+        raw.data = RawImageData::Integer(out);
+        raw.width = nw;
+        raw.height = nh;
+        raw.active_area = None;
+        raw.crop_area = None;
+        Some(Src { name: self.name.clone(), raw, ev: self.ev, black: self.black, white: self.white })
+    }
+
     pub fn range(&self) -> f32 {
         (self.white - self.black).max(1.0)
     }
@@ -1749,6 +1776,20 @@ mod tests {
 
     /// The Problems view: a spot too bright for every frame is red, a block that moved in one
     /// frame is orange, and the rest of the picture is left as it was.
+    #[test]
+    fn a_reduced_frame_keeps_every_kth_quad_in_place_and_the_merge_runs_on_it() {
+        let (frames, _) = bracket(); // 128 x 96
+        let small = frames[0].reduced(2).expect("an integer raw reduces");
+        assert_eq!((small.raw.width, small.raw.height), (64, 48));
+        let (RawImageData::Integer(a), RawImageData::Integer(b)) = (&frames[0].raw.data, &small.raw.data) else { panic!("integer") };
+        // output (x, y) is source (x/2*2k + x%2, y/2*2k + y%2): quad 1 of the output is source quad 2
+        assert_eq!(b[2], a[4], "output (2, 0) is source (4, 0)");
+        assert_eq!(b[3 + 64 * 5], a[9 * 128 + 5], "output (3, 5) is source (5, 9)");
+        let reduced: Vec<Src> = frames.iter().map(|f| f.reduced(2).unwrap()).collect();
+        let run = merge_set(reduced, 0, false, &CancelFlag::default(), &mut |_, _| {}).unwrap();
+        assert_eq!(run.merged.e.len(), 64 * 48, "the merge is of the reduced size");
+    }
+
     #[test]
     fn the_problems_picture_tints_what_no_frame_holds_and_what_moved() {
         let (w, h) = (128usize, 96usize);
