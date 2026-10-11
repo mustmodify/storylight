@@ -46,15 +46,15 @@ const HDR_WORDS = {
   views: [
     { id: "photo", name: "Photo", hint: "The merged picture" },
     { id: "problems", name: "Problems", hint: "Where the merge could not do its job, tinted on the picture" },
-    { id: "compare", name: "Compare", hint: "The merge beside the camera's own HDR JPG" },
+    { id: "compare", name: "Compare", hint: "The merge beside the Base frame it was built on (and the camera's own HDR JPG, when there is one)" },
   ],
-  noCamera: "This bracket has no camera JPG to compare with",
+  baseCaption: "Base (0 EV), the frame the merge was built on",
   cameraJpg: "Camera's HDR JPG (tone-mapped reference, not an input)",
   mergedCaption: "Merged",
   problemRows: [
     { key: "clipped", color: "#ff2828", text: "Too bright in every frame" },
     { key: "crushed", color: "#3264ff", text: "Too dark in every frame" },
-    { key: "moved", color: "#ff961e", text: "Something moved: the Base was kept" },
+    { key: "moved", color: "#ff961e", text: "Something moved: only the Base (0 EV) was used here" },
     { key: "other", color: "#ffe63c", text: "No frame was usable" },
   ],
   problemAtNone: "Nothing marked here: the merge had a frame to take this place from.",
@@ -254,7 +254,8 @@ function hdrRenderMain() {
     hdrEligMarquee(img);
     return;
   }
-  host.classList.toggle("compare", !!merged && hdrState.view === "compare" && !!hdrState.camera);
+  host.classList.toggle("compare", !!merged && hdrState.view === "compare");
+  host.classList.toggle("compare3", !!merged && hdrState.view === "compare" && !!hdrState.camera);
   if (merged && hdrState.view === "problems" && m.problems && m.problems.layer) {
     // the tint on its own, laid over the merged photo: both are the same size and upright, so every pixel lines up
     host.innerHTML = `<div class="hdr-stack"><img alt="${esc(hdrFileName(m.result))}" draggable="false" src="${esc(thumbSrc(m.result, 1024))}"><img class="hdr-tint" alt="Problems" draggable="false" src="${esc(m.problems.layer)}"></div>`;
@@ -267,10 +268,14 @@ function hdrRenderMain() {
     return;
   } else if (merged && hdrState.view === "problems" && m.problems && m.problems.image) {
     host.innerHTML = `<img alt="Problems" draggable="false" src="${esc(thumbSrc(m.problems.image, 1024))}">`;
-  } else if (merged && hdrState.view === "compare" && hdrState.camera) {
-    const cam = hdrState.camera;
-    host.innerHTML = `<figure class="hdr-cmp"><span class="fit"><img alt="${esc(hdrFileName(m.result))}" draggable="false" src="${esc(thumbSrc(m.result, 1024))}"></span><figcaption>${esc(HDR_WORDS.mergedCaption)}</figcaption></figure>
-      <figure class="hdr-cmp"><span class="fit"><img alt="${esc(cam.filename)}" draggable="false" src="${esc(thumbSrc(cam.path, 1024))}"></span><figcaption>${esc(HDR_WORDS.cameraJpg)}</figcaption></figure>`;
+  } else if (merged && hdrState.view === "compare") {
+    // always the merge beside its Base frame (the frame it was built on); the camera's own HDR JPG joins when there is one
+    const baseSrc = hdrState.sources.find((x) => x.base) || hdrState.sources[0];
+    const fig = (path, name, caption) => `<figure class="hdr-cmp"><span class="fit"><img alt="${esc(name)}" draggable="false" src="${esc(thumbSrc(path, 1024))}"></span><figcaption>${esc(caption)}</figcaption></figure>`;
+    host.innerHTML =
+      fig(m.result, hdrFileName(m.result), HDR_WORDS.mergedCaption) +
+      (baseSrc ? fig(baseSrc.path, baseSrc.filename, HDR_WORDS.baseCaption) : "") +
+      (hdrState.camera ? fig(hdrState.camera.path, hdrState.camera.filename, HDR_WORDS.cameraJpg) : "");
   } else {
     const shown = s ? { path: s.path, name: s.filename } : hdrState.shown && hdrState.shown === m.result ? { path: hdrState.shown, name: hdrFileName(hdrState.shown) } : null;
     host.innerHTML = shown ? `<img alt="${esc(shown.name)}" draggable="false" src="${esc(thumbSrc(shown.path, 1024))}">` : "";
@@ -284,8 +289,7 @@ function hdrViewsHtml() {
   if (m.status !== "done") return "";
   const buttons = HDR_WORDS.views
     .map((v) => {
-      const off = v.id === "compare" && !hdrState.camera;
-      return `<button type="button" class="hdr-view${v.id === hdrState.view ? " active" : ""}" data-view="${v.id}"${off ? ` disabled title="${esc(HDR_WORDS.noCamera)}"` : ` title="${esc(v.hint)}"`}>${esc(v.name)}</button>`;
+      return `<button type="button" class="hdr-view${v.id === hdrState.view ? " active" : ""}" data-view="${v.id}" title="${esc(v.hint)}">${esc(v.name)}</button>`;
     })
     .join("");
   let legend = "";
@@ -293,7 +297,7 @@ function hdrViewsHtml() {
     const p = m.problems;
     const rows = p ? HDR_WORDS.problemRows.filter((r) => (p[r.key] || 0) > 0) : [];
     legend = rows.length
-      ? `<ul class="hdr-legend">${rows.map((r) => `<li><i style="background:${r.color}"></i>${esc(r.text)} <b>${esc(hdrPercent(p[r.key]))}</b></li>`).join("")}</ul>`
+      ? `<ul class="hdr-legend">${rows.map((r) => `<li><i style="background:${r.color}"></i>${esc(r.text)} — <b>${esc(hdrPercent(p[r.key]))}</b> of the picture</li>`).join("")}</ul>`
       : `<p>${esc(HDR_WORDS.problemsNone)}</p>`;
     legend += `<p class="hdr-problem-hint">${esc(HDR_WORDS.problemsHint)}</p><p id="hdr-problem-at" class="hdr-problem-at"></p>`;
   }

@@ -5885,17 +5885,17 @@
         }
         const legend = [...document.querySelectorAll("#hdr-panel .hdr-legend li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
         ok("...and says what each colour is and how much of the picture it covers (only the ones present)",
-          legend.length === 2 && /Too bright in every frame 0\.01%/.test(legend[0]) && /Something moved: the Base was kept 0\.39%/.test(legend[1]), JSON.stringify(legend));
+          legend.length === 2 && /Too bright in every frame — 0\.01% of the picture/.test(legend[0]) && /Something moved: only the Base \(0 EV\) was used here — 0\.39% of the picture/.test(legend[1]), JSON.stringify(legend));
         document.querySelectorAll("#hdr-panel .hdr-view")[2].click();
         const cmp = [...document.querySelectorAll("#hdr-main .hdr-cmp")];
-        ok("Compare puts the merge beside the camera's JPG, labelled as a reference and not an input",
-          cmp.length === 2 && /m1-SL-HDR\.dng/.test(cmp[0].querySelector("img").alt) && /m1\.jpg/i.test(cmp[1].querySelector("img").alt) && /tone-mapped reference, not an input/.test(cmp[1].textContent), cmp.map((c) => c.textContent).join(" | "));
+        ok("Compare puts the merge beside its Base frame and the camera's JPG, the JPG labelled as a reference and not an input",
+          cmp.length === 3 && /m1-SL-HDR\.dng/.test(cmp[0].querySelector("img").alt) && /^m1\.CR3$/.test(cmp[1].querySelector("img").alt) && /Base \(0 EV\)/.test(cmp[1].textContent) && /m1\.jpg/i.test(cmp[2].querySelector("img").alt) && /tone-mapped reference, not an input/.test(cmp[2].textContent), cmp.map((c) => c.textContent).join(" | "));
         document.querySelectorAll("#hdr-panel .hdr-view")[0].click();
         ok("Photo goes back to the merged picture", document.querySelector("#hdr-main img").alt === "m1-SL-HDR.dng");
         bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
         openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
         hdrOpen("m1.CR3");
-        ok("a bracket with no camera JPG has Compare off, with the reason", hdrState.camera === null && (hdrState.merge.status !== "done" || document.querySelectorAll("#hdr-panel .hdr-view")[2].disabled));
+        ok("a bracket with no camera JPG still has Compare (the merge beside its Base)", hdrState.camera === null && (hdrState.merge.status !== "done" || !document.querySelectorAll("#hdr-panel .hdr-view")[2].disabled));
 
         hdrState.merge = hdrNewMerge();
         hdrRenderSide();
