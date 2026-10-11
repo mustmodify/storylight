@@ -5854,7 +5854,7 @@
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
         window.__SL_BUS_REPLY["hdr.merge.get"] = {
           file: "C:/p/m1-SL-HDR.dng",
-          problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
+          problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", layer: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4r6HxnwEEABFTAk/1acaNAAAAAElFTkSuQmCC", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
         };
         $("hdr-merge").click();
         await wait(30);
@@ -5870,7 +5870,19 @@
         const views = [...document.querySelectorAll("#hdr-panel .hdr-view")];
         ok("after a merge the panel offers Photo, Problems and Compare, Photo first", views.map((b) => b.textContent.trim()).join(",") === "Photo,Problems,Compare" && views[0].classList.contains("active") && !views[2].disabled, views.map((b) => b.textContent).join(","));
         views[1].click();
-        ok("Problems shows the tinted picture the merge kept", /req-42\.problems\.jpg/.test(decodeURIComponent(document.querySelector("#hdr-main img").src)), document.querySelector("#hdr-main img") && document.querySelector("#hdr-main img").src);
+        {
+          // #723 step 2: the tint is a layer over the merged photo, and a click says what is under it
+          const imgs = [...document.querySelectorAll("#hdr-main .hdr-stack img")];
+          ok("Problems lays the tint over the merged photo, not a second picture", imgs.length === 2 && imgs[0].alt === "m1-SL-HDR.dng" && imgs[1].classList.contains("hdr-tint"), imgs.map((i) => i.alt).join(","));
+          await wait(80);
+          const tint = imgs[1];
+          const box = tint.getBoundingClientRect();
+          const click = (fx) => document.querySelector("#hdr-main .hdr-stack").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * fx, clientY: box.top + box.height / 2 }));
+          click(0.25);
+          ok("a click on a tinted place names the problem", /Too bright in every frame/.test($("hdr-problem-at").textContent), $("hdr-problem-at").textContent);
+          click(0.75);
+          ok("a click on an untinted place says nothing is marked", /Nothing marked here/.test($("hdr-problem-at").textContent), $("hdr-problem-at").textContent);
+        }
         const legend = [...document.querySelectorAll("#hdr-panel .hdr-legend li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
         ok("...and says what each colour is and how much of the picture it covers (only the ones present)",
           legend.length === 2 && /Too bright in every frame 0\.01%/.test(legend[0]) && /Something moved: the Base was kept 0\.39%/.test(legend[1]), JSON.stringify(legend));
