@@ -3219,6 +3219,15 @@ function flipFrames(loupe, first) {
   const near = new Map();
   for (const [fig, r] of first) if (r.bottom > -40 && r.top < window.innerHeight + 120) near.set(fig, r);
   flipFrom(near);
+  // frames that were out of sight and now are in view fade in instead of popping
+  const scroll = loupe.querySelector(".loupe-scroll");
+  if (!scroll || prefersReducedMotion()) return;
+  const box = scroll.getBoundingClientRect();
+  for (const fig of loupe.querySelectorAll(".frame-grid figure")) {
+    if (near.has(fig) || fig.classList.contains("filtered-out") || fig.classList.contains("winnow-off")) continue;
+    const r = fig.getBoundingClientRect();
+    if (r.bottom > box.top && r.top < box.bottom) fig.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SC_SLIDE_MS, easing: "ease-out" });
+  }
 }
 
 /// Level 1 to 2: every stack card shrinks and slides into the column at the left, together with the drawer sliding in.
@@ -4449,7 +4458,7 @@ function moveFocus(delta) {
   paintFrameSelection(panel);
   winnowShowFocus(); // Winnow: the arrows cross page edges
   const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
-  if (fig) fig.scrollIntoView({ block: "nearest" });
+  if (fig) scrollFrameNear(fig);
   previewViewFollow(); // an open preview-view shows the frame the cursor is on
 }
 
