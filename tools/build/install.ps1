@@ -15,12 +15,14 @@
 # C:\ProgramData\StorylightBuild\unlock.txt (hook.ps1).
 param(
     [Parameter(Mandatory = $true)][string]$Commit,
-    [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
+    [string]$Repo = '',
     [string]$Dest = 'C:\ProgramData\StorylightBuild',
     [string]$ManagedDir = 'C:\Program Files\ClaudeCode\managed-settings.d',
     [switch]$Elevated
 )
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty inside a param() default on Windows PowerShell 5.1, so -Repo is resolved here.
+if (-not $Repo) { $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
