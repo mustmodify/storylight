@@ -73,6 +73,10 @@ pub fn as_shown(params: &str, is_raw: bool) -> (Map<String, Value>, Map<String, 
     let shown_of = |v: &Value| -> Map<String, Value> {
         let edit: crate::DevelopEdit = serde_json::from_value(v.clone()).unwrap_or_default();
         let mut m = normalize(v);
+        // No proposal is no key (Auto's proposal, #71, is shown when there is one).
+        if m.get("auto").is_some_and(Value::is_null) {
+            m.remove("auto");
+        }
         m.insert("sharpen_amount".into(), json!(crate::sharpen_amount_for(&edit, is_raw)));
         m.insert("sharpen_radius".into(), json!(edit.sharpen_radius.unwrap_or(1.0)));
         m.insert("noise_color".into(), json!(crate::noise_color_for(&edit, is_raw)));
@@ -111,6 +115,8 @@ fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
     if e.vignette_amount == 0.0 {
         (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
     }
+    // Auto's proposal (#71) changes no pixel; only the sliders it set do.
+    e.auto = None;
     serde_json::to_value(e).unwrap_or(Value::Null)
 }
 
@@ -190,6 +196,15 @@ pub fn range_of(key: &str) -> Option<(f64, f64)> {
 /// request is refused by naming each bad one. (One bad field must not make a merged edit
 /// fail to read: it would come back as all defaults and reset every slider.)
 pub fn check_settings(settings: &Map<String, Value>) -> Result<(), String> {
+    // Auto's proposal (#71) is written by Auto and nothing else: it is not a setting to put by hand.
+    if settings.contains_key("auto") {
+        return Err("Not applied: auto (what Auto proposed) is set by Auto itself (develop_auto_run), not by hand.".into());
+    }
+    check_known(settings)
+}
+
+/// [`check_settings`] without that refusal: for the changes Auto itself makes (it writes `auto`).
+fn check_known(settings: &Map<String, Value>) -> Result<(), String> {
     let known = normalize(&Value::Null);
     let bad: Vec<String> = settings
         .iter()
@@ -226,6 +241,7 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 /// `per_photo` (`{ path: { key: value } }`, set by a preset that matches a look, #685) puts values on single photos
 /// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
+    let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     let paths: Vec<String> = payload
         .get("paths")
         .and_then(Value::as_array)
@@ -260,7 +276,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         }
         for (path, vals) in each.as_object().ok_or("per_photo is an object of path: settings.")? {
             let vals = vals.as_object().ok_or("per_photo: each photo's settings are an object.")?;
-            check_settings(vals)?;
+            if auto_flag { check_known(vals)? } else { check_settings(vals)? }
             per.insert(pathkey::canon(path), vals.clone());
         }
     }
@@ -271,7 +287,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         Some(other) => return Err(format!("mode is \"set\" or \"add\", not \"{other}\".")),
     };
     if from.is_none() {
-        check_settings(&settings)?;
+        if auto_flag { check_known(&settings)? } else { check_settings(&settings)? }
     }
     if add {
         for (k, v) in &settings {
@@ -667,6 +683,9 @@ mod tests {
     fn every_develop_setting_is_in_exactly_one_group_and_geometry_is_off_by_default() {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
+            if key == "auto" {
+                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a preset leave it out
+            }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");
         }

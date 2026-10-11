@@ -72,6 +72,7 @@ const DEVELOP_SECTIONS = [
   {
     tab: "light",
     title: "Light",
+    extras: "auto",
     rows: [
       { k: "exposure", label: "Exposure", tip: "overall brightness, in stops", min: -5, max: 5, step: 0.01, def: 0, fmt: (v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}` },
       { k: "contrast", label: "Contrast", min: -100, max: 100, def: 0 },
@@ -204,6 +205,11 @@ developState.profile = null;
 // The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
 // Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
 developState.lens_correction = null;
+// What Auto proposed for this photo and the strength it was applied at (#71): `{ proposed: { slider: value }, strength }` or
+// null. Not in DEVELOP_EXTRA_DEFAULTS (a group Reset does not run through there); carried back unchanged by every save of
+// the edit, replaced by the stored edit on open and on every change to the photo, and cleared by a Reset of a section or
+// group that holds one of Auto's sliders.
+developState.auto = null;
 
 // Aspect presets for the crop. `null` = free (drag whatever shape you like);
 // "orig" = whatever the photo's own aspect is.
@@ -549,6 +555,92 @@ function resetGeometry() {
 // balance, clipped and black pixels left out) and answers the Warmth and Tint that make it grey.
 // The click then sets the two sliders as one gesture: one undo step, like moving them.
 let wbEyedropperOn = false;
+
+/// Auto's strength (#71): the sliders Auto sets, and the proposal it kept for them.
+const AUTO_SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"];
+const touchesAuto = (rows) => rows.some((r) => AUTO_SLIDERS.includes(r.k));
+
+/// One of Auto's sliders from its proposal at `strength` percent: scaled from neutral and rounded as the slider rounds
+/// (Exposure to the hundredth, the rest whole, halves away from zero like Rust). `mutations::auto::applied` is its twin;
+/// the smoke test checks the two give the same numbers.
+function autoApplied(key, proposed, strength) {
+  const v = (proposed * strength) / 100;
+  const away = (x) => Math.sign(x) * Math.round(Math.abs(x));
+  return (key === "exposure" ? away(v * 100) / 100 : away(v)) + 0;
+}
+
+/// Has any of Auto's sliders been moved from what the proposal gives at the strength it was applied at?
+function autoEdited() {
+  const a = developState.auto;
+  if (!a || !a.proposed) return false;
+  return Object.entries(a.proposed).some(([k, p]) => autoApplied(k, Number(developState[k]) || 0, 100) !== autoApplied(k, p, a.strength));
+}
+
+function autoExtrasHtml() {
+  return `<div class="dev-auto" id="dev-auto" hidden>
+      <label for="dev-auto-strength"><span>Auto strength</span><output id="dev-auto-out"></output></label>
+      <input type="range" id="dev-auto-strength" min="0" max="100" step="1" value="100" title="How much of what Auto proposed is on the sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation). White balance is left alone.">
+      <div class="dev-auto-note" id="dev-auto-note"></div>
+      <div class="dev-auto-shown" id="dev-auto-shown" hidden></div>
+    </div>`;
+}
+
+/// Show or hide the row and bring it up to date: the strength, and "edited [show auto]" once a slider was moved by hand.
+function paintAuto() {
+  const row = $("dev-auto");
+  if (!row) return;
+  const a = developState.auto;
+  row.hidden = !a;
+  if (!a) return;
+  const slider = $("dev-auto-strength");
+  if (slider && document.activeElement !== slider) slider.value = String(Math.round(a.strength));
+  $("dev-auto-out").textContent = `${Math.round(slider ? Number(slider.value) : a.strength)}%`;
+  const note = $("dev-auto-note");
+  if (autoEdited()) {
+    note.innerHTML = `edited <button type="button" class="link" id="dev-auto-show" title="See what Auto proposed (changes nothing)">show auto</button>`;
+    $("dev-auto-show").onclick = () => toggleAutoShown();
+  } else {
+    note.textContent = "";
+    $("dev-auto-shown").hidden = true;
+  }
+}
+
+function toggleAutoShown() {
+  const box = $("dev-auto-shown");
+  const a = developState.auto;
+  if (!box || !a) return;
+  if (!box.hidden) {
+    box.hidden = true;
+    return;
+  }
+  const label = { exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", vibrance: "Vibrance", saturation: "Saturation" };
+  box.textContent = "Auto proposed: " + AUTO_SLIDERS.filter((k) => k in a.proposed).map((k) => `${label[k]} ${autoApplied(k, a.proposed[k], 100)}`).join(", ");
+  box.hidden = false;
+}
+
+function wireAuto(host) {
+  const slider = host.querySelector("#dev-auto-strength");
+  if (!slider) return;
+  slider.addEventListener("input", () => {
+    $("dev-auto-out").textContent = `${slider.value}%`;
+  });
+  // On release: put the proposal on the eight sliders at this strength, as one undo step; the answer comes back as the
+  // photo's changed edit and fills the panel.
+  slider.addEventListener("change", () => setAutoStrength(Number(slider.value)));
+  paintAuto();
+}
+
+async function setAutoStrength(pct) {
+  if (!currentDevelopPath || !developEditLoaded || !developState.auto) return false;
+  flushDevelopSave(); // what is on screen is saved first, so the answer builds on it
+  try {
+    await Bus.request("develop.auto.strength.set", { paths: [currentDevelopPath], strength: pct, actor: "user" });
+    return true;
+  } catch (err) {
+    slog(`auto strength failed: ${err}`, "warn");
+    return false;
+  }
+}
 
 function wbExtrasHtml() {
   return `<div class="geo-row"><button id="wb-eyedropper" class="geo-btn wide${wbEyedropperOn ? " on" : ""}" title="Click something that should be neutral: a white shirt, a grey card (I)">Eyedropper</button></div><div class="dev-note" id="wb-note"></div>`;
@@ -1666,6 +1758,7 @@ function resetGroup() {
     })
   );
   if (developTab === EXTRA_TAB) Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+  if (DEVELOP_SECTIONS.some((s) => s.tab === developTab && touchesAuto(s.rows))) developState.auto = null;
   pushDevelop();
   saveDevelop();
 }
@@ -1842,6 +1935,7 @@ function buildDevelopPanel() {
           ${s.note ? `<div class="dev-note">${esc(s.note)}</div>` : ""}
           ${s.extras === "geometry" ? geometryExtrasHtml() : ""}
           ${s.extras === "wb" ? wbExtrasHtml() : ""}
+          ${s.extras === "auto" ? autoExtrasHtml() : ""}
           ${rows}
         </div>
       </section>`;
@@ -1883,6 +1977,7 @@ function buildDevelopPanel() {
 
   wireGeometry(host);
   wireWbEyedropper(host);
+  wireAuto(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
@@ -1907,6 +2002,7 @@ function buildDevelopPanel() {
         const fmt = r.fmt || ((x) => `${x > 0 && r.min < 0 ? "+" : ""}${Math.round(x)}`);
         if (out) out.textContent = fmt(r.def);
       });
+      if (touchesAuto(sec.rows)) developState.auto = null;
       pushDevelop();
       saveDevelop();
     });
@@ -2173,6 +2269,7 @@ function applyDevelop(edit) {
     developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
   });
   developState.lens_correction = edit && edit.lens_correction != null ? edit.lens_correction : null;
+  developState.auto = edit && edit.auto && typeof edit.auto === "object" ? edit.auto : null;
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
@@ -2194,6 +2291,7 @@ function applyDevelop(edit) {
   // rendered with these values), so the dots have to be refreshed here or a
   // photo opened with a stored edit would show every group as untouched.
   updateTabDots();
+  paintAuto();
   // Nor do they redraw the crop's size and diagram (#352).
   updateCropReadout();
   updateCropPreview();
@@ -2331,6 +2429,7 @@ async function pushDevelop() {
   updateCropReadout();
   updateCropPreview();
   updateTabDots();
+  paintAuto();
   if (!developPictureReady) {
     touchedBeforePicture = true; // the open reply renders it
     return;

@@ -115,6 +115,57 @@
     }
   });
 
+  // --- Auto strength: the row, "edited [show auto]", and the request (#71) ---------------
+  section("auto strength", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const mark = window.__SL_CALLS.length;
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded, tab: developTab, ready: developPictureReady, touched: touchedBeforePicture };
+    const proposed = { exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, whites: 0, blacks: 0, vibrance: 30, saturation: 0 };
+    try {
+      applyDevelop(null);
+      setDevelopTab("light");
+      ok("a photo with no proposal shows no Auto strength row", document.getElementById("dev-auto").hidden);
+      applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
+      const row = document.getElementById("dev-auto");
+      ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      developState.contrast = 41;
+      paintAuto();
+      ok("one slider moved by hand reads 'edited [show auto]'", /edited/.test(document.getElementById("dev-auto-note").textContent) && !!document.getElementById("dev-auto-show"));
+      document.getElementById("dev-auto-show").click();
+      ok("[show auto] lists what Auto proposed and changes nothing", /Contrast 40/.test(document.getElementById("dev-auto-shown").textContent) && developState.contrast === 41);
+      developState.contrast = 40;
+      paintAuto();
+      ok("putting the slider back is not edited any more", document.getElementById("dev-auto-note").textContent === "");
+      // the same rounding as the backend (mutations::auto::applied tests the same numbers)
+      ok("autoApplied rounds as the slider does: Exposure to the hundredth, the rest whole, halves away from zero",
+        autoApplied("exposure", 0.8, 50) === 0.4 && autoApplied("exposure", 0.37, 33) === 0.12 && autoApplied("contrast", 41, 50) === 21 && autoApplied("highlights", -41, 50) === -21 && Object.is(autoApplied("blacks", -1, 10), 0));
+      // release the slider: one request, the percent, for this photo
+      currentDevelopPath = "E:/x/a.cr3";
+      developEditLoaded = true;
+      const n0 = sentTo("develop.auto.strength.set").length;
+      const sl = document.getElementById("dev-auto-strength");
+      sl.value = "50";
+      sl.dispatchEvent(new Event("change", { bubbles: true }));
+      const sent = sentTo("develop.auto.strength.set").slice(n0);
+      ok("releasing the slider sends ONE strength request for the open photo", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
+      // the answer comes back as the photo's changed edit
+      applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
+      ok("...and the panel shows 50% and not edited", document.getElementById("dev-auto-out").textContent === "50%" && document.getElementById("dev-auto-note").textContent === "");
+      // Reset of the Light group clears the proposal (no render is started: pushDevelop returns early with no picture)
+      developPictureReady = false;
+      resetGroup();
+      ok("Reset of the Light group clears the proposal and hides the row", developState.auto === null && document.getElementById("dev-auto").hidden);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      developPictureReady = saved.ready;
+      touchedBeforePicture = saved.touched;
+      applyDevelop(null);
+      setDevelopTab(saved.tab);
+    }
+  });
+
   // --- switching groups must not forget the photo (#206) ------------------
   section("tab switch keeps the photo's values", () => {
     applyDevelop({ exposure: 1, saturation: 40 });
