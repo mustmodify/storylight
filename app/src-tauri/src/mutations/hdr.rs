@@ -1095,9 +1095,27 @@ mod tests {
             // the screen asks for 1024: a picture of 1024 on its long edge, not a 120 px thumbnail scaled up (#723)
             assert!(pic.width().max(pic.height()) >= 1000, "{name}: {}x{}", pic.width(), pic.height());
         }
+        // Develop's own render of each (the app's render path, in a scratch catalog and cache)
+        {
+            let root = std::env::temp_dir().join(format!("sl-probe723-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+            for (name, path) in [("merged_develop_render", &dng), ("base_develop_render", &base)] {
+                match crate::rendered::render(&cat, &pathkey::from_path(path), 1024) {
+                    Ok((bytes, _)) => report(name, &image::load_from_memory(&bytes).unwrap().to_rgb8()),
+                    Err(e) => eprintln!("PROBE {name}: render failed: {e}"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
         for (name, path) in [("merged_half_preview", &dng), ("base_half_preview", &base)] {
-            let raw = rawler::decode_file(path).expect("decode");
-            let pic = hdr::preview(&raw, 0.0).expect("preview");
+            // decoded as Develop decodes it: a float raw's BaselineExposure stays on the decode, and Develop applies it
+            let (raw, _) = storylight_pipeline::rawread::decode_chunked(path, &CancelFlag::default()).expect("decode");
+            let stops = raw.dng_tags.get(&50730).and_then(|v| v.get_f32(0).ok().flatten()).filter(|_| matches!(raw.data, rawler::RawImageData::Float(_))).unwrap_or(0.0);
+            eprintln!("PROBE {name}: BaselineExposure {stops:+.3} stops");
+            let pic = hdr::preview(&raw, stops).expect("preview");
             report(&format!("{name}_full"), &pic);
             report(name, &to_1024(pic));
         }
