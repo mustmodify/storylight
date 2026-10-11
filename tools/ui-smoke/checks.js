@@ -6920,14 +6920,16 @@
           target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
           await wait(PV_DOUBLE_CLICK_MS + 40);
           const scrollTop0 = scrollEl().scrollTop;
-          const level3 = R(figOf(25));
-          const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(starts.get(figOf(25)) || "");
+          
+          const startKf = starts.get(figOf(25)) || "";
           Element.prototype.animate = realAnimate;
           await wait(500);
           finish();
           await settle();
           finish();
+          const level3 = R(figOf(25)); // the final place, with no slide left on it
           ok("opening level 3 from a frame deep in a 40-frame stack puts it a third of the way down the column (#730)", previewViewIsOpen() && near(fracOf(figOf(25)), PV_FRAME_FRAC, 0.04), `${fracOf(figOf(25))}`);
+          const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(startKf);
           ok("...its slide starts where it was at level 2 (no jump at the start)", !!m && near(level3.left + parseFloat(m[1]), level2.left, 2) && near(level3.top + parseFloat(m[2]), level2.top, 2), `${starts.get(figOf(25))} level2 ${level2.left},${level2.top} level3 ${level3.left},${level3.top}`);
           ok("...and the column does not move once the slide ends (no jump at the end)", near(scrollEl().scrollTop, scrollTop0, 1), `${scrollTop0} -> ${scrollEl().scrollTop}`);
           // a frame in the first row clamps to the top
