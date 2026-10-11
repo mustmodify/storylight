@@ -5995,6 +5995,38 @@
         }
         ok("the tab leads with one sentence and the problems, and the region list is behind All regions", /You only need this tab to fix a problem area/.test($("hdr-panel").textContent) && /What the automatic merge had trouble with/.test($("hdr-panel").textContent) && !!document.querySelector("#hdr-panel details.hdr-all summary") && /All regions \(2\)/.test(document.querySelector("#hdr-panel details.hdr-all summary").textContent), $("hdr-panel").textContent.slice(0, 300));
         ok("regions are named by what they are, not by number", !/Region \d/.test(cards.map((c) => c.textContent).join(" ")) && cards.every((c) => /\d+(\.\d+)?%/.test(c.querySelector("b").textContent)), cards.map((c) => c.querySelector("b").textContent).join(" | "));
+        {
+          // #723 follow-ups: the Draft is coloured by what each region may use, exposures filter it, a problem has a fix
+          const e = hdrState.elig;
+          const baseAt = hdrState.sources.findIndex((x) => x.base);
+          const t0 = hdrEligTints();
+          ok("the Draft is coloured by the exposures each region may use, with a legend", Object.keys(t0.payload.tints).length === 2 && t0.legend.length >= 1 && !t0.payload.dim_others, JSON.stringify(t0));
+          const darker = hdrState.sources.findIndex((x) => x.offset != null && x.offset < 0);
+          e.regions[0].stat[baseAt] = { clipped: 90, crushed: 0, moved: 0 };
+          e.regions[0].choice[darker] = "exclude";
+          hdrRenderSide();
+          const t1 = hdrEligTints();
+          ok("a region with a problem is orange and the legend names Problem", t1.payload.tints[0] === "#ff961e" && t1.legend.some((l) => l.text === "Problem"), JSON.stringify(t1));
+          const fixBtn = document.querySelector("#hdr-panel .hdr-fix");
+          ok("a too-bright Base region offers one click to let in a darker exposure", !!fixBtn && /^Allow .+ here$/.test(fixBtn.textContent.trim()), $("hdr-panel").textContent.slice(0, 300));
+          const editsBefore = requests("hdr.region.set").length;
+          if (fixBtn) fixBtn.click();
+          await wait(40);
+          const editsNow = requests("hdr.region.set");
+          ok("...which asks the backend to include that exposure in that region", editsNow.length === editsBefore + 1 && editsNow[editsNow.length - 1].choice === "include" && editsNow[editsNow.length - 1].region === 0, JSON.stringify(editsNow.slice(-1)));
+          e.regions[0].stat[baseAt] = { clipped: 0, crushed: 0, moved: 0 };
+          e.regions[0].choice[darker] = "auto";
+          const card = document.querySelectorAll("#hdr-sources .hdr-source:not(.result)")[0];
+          const r0 = outlined => requests("hdr.mosaic.render").length;
+          const before = r0();
+          card.click();
+          await wait(40);
+          const last = requests("hdr.mosaic.render").slice(-1)[0];
+          ok("clicking an exposure filters the Draft to where it may be used (the rest dimmed)", e.filter === 0 && requests("hdr.mosaic.render").length === before + 1 && last.dim_others === true && !!last.tints, JSON.stringify(last));
+          document.querySelectorAll("#hdr-sources .hdr-source:not(.result)")[0].click();
+          await wait(40);
+          ok("...and clicking it again clears the filter", e.filter === null && !requests("hdr.mosaic.render").slice(-1)[0].dim_others);
+        }
         ok("nothing is picked yet and the tab says so", hdrState.elig.selected === null && /No region picked yet/.test($("hdr-panel").textContent));
 
         // a click on the left of the picture is region 0: the map sends it
@@ -6004,7 +6036,7 @@
         const renders0 = outlined().length;
         clickAt(0.2, 0.3);
         await wait(40);
-        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(outlined().slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && outlined().length === renders0 + 1, JSON.stringify(outlined().slice(-1)));
+        ok("a click on the picture picks the region under it and asks for it outlined", hdrState.elig.selected === 0 && JSON.stringify(outlined().slice(-1).map(({ merge, selected }) => ({ merge, selected }))) === JSON.stringify([{ merge: "req-50", selected: 0 }]) && outlined().length === renders0 + 1, JSON.stringify(outlined().slice(-1)));
         ok("...and for the clean crop of it (no outline) next", JSON.stringify(requests("hdr.mosaic.render").filter((p) => p.crop).slice(-1)) === JSON.stringify([{ merge: "req-50", selected: 0, crop: true }]));
         ok("the crop shows in the region's card, over thumb://", !!document.querySelector("#hdr-panel figure.hdr-crop img") && /req-50\.draft-1\.jpg/.test(decodeURIComponent(document.querySelector("#hdr-panel figure.hdr-crop img").src)), document.querySelector("#hdr-panel figure.hdr-crop") && document.querySelector("#hdr-panel figure.hdr-crop").innerHTML.slice(0, 120));
         const rows = [...document.querySelectorAll("#hdr-panel .hdr-src-row")];
@@ -6064,7 +6096,7 @@
           await wait(40);
           ok("dragging draws a rectangle that goes when it is let go", !!box && !document.querySelector(".hdr-marquee"));
           ok("a rectangle over the whole picture picks both regions", JSON.stringify(hdrState.elig.picked) === "[0,1]" && hdrState.elig.selected === null, JSON.stringify(hdrState.elig.picked));
-          ok("they are outlined together", JSON.stringify(outlinedNow()) === JSON.stringify([{ merge: "req-50", selected: [0, 1] }]), JSON.stringify(outlinedNow()));
+          ok("they are outlined together", JSON.stringify(outlinedNow().map(({ merge, selected }) => ({ merge, selected }))) === JSON.stringify([{ merge: "req-50", selected: [0, 1] }]), JSON.stringify(outlinedNow()));
           ok("one card says how many and how much of the picture", /2 regions/.test($("hdr-panel").textContent) && !!document.querySelector("#hdr-panel .hdr-multi"), $("hdr-panel").textContent.slice(0, 200));
           ok("the click after a drag does not undo the pick", (document.querySelector("#hdr-main img.hdr-draft").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + 5, clientY: r.top + 5 })), JSON.stringify(hdrState.elig.picked) === "[0,1]"));
           document.querySelector("#hdr-panel .hdr-multi .hdr-choice[data-source=\"1\"][data-choice=\"exclude\"]").click();
