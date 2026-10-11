@@ -1,6 +1,6 @@
 //! The shell's end of the message bus (`storylight_bus`).
 //!
-//! The bus core is a pure Rust broadcast/subscribe transport that knows nothing
+//! The bus core is a pure Rust transport (broadcasts and requests) that knows nothing
 //! about Tauri or the UI. This module is the seam that (a) forwards backend
 //! messages out to the JS UI so the frontend can subscribe, (b) lets the JS UI
 //! publish back in, and (c) installs the process's long-lived backend

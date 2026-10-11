@@ -209,7 +209,7 @@ This is a queue, not a log.
   so it decodes the neighbours with the profile they will be opened with and
   keys the store by photo and profile.
 
-## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
+## JW's own decisions, relayed by sessions (2026-08-23) — recorded (most are built since; an entry that is not says so)
 
 - **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
   questions 21 to 24; not heard directly by the session that records this).
@@ -676,18 +676,21 @@ Later you may get a response."
   edge: the sharpness buckets, `sharp_subscore` (now `SharpnessRamp`),
   `tone_of` (measurement `tone::measure` returns the raw numbers; `rubric::tone`
   holds the exposure, contrast and colour formulas), and the MCP `grade()` (now
-  `Score::letter`). The analysis record still stores the scored tone
+  `Score::letter`). ~~The analysis record still stores the scored tone
   sub-scores, so `ANALYSIS_VERSION` is unchanged; the price is that changing a
   tone rubric later needs a bump (a re-decode of every frame). Storing the raw
   `ToneMeasure` instead would let a rubric change take effect on read, at the
-  cost of one bump now. Not rubrics, left on purpose: `tags_from_stats` (categorical search
+  cost of one bump now.~~ (Superseded 2026-08-30, "tone measurements stored":
+  the record stores the measurement and the sub-scores are judged on every
+  read, so a rubric change needs no re-decode.) Not rubrics, left on purpose: `tags_from_stats` (categorical search
   tags, not 0-4 scores), the wording bands in `issues_of` (text keyed on a score),
   the rank weights, the weakest-link minimum and neutral fallbacks in
   `rank_parts` (aggregation, no weights added), `metrics::Score::band` and
   `ui/score.js` (colours; the same 0.7 / 1.5 / 2.5 / 3.5 edges, spelled again),
-  and `metrics::Score::grade`, which rounds to the nearest whole point and so
+  and `metrics::Score::grade`, ~~which rounds to the nearest whole point and so
   disagrees with `Score::letter` for 0.5 to 0.7 (D against F), which changing
-  would alter its behaviour.
+  would alter its behaviour~~ (since 2026-08-30, "one grade letter": it reads the
+  letter from `crates/grade`, so the two agree).
 - **Blown means luma >= 251**, the line `clip_high` already uses, not "any
   channel": a saturated red or blue has a low luma and is not blown white.
   Near-white is luma >= 235. Reverse: a per-channel definition (per-channel
@@ -775,10 +778,12 @@ AI recommendations from the trial in @docs/design/person-detection-trial.md
 - **A tiled YuNet pass (1280 px, 6 tiles) only when a person is found but no
   face**, keeping a tile-only face at >= 0.8. Recovered 2 of 4 missed faces
   here with no false ones; fitted on the same frames, so tentative.
-- **The crate stays out of the default build** (`default-members` in
+- ~~**The crate stays out of the default build** (`default-members` in
   Cargo.toml) and nothing depends on it, because it downloads and statically
   links ONNX Runtime (31 MB download, 9.4 min cold build of the crate).
-  Reverse: add it to `default-members` / as a dependency when a feature uses it.
+  Reverse: add it to `default-members` / as a dependency when a feature uses it.~~
+  (Superseded: `crates/vision` is now a workspace member in the default build and
+  a dependency of `storylight-library`. The build-cost figures above still hold.)
 - **Models are downloaded, not committed**: `crates/vision/fetch-models.ps1`
   checks each sha256 from @crates/vision/MODELS.md into the gitignored
   `models/`. How the app gets them (bundled vs first-use download) is still

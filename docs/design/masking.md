@@ -1,6 +1,9 @@
 # Masking — the reference implementations, and what they imply for us
 
-Status: **research + a recommended shape; no masking built.** Closes the "fully
+Status (2026-10-11): **research + a recommended shape; the mask substrate
+(#147) is built in the pipeline** (`masks` in `Params`, `masks.rs`, `ui/masks.js`);
+AI masks (#151) are **ON HOLD (#176)**: JW's ruling waits on the findings listed in
+@docs/design/masking-trial.md, the content-aware masking trial. Closes the "fully
 open, no design" note on @TODO.md #73; the work items it produces are #147–#152,
 and the geometry ones it leans on are #142–#146 (#142's overlay fork settled and
 #143 crop + #144 rotate built 2026-08-23 — see §5).
@@ -206,15 +209,17 @@ mask" and be understood.
 Facts, checked against the code, not the docs:
 
 - The Basic panel is **one WGSL fragment shader**, parameters arriving as
-  **nine `vec4`s in a 144-byte uniform** (`Params` in
-  @crates/pipeline/src/shaders/pipeline_common.wgsl) — seven for the sliders,
-  plus `crop` (the effective crop rect) and `geom` (straighten cos/sin, aspect,
-  packed flip/guide flags) added with #143/#144. One slot is unused. Per-mask
+  **21 `vec4`s in a 336-byte uniform** (`Params` in
+  @crates/pipeline/src/shaders/pipeline_common.wgsl; it began as nine `vec4`s in
+  144 bytes) — the sliders, `crop` and `geom` (#143/#144), the zoom view, the
+  full-resolution window, sharpening, lens correction and a `masks` header
+  (#147). Only two components (`vig_misc` y and z) are unused. Per-mask
   adjustment sets cannot go in it; masks need a **storage buffer**, not more
   uniform.
-- The image is `Rgba16Float`, GPU-resident, **half-resolution and fit-view
-  only**. There is no 1:1 path (#77) and no zoom or pan at all — which is why
-  "pan" is a geometry work item (#146) and not a UI nicety.
+- The image is `Rgba16Float`, GPU-resident, **half-resolution in the fit
+  view**; a full-resolution window (`detail` in `Params`) serves the 1:1 view
+  (#77, built) and zoom (#146 step 1, built), which is why "pan" was a geometry
+  work item and not a UI nicety.
 - Orientation is applied **by swizzling UVs in the shader**, so rotation by
   quarter-turns is already free. Arbitrary-angle straighten and crop are *not*
   the same thing — they change the sampled rectangle and the output aspect, so
@@ -281,8 +286,9 @@ the geometry hash (#147/recommendation 6) is an input to masking. As of
         ├── #148 manual masks (linear, radial/ellipse, brush)
         ├── #150 mask algebra + named/reusable/merged masks
         ├── #152 persistence (catalog rows; XMP is a separate decision)
-        └── #151 AI masks (needs #80's ort/DirectML runtime)
+        └── #151 AI masks (ON HOLD #176; the ort/DirectML runtime exists, `crates/vision`)
 ```
 
-Do not start #151. It sits behind the model runtime (#80), which is described in
-@TODO.md as "the biggest bet here", and everything above it delivers without it.
+Do not start #151. The model runtime (#80) is in, in `crates/vision`, and
+#151's gate is now the ruling on the trial (#176, ON HOLD):
+@docs/design/masking-trial.md. Everything above it delivers without it.

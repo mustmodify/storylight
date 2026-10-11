@@ -1,6 +1,7 @@
 // Storylight UI — the frontend end of the message bus (storylight_bus).
 //
-// The Rust bus is a broadcast/subscribe transport; this is the JS half. It
+// The Rust bus carries broadcasts (facts) and requests (work with one receiver and
+// a reply); this is the JS half. It
 // listens on the single Tauri event the backend bridge emits (`bus://message`,
 // carrying every backend-origin message) and fans each one out to JS
 // subscribers by topic. It also lets the UI publish onto the bus, both to Rust

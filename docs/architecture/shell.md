@@ -79,8 +79,11 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   setup, the UI's small catalog writes (`keymap.set`, `ui.location.set`,
   `recent.*.add`, `develop.edit.set`, `ingest.settings.set`, `ingest.name.set`,
   `ui.log.add`: requests served in order on one lane,
-  @app/src-tauri/src/ui_writes.rs), and `bus_publish` (@app/src-tauri/src/bus_bridge.rs, the UI's end of
-  the message bus; backend messages reach the UI as one `bus://message` event).
+  @app/src-tauri/src/ui_writes.rs), `bus_publish` and `bus_request` (@app/src-tauri/src/bus_bridge.rs, the UI's
+  end of the message bus: publish is a broadcast, request queues a request for
+  its one receiver; backend messages reach the UI as one `bus://message`
+  event). Most user actions are such requests, served by the receivers in
+  @app/src-tauri/src/mutations/ (topics: @docs/design/messaging.md).
 
 Not a Tauri command but also in-process: the MCP server
 (@app/src-tauri/src/mcp.rs), served over a named pipe to the thin
@@ -104,6 +107,7 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`); 
   `dragstart`/`drop`. Images must carry `draggable="false"` /
   `-webkit-user-drag:none` or a native image drag preempts ours (this was a real
   bug). See @ui/library.js `wireStackDrag` / `wireFrameDrag`.
-- **View state is in memory.** Reopening the app returns to Home; the open
-  collection and selection are not restored. Grouping/stack edits are not lost —
+- **View state is mostly in memory.** The app opens on Home and the first
+  Library visit reopens the last collection (@docs/app.md, "Home"); the selection
+  is not restored. Grouping/stack edits are not lost —
   they persist to the catalog as made (since #62).

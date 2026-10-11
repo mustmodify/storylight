@@ -1843,8 +1843,10 @@ pub fn sharpness_score(best_region: f64) -> f32 {
 //
 // A separate *ranking* score (0..4) that orders a burst best-first and picks its
 // winner. It is a weighted composite — unlike `FrameQuality.score`, which is the
-// weakest link (acceptability). v1 uses only signals that need no model; faces /
-// eyes-open (the big people-shot signal) wait on the model runtime (#80). Full
+// weakest link (acceptability). The sharpness slot takes the judged face's
+// sharpness (capped by closed eyes) when the person/face passes found one, and the
+// exposure slot is capped by the blown area and the person's and face's light
+// (`rank_parts_in`). Full
 // rationale, weights, and open questions: docs/design/best-of-stack.md.
 
 // Weights — one place to retune. Sharpness dominates on purpose (JW: "if three
