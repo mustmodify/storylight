@@ -33,21 +33,10 @@ struct Report {
     neutral: bool, // all three channels clip appreciably -> a blown neutral (sky)
 }
 
-/// Cheap pre-decode guard: a real raw starts with a recognizable container
-/// magic — a TIFF byte-order mark ("II"/"MM": CR2, NEF, ARW, CRW…) or an
-/// ISO-BMFF "ftyp" box (CR3). A corrupt/truncated file (e.g. a zeroed header
-/// from a failed copy, like M:\...\_GP_9399.CR2) has neither, and letting rawler
-/// parse it makes it read bogus dimensions and attempt a multi-GB allocation
-/// that ABORTS the process — uncatchable, so it must be refused up front. This
-/// is the guard the app's decode sites need too (#127 poison-file follow-up).
+/// Cheap pre-decode guard (ingest's, the same one the app uses): a corrupt or zeroed header would make rawler
+/// attempt a multi-GB allocation that aborts the process.
 fn looks_like_raw(path: &Path) -> bool {
-    let mut hdr = [0u8; 16];
-    match std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
-        Ok(n) if n >= 12 => {
-            &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"
-        }
-        _ => false,
-    }
+    storylight_ingest::looks_like_raw(path)
 }
 
 fn analyze(path: &Path) -> Option<Report> {
