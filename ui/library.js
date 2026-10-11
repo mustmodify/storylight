@@ -3150,8 +3150,10 @@ function stackColumnPlan(viewW, l1w) {
   return { n, card, w: wide(n) };
 }
 
-/// Where the stack column and the drawer start: just under the crumbs.
+/// Where the stack column and the drawer start: the top of the Library view at levels 2 and 3 (no crumbs there, #729),
+/// otherwise just under the crumbs.
 function stackColumnTop() {
+  if (document.body.classList.contains("stack-col")) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
   const crumbs = document.getElementById("library-crumbs");
   const r = crumbs && crumbs.getBoundingClientRect();
   return r ? Math.max(0, Math.round(r.bottom + 8)) : 0;
@@ -3412,21 +3414,24 @@ function stackColumnCardWidth() {
 /// The line under every photo tile (name, trophy, flag; --tile-line in index.html, #719): a tile is the photo and this much.
 const TILE_LINE = 22;
 
-/// Level 3's frame column is this many times the shrunk stack card's width. JW 2026-10-04: "In the preview view, let's
-/// make the second column (individual images) about 50% wider" (#722).
-const FRAME_COL_SCALE = 1.5;
-document.documentElement.style.setProperty("--frame-col-scale", String(FRAME_COL_SCALE));
+/// A pair of vertical frames in the level-3 column is never narrower than this each; narrower, they go one per row
+/// (a one-card stack column on a narrow window, #728).
+const FRAME_PAIR_MIN = 120;
 
-/// The rows of the level-3 frame column, for frames of the aspect ratios `ars` in stack order (#722). A horizontal frame
-/// (ratio 1 or more, squares too) fills the column. Two vertical frames that come next to each other share a row, each
-/// half the column less the gap; a vertical frame with no vertical neighbour after it sits alone at half width,
-/// left-aligned. The order is never changed to make pairs. Each row is { at: [frame indexes], w: [widths], h } with h
-/// the photo height of its tallest frame, the line under the photo not included.
+/// The rows of the level-3 frame column, for frames of the aspect ratios `ars` in stack order (#722, #728). The column
+/// is exactly as wide as the stack column (JW 2026-10-11: "let's start by having the second column be the same width
+/// as the first column. Wide images fit to width with a padding. Tall images -- what? two per?"). A horizontal frame
+/// (ratio 1 or more, squares too) fills the column's inner width. Two vertical frames that come next to each other share
+/// a row, each half the width less the gap; a vertical frame with no vertical neighbour after it sits alone at half
+/// width, left-aligned. When a half would be under FRAME_PAIR_MIN the verticals go one per row at full width. The order
+/// is never changed to make pairs. Each row is { at: [frame indexes], w: [widths], h } with h the photo height of its
+/// tallest frame, the line under the photo not included.
 function frameColumnRows(ars, colW, gap) {
   const rows = [];
   const half = Math.floor((colW - gap) / 2);
+  const pairs = half >= FRAME_PAIR_MIN;
   for (let i = 0; i < ars.length; ) {
-    if (ars[i] >= 1) {
+    if (ars[i] >= 1 || !pairs) {
       rows.push({ at: [i], w: [colW], h: Math.floor(colW / ars[i]) });
       i += 1;
     } else if (i + 1 < ars.length && ars[i + 1] < 1) {
@@ -3449,18 +3454,12 @@ function layoutDrawer() {
     grid.classList.remove("winnow");
     grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
     const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
-    // the drawer is 1.5 cards wide plus its scrollbar's lane (reserved, so the column is the same width scrolling or not)
-    const scroll = grid.closest(".loupe-scroll");
-    if (scroll) {
-      const sbw = scroll.offsetWidth - scroll.clientWidth;
-      if (document.body.style.getPropertyValue("--pv-sbw") !== sbw + "px") {
-        document.body.style.setProperty("--pv-sbw", sbw + "px");
-        placePreviewView();
-      }
-    }
-    const colW = Math.floor(stackColumnCardWidth() * FRAME_COL_SCALE);
+    // the column is as wide as the stack column (--sc-w, CSS) with the same padding; its photos fill what is inside
+    const cs3 = getComputedStyle(grid);
+    const colW = Math.floor(grid.clientWidth - (parseFloat(cs3.paddingLeft) || 0) - (parseFloat(cs3.paddingRight) || 0));
+    if (colW <= 0) return;
     const ars = colFigs.map((fig) => Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5)));
-    for (const row of frameColumnRows(ars, colW, 8)) {
+    for (const row of frameColumnRows(ars, colW, SC_GAP_X)) {
       row.at.forEach((k, n) => {
         // each frame keeps its own shape; a pair's row is as tall as the taller one
         colFigs[k].style.width = row.w[n] + "px";
@@ -3874,6 +3873,7 @@ function expandStack(g0, stackEl, keep) {
     <header class="loupe-head">
       <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
            metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
+      <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
       <div class="loupe-row loupe-namerow">
         <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
@@ -3919,6 +3919,7 @@ function expandStack(g0, stackEl, keep) {
 
   const panel = loupe.querySelector(".frame-panel");
   // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
+  loupe.querySelector(".loupe-coll").onclick = () => closeLoupe();
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupe());
   wireHeaderMenus(loupe);
   loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
