@@ -3379,9 +3379,9 @@ function stackUtilitiesCardHtml(g) {
 }
 
 /// How far the right edge of `els` (the photos or tiles of a screen) ends from the right edge of `box`: where the
-/// screen's right-aligned chrome ends (STYLE.md "Screen layout": lined up with the right-most photo, not the panel's
-/// edge; #672, #673). Never so far in that the row cannot hold `keep` pixels of its own (a narrow panel whose widest
-/// row is narrower than the panel), and `fallback` when nothing is laid out yet.
+/// pagination ends (STYLE.md "Screen layout": lined up with the right-most photo, not the panel's edge; #672, #673).
+/// Never so far in that the row cannot hold `keep` pixels of its own (a narrow panel whose widest row is narrower than
+/// the panel), and `fallback` when nothing is laid out yet.
 function rightmostInset(box, els, keep = 0, fallback = 20) {
   let right = 0;
   for (const el of els) {
@@ -3401,16 +3401,15 @@ function alignCollectionChrome() {
   head.style.setProperty("--chrome-inset", `${rightmostInset(head.getBoundingClientRect(), tiles, 0, 0)}px`);
 }
 
-/// Line the drawer's chrome up with its photos (STYLE.md, #672): the close and size buttons on the name row, and
-/// Winnow's pages below, end where the right-most photo ends, not at the drawer's edge. Runs after every layout, so
-/// S/M/L, a resize, a dock switch, a Winnow page and a stack switch all re-align it.
+/// Line Winnow's pages up with the drawer's photos (STYLE.md, #672): they end where the right-most photo ends, not at
+/// the drawer's edge. The header's buttons do not: the close button ends at the header's edge (#736). Runs after every
+/// layout, so S/M/L, a resize, a Winnow page and a stack switch all re-align it.
 function alignDrawerChrome() {
   const loupe = document.querySelector(".stack-loupe");
   const grid = loupe && loupe.querySelector(".frame-grid");
   if (!loupe || !grid) return;
   const photos = [...grid.children].filter((el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out") && !el.classList.contains("winnow-off"));
-  // the name row must keep room for its title and buttons (a narrow frame column whose widest row is narrower than it)
-  loupe.style.setProperty("--chrome-inset", `${rightmostInset(loupe.getBoundingClientRect(), photos, 200)}px`);
+  loupe.style.setProperty("--chrome-inset", `${rightmostInset(loupe.getBoundingClientRect(), photos)}px`);
 }
 
 /// A shrunk stack card's width (and height: the tile is square), 0 at level 1.
@@ -3880,8 +3879,8 @@ function expandStack(g0, stackEl, keep) {
   loupe.className = keep ? "stack-loupe" : "stack-loupe entering";
   loupe.innerHTML = `
     <header class="loupe-head">
-      <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
-           metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
+      <!-- STYLE.md "Screen layout": name row (the close button right-aligned on it, at the header's edge), then
+           metadata, then actions | secondary actions. Only Winnow's pages follow the right-most photo (alignDrawerChrome). -->
       <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
       <div class="loupe-row loupe-namerow">
         <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>

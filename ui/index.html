@@ -1483,11 +1483,11 @@
     .loupe-rename { margin-left: -8px; color: var(--dim); }
     .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
-       --chrome-inset is how far the right-most photo ends from the drawer's edge (alignDrawerChrome): the name row's
-       buttons and Winnow's pages end there, not at the edge. */
+       The close button ends at the header's right edge, the same edge as the flag legend and the S/M/L picker (JW,
+       2026-10-11, #736). --chrome-inset is how far the right-most photo ends from the drawer's edge
+       (alignDrawerChrome): only Winnow's pages (.loupe-foot) end there. */
     .loupe-head { display: flex; flex-direction: column; gap: 6px; padding: 10px 0 9px; border-bottom: 1px solid var(--line); }
     .loupe-head > .loupe-row { display: flex; align-items: center; align-self: stretch; gap: 14px; padding: 0 20px; }
-    .loupe-head > .loupe-namerow { padding-right: var(--chrome-inset, 20px); }
     .loupe-namerow .icon-btn { flex: none; }
     .loupe-foot { display: flex; justify-content: flex-end; padding: 6px var(--chrome-inset, 20px) 10px 20px; border-top: 1px solid var(--line); }
     .loupe-foot .winnow-nav { margin: 0; }

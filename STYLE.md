@@ -91,9 +91,12 @@ pagination
 
 - The size or dock buttons (full height, full width) and the close button are
   right-aligned **on the name's row**, not on a row of their own. Close is the
-  outermost.
-- Where the content is a grid of photos, "right-aligned" means lined up with
-  the right edge of the right-most photo, not the panel's edge (#672).
+  outermost. They end at the header's right edge, the same edge as the other
+  header rows (the flag legend, the S/M/L picker); first tried over the
+  right-most photo (#672), JW, 2026-10-11: header edge (#736).
+- Pagination is the exception: where the content is a grid of photos it is
+  lined up with the right edge of the right-most photo, not the panel's edge
+  (#672).
 - The stack view (levels 2 and 3) has no bar above its columns (JW, 2026-10-11: "that bar with the stack name does
   not seem to serve a purpose"). Its header order is: the collection's name as a small dim link with a " ›"
   (it is also the way back), then the stack's name row, metadata, buttons.

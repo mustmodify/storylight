@@ -4129,7 +4129,12 @@
       const close = R('[data-act="back"]');
       ok("the close button is on the name row, with no full-height button beside it (#705)",
         close.top >= name.top - 1 && close.bottom <= name.bottom + 1 && !document.querySelector('.stack-loupe [data-act="full"]'), JSON.stringify([name.top, close.top]));
-      ok("the close button's right edge is the right-most photo's right edge", near(close.right, rightmost()), `${close.right} vs ${rightmost()}`);
+      // the close button ends at the header's right edge: the same edge as the flag legend and the S/M/L picker (#736)
+      const headEdge = (label) => {
+        const c = R('[data-act="back"]'), picker = R(".loupe-head .size-picker"), legend = R(".loupe-head .flag-legend");
+        ok(`the close button ends where the S/M/L picker and the flag legend end${label}`, near(c.right, picker.right) && near(c.right, legend.right), `${c.right} vs ${picker.right} vs ${legend.right}`);
+      };
+      headEdge("");
       ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
       const card = loupe.querySelector("#card-stack-utilities");
       ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
@@ -4158,12 +4163,29 @@
       document.querySelector(".stack-loupe").classList.remove("entering");
       layoutDrawer();
 
-      // the close button stays over the right-most photo after a size change
+      // ...after a size change and a resize
       for (const size of ["l", "s"]) {
         loupeSize = size;
         layoutDrawer();
-        ok(`...after S/M/L (${size})`, near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+        headEdge(` after S/M/L (${size})`);
       }
+      const fullW = document.querySelector(".stack-loupe").style.width;
+      document.querySelector(".stack-loupe").style.width = "70%";
+      layoutDrawer();
+      headEdge(" after a resize");
+      document.querySelector(".stack-loupe").style.width = fullW;
+      layoutDrawer();
+      // two photos do not fill the row: the close button is well to the right of the right-most one
+      removeLoupe();
+      expandStack(groupings[1], null);
+      document.querySelector(".stack-loupe").classList.remove("entering");
+      layoutDrawer();
+      ok("...at least 100 px right of the right-most photo when the photos do not fill the row", R('[data-act="back"]').right - rightmost() >= 100, `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      headEdge(" with two photos");
+      removeLoupe();
+      expandStack(groupings[0], null);
+      document.querySelector(".stack-loupe").classList.remove("entering");
+      layoutDrawer();
       const lp = document.querySelector(".stack-loupe");
       ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
 
@@ -4178,7 +4200,7 @@
       ok("the pages are below the last row of photos", !!nav && nav.top >= lastPhoto - 1, `${nav && nav.top} vs ${lastPhoto}`);
       ok("...with its right edge at the right-most photo's right edge", !!nav && near(nav.right, rightmost()), `${nav && nav.right} vs ${rightmost()}`);
       ok("...and no photo overlaps the footer", !!foot && photos().every((f) => f.getBoundingClientRect().bottom <= foot.top + 1));
-      ok("the close button is still over the right-most photo in Winnow", near(R('[data-act="back"]').right, rightmost()), `${R('[data-act="back"]').right} vs ${rightmost()}`);
+      headEdge(" in Winnow");
       press("w");
       ok("with Winnow off there is no footer", document.querySelector(".loupe-foot").hidden && !winnowOn());
     } finally {
