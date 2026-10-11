@@ -3039,12 +3039,10 @@ mod exit_work_tests {
     /// event loop's closure asks for it on `ExitRequested`.
     #[test]
     fn the_exit_work_is_asked_for_before_the_plugin_releases_its_lock() {
-        let src = include_str!("main.rs").replace("
-", "
-");
+        // whitespace-normalised, so line endings and indentation do not matter
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         let handler = src.split("fn exit_work(").next().unwrap();
-        assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
-                exit_work(app);"), "the closure starts the exit work at ExitRequested");
+        assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { exit_work(app);"), "the closure starts the exit work at ExitRequested");
         assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");
     }
 }
