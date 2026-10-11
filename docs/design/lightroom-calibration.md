@@ -178,9 +178,8 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
   about +0.2 at ISO 125 to 200, 0 at ISO 100 (one usable frame), and -0.05 to -0.14 from ISO 400 up; after
   `ISO_BASELINE` it is within 0.01 EV on 12 of the 16 frames with a usable median and within 0.1 on 15. **The fit is in-sample**: the same
   frames set the table's rows, so the residual says the rows read back, not that they predict a new frame. Open:
-  ISO 6400 and the step between 200 and 400 (nothing measured; Lightroom's own table steps at 250); two outliers,
-  `_T1A0257-2` (ISO 200, +0.09) and `_T1A6246-2` (ISO 12800, lens on, -0.27, where the lens gain at the centre is
-  the likely cause); one scene dark enough to be useless (`_T1A5864`). Applies to a Canon EOS R5 only, in
+  ISO 6400 and the step between 200 and 400 (nothing measured; Lightroom's own table steps at 250); the one frame still
+  off, `_T1A6246-2` (ISO 12800, lens on, -0.27, where the lens gain at the centre is the likely cause); one scene dark enough to be useless (`_T1A5864`). Applies to a Canon EOS R5 only, in
   `baseline_gain` (lib.rs), which `decode_source` feeds the ISO through `rawread::ISO_TAG`.
 - Only one photo and one value of negative Dehaze, Clarity and positive Dehaze
   were exported.
