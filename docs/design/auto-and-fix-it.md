@@ -170,7 +170,11 @@ on ours 10.73 (the floor; the rest is render differences and lens correction); t
 
 ## Auto WB measure table (2026-10-11, #734)
 
-`examples/auto_wb.rs` on the 31 raws that have both a Lightroom as-shot export and an Auto WB + Auto export (`auto_set.py` writes the pairs).
+**Ruling (Tech Lead, 2026-10-11): Auto keeps WB as shot; grey world retired; stage frames go to JW's side by side before any estimator.**
+The measuring example (`auto_wb.rs`, with the grey-world estimate in it) was removed after the table was taken; it is in the history of the
+#734 branch. `auto_set.py` still writes the as-shot / Auto WB pairs (`auto_wb_pairs.tsv`) for the side-by-side page and for any later estimator.
+
+`examples/auto_wb.rs` (since removed, see the ruling above) on the 31 raws that have both a Lightroom as-shot export and an Auto WB + Auto export (`auto_set.py` writes the pairs).
 Storylight's Temp and Tint are relative gains, Lightroom's are Kelvin and tint, so each is compared by what it does to the picture: the move
 of the middle 60%'s mean a* and b* from the as-shot cast, and the dE76 of the render against Lightroom's Auto WB export (the Auto WB export's own
 sliders on every render). The estimate is a grey world over the mid-tone, low-chroma pixels (LightCraft's idea) through

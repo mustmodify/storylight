@@ -1,23 +1,24 @@
 //! Auto (#71): the sliders Lightroom's Auto would reach for, from one number about the photo.
 //!
-//! Fitted on JW's R5 raws against Lightroom's own Auto exports (`examples/auto_fit.rs`, leave-one-out): Lightroom's
+//! Fitted on JW's R5 raws against Lightroom's own Auto exports (`examples/auto_fit.rs`, leave-one-out; the constants are the fit on the 27
+//! exports of batch C, docs/design/auto-and-fix-it.md "Refit on batch C", #734): Lightroom's
 //! Light and Colour sliders barely move from photo to photo except Exposure, which follows how bright the photo is.
 //! So Auto is a fixed recipe plus an Exposure line through [`log_mean`]. It sets sliders only (no white balance); the
 //! caller measures the photo after its lens correction and white balance (#71 ORDER).
 
 /// Lightroom's Exposure as a line through the photo's [`log_mean`]: `EXPOSURE_A + EXPOSURE_B * log_mean`.
-pub const EXPOSURE_A: f32 = -0.01;
-pub const EXPOSURE_B: f32 = -0.27;
+pub const EXPOSURE_A: f32 = -0.24;
+pub const EXPOSURE_B: f32 = -0.30;
 /// Exposure is held to this range (EV).
 pub const EXPOSURE_RANGE: (f32, f32) = (-2.0, 3.0);
 
 /// The sliders that do not follow the picture, in Develop's units: the median of Lightroom's Auto on the fit set.
 pub const RECIPE: [(&str, f64); 7] = [
     ("contrast", 6.0),
-    ("highlights", -64.0),
-    ("shadows", 56.0),
-    ("whites", 10.0),
-    ("blacks", -16.0),
+    ("highlights", -65.0),
+    ("shadows", 55.0),
+    ("whites", 6.0),
+    ("blacks", -18.0),
     ("vibrance", 20.0),
     ("saturation", 4.0),
 ];
@@ -95,6 +96,19 @@ mod tests {
         assert!(exposure(-3.0) > exposure(0.0) && exposure(3.0) < exposure(0.0));
         assert_eq!(exposure(-100.0), EXPOSURE_RANGE.1);
         assert_eq!(exposure(100.0), EXPOSURE_RANGE.0);
+    }
+
+    /// #734: the line and the medians are the fit on the 27 Lightroom Auto exports of batch C (docs/design/auto-and-fix-it.md, "Refit on batch C"):
+    /// Exposure -0.24 - 0.30 x the mean log luminance, and the median of each other slider.
+    #[test]
+    fn the_constants_are_the_batch_c_fit() {
+        assert!((exposure(0.0) + 0.24).abs() < 0.005, "{}", exposure(0.0));
+        assert!((exposure(-1.0) - 0.06).abs() < 0.005, "{}", exposure(-1.0));
+        let at = |k: &str| values(0.0).into_iter().find(|(n, _)| *n == k).map(|(_, v)| v).unwrap();
+        let want = [("contrast", 6.0), ("highlights", -65.0), ("shadows", 55.0), ("whites", 6.0), ("blacks", -18.0), ("vibrance", 20.0), ("saturation", 4.0)];
+        for (k, v) in want {
+            assert_eq!(at(k), v, "{k}");
+        }
     }
 
     #[test]
