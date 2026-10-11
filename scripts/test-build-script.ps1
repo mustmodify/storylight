@@ -59,7 +59,13 @@ edition = "2021"' | Set-Content Cargo.toml
 # worktree.cmd seed is a no-op here: a worktree without target\ would call it.
 '@echo off' | Set-Content scripts\worktree.cmd -Encoding ascii
 git add -A; git commit -q -m init
-function New-Tree([string]$name) { git -C $main worktree add -q -b "b-$name" (Join-Path $wt $name) main 2>&1 | Out-Null; Join-Path $wt $name }
+# A worktree has one commit of its own, so its branch is NOT in main (retention keeps it); -Landed leaves it at main's tip, as a landed branch is (#725).
+function New-Tree([string]$name, [switch]$Landed) {
+    $p = Join-Path $wt $name
+    git -C $main worktree add -q -b "b-$name" $p main 2>&1 | Out-Null
+    if (-not $Landed) { Set-Content (Join-Path $p "work-$name.txt") 'x'; git -C $p add -A 2>&1 | Out-Null; git -C $p commit -q -m work 2>&1 | Out-Null }
+    $p
+}
 function Fake-Target([string]$tree, [int]$ageDays = 0, [int]$mb = 1) {
     $t = Join-Path $tree 'target\debug'
     New-Item -ItemType Directory -Force -Path $t | Out-Null
@@ -176,6 +182,45 @@ Check 'a target with a running exe is skipped and logged as in use' ((Test-Path 
 $proc.Kill(); $proc.WaitForExit(); Start-Sleep -Milliseconds 500
 $r = Build $main @('retain')
 Check 'once the program exits, the next run deletes it' (-not (Test-Path "$($trees['b'])\target")) $r.Out
+
+# 6b. landed folders go first (#725). Dev-3 has an unmerged branch (oldest), a landed clean one, a landed dirty one (newest).
+# Without the landed rule the newest two stay and the unmerged one goes; with it the clean landed one goes instead.
+$ua = New-Tree 'ua'; $lc = New-Tree 'landed' -Landed; $dd = New-Tree 'dirty' -Landed
+foreach ($t in $ua, $lc, $dd) { Fake-Target $t 0 1 }
+Set-Content (Join-Path $dd 'wip.txt') 'x'
+foreach ($t in $ua, $lc, $dd) { $id = Lease 'Dev-3' $t; Release $id 'Dev-3'; Start-Sleep -Milliseconds 1100 }
+$r = Build $main @('retain')
+Check 'a merged-and-clean target goes before an unmerged older one' (-not (Test-Path "$lc\target") -and (Test-Path "$ua\target")) $r.Out
+Check 'a merged but dirty worktree is kept' (Test-Path "$dd\target") $r.Out
+Check 'the Dev-2 and Dev-1 folders are untouched by it' ((Test-Path "$($trees['c'])\target") -and (Test-Path "$($trees['d'])\target") -and (Test-Path "$($trees['e'])\target"))
+$lg1 = New-Tree 'gone' -Landed; Fake-Target $lg1 0 1
+Check 'green and staging never count as landed, though their branches are at main' ((Test-Path "$($trees['green'])\target") -and (Test-Path "$($trees['staging'])\target"))
+git -C $main worktree remove --force $lg1 2>&1 | Out-Null
+Fake-Target $lg1 0 1   # the worktree is gone from git but its folder still holds a target\
+$r = Build $main @('retain')
+Check 'a target whose worktree git no longer lists is deleted' (-not (Test-Path "$lg1\target")) $r.Out
+
+# 6c. a place for an agent with none (#725). Folders now: green, staging, e (Dev-1), c d (Dev-2), ua dirty (Dev-3). Dev-1 gets a second: 8.
+$f2 = New-Tree 'f'; Fake-Target $f2 0 1; $id = Lease 'Dev-1' $f2; Release $id 'Dev-1'; Start-Sleep -Milliseconds 1100
+$g = New-Tree 'g'
+$lgi = Lease 'Dev-4' $g
+$r = Build $g @('-Lease', "$lgi", 'check')
+Release $lgi 'Dev-4'
+$holders = @{ 'Dev-1' = @($trees['e'], $f2); 'Dev-2' = @($trees['c'], $trees['d']); 'Dev-3' = @($ua, $dd) }
+Check 'an agent with no folder is let in when another agent holds two' ($r.Code -eq 0 -and (Test-Path "$g\target")) $r.Out
+Check 'it took the oldest folder of an agent holding two' (-not (Test-Path "$($trees['c'])\target") -and (Test-Path "$($trees['d'])\target")) $r.Out
+Check 'no agent lost its only folder, and green and staging stayed' ((@($holders.Keys | Where-Object { -not (@($holders[$_] | Where-Object { Test-Path "$_\target" }).Count) }).Count -eq 0) -and (Test-Path "$($trees['green'])\target") -and (Test-Path "$($trees['staging'])\target")) $r.Out
+
+# 6d. every agent holds one: nothing qualifies, the build is refused and nothing more is deleted
+Remove-Item -Recurse -Force "$f2\target", "$dd\target"
+$h = New-Tree 'h'; Fake-Target $h 0 1; $id = Lease 'Dev-5' $h; Release $id 'Dev-5'
+$i = New-Tree 'i'; Fake-Target $i 0 1; $id = Lease 'Dev-6' $i; Release $id 'Dev-6'
+$j = New-Tree 'j'
+$lj = Lease 'Dev-7' $j
+$r = Build $j @('-Lease', "$lj", 'check')
+Release $lj 'Dev-7'
+Check 'when every agent holds one folder the build is refused, naming the folders' ($r.Code -eq 2 -and $r.Out -match 'limit of 8' -and $r.Out -match [regex]::Escape("$h\target")) $r.Out
+Check 'and no agent''s only folder was deleted to make room' ((Test-Path "$($trees['e'])\target") -and (Test-Path "$($trees['d'])\target") -and (Test-Path "$ua\target") -and (Test-Path "$g\target") -and (Test-Path "$h\target") -and (Test-Path "$i\target")) $r.Out
 
 # 7. the cap of 8 is in the script's text and nothing overrides it
 Check 'the cap of 8 is a constant in build.ps1' ((Get-Content $B -Raw) -match '\$MaxBuilds\s*=\s*8\b')
