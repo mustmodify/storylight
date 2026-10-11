@@ -22,6 +22,7 @@ pub mod flag;
 pub mod hdr;
 pub mod sync;
 pub mod hdr_mosaic;
+pub mod hdr_orient;
 pub mod hdr_region;
 pub mod history;
 pub mod look_match;
