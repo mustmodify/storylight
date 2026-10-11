@@ -13,6 +13,12 @@
 //!                photos' (mean log2 luminance of the neutral render, Lightroom's Exposure)
 //!   solve        `look::solve_opts` (white balance kept) against the mean look of the other photos' exports
 //! Reads the raws and the exports only.
+//!
+//! Optional second argument `cand.tsv`: `<export file name>	<8 slider values>` per line (Exposure Contrast Highlights Shadows Whites
+//! Blacks Vibrance Saturation, as in the set); a fifth column "cand" is the dE of those values. `AUTO_FIT_SOLVE=1` runs the slow
+//! `solve` column (off by default: it is far worse than the recipe on this set). `STATS` lines are printed per photo for fitting
+//! the sliders to the picture offline: the neutral render's luminance percentiles in stops from middle grey, the clipped shares and
+//! the mean chroma.
 use storylight_pipeline::look::{measure, solve_opts, srgb8_to_lab, LookTargets};
 use storylight_pipeline::{CancelFlag, PipelineParams, Viewport};
 
@@ -27,6 +33,40 @@ struct Row {
 struct Seen {
     stat: f32, // mean log2(Y / 0.18) of the neutral render
     look: LookTargets,
+    more: Vec<f32>, // percentiles etc., see [`more_stats`]
+}
+
+const MORE_NAMES: [&str; 12] = ["p01", "p05", "p25", "p50", "p75", "p95", "p99", "p999", "hi", "lo", "chroma", "sd"];
+
+fn lin(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// The neutral render's luminance percentiles in stops from middle grey, the share of pixels near white (Y > 0.9) and near black
+/// (Y < 0.003), the mean chroma (max - min of the linear channels over their sum), and the spread of the stops.
+fn more_stats(rgb: &[u8]) -> Vec<f32> {
+    let mut stops = Vec::new();
+    let (mut hi, mut lo, mut chroma, mut n) = (0u32, 0u32, 0.0f64, 0u32);
+    for px in rgb.chunks_exact(3) {
+        if px == [0, 0, 0] {
+            continue;
+        }
+        let (r, g, b) = (lin(px[0]), lin(px[1]), lin(px[2]));
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        stops.push((y.max(1e-4) / 0.18).log2());
+        hi += (y > 0.9) as u32;
+        lo += (y < 0.003) as u32;
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        chroma += f64::from((mx - mn) / (mx + mn).max(1e-4));
+        n += 1;
+    }
+    stops.sort_by(f32::total_cmp);
+    let at = |q: f32| stops[((stops.len() - 1) as f32 * q) as usize];
+    let mean = stops.iter().sum::<f32>() / stops.len() as f32;
+    let sd = (stops.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / stops.len() as f32).sqrt();
+    let n = n.max(1) as f32;
+    vec![at(0.01), at(0.05), at(0.25), at(0.5), at(0.75), at(0.95), at(0.99), at(0.999), hi as f32 / n, lo as f32 / n, chroma as f32 / n, sd]
 }
 
 fn params_of(v: &[f32; 8]) -> PipelineParams {
@@ -130,13 +170,32 @@ fn main() -> anyhow::Result<()> {
         if !(0.97..1.03).contains(&aspect) {
             println!("note: {} has another aspect than the render ({aspect:.2}); its pixels are stretched", r.jpg);
         }
-        seen.push(Seen { stat: storylight_pipeline::auto::log_mean(&base.rgb).unwrap_or(0.0), look: measure(&small, base.w, base.h, None) });
+        seen.push(Seen { stat: storylight_pipeline::auto::log_mean(&base.rgb).unwrap_or(0.0), look: measure(&small, base.w, base.h, None), more: more_stats(&base.rgb) });
         theirs.push(small);
         dims.push((base.w, base.h));
     }
 
-    println!("{:<34} {:>8} {:>10} {:>8} {:>8}   (mean px dE76 vs Lightroom's Auto, middle 60%)", "photo", "neutral", "LR numbers", "recipe", "solve");
-    let mut total = [0.0f32; 4];
+    let cands: std::collections::HashMap<String, [f32; 8]> = std::env::args()
+        .nth(2)
+        .map(|p| {
+            std::fs::read_to_string(p)
+                .expect("cand.tsv")
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| {
+                    let f: Vec<&str> = l.split('	').collect();
+                    let mut v = [0.0f32; 8];
+                    for (i, slot) in v.iter_mut().enumerate() {
+                        *slot = f[1 + i].trim().parse().expect("a number");
+                    }
+                    (f[0].to_string(), v)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let solve_on = std::env::var("AUTO_FIT_SOLVE").is_ok();
+    println!("{:<34} {:>8} {:>10} {:>8} {:>8} {:>8}   (mean px dE76 vs Lightroom's Auto, middle 60%)", "photo", "neutral", "LR numbers", "recipe", "solve", "cand");
+    let mut total = [0.0f32; 5];
     for (i, r) in rows.iter().enumerate() {
         let others: Vec<usize> = (0..rows.len()).filter(|&j| j != i).collect();
         // the recipe, from the others
@@ -158,22 +217,26 @@ fn main() -> anyhow::Result<()> {
             Ok((img.rgb, img.w, img.h))
         };
         let neutral = PipelineParams::default();
-        let solved = solve_opts(&mut draw, &neutral, &target, None, false)?;
-        let mut de = [0.0f32; 4];
-        for (k, p) in [neutral, params_of(&r.lr), params_of(&recipe), solved.params].iter().enumerate() {
+        let name = r.jpg.rsplit('/').next().unwrap_or(&r.jpg);
+        let solved = if solve_on { solve_opts(&mut draw, &neutral, &target, None, false)?.params } else { neutral };
+        let cand = cands.get(name).map(params_of);
+        let mut de = [0.0f32; 5];
+        for (k, p) in [Some(neutral), Some(params_of(&r.lr)), Some(params_of(&recipe)), Some(solved), cand].iter().enumerate() {
+            let Some(p) = p else { continue };
             let (rgb, ..) = draw(p)?;
             de[k] = mid_de(&rgb, &theirs[i], w, h);
             total[k] += de[k] / rows.len() as f32;
         }
-        let name = r.jpg.rsplit('/').next().unwrap_or(&r.jpg);
-        println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2}", &name[..name.len().min(34)], de[0], de[1], de[2], de[3]);
-        let s = solved.params;
+        println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2} {:>8.2}", &name[..name.len().min(34)], de[0], de[1], de[2], de[3], de[4]);
+        println!("STATS	{name}	{:.4}	{}", seen[i].stat, seen[i].more.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join("	"));
+        let s = solved;
         println!(
             "    LR: exp {:+.2} con {:+.0} hi {:+.0} sh {:+.0} wh {:+.0} bl {:+.0} vib {:+.0} sat {:+.0} | recipe exp {:+.2} | solve: exp {:+.2} con {:+.0} hi {:+.0} sh {:+.0} wh {:+.0} bl {:+.0} vib {:+.0} sat {:+.0}",
             r.lr[0], r.lr[1], r.lr[2], r.lr[3], r.lr[4], r.lr[5], r.lr[6], r.lr[7], recipe[0], s.exposure_ev, s.contrast * 100.0, s.highlights * 100.0, s.shadows * 100.0, s.whites * 100.0, s.blacks * 100.0, s.vibrance * 100.0, s.saturation * 100.0
         );
     }
-    println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2}", "MEAN", total[0], total[1], total[2], total[3]);
+    println!("{:<34} {:>8.2} {:>10.2} {:>8.2} {:>8.2} {:>8.2}", "MEAN", total[0], total[1], total[2], total[3], total[4]);
+    println!("STATNAMES	logmean	{}", MORE_NAMES.join("	"));
     let stats: Vec<f32> = seen.iter().map(|s| s.stat).collect();
     let exps: Vec<f32> = rows.iter().map(|r| r.lr[0]).collect();
     let (a, b) = line(&stats, &exps);

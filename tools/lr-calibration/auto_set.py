@@ -78,6 +78,10 @@ def classify(v):
     return "auto"
 
 
+# Not Lightroom's Auto although the tags look like it: JW's own sliders on _T1A2651, and a flipped frame (the render would be stretched).
+NOT_AUTO = ("sliders by jw", "flip")
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
     db = sqlite3.connect("file:%s?mode=ro" % os.environ["SLCAT"].replace("\\", "/"), uri=True)
@@ -109,7 +113,7 @@ def main(out):
     n = 0
     with open(os.path.join(out, "auto_as_shot.tsv"), "w", encoding="utf-8") as fh:
         for r in rows:
-            if r["kind"] == "auto" and r.get("wb") == "As Shot" and len(r["paths"]) == 1:
+            if r["kind"] == "auto" and r.get("wb") == "As Shot" and len(r["paths"]) == 1 and not any(w in r["file"] for w in NOT_AUTO):
                 fh.write("\t".join([r["paths"][0], os.path.join(D, r["file"]).replace("\\", "/")] + ["%g" % a for a in r["vals"]]) + "\n")
                 n += 1
     kinds = {}
