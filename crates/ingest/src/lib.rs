@@ -536,9 +536,21 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
         let prvw = if ext == "cr3" && max_px <= CR3_PRVW_PX { cr3_prvw_rgb(p, max_px) } else { None };
         match prvw {
             Some(rgb) => rgb,
-            None => rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
-                .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?
-                .into_rgb8(),
+            None => {
+                let thumb = rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
+                    .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?
+                    .into_rgb8();
+                // A DNG's thumbnail is its IFD0 reduced image (120 px on a merged picture, 256 on Lightroom's): asked for
+                // more than that, scaling it up is a smear (#723). Its preview sub-IFD is the bigger picture.
+                if ext == "dng" && thumb.width().max(thumb.height()) < max_px {
+                    match rawler::analyze::extract_preview_pixels(p, &Default::default()).map(|d| d.into_rgb8()) {
+                        Ok(big) if big.width().max(big.height()) > thumb.width().max(thumb.height()) => big,
+                        _ => thumb,
+                    }
+                } else {
+                    thumb
+                }
+            }
         }
     } else if IMG_EXTS.contains(&ext.as_str()) {
         // `into_rgb8`, not `to_rgb8`: a decoded 45 MP JPEG already is an RGB8 image, and `to_rgb8` would copy it (#296).

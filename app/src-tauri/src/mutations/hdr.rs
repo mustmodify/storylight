@@ -1039,6 +1039,70 @@ mod tests {
     /// the Estatoe Falls set (E:\Photography, JW's), copied to a scratch folder; run by hand with
     /// `cargo test -p storylight -- --ignored an_estatoe_bracket`. It is not in the default run (it
     /// needs the files, about 15 s and 600 MB of disk).
+    /// #723 step 8, the measure: which of the merged picture's routes is soft? Mean gradient (Sobel, luma, whole picture)
+    /// of the same view at 1024 px from: the merged DNG's thumbnail route (what the HDR screen shows), the Base CR3's
+    /// thumbnail route, and the merge's own half-size picture of each (`hdr::preview`, where a soft merge shows). Writes
+    /// the 100% crops beside. By hand: `SL_PROBE_OUT=<folder>`.
+    #[test]
+    #[ignore = "needs JW's Greenland Creek Falls bracket on E:; run by hand"]
+    fn probe_which_picture_of_the_merge_is_soft() {
+        let dir = Path::new(r"E:\Photography\2026\Greenland Creek Falls");
+        let (dng, base) = (dir.join("_t1a8101-SL-HDR.dng"), dir.join("_T1A8101.CR3"));
+        if !dng.exists() || !base.exists() {
+            eprintln!("the bracket is not on this machine; nothing to run");
+            return;
+        }
+        let out = PathBuf::from(std::env::var("SL_PROBE_OUT").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned()));
+        std::fs::create_dir_all(&out).unwrap();
+        let grad = |img: &image::RgbImage| -> f64 {
+            let g = image::imageops::grayscale(img);
+            let (w, h) = (g.width() as i32, g.height() as i32);
+            let at = |x: i32, y: i32| g.get_pixel(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32).0[0] as f64;
+            let mut sum = 0.0;
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let gx = at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1);
+                    let gy = at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1);
+                    sum += (gx * gx + gy * gy).sqrt();
+                }
+            }
+            sum / ((w - 2) * (h - 2)) as f64
+        };
+        let means = |img: &image::RgbImage| -> [f64; 3] {
+            let mut m = [0.0; 3];
+            for p in img.pixels() {
+                for c in 0..3 {
+                    m[c] += p.0[c] as f64;
+                }
+            }
+            let n = (img.width() * img.height()) as f64;
+            [m[0] / n, m[1] / n, m[2] / n]
+        };
+        let to_1024 = |img: image::RgbImage| -> image::RgbImage {
+            let long = img.width().max(img.height()) as f32;
+            let k = 1024.0 / long;
+            image::imageops::resize(&img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::Lanczos3)
+        };
+        let mut report = |name: &str, img: &image::RgbImage| {
+            let m = means(img);
+            eprintln!("PROBE {name:<28} {}x{}  gradient {:.2}  mean RGB {:.0},{:.0},{:.0}", img.width(), img.height(), grad(img), m[0], m[1], m[2]);
+            img.save(out.join(format!("probe_{name}.jpg"))).unwrap();
+        };
+        for (name, path) in [("merged_thumb_route", &dng), ("base_thumb_route", &base)] {
+            let jpeg = storylight_ingest::thumbnail_jpeg(&path.to_string_lossy(), 1024).expect("thumbnail");
+            let pic = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+            report(name, &pic);
+            // the screen asks for 1024: a picture of 1024 on its long edge, not a 120 px thumbnail scaled up (#723)
+            assert!(pic.width().max(pic.height()) >= 1000, "{name}: {}x{}", pic.width(), pic.height());
+        }
+        for (name, path) in [("merged_half_preview", &dng), ("base_half_preview", &base)] {
+            let raw = rawler::decode_file(path).expect("decode");
+            let pic = hdr::preview(&raw, 0.0).expect("preview");
+            report(&format!("{name}_full"), &pic);
+            report(name, &to_1024(pic));
+        }
+    }
+
     #[test]
     #[ignore = "needs JW's Estatoe Falls raws on E:; run by hand"]
     fn an_estatoe_bracket_merges_registers_and_is_one_history_entry() {
