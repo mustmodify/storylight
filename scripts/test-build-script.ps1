@@ -59,7 +59,13 @@ edition = "2021"' | Set-Content Cargo.toml
 # worktree.cmd seed is a no-op here: a worktree without target\ would call it.
 '@echo off' | Set-Content scripts\worktree.cmd -Encoding ascii
 git add -A; git commit -q -m init
-function New-Tree([string]$name) { git -C $main worktree add -q -b "b-$name" (Join-Path $wt $name) main 2>&1 | Out-Null; Join-Path $wt $name }
+# A worktree has one commit of its own, so its branch is NOT in main (retention keeps it); -Landed leaves it at main's tip, as a landed branch is (#725).
+function New-Tree([string]$name, [switch]$Landed) {
+    $p = Join-Path $wt $name
+    git -C $main worktree add -q -b "b-$name" $p main 2>&1 | Out-Null
+    if (-not $Landed) { Set-Content (Join-Path $p "work-$name.txt") 'x'; git -C $p add -A 2>&1 | Out-Null; git -C $p commit -q -m work 2>&1 | Out-Null }
+    $p
+}
 function Fake-Target([string]$tree, [int]$ageDays = 0, [int]$mb = 1) {
     $t = Join-Path $tree 'target\debug'
     New-Item -ItemType Directory -Force -Path $t | Out-Null
@@ -176,6 +182,41 @@ Check 'a target with a running exe is skipped and logged as in use' ((Test-Path 
 $proc.Kill(); $proc.WaitForExit(); Start-Sleep -Milliseconds 500
 $r = Build $main @('retain')
 Check 'once the program exits, the next run deletes it' (-not (Test-Path "$($trees['b'])\target")) $r.Out
+
+# 6b. landed folders are deleted only when the limit would refuse the build (#725). Folders now: green, staging, e (Dev-1),
+# c d (Dev-2). Dev-3 gets ua (unmerged, older) and lc (landed, clean, newer): 7 folders, room to spare.
+$ua = New-Tree 'ua'; $lc = New-Tree 'landed' -Landed
+foreach ($t in $ua, $lc) { Fake-Target $t 0 1 }
+foreach ($t in $ua, $lc) { $id = Lease 'Dev-3' $t; Release $id 'Dev-3'; Start-Sleep -Milliseconds 1100 }
+$r = Build $main @('retain')
+Check 'a landed, clean target is kept while there is room (a fresh worktree has no commits yet)' ((Test-Path "$lc\target") -and (Test-Path "$ua\target")) $r.Out
+# Dev-5 has a landed but dirty worktree: 8 folders. Dev-4 then builds in a worktree with none: 9 would exist.
+$dd = New-Tree 'dirty' -Landed; Fake-Target $dd 0 1; Set-Content (Join-Path $dd 'wip.txt') 'x'
+$id = Lease 'Dev-5' $dd; Release $id 'Dev-5'; Start-Sleep -Milliseconds 1100
+$g = New-Tree 'g'
+$lgi = Lease 'Dev-4' $g
+$r = Build $g @('-Lease', "$lgi", 'check')
+Release $lgi 'Dev-4'
+Check 'at the limit, the landed clean target goes first and the build runs' ($r.Code -eq 0 -and -not (Test-Path "$lc\target") -and (Test-Path "$g\target")) $r.Out
+Check 'a landed but dirty worktree, an unmerged one, and the other agents'' folders are kept' ((Test-Path "$dd\target") -and (Test-Path "$ua\target") -and (Test-Path "$($trees['c'])\target") -and (Test-Path "$($trees['d'])\target") -and (Test-Path "$($trees['e'])\target")) $r.Out
+Check 'green and staging never count as landed, though their branches are at main' ((Test-Path "$($trees['green'])\target") -and (Test-Path "$($trees['staging'])\target"))
+
+# 6c. a place for an agent with none (#725). Folders now: green, staging, e, c d, ua, dd, g = 8. Dev-8 has none.
+$k = New-Tree 'k'
+$lk = Lease 'Dev-8' $k
+$r = Build $k @('-Lease', "$lk", 'check')
+Release $lk 'Dev-8'
+Check 'an agent with no folder is let in when another agent holds two' ($r.Code -eq 0 -and (Test-Path "$k\target")) $r.Out
+Check 'it took the oldest folder of the agent holding two' (-not (Test-Path "$($trees['c'])\target") -and (Test-Path "$($trees['d'])\target")) $r.Out
+Check 'no other agent lost its only folder, and green and staging stayed' ((Test-Path "$($trees['e'])\target") -and (Test-Path "$ua\target") -and (Test-Path "$dd\target") -and (Test-Path "$g\target") -and (Test-Path "$($trees['green'])\target") -and (Test-Path "$($trees['staging'])\target")) $r.Out
+
+# 6d. every agent holds one: nothing qualifies, the build is refused and nothing more is deleted. Folders: green, staging, e, d, ua, dd, g, k = 8.
+$j = New-Tree 'j'
+$lj = Lease 'Dev-7' $j
+$r = Build $j @('-Lease', "$lj", 'check')
+Release $lj 'Dev-7'
+Check 'when every agent holds one folder the build is refused, naming the folders' ($r.Code -eq 2 -and $r.Out -match 'limit of 8' -and $r.Out -match [regex]::Escape("$ua\target")) $r.Out
+Check 'and no agent''s only folder was deleted to make room' ((Test-Path "$($trees['e'])\target") -and (Test-Path "$($trees['d'])\target") -and (Test-Path "$ua\target") -and (Test-Path "$dd\target") -and (Test-Path "$g\target") -and (Test-Path "$k\target")) $r.Out
 
 # 7. the cap of 8 is in the script's text and nothing overrides it
 Check 'the cap of 8 is a constant in build.ps1' ((Get-Content $B -Raw) -match '\$MaxBuilds\s*=\s*8\b')

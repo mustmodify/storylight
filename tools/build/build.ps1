@@ -26,7 +26,10 @@
 #
 # RETENTION (JW, #709: like Capistrano's keep_releases). A "build folder" is a target\ under the roots in config.json,
 # the main checkout's included. Each agent keeps the target\ of its two most recently built worktrees; green and staging
-# are always kept; the main checkout's target\ goes; a target\ nobody built from (no lease names its worktree) goes. Never
+# are always kept; the main checkout's target\ goes; a target\ nobody built from (no lease names its worktree) goes. Only
+# when the limit would refuse the build (#725): first a target\ whose worktree is already in main and clean (or that git
+# no longer lists) goes, then an agent with no build folder takes the place of the oldest folder of an agent holding two
+# or more. Never
 # deleted: a target\ whose worktree holds a lease, or that a running program uses (it is skipped, logged as in use, and
 # counted). Only a folder named target directly inside a worktree is ever deleted, never sources, branches, _deps or
 # _pictures. Inside a kept target\ (not green's), build products unused for 2 days go. The limit of 8 build folders is
@@ -168,8 +171,34 @@ function Worktrees {
     $out | Select-Object -Unique
 }
 $script:Deleted = @()
+$script:Holding = @()
+# #725: is this folder's work already in main with nothing left to lose? A worktree whose HEAD is in main and whose tree
+# is clean, or one git no longer lists. Never green, staging or the main checkout.
+function Is-Landed($f, $listed) {
+    if ($f.Main -or $AlwaysKept -contains $f.Leaf) { return $false }
+    if ($listed -notcontains $f.Tree) { return $true }
+    git -C $f.Tree merge-base --is-ancestor HEAD refs/heads/main 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $dirty = @(git -C $f.Tree status --porcelain 2>$null)
+    return ($LASTEXITCODE -eq 0 -and $dirty.Count -eq 0)
+}
+# Delete one target\ unless a lease holds its worktree or a program uses it. True when it is gone.
+function Try-Delete($f, [string]$why = '') {
+    if ($script:Holding -contains $f.Tree) { Say "retain: keeping $($f.Target) (a lease holds this worktree)"; return $false }
+    $by = Users-Of $f.Target
+    if ($by) { Say "retain: skipped $($f.Target): in use by $by"; Log "retain: $($f.Target) in use by $by"; return $false }
+    # The only place anything is deleted: a folder named target directly inside a worktree.
+    if ((Split-Path $f.Target -Leaf) -ne 'target' -or (Split-Path $f.Target -Parent) -ne $f.Tree) { return $false }
+    & cmd /c "rd /s /q `"$($f.Target)`"" 2>$null | Out-Null
+    if (Test-Path $f.Target) { Say "retain: could not fully delete $($f.Target)"; return $false }
+    $script:Deleted += $f.Target
+    Say "retain: deleted $($f.Target) (agent $($f.Agent)$why)"
+    return $true
+}
 function Retain {
-    $holding = @(Query "SELECT worktree_path FROM leases WHERE state = 'holding'" | ForEach-Object { Full $_ })
+    $script:Holding = @(Query "SELECT worktree_path FROM leases WHERE state = 'holding'" | ForEach-Object { Full $_ })
+    $holding = $script:Holding
+    $listed = @(foreach ($l in (git -C $Main worktree list --porcelain 2>$null)) { if ($l -like 'worktree *') { Full $l.Substring(9) } })
     $owners = @{}   # worktree -> the agent of its latest lease and when
     foreach ($r in (Query "SELECT worktree_path, agent, MAX(COALESCE(started_at, created_at)) FROM leases GROUP BY worktree_path")) {
         $f = $r.Split('|'); $owners[(Full $f[0])] = @($f[1], [long]$f[2])
@@ -195,15 +224,8 @@ function Retain {
     $kept = @()
     foreach ($f in $folders) {
         if ((-not $f.Main) -and ($AlwaysKept -contains $f.Leaf -or $keep.ContainsKey($f.Tree))) { $kept += $f; continue }
-        if ($holding -contains $f.Tree) { $kept += $f; Say "retain: keeping $($f.Target) (a lease holds this worktree)"; continue }
-        $by = Users-Of $f.Target
-        if ($by) { $kept += $f; Say "retain: skipped $($f.Target): in use by $by"; Log "retain: $($f.Target) in use by $by"; continue }
-        # The only place anything is deleted: a folder named target directly inside a worktree.
-        if ((Split-Path $f.Target -Leaf) -ne 'target' -or (Split-Path $f.Target -Parent) -ne $f.Tree) { continue }
-        & cmd /c "rd /s /q `"$($f.Target)`"" 2>$null | Out-Null
-        if (Test-Path $f.Target) { $kept += $f; Say "retain: could not fully delete $($f.Target)"; continue }
-        $script:Deleted += $f.Target
-        Say "retain: deleted $($f.Target) (agent $($f.Agent))"
+        if (Try-Delete $f) { continue }
+        $kept += $f
     }
     return $kept
 }
@@ -224,9 +246,38 @@ if ($RetainOnly) {
     exit 0
 }
 
-# More than the limit after retention: refuse, and name them. Nothing more is deleted to make room.
 $count = $KeptFolders.Count
 if (-not ($KeptFolders | Where-Object { $_.Tree -eq $Top })) { $count++ }   # this build is about to make one
+# #725, only when the limit would refuse the build: landed folders go first (HEAD in main, tree clean, or no longer a
+# worktree), never this build's own, green, staging or the main checkout, never one a lease holds or a program uses.
+if ($count -gt $MaxBuilds) {
+    $listed = @(foreach ($l in (git -C $Main worktree list --porcelain 2>$null)) { if ($l -like 'worktree *') { Full $l.Substring(9) } })
+    foreach ($f in @($KeptFolders | Sort-Object Stamp)) {
+        if ($count -le $MaxBuilds) { break }
+        if ($f.Tree -eq $Top -or -not (Is-Landed $f $listed)) { continue }
+        if (Try-Delete $f ', landed in main, to make room') {
+            $KeptFolders = @($KeptFolders | Where-Object { $_.Tree -ne $f.Tree })
+            $count--
+        }
+    }
+}
+# Then an agent with no build folder gets a place: the oldest folder of an agent that holds two or more goes. Never an
+# agent's only folder, never green, staging or the main checkout, never one a lease holds or a program uses.
+if ($count -gt $MaxBuilds -and $Agent -and -not ($KeptFolders | Where-Object { $_.Agent -eq $Agent })) {
+    $others = { param($f) (-not $f.Main) -and ($AlwaysKept -notcontains $f.Leaf) -and ($f.Agent -ne '(none)') }
+    while ($count -gt $MaxBuilds) {
+        $held = @{}
+        foreach ($f in ($KeptFolders | Where-Object { & $others $_ })) { $held[$f.Agent] = 1 + [int]$held[$f.Agent] }
+        $gone = $null
+        foreach ($f in ($KeptFolders | Where-Object { (& $others $_) -and $held[$_.Agent] -ge 2 } | Sort-Object Stamp)) {
+            if (Try-Delete $f ", the oldest of an agent with $($held[$f.Agent]), to make room for $Agent") { $gone = $f; break }
+        }
+        if (-not $gone) { break }
+        $KeptFolders = @($KeptFolders | Where-Object { $_.Tree -ne $gone.Tree })
+        $count--
+    }
+}
+# Still more than the limit: refuse, and name them. Nothing more is deleted to make room.
 if ($count -gt $MaxBuilds) {
     Refuse ("$count build folders would exist, and the limit of $MaxBuilds builds is fixed (JW, #709). They are: " + (($KeptFolders | ForEach-Object { $_.Target }) -join '; ') + '. Ask the Code Reviewer.')
 }
