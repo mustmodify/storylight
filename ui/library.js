@@ -3150,8 +3150,10 @@ function stackColumnPlan(viewW, l1w) {
   return { n, card, w: wide(n) };
 }
 
-/// Where the stack column and the drawer start: just under the crumbs.
+/// Where the stack column and the drawer start: the top of the Library view at levels 2 and 3 (no crumbs there, #729),
+/// otherwise just under the crumbs.
 function stackColumnTop() {
+  if (document.body.classList.contains("stack-col")) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
   const crumbs = document.getElementById("library-crumbs");
   const r = crumbs && crumbs.getBoundingClientRect();
   return r ? Math.max(0, Math.round(r.bottom + 8)) : 0;
@@ -3871,6 +3873,7 @@ function expandStack(g0, stackEl, keep) {
     <header class="loupe-head">
       <!-- STYLE.md "Screen layout": name row (the size and close buttons right-aligned on it, close outermost), then
            metadata, then actions | secondary actions. The right inset follows the right-most photo (alignDrawerChrome). -->
+      <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
       <div class="loupe-row loupe-namerow">
         <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
@@ -3916,6 +3919,7 @@ function expandStack(g0, stackEl, keep) {
 
   const panel = loupe.querySelector(".frame-panel");
   // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
+  loupe.querySelector(".loupe-coll").onclick = () => closeLoupe();
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupe());
   wireHeaderMenus(loupe);
   loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);

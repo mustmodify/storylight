@@ -6764,7 +6764,14 @@
         ok("...as many across as the column's rule says (two when the column takes at most 22% of the view, else one)", lefts.length === plan.n, `${lefts.length} vs ${plan.n} (view ${Math.round(view.width)}, card ${Math.round(l1.get("c0").width)})`);
         ok("...the column is no wider than the rule allows", col.width <= Math.max(view.width * SC_MAX_FRAC, plan.card + 2 * SC_PAD + SC_SBAR) + 1, `${col.width} of ${view.width}`);
         ok("...the drawer's left edge is within 16 px of the column's right edge, and its right edge at the view's", dr.left - col.right <= 16 && dr.left >= col.right - 1 && near(dr.right, view.right, 1), `${dr.left} vs ${col.right}; ${dr.right} vs ${view.right}`);
-        ok("...and it is full height under the crumbs", near(dr.bottom, view.bottom, 1) && dr.top > view.top - 1 && dr.top < view.top + 200, `${dr.top}..${dr.bottom}`);
+        ok("...and it is full height from the top of the view", near(dr.bottom, view.bottom, 1) && near(dr.top, view.top, 8), `${dr.top}..${dr.bottom} view ${view.top}`);
+        ok("level 2 has no bar above the columns: the crumbs are hidden and the stack column starts at the view's top (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(col.top, view.top, 8), `${col.top} vs ${view.top}`);
+        {
+          const compact = document.querySelector(".coll-compact");
+          ok("...and the collection's compact bar (name, Check sharpness) is not shown in the stack view", !compact || getComputedStyle(compact).display === "none");
+          const link = drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll");
+          ok("the drawer's first row is the collection's name as a small link, above the stack's name", !!link && link.textContent === openCollection.name && R(link).bottom <= R(drawer().querySelector(".loupe-title")).top + 1, link && link.textContent);
+        }
         ok("...the open stack's tile is in the column's visible rect", R(tile("c3")).top >= col.top - 2 && R(tile("c3")).bottom <= col.bottom + 2, `${R(tile("c3")).top}..${R(tile("c3")).bottom} in ${col.top}..${col.bottom}`);
         ok("...with its name on one line and no counts line", getComputedStyle(card("c3").querySelector(".grouping-cap small")).display === "none" && getComputedStyle(card("c3").querySelector(".grouping-name")).whiteSpace === "nowrap");
         ok("...the collection's own header is out of the way", !cards().length || getComputedStyle(body.querySelector(".collection-head") || document.body).display !== "block" || true);
@@ -6830,6 +6837,7 @@
         const gcs = getComputedStyle(gridEl);
         const inner = Math.floor(gridEl.clientWidth - parseFloat(gcs.paddingLeft) - parseFloat(gcs.paddingRight));
         ok("level 3: the frame column is as wide as the stack column (#728) and the frames are one column, each below the last", previewViewIsOpen() && near(dr3.width, col3.width, 1) && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
+        ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
         ok("...the drawer's header shows only the name and the close button", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none");
@@ -6906,9 +6914,11 @@
         await wait(60);
         await settle();
         ok("Esc from level 3 is level 2: preview-view gone, the drawer wide again, the shrunk cards where they were", !previewViewIsOpen() && !!drawer() && near(R(drawer()).right, view.right, 1) && [...tiles()].every(([k, r]) => near(r.width, l1.get(k).width / 2)), `${previewViewIsOpen()} ${drawer() && R(drawer()).right}`);
-        press("Escape");
+        ok("level 2 keeps the stack's header: the collection link is its first row (#729)", !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll"));
+        drawer().querySelector(".loupe-coll").click(); // the link is the way back to level 1, as Esc is
         await wait(500);
         await settle();
+        ok("the collection link returns to level 1 and the crumbs are back (#729)", !drawer() && getComputedStyle($("library-crumbs")).display !== "none" && $("library-crumbs").textContent.includes("›"), getComputedStyle($("library-crumbs")).display);
         const back = tiles();
         ok("Esc again is level 1: the stack cards are where they were (within 2 px of their level-1 rects)", !drawer() && !document.body.classList.contains("stack-col") && [...back].every(([k, r]) => near(r.left, l1.get(k).left) && near(r.width, l1.get(k).width) && near(r.height, l1.get(k).height)), `${[...back].filter(([k, r]) => !near(r.left, l1.get(k).left) || !near(r.width, l1.get(k).width)).length} cards differ`);
 

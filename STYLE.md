@@ -94,6 +94,9 @@ pagination
   outermost.
 - Where the content is a grid of photos, "right-aligned" means lined up with
   the right edge of the right-most photo, not the panel's edge (#672).
+- The stack view (levels 2 and 3) has no bar above its columns (JW, 2026-10-11: "that bar with the stack name does
+  not seem to serve a purpose"). Its header order is: the collection's name as a small dim link with a " ›"
+  (it is also the way back), then the stack's name row, metadata, buttons.
 - A screen leaves out the rows it has nothing for. An exception to the order
   is fine when the screen needs it; say why in a comment next to the markup.
 - Pagination sits below the content, at the lower right, under the same
