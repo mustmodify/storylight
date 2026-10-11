@@ -7250,7 +7250,7 @@
     }
 
     // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
-    // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
+    // The reply { status: "confirm" } makes the UI ask "Are you sure?" with a
     // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
     // option off, and with it off the first request already says confirmed.
     try {
@@ -7266,8 +7266,8 @@
         const p1 = stepLibraryHistory(false);
         for (let i = 0; i < 100 && !dlg().open; i++) await wait(10); // until the question is on screen
         ok("the first undo of a merge is not confirmed, and the screen asks", requests("history.undo").length === n0 + 1 && requests("history.undo")[n0].confirmed === undefined && dlg().open, `open=${dlg().open} ${JSON.stringify(requests("history.undo").slice(n0))}`);
-        ok("...in the words JW chose, naming the file and saying it is deleted for good",
-          /Are you sure\? This can't be undone\./.test($("hdr-undo-text").textContent) && /b-SL-HDR\.dng/.test($("hdr-undo-text").textContent) && /Recycle Bin/.test($("hdr-undo-text").textContent) && $("hdr-undo-dont-label").textContent === "Don't show this again",
+        ok("...asking, naming the file and saying it goes to the Recycle Bin (never deleted for good, #55)",
+          /Are you sure\?/.test($("hdr-undo-text").textContent) && /b-SL-HDR\.dng/.test($("hdr-undo-text").textContent) && /Recycle Bin/.test($("hdr-undo-text").textContent) && $("hdr-undo-dont-label").textContent === "Don't show this again",
           $("hdr-undo-text").textContent);
         $("hdr-undo-cancel").click();
         await p1;

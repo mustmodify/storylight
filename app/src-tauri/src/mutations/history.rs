@@ -83,7 +83,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             return Ok(refused);
         }
     }
-    // An HDR merge is a file (hdr-merge-plan.md D1): undoing it deletes the file for good, so the
+    // An HDR merge is a file (hdr-merge-plan.md D1): undoing it sends the file to the Recycle Bin, so the
     // history asks first ("Are you sure? This can't be undone."), unless the sender already has an
     // answer (`confirmed`: the dialog's yes, or Settings turned the question off); redoing it
     // makes the file again from its recipe.
@@ -134,7 +134,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     };
     let stepped = step(cat, scope, redo, actor);
     let left_exported = match &stepped {
-        Ok(Outcome::Applied { .. }) => super::photo_export::recycle_all(&to_recycle, &crate::library_cmds::recycle),
+        Ok(Outcome::Applied { .. }) => super::photo_export::recycle_all(&to_recycle, &super::photo_export::bin),
         _ => Vec::new(),
     };
     let left_in_place = match moved {
@@ -162,8 +162,8 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             // The entry peeked at above is the one that was stepped, or another command got in
             // between and the file is not this step's to delete.
             if let Some(e) = hdr.as_ref().filter(|e| e.msg_id == msg_id) {
-                if let Some(file) = super::hdr::delete_output(cat, &e.msg_id) {
-                    reply["deleted"] = json!(file.to_string_lossy());
+                if let Some((file, gone)) = super::hdr::recycle_output(cat, &e.msg_id) {
+                    reply[if gone { "recycled" } else { "left_in_place" }] = json!(file.to_string_lossy());
                 }
             }
             for fact in &facts {

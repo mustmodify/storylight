@@ -84,6 +84,20 @@ pub fn check(e: &HistoryEntry, redo: bool) -> Result<Vec<PathBuf>, String> {
     Ok(if redo { Vec::new() } else { present })
 }
 
+/// The Recycle Bin the history sends files to: the shell's, and in a test a folder of its own (a test must not fill the
+/// user's bin).
+pub fn bin(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let dir = std::env::temp_dir().join("sl-test-bin");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let name = format!("{}-{}", std::process::id(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        std::fs::rename(path, dir.join(name)).map_err(|e| e.to_string())
+    }
+    #[cfg(not(test))]
+    crate::library_cmds::recycle(path)
+}
+
 /// Send `files` to the Recycle Bin (never delete for good); the ones that could not go (a drive with no bin, a file in use)
 /// stay where they are and are returned.
 pub fn recycle_all(files: &[PathBuf], recycler: &dyn Fn(&Path) -> Result<(), String>) -> Vec<String> {
