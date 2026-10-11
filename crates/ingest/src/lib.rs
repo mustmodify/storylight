@@ -493,7 +493,14 @@ pub fn looks_like_raw(p: &Path) -> bool {
 pub fn raw_header_check(p: &Path) -> std::io::Result<bool> {
     let mut hdr = [0u8; 16];
     let n = std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))?;
-    Ok(n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
+    Ok(is_raw_header(&hdr[..n]))
+}
+
+/// Do these first bytes of a file start a raw container? A TIFF byte-order mark ("II"/"MM": CR2, NEF, ARW, DNG, ORF,
+/// RW2, PEF, ...), an ISO-BMFF "ftyp" box at byte 4 (CR3), or Fujifilm's "FUJIFILMCCD-RAW" at byte 0 (RAF, #413).
+/// The one place the check lives: the pipeline's decode and the tools call it through [`looks_like_raw`].
+pub fn is_raw_header(hdr: &[u8]) -> bool {
+    hdr.len() >= 12 && (hdr.starts_with(b"II") || hdr.starts_with(b"MM") || &hdr[4..8] == b"ftyp" || hdr.starts_with(b"FUJIFILMCCD-RAW"))
 }
 
 /// A decode that failed because the file could not be read (open or read error), not because of what
@@ -3958,5 +3965,52 @@ mod orient_tests {
         // a picture already under the cap is only turned
         let small = pic(50, 30);
         assert_eq!(shrink_then_orient(small.clone(), 6, 100), orient(small, 6));
+    }
+}
+
+#[cfg(test)]
+mod raw_header_tests {
+    use super::*;
+
+    /// #413: the first bytes of a real file of every raw extension we list. A RAF begins "FUJIFILMCCD-RAW ", which
+    /// the check refused, so every Fuji raw had no thumbnail, time or Develop decode.
+    #[test]
+    fn every_raw_extension_has_a_header_the_check_accepts() {
+        const TIFF_LE: &[u8] = b"II*\x00\x08\x00\x00\x00\x00\x1b\x00\xfe\x00\x04\x00\x00";
+        const TIFF_BE: &[u8] = b"MM\x00*\x00\x00\x00\x08\x00\x1b\x00\xfe\x00\x04\x00\x00";
+        let heads: &[(&str, &[u8])] = &[
+            ("cr2", b"II*\x00\x10\x00\x00\x00CR\x02\x00\x00\x00\x00\x00"),
+            ("cr3", b"\x00\x00\x00\x18ftypcrx \x00\x00\x00\x01crx isom"),
+            ("nef", TIFF_BE),
+            ("nrw", TIFF_LE),
+            ("arw", TIFF_LE),
+            ("srf", TIFF_LE),
+            ("sr2", TIFF_LE),
+            ("raf", b"FUJIFILMCCD-RAW 0201FF129502"),
+            ("orf", b"IIRO\x08\x00\x00\x00\x00\x1b\x00\xfe\x00\x04\x00\x00"),
+            ("rw2", b"IIU\x00\x18\x00\x00\x00\x00\x1b\x00\xfe\x00\x04\x00\x00"),
+            ("dng", TIFF_LE),
+            ("pef", TIFF_BE),
+            ("srw", TIFF_LE),
+            ("3fr", TIFF_LE),
+            ("iiq", b"IIII\x08\x00\x00\x00\x00\x1b\x00\xfe\x00\x04\x00\x00"),
+        ];
+        for ext in RAW_EXTS {
+            let (_, head) = heads.iter().find(|(e, _)| e == ext).unwrap_or_else(|| panic!("no header sample for .{ext}"));
+            assert!(is_raw_header(head), ".{ext} header refused");
+            let dir = std::env::temp_dir().join(format!("sl-rawhdr-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join(format!("x.{ext}"));
+            std::fs::write(&p, head).unwrap();
+            assert!(looks_like_raw(&p), ".{ext} file refused");
+        }
+    }
+
+    #[test]
+    fn a_zeroed_or_short_header_is_still_refused() {
+        assert!(!is_raw_header(&[0u8; 16]));
+        assert!(!is_raw_header(b"FUJIFILM"));
+        assert!(!is_raw_header(b"II"));
+        assert!(!is_raw_header(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01"));
     }
 }

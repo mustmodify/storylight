@@ -2960,18 +2960,10 @@ impl Viewport {
         let t = Instant::now();
         // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
         // a multi-GB allocation that ABORTS the process (uncatchable) — refuse any
-        // file that isn't a recognizable raw container up front. A real raw starts
-        // with a TIFF byte-order mark ("II"/"MM": CR2 etc.) or an ISO-BMFF "ftyp"
-        // box (CR3). (#127 poison file: a zeroed-header .CR2 tried a 48 GiB alloc.)
-        {
-            let mut hdr = [0u8; 16];
-            let ok = std::fs::File::open(path)
-                .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
-                .map(|n| n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
-                .unwrap_or(false);
-            if !ok {
-                anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
-            }
+        // file that isn't a recognizable raw container up front (#127 poison file: a
+        // zeroed-header .CR2 tried a 48 GiB alloc). The check is ingest's, one for all.
+        if !storylight_ingest::looks_like_raw(path) {
+            anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
         }
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
         // real EXIF orientation lives in the decoder's metadata, so read it the
