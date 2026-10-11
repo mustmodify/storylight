@@ -205,6 +205,11 @@ const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
 
+const HDR_MERGE_AGENT: Agent = Agent {
+    about: "Merge an exposure bracket into one HDR DNG, written next to the raws, as a task (replies with its id at once; it takes a minute or more). Name the bracket's raw frames (two or more, as grouped in a stack); the middle exposure is the Base. Refused unless the Base is in a stack. The new DNG joins that stack, and the merge is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin and takes it out of the stack). One merge at a time. Writes a new file into the user's collection - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the bracket is in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"minItems":2,"description":"The bracket's raw frames (frame_list)."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const TASK_CANCEL_AGENT: Agent = Agent {
     about: "Stop a task Claude started (a render, a merge, a download, a sync), by the id its tool replied with. Only tasks Claude started: one the user started is theirs to stop. The task ends as cancelled; what it had finished stays. Says whether there was anything running to cancel.",
     params: r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id, from the reply of the tool that started it."}},"required":["task"],"additionalProperties":false}"#,
@@ -770,7 +775,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: HDR_MERGE_PARAMS,
         enabled: hdr::enabled,
         run: hdr::run,
-        mcp: None,
+        mcp: Some(HDR_MERGE_AGENT),
     },
     CommandSpec {
         id: "hdr.merge.get",

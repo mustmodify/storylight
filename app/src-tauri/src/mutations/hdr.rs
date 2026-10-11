@@ -140,6 +140,7 @@ pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
     refuse_blended(&req.files)?;
     let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
     check(&req, &tags)?;
+    refuse_unundoable(ctx.cat, &req)?;
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("A merge is already running".into());
     }
@@ -156,6 +157,27 @@ pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
         job(task, &req, &by, Mode::Record)
     });
     Ok(Run::Done(json!({ "task": id, "by": ctx.msg.id })))
+}
+
+/// A merge Claude starts must be undoable (#55: a write Claude cannot undo is not exposed to it), and only a merge whose Base
+/// is in a stack records a history step (see the module doc). The user's own merge of a loose bracket stays allowed.
+pub fn refuse_unundoable(cat: &Catalog, req: &Request) -> Result<(), String> {
+    if req.actor != Actor::Assistant {
+        return Ok(());
+    }
+    let coll = pathkey::canon_keep_case(&req.collection);
+    let base = base_name(&req.base);
+    let stacked = cat
+        .transaction(|tx| {
+            let row = tx.collection_row(&coll)?;
+            Ok(!tx.stacks_holding(row, &[base.clone()])?.is_empty())
+        })
+        .map_err(|e| e.to_string())?;
+    if stacked {
+        Ok(())
+    } else {
+        Err(format!("{base} is in no stack, so the merge could not be undone (history_undo): group the bracket into a stack first"))
+    }
 }
 
 /// Clears [`RUNNING`] when the job ends, however it ends.
@@ -624,9 +646,10 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
             let (before, after) = (vec![before], vec![now]);
             let kinds = stack::kinds_of(&before, &after);
             let (forward, inverse) = stack::ops_of(&coll, &before, &after, ungrouped);
+            let label = if actor == Actor::Assistant { "Claude: HDR merge" } else { "HDR merge" };
             history::record(
                 tx,
-                &history::Entry { scope: history::LIBRARY, msg_id: by, topic: TOPIC, actor, label: "HDR merge".into() },
+                &history::Entry { scope: history::LIBRARY, msg_id: by, topic: TOPIC, actor, label: label.into() },
                 &forward,
                 &inverse,
             )?;
@@ -777,6 +800,30 @@ mod tests {
             assert!(matches!(redone, history::Outcome::Applied { .. }), "{redone:?}");
             assert!(stack_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "redo puts it back");
         }
+    }
+
+    /// #55: a merge Claude starts is refused unless its Base is in a stack (so the history can undo it), and its history step says
+    /// it is Claude's. The user's merge is not refused.
+    #[test]
+    fn a_merge_claude_starts_needs_a_stack_and_is_labelled_as_claudes() {
+        let c = cat("claude-merge");
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        let dir = PathBuf::from(COLL);
+        let req = |actor| Request {
+            collection: COLL.into(),
+            bracket: "a.cr3".into(),
+            files: ["a.cr3", "b.cr3", "c.cr3"].iter().map(|n| dir.join(n)).collect(),
+            base: dir.join("b.cr3"),
+            actor,
+        };
+        assert!(refuse_unundoable(&c, &req(Actor::User)).is_ok(), "the user may merge a loose bracket");
+        assert!(refuse_unundoable(&c, &req(Actor::Assistant)).unwrap_err().contains("in no stack"));
+        c.replace_draft_stacks(COLL, &[storylight_catalog::NewDraftStack { name: None, files: vec!["a.cr3".into(), "b.cr3".into(), "c.cr3".into()] }]).unwrap();
+        assert!(refuse_unundoable(&c, &req(Actor::Assistant)).is_ok());
+        let msg = Message::backend(FINISH, json!({ "collection": COLL, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-claude", "actor": "assistant" }));
+        finish(&c, &msg).unwrap();
+        let e = &c.history_list("library", 10).unwrap()[0];
+        assert_eq!((e.label.as_str(), e.actor.as_str(), e.topic.as_str()), ("Claude: HDR merge", "assistant", TOPIC));
     }
 
     /// The file is written beside its name and renamed into place: a write that fails halfway

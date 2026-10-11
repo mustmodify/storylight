@@ -2548,6 +2548,39 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Nothing to cancel: task {task} is not running, or it cannot be cancelled.")
             }))
         }
+        "hdr.merge.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.len() < 2 {
+                return Err("filenames needs at least two frames: the raws of one bracket (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not merged: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let tags = crate::library_cmds::brackets_of(&ctx.catalog, &dir).map_err(|e| e.to_string())?;
+            let files: Vec<std::path::PathBuf> = names.iter().filter_map(|n| frame_file(&dir, n)).collect();
+            let tagged: Vec<_> = files.iter().map(|f| tags.get(&pathkey::canon(&f.to_string_lossy())).map(|t| (f, t))).collect();
+            let Some(first) = tagged.iter().flatten().next().map(|(_, t)| t.id.clone()) else {
+                return Err("None of these frames is in an exposure bracket, so there is nothing to merge.".into());
+            };
+            if let Some(i) = tagged.iter().position(|t| t.is_none_or(|(_, t)| t.id != first)) {
+                return Err(format!("{} is not in the same bracket as the others; name the frames of one bracket.", names[i]));
+            }
+            let base = tagged
+                .iter()
+                .flatten()
+                .find(|(_, t)| t.role == storylight_library::brackets::Role::Base)
+                .map(|(f, _)| (*f).clone())
+                .ok_or("The Base frame of the bracket is not among these; include the middle exposure.")?;
+            let reply = bus_request("hdr.merge.run", json!({ "collection": dir, "bracket": first, "files": files, "base": base, "actor": Actor::Assistant }))?;
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!(
+                "Merging {} frames (Base {}) as task {task} (task_cancel stops it; nothing is written until the merge is done). The DNG appears next to the raws and joins their stack; that is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin).",
+                files.len(),
+                base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            )))
+        }
         "photo.export.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let names = strings("filenames");
