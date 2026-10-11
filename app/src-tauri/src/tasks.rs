@@ -834,6 +834,24 @@ pub fn cancel(id: u64) -> bool {
     }
 }
 
+/// The tasks Claude started (a command it sent with `actor: assistant` answered with a task id), newest last. Claude may
+/// cancel these and no others (#55): a task the user started is theirs to stop.
+static ASSISTANT_TASKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Remember that Claude started task `id`.
+pub fn mark_assistant(id: u64) {
+    if let Ok(mut v) = ASSISTANT_TASKS.lock() {
+        v.push(id);
+        let excess = v.len().saturating_sub(256);
+        v.drain(..excess);
+    }
+}
+
+/// Did Claude start task `id`?
+pub fn started_by_assistant(id: u64) -> bool {
+    ASSISTANT_TASKS.lock().map(|v| v.contains(&id)).unwrap_or(false)
+}
+
 fn forget_cancel(id: u64) {
     if let Ok(mut v) = CANCELS.lock() {
         v.retain(|(i, _)| *i != id);
@@ -877,6 +895,35 @@ mod cancel_tests {
         assert_eq!((flag_of(plain), flag_of(stoppable)), (Some(false), Some(true)));
         finish(plain, "done");
         finish(stoppable, "done");
+    }
+
+    /// #55: Claude may cancel the tasks it started and no others; the user may cancel any.
+    #[test]
+    fn claude_cancels_only_the_tasks_it_started() {
+        use crate::commands::{execute, find};
+        let d = std::env::temp_dir().join(format!("sl-taskcancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let spec = Spec { kind: "test", label: "t".into(), resource: Resource::Io, class: Class::Action, total: 0 };
+        let (mine, users) = (start(&spec), start(&spec));
+        let (flag_mine, flag_users) = (storylight_pipeline::CancelFlag::default(), storylight_pipeline::CancelFlag::default());
+        register_cancel(mine, flag_mine.clone());
+        register_cancel(users, flag_users.clone());
+        mark_assistant(mine);
+        let cancel = |task: u64, actor: &str| {
+            execute(find("task.cancel").unwrap(), &cat, storylight_bus::bus(), &storylight_bus::Message::backend("task.cancel", serde_json::json!({ "task": task, "actor": actor })))
+        };
+        let err = cancel(users, "assistant").unwrap_err();
+        assert!(err.contains("not started by Claude"), "{err}");
+        assert!(!flag_users.is_set(), "the user's task was not touched");
+        assert_eq!(cancel(mine, "assistant").unwrap()["cancelled"], true);
+        assert!(flag_mine.is_set());
+        assert_eq!(cancel(users, "user").unwrap()["cancelled"], true, "the user may cancel any task");
+        assert!(flag_users.is_set());
+        finish(mine, "done");
+        finish(users, "done");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The registry the `task.cancel` command is backed by: a registered flag is set by `cancel`,
