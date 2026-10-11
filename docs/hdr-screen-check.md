@@ -41,7 +41,8 @@ that merge first (the Undo in the stack) so you start from "no merge yet".
 
 ## 4. Eligibility (3 minutes)
 
-1. Open the **Eligibility** tab. The first line says you only need it to fix a problem area. Under it, a list "What
+0. Before you press Merge HDR (or after undoing it), click **Eligibility**: it should say to merge first, not sit dead.
+1. With the merge made, open the **Eligibility** tab. The first line says you only need it to fix a problem area. Under it, a list "What
    the automatic merge had trouble with", each problem named by what it is ("Something moved · Base only · 14%").
 2. The big picture is coloured by which exposures each region may use, with a small legend (problems in orange).
 3. Click an exposure in the left column: the picture shows only where that exposure may be used (the rest is dimmed).
@@ -53,5 +54,6 @@ that merge first (the Undo in the stack) so you start from "no merge yet".
 ## What to tell us
 
 For each of 1 to 4, one of: **fine**, **confusing** (say where), or **wrong** (say what you saw). Two things we did
-NOT do, so do not look for them: the Eligibility and Contribution tabs are still only usable after Merge HDR (they do
-not work on the preview yet), and the merge engine itself is unchanged.
+NOT do, so do not look for them: the Eligibility and Contribution tabs work on the saved merge only (before
+Merge HDR they open on one line, "Merge HDR first, then choose which exposures to use where.", with the Merge HDR
+button; the preview is for looking only), and the merge engine itself is unchanged.

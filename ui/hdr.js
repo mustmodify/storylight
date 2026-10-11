@@ -26,8 +26,8 @@ const HDR_WORDS = {
     { id: "elig", name: "Eligibility", hint: "Which exposures each region may use" },
     { id: "contrib", name: "Contribution", hint: "How much each exposure counts" },
   ],
-  later: "Available once the merge has been made",
-  laterNote: "after the merge",
+  // Ruling (Tech Lead, 2026-10-11): the region tabs edit the saved merge; the preview is for looking only.
+  mergeFirst: "Merge HDR first, then choose which exposures to use where.",
   sources: "Exposures",
   base: "Base",
   baseTitle: "The reference frame: the mid exposure, the one the others are lined up to",
@@ -57,6 +57,7 @@ const HDR_WORDS = {
     { key: "moved", color: "#ff961e", text: "Something moved: only the Base (0 EV) was used here" },
     { key: "other", color: "#ffe63c", text: "No frame was usable" },
   ],
+  problemFix: "To change which exposures this area uses, open the Eligibility tab.",
   problemAtNone: "Nothing marked here: the merge had a frame to take this place from.",
   problemsHint: "These areas got no extra range from the other exposures. Click the picture to see what the merge did at a place.",
   problemsNone: "Nothing marked: every part of the picture had a frame to take it from.",
@@ -365,7 +366,7 @@ function hdrProblemAt(ev, tint) {
   cx.drawImage(tint, x, y, 1, 1, 0, 0, 1, 1);
   const [r, g, b, a] = cx.getImageData(0, 0, 1, 1).data;
   const row = a > 0 ? HDR_WORDS.problemRows.find((k) => hdrColorIs(k.color, r, g, b)) : null;
-  note.textContent = row ? row.text : HDR_WORDS.problemAtNone;
+  note.textContent = row ? `${row.text}. ${HDR_WORDS.problemFix}` : HDR_WORDS.problemAtNone;
 }
 
 /// Whether the css colour "#rrggbb" is the one the tint layer holds (within a rounding step).
@@ -380,8 +381,9 @@ function hdrPercent(share) {
   return `${v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)}%`;
 }
 
-/// The one rule for Eligibility and Contribution (#723): they work as soon as the screen has a merge to show.
-/// Today that is a finished merge with its id; the low-resolution preview (design section 3) joins it when it exists.
+/// The one rule for Eligibility and Contribution (#723): they edit the saved merge, so they have something to show once
+/// a merge is finished and has its id. Before that the tabs open on one line saying to merge first (they are never dead
+/// buttons); the preview is for looking only (Tech Lead, 2026-10-11).
 function hdrHasMerge() {
   const m = hdrState.merge;
   return m.status === "done" && !!m.by;
@@ -391,9 +393,7 @@ function hdrRenderSide() {
   const t = HDR_WORDS.tabs.find((x) => x.id === hdrState.tab) || HDR_WORDS.tabs[0];
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
-      const later = (x.id === "contrib" || x.id === "elig") && !hdrHasMerge();
-      return `<button type="button" role="tab" class="hdr-tab${x.id === t.id ? " active" : ""}" data-tab="${x.id}" aria-selected="${x.id === t.id}"
-                ${later ? ` disabled title="${esc(HDR_WORDS.later)}"` : ` title="${esc(x.hint)}"`}>${esc(x.name)}${later ? ` <small class="hdr-tab-wait">${esc(HDR_WORDS.laterNote)}</small>` : ""}</button>`;
+      return `<button type="button" role="tab" class="hdr-tab${x.id === t.id ? " active" : ""}" data-tab="${x.id}" aria-selected="${x.id === t.id}" title="${esc(x.hint)}">${esc(x.name)}</button>`;
     })
     .join("");
   $("hdr-tabs").querySelectorAll(".hdr-tab").forEach((b) => {
@@ -738,7 +738,7 @@ function hdrEligMultiHtml(regs) {
 function hdrEligHtml() {
   const e = hdrState.elig;
   const m = hdrState.merge;
-  if (!hdrHasMerge()) return `<p>${esc(HDR_WORDS.later)}</p>`;
+  if (!hdrHasMerge()) return `<p class="hdr-merge-first">${esc(HDR_WORDS.mergeFirst)}</p>`;
   if (e.status === "opening") {
     const total = Math.max(e.total, 1);
     return `<p class="hdr-status"><b>${esc(HDR_WORDS.eligOpening)}</b> ${esc(HDR_WORDS.eligOpeningStep(Math.min(e.done, total), total))}</p><progress max="${total}" value="${Math.min(e.done, total)}"></progress>`;

@@ -2305,8 +2305,8 @@
       const mainImg = document.querySelector("#hdr-main img");
       ok("the picture shows the Base before any merge", !!mainImg && mainImg.alt === "m1.CR3", mainImg && mainImg.alt);
       const tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
-      ok("three tabs, Automatic the only one open before a merge",
-        tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility after the merge,Contribution after the merge" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
+      ok("three tabs, none of them dead before a merge",
+        tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility,Contribution" && tabs.every((t) => !t.disabled) && tabs[0].classList.contains("active"),
         tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
       ok("one Merge HDR button, and nothing computed but the preview (opening asks the backend for that and nothing else)",
         $("hdr-merge").textContent.trim() === HDR_WORDS.merge && !$("hdr-merge").disabled && strayCalls().length === 0,
@@ -6113,21 +6113,27 @@
         };
         hdrOpen("m1.CR3");
         let tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
-        ok("before a merge Eligibility is off", tabs[1].disabled && tabs[2].disabled);
-        ok("...and the tab says why, in words you can see", /after the merge/.test(tabs[1].textContent) && /after the merge/.test(tabs[2].textContent) && !/after the merge/.test(tabs[0].textContent), tabs.map((t) => t.textContent).join("|"));
-        // One rule: the tabs follow hdrHasMerge() in every state the merge can be in.
+        ok("before a merge the region tabs can be clicked", !tabs[1].disabled && !tabs[2].disabled);
+        // Ruling (Tech Lead, 2026-10-11): the region tabs edit the saved merge. Without one each opens on one line and the Merge HDR button.
         for (const st of [{ status: "idle" }, { status: "running", by: "r1" }, { status: "failed" }, { status: "done", by: null }, { status: "done", by: "r1" }]) {
           hdrState.merge = { ...hdrNewMerge(), ...st };
-          hdrRenderSide();
-          const tt = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
-          ok(`the tabs follow the one rule while the merge is ${st.status}${st.by === null ? " without its id" : ""}`, tt[1].disabled === !hdrHasMerge() && tt[2].disabled === !hdrHasMerge() && !tt[0].disabled, st.status);
+          for (const tab of ["elig", "contrib"]) {
+            hdrState.tab = tab;
+            hdrRenderSide();
+            const line = /Merge HDR first, then choose which exposures to use where\./.test($("hdr-panel").textContent);
+            ok(`${tab} says to merge first exactly when there is no saved merge (merge ${st.status}${st.by === null ? " without its id" : ""})`, line === !hdrHasMerge() && !!$("hdr-merge"), $("hdr-panel").textContent.slice(0, 120));
+          }
+          ok(`the Merge HDR button is there to press (${st.status})`, st.status === "running" || st.status === "done" || !$("hdr-merge").disabled, st.status);
         }
+        hdrState.tab = "auto";
+        hdrState.merge = hdrNewMerge();
+        hdrRenderSide();
         hdrState.merge = hdrNewMerge();
         hdrState.merge = { ...hdrNewMerge(), status: "done", by: "req-50", result: "C:/p/m1-SL-HDR.dng" };
         hdrState.shown = "C:/p/m1-SL-HDR.dng";
         hdrRenderSide();
         tabs = [...document.querySelectorAll("#hdr-tabs .hdr-tab")];
-        ok("once the merge is made Eligibility and Contribution open", !tabs[1].disabled && !tabs[2].disabled, tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
+        ok("once the merge is made Eligibility and Contribution open on its regions", !tabs[1].disabled && !tabs[2].disabled && !/Merge HDR first/.test($("hdr-panel").textContent), tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
 
         tabs[1].click();
         await wait(30);
