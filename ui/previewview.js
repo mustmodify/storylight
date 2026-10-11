@@ -353,6 +353,42 @@ function placePreviewView() {
   if (wasHidden && !prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
 }
 
+/// Where the frame that was clicked sits in the frame column once it opens, as a fraction of the column's height. JW
+/// 2026-10-11: "the selected one should slide over to be like 1/3rd of the way down the stack images (second bar) and
+/// everything else should adjust around that." Closing puts the shown frame there in the drawer too.
+const PV_FRAME_FRAC = 1 / 3;
+
+/// The figure of frame `path` in the open drawer.
+function frameFigureOf(path) {
+  const key = pathKey(path);
+  for (const fig of document.querySelectorAll(".stack-loupe .frame-grid figure")) if (pathKey(fig.dataset.path || "") === key) return fig;
+  return null;
+}
+
+/// Scroll the drawer's frames so the top of frame `path` sits `frac` of the way down the visible height (the browser
+/// clamps it to the scroll range: a frame in the first row stays at the top). Set before the slide, so every frame
+/// slides straight to its final place (the stack column does the same, enterStackColumn).
+function scrollFrameColumnTo(path, frac) {
+  const fig = frameFigureOf(path);
+  const scroll = document.querySelector(".stack-loupe:not(.leaving) .loupe-scroll");
+  if (!fig || !scroll) return;
+  const want = scroll.getBoundingClientRect().top + frac * scroll.clientHeight;
+  scroll.scrollTop += fig.getBoundingClientRect().top - want;
+}
+
+/// Keep `fig` in view in its scroll box. At level 3 with a margin of one frame, so the focused frame never sits at the
+/// very edge; otherwise the browser's "nearest".
+function scrollFrameNear(fig) {
+  if (!previewViewIsOpen()) return fig.scrollIntoView({ block: "nearest" });
+  const scroll = fig.closest(".loupe-scroll");
+  if (!scroll) return fig.scrollIntoView({ block: "nearest" });
+  const box = scroll.getBoundingClientRect();
+  const r = fig.getBoundingClientRect();
+  const margin = Math.min(r.height, box.height / 3);
+  if (r.top < box.top + margin) scroll.scrollTop -= box.top + margin - r.top;
+  else if (r.bottom > box.bottom - margin) scroll.scrollTop += r.bottom - (box.bottom - margin);
+}
+
 /// Open preview-view on `path`, a frame of `g` (the open drawer's stack): the drawer's frames become the frame column
 /// and the picture takes the rest (level 3, #705).
 function previewViewOpen(path, g) {
@@ -369,19 +405,13 @@ function previewViewOpen(path, g) {
     previewViewShow(path);
     layoutDrawer(); // the drawer is the frame column now
     placePreviewView();
+    scrollFrameColumnTo(path, PV_FRAME_FRAC); // before the slide: the clicked frame slides to a third of the way down
     if (first) flipFrames(loupe, first);
-    previewViewFollowFocus();
     return true;
   }
   previewViewShow(path);
   placePreviewView();
   return true;
-}
-
-/// The focused frame stays in view in the frame column as the arrows move it.
-function previewViewFollowFocus() {
-  const fig = document.querySelector(`.stack-loupe figure[data-file="${CSS.escape(focusFile || "")}"]`);
-  if (fig) fig.scrollIntoView({ block: "nearest" });
 }
 
 /// The frame of `path` in the stacks the library holds, or null.
@@ -473,6 +503,7 @@ function previewViewClose(quiet) {
   const first = loupe ? frameRects(loupe) : null;
   pvFlagMenuClose();
   if (pvCap && pvCap.field) pvCaptionEnd(true);
+  const shown = previewView.path;
   previewView = null;
   const el = document.getElementById("preview-view");
   if (el) {
@@ -484,6 +515,7 @@ function previewViewClose(quiet) {
   document.body.classList.remove("preview-view-open");
   if (loupe) {
     layoutDrawer();
+    scrollFrameColumnTo(shown, PV_FRAME_FRAC); // the shown frame a third of the way down the drawer, then the slide
     flipFrames(loupe, first);
   }
 }
