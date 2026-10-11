@@ -6826,26 +6826,46 @@
         const fr = [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f));
         const dr3 = R(drawer());
         const pv = R(document.getElementById("preview-view"));
-        ok("level 3: the frames are one column, 1.5 shrunk cards wide, each below the last", previewViewIsOpen() && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1) && near(r.width, R(tile("c3")).width * FRAME_COL_SCALE, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify(fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])));
+        const gridEl = drawer().querySelector(".frame-grid");
+        const gcs = getComputedStyle(gridEl);
+        const inner = Math.floor(gridEl.clientWidth - parseFloat(gcs.paddingLeft) - parseFloat(gcs.paddingRight));
+        ok("level 3: the frame column is as wide as the stack column (#728) and the frames are one column, each below the last", previewViewIsOpen() && near(dr3.width, col3.width, 1) && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
         ok("...the drawer's header shows only the name and the close button", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none");
         ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
         // the column's shapes (#722): a horizontal frame fills it, neighbouring verticals share a row, a lone vertical sits at half
         {
-          const colW = Math.floor(R(tile("c3")).width * FRAME_COL_SCALE);
+          const colW = inner;
           ok("frameColumnRows pairs only neighbouring verticals and never reorders", JSON.stringify(frameColumnRows([1.5, 0.67, 0.67, 1.5, 0.67, 1, 0.67, 0.67, 0.67], 300, 8).map((r) => r.at)) === JSON.stringify([[0], [1, 2], [3], [4], [5], [6, 7], [8]]));
+          ok("a column whose halves would be under 120 px puts verticals one per row at full width", JSON.stringify(frameColumnRows([0.67, 0.67], 200, 18).map((r) => [r.at, r.w])) === JSON.stringify([[[0], [200]], [[1], [200]]]) && frameColumnRows([0.67, 0.67], 260, 18).length === 1);
           const figs = [...drawer().querySelectorAll(".frame-grid figure")];
           const was = figs.map((f) => f.dataset.ar);
           [0.67, 0.67, 1.5, 0.67].forEach((ar, i) => (figs[i].dataset.ar = String(ar)));
           layoutDrawer();
+          {
+            // this window's stack column is one card wide: its verticals go one per row at full width
+            const [p1, p2] = figs.map((f) => R(f));
+            ok("a one-card column puts verticals one per row at the column's inner width", p2.top >= p1.bottom - 1 && near(p1.width, colW, 1) && near(p2.width, colW, 1), JSON.stringify([p1.width, p2.width, colW]));
+          }
+          // a two-card stack column (the plan gives the width; here the one var that carries it)
+          const scW0 = document.body.style.getPropertyValue("--sc-w");
+          const card = R(tile("c3")).width;
+          document.body.style.setProperty("--sc-w", `${2 * card + SC_GAP_X + 2 * SC_PAD + SC_SBAR}px`);
+          layoutDrawer();
+          await wait(400);
+          layoutDrawer();
+          ok("at two cards wide the frame column is still exactly the stack column's width", near(R(drawer()).width, R(body).width, 1), `${R(drawer()).width} ${R(body).width}`);
+          const g2 = getComputedStyle(figs[0].parentElement);
+          const colW2 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g2.paddingLeft) - parseFloat(g2.paddingRight));
           const [a, b, c, d] = figs.map((f) => R(f));
-          const half = Math.floor((colW - 8) / 2);
+          const half = Math.floor((colW2 - SC_GAP_X) / 2);
           ok("two neighbouring vertical frames share a row, each about half the column", near(a.top, b.top, 1) && near(a.width, half, 2) && near(b.width, half, 2) && b.left > a.right, JSON.stringify([a, b].map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])) + ` grid ${drawer().querySelector(".frame-grid").clientWidth} colW ${colW} pad ${getComputedStyle(drawer().querySelector(".frame-grid")).paddingLeft}`);
-          ok("a horizontal frame is 1.5 x a stack-column card's width", near(c.width, R(tile("c3")).width * 1.5, 1) && c.top >= Math.max(a.bottom, b.bottom) - 1, JSON.stringify([c.width, R(tile("c3")).width]));
+          ok("a horizontal frame fills the column's inner width", near(c.width, colW2, 1) && c.top >= Math.max(a.bottom, b.bottom) - 1, JSON.stringify([c.width, colW2, a.width, half, R(drawer()).width]));
           ok("a vertical frame between horizontals (or last) sits alone at half width, left-aligned", near(d.width, half, 2) && near(d.left, c.left, 1) && d.top >= c.bottom - 1, JSON.stringify([d.left, d.width, c.left]));
           ok("preview-view's left edge is the drawer's right edge", near(R(document.getElementById("preview-view")).left, R(drawer()).right, 2), `${R(document.getElementById("preview-view")).left} ${R(drawer()).right}`);
           figs.forEach((f, i) => (f.dataset.ar = was[i]));
+          if (scW0) document.body.style.setProperty("--sc-w", scW0);
           layoutDrawer();
         }
         // a click on another stack at level 3 keeps preview-view open on that stack's first photo

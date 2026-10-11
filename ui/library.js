@@ -3412,21 +3412,24 @@ function stackColumnCardWidth() {
 /// The line under every photo tile (name, trophy, flag; --tile-line in index.html, #719): a tile is the photo and this much.
 const TILE_LINE = 22;
 
-/// Level 3's frame column is this many times the shrunk stack card's width. JW 2026-10-04: "In the preview view, let's
-/// make the second column (individual images) about 50% wider" (#722).
-const FRAME_COL_SCALE = 1.5;
-document.documentElement.style.setProperty("--frame-col-scale", String(FRAME_COL_SCALE));
+/// A pair of vertical frames in the level-3 column is never narrower than this each; narrower, they go one per row
+/// (a one-card stack column on a narrow window, #728).
+const FRAME_PAIR_MIN = 120;
 
-/// The rows of the level-3 frame column, for frames of the aspect ratios `ars` in stack order (#722). A horizontal frame
-/// (ratio 1 or more, squares too) fills the column. Two vertical frames that come next to each other share a row, each
-/// half the column less the gap; a vertical frame with no vertical neighbour after it sits alone at half width,
-/// left-aligned. The order is never changed to make pairs. Each row is { at: [frame indexes], w: [widths], h } with h
-/// the photo height of its tallest frame, the line under the photo not included.
+/// The rows of the level-3 frame column, for frames of the aspect ratios `ars` in stack order (#722, #728). The column
+/// is exactly as wide as the stack column (JW 2026-10-11: "let's start by having the second column be the same width
+/// as the first column. Wide images fit to width with a padding. Tall images -- what? two per?"). A horizontal frame
+/// (ratio 1 or more, squares too) fills the column's inner width. Two vertical frames that come next to each other share
+/// a row, each half the width less the gap; a vertical frame with no vertical neighbour after it sits alone at half
+/// width, left-aligned. When a half would be under FRAME_PAIR_MIN the verticals go one per row at full width. The order
+/// is never changed to make pairs. Each row is { at: [frame indexes], w: [widths], h } with h the photo height of its
+/// tallest frame, the line under the photo not included.
 function frameColumnRows(ars, colW, gap) {
   const rows = [];
   const half = Math.floor((colW - gap) / 2);
+  const pairs = half >= FRAME_PAIR_MIN;
   for (let i = 0; i < ars.length; ) {
-    if (ars[i] >= 1) {
+    if (ars[i] >= 1 || !pairs) {
       rows.push({ at: [i], w: [colW], h: Math.floor(colW / ars[i]) });
       i += 1;
     } else if (i + 1 < ars.length && ars[i + 1] < 1) {
@@ -3449,18 +3452,12 @@ function layoutDrawer() {
     grid.classList.remove("winnow");
     grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
     const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
-    // the drawer is 1.5 cards wide plus its scrollbar's lane (reserved, so the column is the same width scrolling or not)
-    const scroll = grid.closest(".loupe-scroll");
-    if (scroll) {
-      const sbw = scroll.offsetWidth - scroll.clientWidth;
-      if (document.body.style.getPropertyValue("--pv-sbw") !== sbw + "px") {
-        document.body.style.setProperty("--pv-sbw", sbw + "px");
-        placePreviewView();
-      }
-    }
-    const colW = Math.floor(stackColumnCardWidth() * FRAME_COL_SCALE);
+    // the column is as wide as the stack column (--sc-w, CSS) with the same padding; its photos fill what is inside
+    const cs3 = getComputedStyle(grid);
+    const colW = Math.floor(grid.clientWidth - (parseFloat(cs3.paddingLeft) || 0) - (parseFloat(cs3.paddingRight) || 0));
+    if (colW <= 0) return;
     const ars = colFigs.map((fig) => Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5)));
-    for (const row of frameColumnRows(ars, colW, 8)) {
+    for (const row of frameColumnRows(ars, colW, SC_GAP_X)) {
       row.at.forEach((k, n) => {
         // each frame keeps its own shape; a pair's row is as tall as the taller one
         colFigs[k].style.width = row.w[n] + "px";
