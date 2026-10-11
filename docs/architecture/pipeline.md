@@ -379,9 +379,12 @@ correctly at any zoom yet).
 **Two demosaics in the window (#711, #76).** The window is demosaiced by `Viewport::demosaic_method`: Malvar-He-Cutler
 (`demosaic_full_cs`, the standard method) or **RCD** (Ratio Corrected Demosaicing, `rcd.rs` on the CPU and the
 `rcd_*_cs` entry points in demosaic.wgsl, ported from Luis Sanz Rodriguez's GPL-3.0 code). RCD is cleaner at fine detail
-and has less false colour (10-17% lower on JW's gate frames) and no maze patterns at high ISO, but it measured 3-6% softer, so a
-**matched sharpening** follows it (`RCD_MATCH_AMOUNT` 0.5, a 3×3 unsharp mask on luma only, so it cannot bring the false
-colour back; the user's Sharpening sliders apply on top as before). RCD is seven dispatches over a *band* of the window at a
+and has less false colour (10-17% lower on JW's gate frames) and no maze patterns at high ISO. The gate measured it 3-6%
+softer, on the demosaic alone, before the colour matrix and the tone curve; through the real pipeline (board 874) it is not
+softer in the output (sharp ratio to Malvar-He-Cutler 0.99-1.02). So the **matched sharpening** that was fitted to the gate
+(a 3×3 unsharp mask on luma only, so it cannot bring the false colour back) is **off**: `RCD_MATCH_AMOUNT` is 0 (Tech Lead,
+board 900), because 0.5 over-sharpened and added noise in flat areas. The pass stays, and an amount of 0 skips it; the user's
+Sharpening sliders apply as before. RCD is seven dispatches over a *band* of the window at a
 time (`encode_rcd`, `rcd_bands`: f32 buffers for the mosaic, the direction scores and the green, red and blue planes, about
 40 MB at most), each band cut with RCD's footprint (`rcd::FOOTPRINT`, 9 photosites) of extra rows each side, so the bands join
 with no seam; the window's own outer 9 photosites are Malvar-He-Cutler, which is why `WINDOW_PAD` is 16 + 9: no display tap

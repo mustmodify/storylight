@@ -49,16 +49,14 @@ pub fn migrate_to(conn: &mut Connection, db_path: &std::path::Path, target: i64)
         return Ok(());
     }
 
-    // One copy aside before any structural change. Cheap next to the cost of
-    // getting a migration wrong on someone's only catalog.
+    // One copy before any structural change, into catalog-backups\ like every other backup (#88): cheap next to the
+    // cost of getting a migration wrong on someone's only catalog. A settled snapshot (VACUUM INTO), checked.
     if have > 0 && db_path.exists() {
-        let aside = db_path.with_extension(format!("slcat.pre-v{CURRENT_VERSION}"));
-        if !aside.exists() {
-            // A WAL-mode copy needs the -wal alongside it to be complete, so
-            // checkpoint first and copy the single settled file.
-            let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
-            std::fs::copy(db_path, &aside)
-                .with_context(|| format!("backing up catalog to {}", aside.display()))?;
+        let dir = crate::backup::dir_of(db_path);
+        let taken = crate::backup::list(&dir).iter().any(|b| b.why == crate::backup::Why::Pre(CURRENT_VERSION));
+        if !taken {
+            crate::backup::make(conn, db_path, crate::backup::Why::Pre(CURRENT_VERSION), chrono::Local::now().naive_local())
+                .with_context(|| format!("backing up catalog to {}", dir.display()))?;
         }
     }
 

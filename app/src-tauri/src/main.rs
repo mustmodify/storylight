@@ -2442,8 +2442,8 @@ fn main() {
                             applog::sys(&format!("{line}; none needed"));
                             return;
                         }
-                        match cat.backup_rotate() {
-                            Ok(()) => applog::sys(&format!("{line}; catalog backup rotated at startup")),
+                        match cat.backup(storylight_catalog::backup::Why::Startup) {
+                            Ok(file) => applog::sys(&format!("{line}; catalog backup taken at startup: {}", file.display())),
                             Err(e) => applog::warn("sys", &format!("{line}; catalog backup at startup failed: {e}")),
                         }
                     });
@@ -2727,29 +2727,12 @@ fn main() {
                     applog::warn("sys", &format!("exit dropped {n} queued move(s) to a new collection that had not started"));
                 }
             }
-            // Flush pending sidecars, then rotate the catalog backup, on
-            // clean exit (bak1 newest … bak3).
-            if let tauri::RunEvent::Exit = event {
-                // First, the edits still queued on the bus lanes: nothing after this
-                // may commit one, and the drain and backup below must include them.
-                wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
-                if let Some(cat) = app.try_state::<CatalogState>() {
-                    if let Some(lock) = app.try_state::<DrainLock>() {
-                        let _guard = lock.0.lock().expect("drain lock poisoned");
-                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-                    } else {
-                        drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-                    }
-                    match cat.0.backup_rotate() {
-                        Ok(()) => applog::sys("catalog backup rotated on exit"),
-                        Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
-                    }
-                    // The log goes back into the database and the -wal file is cut to nothing, so
-                    // the next start opens a settled catalog (#595).
-                    if let Err(e) = cat.0.checkpoint_truncate() {
-                        applog::warn("sys", &format!("catalog checkpoint on exit failed: {e}"));
-                    }
-                }
+            // Flush pending sidecars and take the catalog backup on a clean exit. The work starts at
+            // `ExitRequested`, not `Exit`: the single-instance plugin releases its lock when it sees `Exit`, and a
+            // second copy started in the gap between the lock and the backup would open the same catalog (#88, SHL-4).
+            // `Exit` still calls it, for an exit that never asked.
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                exit_work(app);
             }
         });
 }
@@ -3020,6 +3003,69 @@ mod nit_tests {
         let out = contain_panic("a test", || -> i32 { panic!("boom") }, || -7);
         assert_eq!(out, -7);
         assert_eq!(contain_panic("a test", || 3, || -7), 3);
+    }
+}
+
+/// Set once the exit flush and backup have started, so `ExitRequested` and `Exit` do the work once between them.
+static EXIT_WORK_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run `work` the first time this is called with `flag`, and never again. Returns whether it ran.
+fn run_once(flag: &std::sync::atomic::AtomicBool, work: impl FnOnce()) -> bool {
+    if flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    work();
+    true
+}
+
+/// The work of a clean exit: the edits still queued on the bus lanes, the sidecar drain, the catalog backup, then the
+/// checkpoint. The drain and backup must include the lanes' edits, and nothing after the lanes may commit one.
+fn exit_work(app: &tauri::AppHandle) {
+    run_once(&EXIT_WORK_STARTED, || {
+        wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
+        if let Some(cat) = app.try_state::<CatalogState>() {
+            if let Some(lock) = app.try_state::<DrainLock>() {
+                let _guard = lock.0.lock().expect("drain lock poisoned");
+                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
+            } else {
+                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
+            }
+            match cat.0.backup(storylight_catalog::backup::Why::Exit) {
+                Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
+                Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
+            }
+            // The log goes back into the database and the -wal file is cut to nothing, so
+            // the next start opens a settled catalog (#595).
+            if let Err(e) = cat.0.checkpoint_truncate() {
+                applog::warn("sys", &format!("catalog checkpoint on exit failed: {e}"));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod exit_work_tests {
+    use super::*;
+
+    /// #88 (SHL-4): `ExitRequested` and then `Exit` both ask for the work; it runs once, at the first.
+    #[test]
+    fn the_exit_work_runs_once_however_often_it_is_asked_for() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let mut ran = 0;
+        assert!(run_once(&flag, || ran += 1));
+        assert!(!run_once(&flag, || ran += 1));
+        assert_eq!(ran, 1);
+    }
+
+    /// #88 (SHL-4): the single-instance plugin releases its lock on `Exit`, so the work has to begin before that: the
+    /// event loop's closure asks for it on `ExitRequested`.
+    #[test]
+    fn the_exit_work_is_asked_for_before_the_plugin_releases_its_lock() {
+        // whitespace-normalised, so line endings and indentation do not matter
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let handler = src.split("fn exit_work(").next().unwrap();
+        assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { exit_work(app);"), "the closure starts the exit work at ExitRequested");
+        assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");
     }
 }
 

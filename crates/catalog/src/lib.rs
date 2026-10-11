@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
+pub mod backup;
 mod migrate;
 mod search;
 mod sync;
@@ -1525,6 +1526,11 @@ impl Catalog {
         // and refuses a catalog from a newer build (finding #12).
         let mut conn = conn;
         schema::migrate(&mut conn, db_path)?;
+        // The files an older build left beside the catalog (.bak1-3, .pre-v<N>) go into catalog-backups\ (#88).
+        let adopted = backup::adopt_old(db_path, chrono::Local::now().naive_local());
+        if adopted > 0 {
+            eprintln!("catalog backups: moved {adopted} older backup file(s) into {}", backup::dir_of(db_path).display());
+        }
 
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
@@ -4114,36 +4120,17 @@ impl Catalog {
 
     // ---------------------------------------------------------------- backup
 
-    /// Rotating backup (`.bak1` newest … `.bak3` oldest) via VACUUM INTO.
-    /// How old the newest backup is (its file's age), or None when there is none yet or its time cannot be read.
-    pub fn newest_backup_age(&self) -> Option<Duration> {
-        let base = self.db_path.as_os_str().to_string_lossy().into_owned();
-        std::fs::metadata(format!("{base}.bak1")).ok()?.modified().ok()?.elapsed().ok()
+    /// Take a backup into `catalog-backups\` next to the catalog (see [`backup`]): a checked, settled copy named by the time
+    /// and `why`, then retention. On a read connection, not the writer: the copy is a snapshot under WAL, so a flag pressed
+    /// meanwhile is written at once instead of waiting for the whole copy. Returns the new file; on a failure nothing older
+    /// is touched (#385, #88).
+    pub fn backup(&self, why: backup::Why) -> Result<PathBuf> {
+        backup::make(&self.reader(), &self.db_path, why, chrono::Local::now().naive_local())
     }
 
-    pub fn backup_rotate(&self) -> Result<()> {
-        let base = self.db_path.as_os_str().to_string_lossy().into_owned();
-        let bak = |n: usize| PathBuf::from(format!("{base}.bak{n}"));
-        // The new copy is made and checked under a name of its own; the generations are shifted only once it is
-        // good, so a full disk or a cut-off run leaves every earlier backup as it was (#385).
-        let fresh = PathBuf::from(format!("{base}.bak-new"));
-        let _ = std::fs::remove_file(&fresh);
-        // On a read connection, not the writer: the copy is a snapshot under WAL, so a flag pressed meanwhile is
-        // written at once instead of waiting for the whole copy.
-        let made = self
-            .reader()
-            .execute("VACUUM INTO ?1", [fresh.to_string_lossy().into_owned()])
-            .map_err(anyhow::Error::from)
-            .and_then(|_| backup_is_whole(&fresh));
-        if let Err(e) = made {
-            let _ = std::fs::remove_file(&fresh);
-            return Err(e);
-        }
-        let _ = std::fs::remove_file(bak(3));
-        let _ = std::fs::rename(bak(2), bak(3));
-        let _ = std::fs::rename(bak(1), bak(2));
-        std::fs::rename(&fresh, bak(1))?;
-        Ok(())
+    /// How old the newest backup is (by its name), or None when there is none yet or its time is ahead of the clock.
+    pub fn newest_backup_age(&self) -> Option<Duration> {
+        backup::newest_age(&self.db_path, chrono::Local::now().naive_local())
     }
 
     /// Remove collection rows that today's rules would never have created.
@@ -5102,21 +5089,6 @@ mod tests {
     }
 }
 
-/// A backup that opens and passes SQLite's own check, and has the tables a catalog has: what a rotation needs before it
-/// lets the copy replace the newest generation.
-fn backup_is_whole(path: &Path) -> Result<()> {
-    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if check != "ok" {
-        anyhow::bail!("the new backup failed its check: {check}");
-    }
-    let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('photos','collections')", [], |r| r.get(0))?;
-    if tables != 2 {
-        anyhow::bail!("the new backup is missing the photos or collections table");
-    }
-    Ok(())
-}
-
 /// Whether a backup taken at startup is due: none yet, or the newest older than `max` (a clock that ran backwards
 /// reads as due too, rather than trusting a date in the future).
 pub fn backup_due(newest_age: Option<Duration>, max: Duration) -> bool {
@@ -5153,11 +5125,11 @@ mod backup_tests {
         let held = cat.lock_conn();
         let c = cat.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(c.backup_rotate().map_err(|e| e.to_string())).unwrap());
+        std::thread::spawn(move || tx.send(c.backup(backup::Why::Exit).map_err(|e| e.to_string())).unwrap());
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("the backup finished while the writer was held");
         drop(held);
-        assert!(got.is_ok(), "{got:?}");
-        assert!(d.join("catalog.slcat.bak1").exists());
+        let made = got.unwrap();
+        assert!(made.exists() && made.starts_with(d.join(backup::DIR_NAME)), "{made:?}");
         drop(cat);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -5168,10 +5140,10 @@ mod backup_tests {
         let d = scratch("whole");
         let junk = d.join("junk");
         std::fs::write(&junk, b"not a database at all, just bytes that are long enough to look like a page").unwrap();
-        assert!(backup_is_whole(&junk).is_err());
+        assert!(backup::verify(&junk).is_err());
         let empty_db = d.join("empty.db");
         rusqlite::Connection::open(&empty_db).unwrap().execute_batch("CREATE TABLE other(x)").unwrap();
-        assert!(backup_is_whole(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
+        assert!(backup::verify(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
