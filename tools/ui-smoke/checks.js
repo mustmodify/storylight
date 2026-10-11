@@ -7045,7 +7045,10 @@
           await settle();
           finish();
           const shown = figOf(30);
-          ok("back to level 2 the shown frame sits a third of the way down the drawer (#730)", !previewViewIsOpen() && near(fracOf(shown), PV_FRAME_FRAC, 0.05), `${fracOf(shown)}`);
+          // a third of the way down, unless the drawer is scrolled to its end: in a tall window the rows after this frame are fewer than two
+          // thirds of the view, so it sits lower (#733)
+          const atEnd = scrollEl().scrollTop >= scrollEl().scrollHeight - scrollEl().clientHeight - 1;
+          ok("back to level 2 the shown frame sits a third of the way down the drawer (#730)", !previewViewIsOpen() && (near(fracOf(shown), PV_FRAME_FRAC, 0.05) || (atEnd && fracOf(shown) > PV_FRAME_FRAC)), `${fracOf(shown)} atEnd ${atEnd}`);
           // spy on the slides to see where each starts
           const starts = new Map();
           const realAnimate = Element.prototype.animate;
@@ -11297,7 +11300,11 @@
         r.open("");
         const n = r.rows().length;
         ok("grid: on a bare slash the options sit in at least two columns", n > 4 && cols() >= 2 && getComputedStyle(list).display === "grid", `${n} rows, ${cols()} columns`);
+        // At most three across, set here: the bare slash has about eight options, so a wide window (7 across) leaves nothing under the
+        // second one to move Down to, and the keys would clamp to the last option (#733). A narrow window already has fewer.
+        if (cols() > 3) list.style.gridTemplateColumns = "repeat(3, minmax(0, 1fr))";
         const perRow = cols();
+        ok("grid: there is a second row to move down to", perRow >= 2 && n > perRow + 1, `${perRow} across, ${n} options`);
         const first = r.rows().find((x) => x.querySelector(".palette-hint"));
         const [nm, hn] = first ? [first.querySelector(".palette-label").getBoundingClientRect(), first.querySelector(".palette-hint").getBoundingClientRect()] : [null, null];
         ok("grid: a block shows the syntax under the name (#694)", !!first && hn.top >= nm.bottom - 1, first ? `${nm.bottom} / ${hn.top}` : "no block with a syntax");
@@ -11332,6 +11339,7 @@
         edgeSel.value = "top";
         edgeSel.dispatchEvent(new Event("change", { bubbles: true }));
       } finally {
+        list.style.gridTemplateColumns = "";
         r.done();
       }
     } catch (e) {
