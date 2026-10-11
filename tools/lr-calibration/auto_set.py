@@ -116,6 +116,27 @@ def main(out):
             if r["kind"] == "auto" and r.get("wb") == "As Shot" and len(r["paths"]) == 1 and not any(w in r["file"] for w in NOT_AUTO):
                 fh.write("\t".join([r["paths"][0], os.path.join(D, r["file"]).replace("\\", "/")] + ["%g" % a for a in r["vals"]]) + "\n")
                 n += 1
+    # Auto WB pairs (#734): per raw, Lightroom's Auto WB + Auto export, one export that shows the as-shot cast (an Auto As Shot one if there is
+    # one, else the default look or zeroed), the Auto WB export's eight sliders, then the scene facts (ISO, f-number, shutter s, local hour).
+    by_raw = {}
+    for r in rows:
+        if r.get("paths") and len(r["paths"]) == 1 and r["kind"] in ("auto", "default", "zero"):
+            by_raw.setdefault(r["paths"][0], []).append(r)
+    npair = 0
+    with open(os.path.join(out, "auto_wb_pairs.tsv"), "w", encoding="utf-8") as fh:
+        for raw, rs in by_raw.items():
+            wb = [r for r in rs if r["kind"] == "auto" and r["wb"] == "Auto"]
+            shot = [r for r in rs if r["wb"] == "As Shot"]
+            if not wb or not shot or any(w in wb[0]["file"] for w in NOT_AUTO):
+                continue
+            shot.sort(key=lambda r: ("auto", "default", "zero").index(r["kind"]))
+            from PIL import Image
+            ex = Image.open(os.path.join(D, wb[0]["file"])).getexif().get_ifd(0x8769)
+            facts = [ex.get(0x8827), float(ex.get(0x829D) or 0), float(ex.get(0x829A) or 0), wb[0]["when"][11:13]]
+            fh.write("\t".join([raw, os.path.join(D, shot[0]["file"]).replace("\\", "/"), os.path.join(D, wb[0]["file"]).replace("\\", "/")]
+                               + ["%g" % a for a in wb[0]["vals"]] + [str(shot[0]["kind"]), wb[0]["temp"] + "/" + wb[0]["tint"]] + [str(f) for f in facts]) + "\n")
+            npair += 1
+    print("Auto WB pairs:", npair)
     kinds = {}
     for r in rows:
         k = (r["kind"], r.get("wb"))

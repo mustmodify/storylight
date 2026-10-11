@@ -168,6 +168,24 @@ on ours 10.73 (the floor; the rest is render differences and lens correction); t
 - **So**: refit the Exposure line and the medians (`-0.24 - 0.30 x`; Contrast 6, Highlights -65, Shadows 55, Whites 6, Blacks -18,
   Vibrance 20, Saturation 4): 11.18 in sample against 11.30 for the shipped constants. A gain of 0.1 dE at most.
 
+## Auto WB measure table (2026-10-11, #734)
+
+`examples/auto_wb.rs` on the 31 raws that have both a Lightroom as-shot export and an Auto WB + Auto export (`auto_set.py` writes the pairs).
+Storylight's Temp and Tint are relative gains, Lightroom's are Kelvin and tint, so each is compared by what it does to the picture: the move
+of the middle 60%'s mean a* and b* from the as-shot cast, and the dE76 of the render against Lightroom's Auto WB export (the Auto WB export's own
+sliders on every render). The estimate is a grey world over the mid-tone, low-chroma pixels (LightCraft's idea) through
+`color::white_balance_for_neutral`.
+
+- **A grey world does not reproduce Lightroom's Auto WB.** Its a* move correlates 0.49 with Lightroom's, its b* move -0.04; the b* moves have
+  the same sign on 17 of 31 photos (chance). Lightroom's moves are larger (mean |b*| 7.7, ours 3.0).
+- **It is worse than leaving the white balance as shot**: mean dE76 to Lightroom's Auto WB export 14.67 with the estimate against 13.75 as shot.
+  Gating on the estimate's confidence (the share of pixels that qualified, 0.15 and over) does not rescue it: 3 of 14 such photos improve.
+- **What Lightroom's Auto WB does, in its own units**: it moves Temp by a median of +50 K but 500 K in either direction (range -4450 to +1400; the
+  big drops are tungsten and stage light taken toward 2850-3250 K), and it sets Tint to 0 on most photos (as-shot tint median +12, Auto median 0).
+- **Twilight**: on _T1A5864 (blue hour) Lightroom's Auto WB moves Temp 5850 to 6750 K, b* by +2.3, and the estimate by -2.0 (the wrong way); neither is a large move.
+- Scene facts per photo (mean chroma of the brightest tenth, top-third blue sky share, mean stops) are in the table; none separates the photos where
+  Lightroom moves a lot from those where it does not (the big moves are the dark indoor and stage frames, ISO 1600 to 12800).
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across
