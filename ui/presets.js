@@ -46,7 +46,7 @@ const AUTO_WORDS = {
   running: (n) => `Auto fix on ${n} photos (see Tasks)`,
   done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
   strength: "Strength",
-  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
+  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
 };
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
