@@ -7,7 +7,7 @@
 //   - a slice a case did not list in `touches` that comes back as a different object (an identity break);
 //   - a result that is not what the case expects, a reconcile rule that does not hold, a sequence that ends wrong;
 //   - the checks themselves not catching a bad transformation (the self-test at the end registers three on purpose).
-const { cases, reconcileCases, sequences, clone, state, eq, is } = require("./cases.js");
+const { cases, reconcileCases, sequences, clone, state, eq, is, stack } = require("./cases.js");
 const S = require("../../ui/state/transforms.js");
 
 const failures = [];
@@ -152,6 +152,14 @@ record("a silent dispatch changes the state and draws nothing", () => {
   is(queued === null, "nothing was scheduled");
   eq(store.drawn().view.library.size, "l");
   eq(draws, []);
+});
+record("a silent dispatch does not run reconcile (the view is not moved to follow the data)", () => {
+  const store = S.createStore({ schedule: () => {}, now: () => 0 });
+  store.dispatch({ type: "library.stack.set", key: "gone" }, { silent: true });
+  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("a", ["e:/x/a1.cr3"])] }, { silent: true });
+  eq(store.getState().view.library.stack, "gone"); // reconcile would have closed it: that stack is not in the list
+  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("a", ["e:/x/a1.cr3"]), stack("b", ["e:/x/b1.cr3"])] });
+  eq(store.getState().view.library.stack, null); // a normal dispatch does
 });
 record("a dispatch of an unknown type throws", () => {
   const store = S.createStore({ schedule: () => {}, now: () => 0 });
