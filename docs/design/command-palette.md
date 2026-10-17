@@ -145,10 +145,12 @@ skip for now). Each row says where it is: `_T1A0234.CR3 · Juniper Picnic 91`,
 Grouped by collection, at most 3 rows per collection then `+N more`, at most
 8 rows in all. Enter on a photo row opens its collection and scrolls to it;
 on a stack row opens the collection and the stack; on a collection row
-opens the collection **with the search kept as a filter** — the collection
-view's session filters (Picks only / Hide rejects) gain a "matches …" entry,
-cleared like them. That is the "screen of results" without a new screen: it
-is the collection you would have landed in, filtered.
+opens the collection **as it is, with no filter** (JW, 2026-10-11, #753: "I was
+searching for a title, found it, so I don't need a filter anymore"; it was
+the search kept as a "matches …" filter, and a filter left from before is
+cleared as the collection opens). Nothing sets the "matches …" filter now; its
+machinery (the chip, `setNameFilter`) stays until JW says whether anything
+should.
 
 A first word that matches no command well (nothing starts with it or has a word starting with it) is a search
 too (#695, JW: "/sun" should show the sunrise and sunset collections): after a short pause (`searchImplicitAfterMs`,
