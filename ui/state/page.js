@@ -54,6 +54,33 @@
     },
   });
 
+  // focusFile: the cursor's file name, as an accessor over view.library.photo (the old loose variable, until VS8). The view holds the
+  // photo's path when it is one of the open stack's frames (what reconcile follows), and the name as given otherwise.
+  Object.defineProperty(window, "focusFile", {
+    configurable: true,
+    get: () => {
+      const p = SL.getState().view.library.photo;
+      if (p == null) return null;
+      try {
+        const f = (loupeFrames || []).find((x) => x.path === p);
+        if (f) return f.filename; // the frame's own name (a real file name is the path's last part; a fixture's need not be)
+      } catch (_) {
+        // before library.js has declared loupeFrames
+      }
+      return String(p).split(/[\/]/).pop();
+    },
+    set: (file) => {
+      let path = file == null ? null : file;
+      try {
+        const f = file == null ? null : (loupeFrames || []).find((x) => x.filename === file);
+        if (f) path = f.path;
+      } catch (_) {
+        // before library.js has declared loupeFrames: the name stands
+      }
+      SL.dispatch({ type: "library.photo.move", path }, { silent: true });
+    },
+  });
+
   // The stored dimensions, the colour labels and the hand scores, the same way: dimsMap, labelMap and handScores are the old objects as
   // views over data.photos[key].dims|label|score. A write through them paints nothing, as before.
   const fieldProxy = (plural, field) => {
