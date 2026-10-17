@@ -32,6 +32,8 @@ pub(crate) const JOURNAL_LIMIT: i64 = 8 * 1024 * 1024;
 struct State {
     /// A write may have happened since the thread last looked.
     wake: bool,
+    /// The thread has taken a wake and is working on it (looking at the log, or checkpointing): it is not asleep yet.
+    working: bool,
     stop: bool,
 }
 
@@ -106,6 +108,15 @@ impl Checkpointer {
         self.pause_ms.store(ms, Relaxed);
     }
 
+    /// The thread is asleep with nothing pending: no wake waiting and none being worked on. A test that wants "nothing more will happen"
+    /// waits for this, not for the counts to hold still: a long checkpoint changes no count while it runs, and a write that arrived
+    /// meanwhile counts a wake the moment it ends (#659).
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        !s.wake && !s.working
+    }
+
     #[cfg(test)]
     pub(crate) fn is_paused(&self) -> bool {
         self.paused.load(Relaxed)
@@ -122,6 +133,7 @@ impl Checkpointer {
         loop {
             {
                 let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                s.working = false;
                 while !s.wake && !s.stop {
                     s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
                 }
@@ -129,6 +141,7 @@ impl Checkpointer {
                     break;
                 }
                 s.wake = false;
+                s.working = true;
             }
             self.wakes.fetch_add(1, Relaxed);
             if self.log_pages() < CHECKPOINT_PAGES {
