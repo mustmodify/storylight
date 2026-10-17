@@ -12542,6 +12542,26 @@
         focusFile = "c.cr3";
         ok("...moving it moves the store's photo", SL.getState().view.library.photo === "E:/x/c.cr3" && focusFile === "c.cr3");
         focusFile = "a.cr3";
+        // the lookup is the collection's, not just the open stack's (Tech Lead, 1306)
+        const other = { key: "lv2", uuid: "u-lv2", is_stack: true, count: 1, start: 0, end: 0, name: "LV2", frames: [{ filename: "z1.cr3", path: "E:/x/zz/z1.cr3" }] };
+        const groupingsWas = groupings;
+        groupings = [g, other];
+        focusFile = "z1.cr3";
+        ok("a name that is not in the open stack, but is in the collection, still becomes its path", SL.getState().view.library.photo === "E:/x/zz/z1.cr3" && focusFile === "z1.cr3", String(SL.getState().view.library.photo));
+        const timingWas = window.Bus.timing.on;
+        window.Bus.timing.on = true;
+        const slogWas = slog, logged = [];
+        slog = (msg, level) => logged.push([level, msg]);
+        try {
+          focusFile = "nobody.cr3";
+        } finally {
+          slog = slogWas;
+        }
+        const warned = logged.some(([level, msg]) => level === "warn" && msg.includes("no frame of the open collection has that name") && msg.includes("nobody.cr3"));
+        window.Bus.timing.on = timingWas;
+        ok("an unknown name gives null, and in dev mode a warning that says so", SL.getState().view.library.photo === null && focusFile === null && warned, JSON.stringify([SL.getState().view.library.photo, warned]));
+        groupings = groupingsWas;
+        focusFile = "a.cr3";
         previewViewOpen("E:/x/b.cr3", g);
         ok("preview-view over it is level 3", level() === 3 && previewViewIsOpen(), String(level()));
         previewViewClose();
