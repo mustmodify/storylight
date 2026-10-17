@@ -108,6 +108,177 @@ const thumbSrc = (path, px = tileDefaultPx()) => {
   return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
 };
 
+// ---- face-aware crops (#758) ---------------------------------------------------------------------------------------
+// Wherever a thumbnail is cropped to fill a box (`object-fit: cover`), the crop window is placed so the eyes in the photo
+// are inside it, then the faces, then the heads, using the detections already stored. The rule is `cropFocus`, one pure
+// function; the rest finds the thumbnails, asks the backend for what is stored, and sets `object-position`. A photo with
+// nothing stored crops as its CSS says, and is looked at again when something arrives.
+
+/// The `object-position` (percent x and y) that keeps what `hints` holds inside the window an `object-fit: cover` crop
+/// leaves, for a picture of aspect `imgAspect` (w/h) in a box of `boxAspect`; null when nothing is cropped on either
+/// axis or the hints give nothing to keep. Never moves the picture out of its box: only the window slides, along the
+/// axis that is cropped. Priority, as many of each as fit: the eyes (largest face first), then the faces (largest first),
+/// then the heads (the top of a person's box).
+function cropFocus(hints, imgAspect, boxAspect) {
+  if (!hints || !(imgAspect > 0) || !(boxAspect > 0)) return null;
+  const horizontal = imgAspect > boxAspect * 1.001; // wider than the box: the sides are cut
+  const vertical = imgAspect < boxAspect / 1.001; // taller than the box: the top and bottom are cut
+  if (!horizontal && !vertical) return null;
+  const axis = horizontal ? 0 : 1;
+  const win = horizontal ? boxAspect / imgAspect : imgAspect / boxAspect; // the visible share of that axis
+  const lo = (b) => b[axis];
+  const hi = (b) => b[axis + 2];
+  const margin = win * 0.15; // some forehead, some cheek around an eye
+  const wanted = [];
+  for (const e of hints.eyes || []) wanted.push([e[axis] - margin, e[axis] + margin]);
+  for (const f of hints.faces || []) wanted.push([lo(f), hi(f)]);
+  for (const p of hints.persons || []) {
+    const top = lo(p), size = hi(p) - lo(p);
+    // vertical crop: the head is at the top of the box; horizontal: the middle of the box stands for the person
+    wanted.push(axis === 1 ? [top, top + Math.min(size, 0.18 * size + 0.02)] : [lo(p) + size / 2 - 0.02, lo(p) + size / 2 + 0.02]);
+  }
+  let from = Infinity, to = -Infinity;
+  for (const [a, b] of wanted) {
+    const nf = Math.min(from, a), nt = Math.max(to, b);
+    if (nt - nf <= win + 1e-9) { from = nf; to = nt; } // fits with what is already kept: keep it too
+  }
+  if (!isFinite(from)) {
+    // not even one thing fits whole (a face taller than the window): centre on the first and largest
+    const first = wanted[0];
+    if (!first) return null;
+    from = first[0]; to = first[1];
+  }
+  const start = Math.min(1 - win, Math.max(0, (from + to) / 2 - win / 2)); // where the window begins, 0..1-win
+  const pct = win >= 1 ? 50 : (start / (1 - win)) * 100;
+  return horizontal ? { x: pct, y: 50 } : { x: 50, y: pct };
+}
+
+const cropHintsOf = new Map(); // path key -> hints, or null when none were stored when last asked (kept for the session)
+const cropAsked = new Set(); // path keys whose answer is in or on its way
+const cropImgs = new Set(); // the thumbnails in the page that crop
+const cropWaiting = new Set(); // the ones held back (invisible) until their hints arrive or CROP_WAIT_MS pass
+const CROP_WAIT_MS = 150;
+let cropAskQueued = false;
+let cropReleaseTimer = null;
+
+/// The path key a `thumb://` address was made for (`thumbSrc`), or null for any other picture.
+function cropKeyOf(src) {
+  const m = /^http:\/\/thumb\.localhost\/\?path=([^&]+)/.exec(src || "");
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch (e) { return null; }
+}
+
+/// Place one thumbnail's crop window (does nothing until it has loaded and has hints).
+function applyCropFocus(img) {
+  const key = cropKeyOf(img.getAttribute("src"));
+  const hints = key && cropHintsOf.get(key);
+  if (!hints || img.dataset.noCropFocus) return;
+  if (getComputedStyle(img).objectFit !== "cover") return;
+  const pos = cropFocus(hints, img.naturalWidth / img.naturalHeight, img.clientWidth / img.clientHeight);
+  img.style.objectPosition = pos ? `${pos.x.toFixed(1)}% ${pos.y.toFixed(1)}%` : "";
+}
+
+/// Show the thumbnails held back (their hints are in, or the wait is over).
+function releaseCropWaiting() {
+  clearTimeout(cropReleaseTimer);
+  cropReleaseTimer = null;
+  for (const img of cropWaiting) {
+    applyCropFocus(img);
+    img.classList.remove("crop-wait");
+  }
+  cropWaiting.clear();
+}
+
+/// Ask the backend, in one batch, for the hints of every tracked thumbnail not asked about yet.
+function askCropHints() {
+  cropAskQueued = false;
+  const keys = [];
+  for (const img of cropImgs) {
+    if (!img.isConnected) { cropImgs.delete(img); cropWaiting.delete(img); continue; }
+    const key = cropKeyOf(img.getAttribute("src"));
+    if (!key || cropAsked.has(key) || keys.includes(key)) continue;
+    if (getComputedStyle(img).objectFit !== "cover") { // shown whole: nothing to place
+      cropImgs.delete(img);
+      img.classList.remove("crop-wait");
+      cropWaiting.delete(img);
+      continue;
+    }
+    keys.push(key);
+  }
+  if (!keys.length) { releaseCropWaiting(); return; }
+  for (const k of keys) cropAsked.add(k);
+  invoke("crop_hints", { paths: keys.slice(0, 400) })
+    .then((found) => {
+      for (const k of keys) cropHintsOf.set(k, (found && found[k]) || null);
+      for (const img of cropImgs) applyCropFocus(img);
+      releaseCropWaiting();
+    })
+    .catch(() => releaseCropWaiting());
+}
+
+function queueCropAsk() {
+  if (cropAskQueued) return;
+  cropAskQueued = true;
+  Promise.resolve().then(askCropHints); // right after the images that were just added, before they have loaded
+}
+
+/// Start watching a thumbnail (an `img` whose address is a `thumb://` one): it is placed when it loads and when hints
+/// arrive. One whose hints are not known yet stays invisible for at most CROP_WAIT_MS, so a face never slides into place
+/// after the picture has been seen.
+function trackCropImg(img) {
+  const key = cropKeyOf(img.getAttribute("src"));
+  if (cropImgs.has(img) || !key) return;
+  cropImgs.add(img);
+  img.addEventListener("load", () => applyCropFocus(img));
+  if (!cropAsked.has(key)) {
+    img.classList.add("crop-wait");
+    cropWaiting.add(img);
+    if (!cropReleaseTimer) cropReleaseTimer = setTimeout(releaseCropWaiting, CROP_WAIT_MS);
+  } else if (cropHintsOf.has(key)) {
+    applyCropFocus(img);
+  }
+  if (img.complete && img.naturalWidth) applyCropFocus(img);
+  queueCropAsk();
+}
+
+// Only the views that draw thumbnails are watched: the grid, Home, the palette and the drawer (which is added to the library
+// view). Pictures shown whole (winnow-view, preview-view, full-view) are not cropped and are skipped when asked about.
+const cropObserver = new MutationObserver((records) => {
+  for (const r of records) {
+    for (const n of r.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === "IMG") trackCropImg(n);
+      else for (const img of n.querySelectorAll("img")) trackCropImg(img);
+    }
+  }
+});
+for (const id of ["view-home", "view-library", "palette"]) {
+  const el = document.getElementById(id);
+  if (el) cropObserver.observe(el, { childList: true, subtree: true });
+}
+// the box changes shape with the window: the window slides again
+let cropResizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(cropResizeTimer);
+  cropResizeTimer = setTimeout(() => { for (const img of cropImgs) applyCropFocus(img); }, 150);
+});
+// A photo's detections arrived (the quality pass's per-photo fact, or its done fact): ask again for the thumbnails of that
+// photo (of that collection, on done) that had none. There is no clock: nothing is asked twice otherwise.
+function cropHintsArrived(collection, filenames) {
+  const prefix = pathKey(collection) + "/";
+  const wanted = filenames ? new Set(filenames.map((f) => pathKey(prefix + f))) : null;
+  for (const k of [...cropAsked]) {
+    if (cropHintsOf.get(k) || !k.startsWith(prefix) || (wanted && !wanted.has(k))) continue;
+    cropAsked.delete(k);
+  }
+  queueCropAsk();
+}
+if (window.Bus) window.Bus.on("quality/ranked", (p) => {
+  if (!p || !p.collection) return;
+  if (p.frames) cropHintsArrived(p.collection, Object.keys(p.frames));
+  else if (p.done) cropHintsArrived(p.collection, null);
+});
+
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
 /// a new render is a new address and the webview's per-address image cache cannot hold the old one.
 const renderTicks = new Map();
