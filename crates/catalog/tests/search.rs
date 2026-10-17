@@ -139,7 +139,7 @@ fn a_collection_hit_carries_what_its_palette_tile_shows() {
     assert_eq!((f.photos, f.stacks, f.first_at), (3, 1, Some(1_000)), "{f:?}");
     assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/a.cr3"), "with no chosen cover it is the earliest photo");
 
-    cat.set_cover("e:/p/witchy", Some("e:/p/witchy/c.cr3")).unwrap();
+    cat.collection_set_cover("e:/p/witchy", Some("e:/p/witchy/c.cr3")).unwrap();
     let hits = cat.search("witchy", 20).unwrap();
     let f = hits.iter().find(|h| h.name == "Witchy Vibe Test Shoot 1").unwrap().facts.clone().unwrap();
     assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/c.cr3"), "a chosen cover wins");
