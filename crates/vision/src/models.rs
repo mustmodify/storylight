@@ -121,6 +121,24 @@ pub const MODELS: &[Model] = &[
     },
 ];
 
+/// The two eye models are exported locally (`export-face-mesh.py`), so they are not downloads and not in
+/// [`MODELS`]; their hashes are the ones in MODELS.md.
+const LOCAL_EXPORTS: &[(&str, &str)] = &[
+    ("facemesh_v2.onnx", "8588aa2d432edbc171e8fcdb53d89282bdb63289ce915a2f4d2ed49f97a4b15f"),
+    ("blendshapes_v2.onnx", "bdd004c0a947fe7a868def3f0c64149fe04a899c75da880624e84293c6581078"),
+];
+
+/// The sha256 the model file called `name` must have wherever it is found (#371), or `None` for a file the app
+/// does not know. MODELS.md lists the same values.
+pub fn known_sha256(name: &str) -> Option<&'static str> {
+    MODELS
+        .iter()
+        .flat_map(|m| m.files)
+        .find(|f| f.name == name)
+        .map(|f| f.sha256)
+        .or_else(|| LOCAL_EXPORTS.iter().find(|(n, _)| *n == name).map(|(_, h)| *h))
+}
+
 pub fn find(id: &str) -> Option<&'static Model> {
     MODELS.iter().find(|m| m.id == id)
 }
