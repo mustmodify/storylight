@@ -133,7 +133,8 @@ then only checks `enabled` and passes the reply on.
    with cause `order`), `stack.cover.set` (pin/unpin, fact `collection.cover.changed`) and
    `stack.reset` (Reset to
    drafts — the whole collection's stacks recorded, so one undo brings every
-   kept stack back; the legacy merge/split rule rows it clears are not restored).
+   kept stack back; the legacy merge/split rule rows it clears are not restored, nor is the user's order of the loose
+   photos: audit LIB-77, LOW). Its re-cluster is a registered task, "Re-grouping <collection>" (#458).
    The dead merge/split commands (#43) are deleted. Bus health: drops and slow
    deliveries are counted (`Bus::stats`) and the health monitor logs + publishes
    `bus/warning` when they rise.

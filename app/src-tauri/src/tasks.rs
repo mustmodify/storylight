@@ -773,6 +773,23 @@ where
     run_job_task(spec, move |_| f()).await
 }
 
+/// Run `f` on this thread as a registered task: the Tasks panel shows it while it runs and how it ended. For work that already
+/// has a thread of its own and is not throttled (an action the user is waiting on), like Reset to drafts' re-cluster (#458);
+/// [`run_job`] is the one for work started from async code. A panic in `f` is recorded by the task's drop.
+pub fn run_registered<T>(spec: &Spec, f: impl FnOnce(u64) -> Result<T, String>, note: impl FnOnce(&T) -> String) -> Result<T, String> {
+    let active = Active::start(spec);
+    match f(active.id()) {
+        Ok(v) => {
+            active.finish(&note(&v));
+            Ok(v)
+        }
+        Err(e) => {
+            active.fail(&e);
+            Err(e)
+        }
+    }
+}
+
 /// As [`run_job`], handing the closure the task's id, so a long pass can report
 /// [`progress`] and call [`throttle_for_item`] per item.
 pub async fn run_job_task<T, F>(spec: Spec, f: F) -> Result<T, String>
@@ -1323,6 +1340,29 @@ mod progress_tests {
         let id = early.id();
         drop(early);
         assert_eq!(detail(id), ("error".to_string(), "cancelled".to_string()), "a plain drop is still a cancel");
+    }
+
+    /// #458: a re-cluster run through `run_registered` is a task in the panel while it runs, and ends done or failed with its
+    /// detail.
+    #[test]
+    fn a_registered_run_shows_in_the_task_list_while_it_runs_and_records_how_it_ended() {
+        let spec = Spec { kind: "grouping", label: "Re-grouping a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0 };
+        let state_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail));
+        let mut seen = None;
+        let r = run_registered(&spec, |id| {
+            seen = state_of(id);
+            Ok(7)
+        }, |n| format!("{n} groups"));
+        assert_eq!(r, Ok(7));
+        assert_eq!(seen.map(|s| s.0), Some("running".to_string()), "it is in the list while it runs");
+        let done = list().into_iter().rev().find(|t| t.label == "Re-grouping a registered run").unwrap();
+        assert_eq!((done.state.as_str(), done.detail.as_str()), ("done", "7 groups"));
+
+        let failing = Spec { label: "Re-grouping a failing run".into(), ..spec };
+        let r: Result<u8, String> = run_registered(&failing, |_| Err("the folder is gone".to_string()), |_| String::new());
+        assert_eq!(r, Err("the folder is gone".to_string()));
+        let failed = list().into_iter().rev().find(|t| t.label == "Re-grouping a failing run").unwrap();
+        assert_eq!((failed.state.as_str(), failed.detail.as_str()), ("error", "the folder is gone"));
     }
 
     /// #760: a job that panics fails its task with the panic's message (and logs it), not with a bare "panicked".

@@ -44,6 +44,11 @@ The grouping scan is a **by-product** of opening a collection, not the thing
 the user asked for — so it is a chore even though an action started it. (This
 will get sticky: some day a user will explicitly ask for a scan and mean it.
 Revisit the taxonomy then rather than pretending it is already settled.)
+**Reset to drafts is that day** (#458). Its re-cluster is run as an **action**: the user asked for it and the reply waits for
+it, so it is registered as a task ("Re-grouping <collection>", kind `grouping`, class action: the Tasks panel shows it and how
+it ended, and the throttle never holds it). It is not pausable by `control/pause`, because that exists so an action can be
+served ahead of a chore, and this is the action. Tech Lead ruled 2026-10-11: an action, because the user waits on it, and
+pausing it would only make them wait longer; partial stacks would flash a half-made grouping.
 
 Three rules follow. None was satisfied on 2026-08-09; since then the scan is
 pausable (the `control/pause` bus message — see "The message bus" below — sent
