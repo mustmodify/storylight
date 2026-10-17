@@ -217,6 +217,8 @@ fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
         initiated_at: t.initiated_at,
         ok: t.ok,
         size: t.size.map(|n| n as i64),
+        lane: t.lane.clone(),
+        ahead: t.ahead as i64,
         stamps: log_events.into_iter().map(|e| StampRow { log_event: e.name.to_string(), at: e.at }).collect(),
     }
 }

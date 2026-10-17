@@ -11,7 +11,7 @@
 //! pass, an import) — never per-frame spam.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -451,6 +451,28 @@ static RED_WAITERS: [std::sync::atomic::AtomicUsize; 4] = [
     std::sync::atomic::AtomicUsize::new(0),
 ];
 
+/// The same waiters as [`RED_WAITERS`], counted with a peak for the Efficiency tab's "Waiting in line" (#765).
+fn red_lines() -> &'static [Arc<storylight_bus::Gauge>; 4] {
+    static LINES: OnceLock<[Arc<storylight_bus::Gauge>; 4]> = OnceLock::new();
+    LINES.get_or_init(|| std::array::from_fn(|_| Arc::new(storylight_bus::Gauge::default())))
+}
+
+/// Let the bus report how many chores wait at red for each resource, with its own queues (#765). Call once at startup.
+pub fn adopt_throttle_gauges() {
+    for r in RESOURCES {
+        storylight_bus::bus().adopt_gauge(&format!("throttle:{}", resource_name(r)), red_lines()[slot(r)].clone());
+    }
+}
+
+fn resource_name(r: Resource) -> &'static str {
+    match r {
+        Resource::IndexCpu => "indexing",
+        Resource::GpuDecode => "decode",
+        Resource::CatalogWrite => "catalog writes",
+        Resource::Io => "disk",
+    }
+}
+
 /// Holds a slot in [`RED_WAITERS`] while a chore waits at red; Drop releases it
 /// (including on a panic unwinding through the throttle).
 struct RedWaiter(usize);
@@ -458,12 +480,14 @@ impl RedWaiter {
     fn new(r: Resource) -> Self {
         let i = slot(r);
         RED_WAITERS[i].fetch_add(1, Relaxed);
+        red_lines()[i].join();
         RedWaiter(i)
     }
 }
 impl Drop for RedWaiter {
     fn drop(&mut self) {
         RED_WAITERS[self.0].fetch_sub(1, Relaxed);
+        red_lines()[self.0].leave();
     }
 }
 

@@ -127,26 +127,26 @@ pub struct BusStats {
 /// How many messages are waiting in one queue (the one being handled counts: it is still ahead of whoever joins), and the most
 /// there were since the peak was last read (#765). Two atomic operations per message.
 #[derive(Default)]
-struct Gauge {
+pub struct Gauge {
     depth: AtomicUsize,
     peak: AtomicUsize,
 }
 
 impl Gauge {
     /// A message joins the queue: how many were ahead of it.
-    fn join(&self) -> usize {
+    pub fn join(&self) -> usize {
         let now = self.depth.fetch_add(1, Relaxed) + 1;
         self.peak.fetch_max(now, Relaxed);
         now - 1
     }
 
     /// A message is done with the queue.
-    fn leave(&self) {
+    pub fn leave(&self) {
         self.depth.fetch_sub(1, Relaxed);
     }
 
     /// (depth now, peak since the last reset); `reset` starts the peak again from the depth now.
-    fn read(&self, reset: bool) -> (usize, usize) {
+    pub fn read(&self, reset: bool) -> (usize, usize) {
         let depth = self.depth.load(Relaxed);
         let peak = self.peak.load(Relaxed).max(depth);
         if reset {
@@ -744,6 +744,12 @@ impl Bus {
             v.push(sub);
         }
         Subscription { id, subs: Arc::downgrade(&self.subs) }
+    }
+
+    /// Count a queue the bus does not own (the window bridge's outbox, the throttle's waiters) with the bus's own, under `name`, so
+    /// [`Bus::queue_depths`] reports it too (#765).
+    pub fn adopt_gauge(&self, name: &str, gauge: Arc<Gauge>) {
+        self.lanes.lock().unwrap_or_else(|p| p.into_inner()).push((name.into(), gauge));
     }
 
     /// How many messages are waiting in each queue the bus owns: the dispatcher's, and every request lane's (#765). With `reset`,

@@ -291,6 +291,9 @@ function renderDevLongFrames() {
 /// A queue's name for people: the bus's own line, or one request lane's (#765).
 function devQueueLabel(name) {
   if (name === "dispatcher") return "Announcements waiting to be delivered (the bus)";
+  if (name === "window bridge") return "Messages waiting to be sent to the window";
+  if (name === "catalog writer") return "Commands waiting for the catalog's one writer";
+  if (name.startsWith("throttle:")) return `Background jobs held back at red (${name.slice(9)})`;
   if (name.startsWith("lane:")) return `Requests waiting for ${name.slice(5)}`;
   return name;
 }
@@ -332,6 +335,19 @@ function drawDevQueues(host) {
   });
 }
 
+/// The five slowest requests in the window, with the line each waited in and how many were ahead of it (#765).
+function devSlowest(d) {
+  const e2e = (r) => r.values["end to end"];
+  const top = d.requests.filter((r) => e2e(r) != null).sort((a, b) => e2e(b) - e2e(a)).slice(0, 5);
+  if (!top.length) return `<tr><td colspan="3" class="dev-empty">None yet.</td></tr>`;
+  return top
+    .map((r) => {
+      const place = r.lane == null || r.ahead == null ? "-" : `${esc(devQueueLabel(r.lane))}: ${r.ahead === 0 ? "first in line" : `${r.ahead + 1}${["th", "st", "nd", "rd"][(r.ahead + 1) % 100 > 10 && (r.ahead + 1) % 100 < 14 ? 0 : (r.ahead + 1) % 10 < 4 ? (r.ahead + 1) % 10 : 0]} in line`}`;
+      return `<tr data-slow="${esc(r.id)}"><td>${esc(r.command)}</td><td>${devMs(e2e(r))}</td><td>${place}</td></tr>`;
+    })
+    .join("");
+}
+
 const devMs = (v) => (v == null ? "-" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
 
 function renderDevEff() {
@@ -354,6 +370,7 @@ function renderDevEff() {
       <button type="button" class="icon-btn" data-eff-clear>Clear timings</button>
       <span data-eff-note class="dev-store"></span>
     </div>
+    <table data-eff-slow><tr><th>Slowest requests</th><th>End to end (ms)</th><th>Waited in line</th></tr>${devSlowest(d)}</table>
     <table data-eff-table><tr><th>Span or hop (ms)</th><th>Count</th><th>Median</th><th>95th</th><th>Worst</th></tr>${rows}</table>
     <p class="dev-empty" data-eff-empty ${d.count ? "hidden" : ""}>No timings yet. Turn on dev mode, use the app, then Refresh.</p>
     <div class="dev-eff-graphs">

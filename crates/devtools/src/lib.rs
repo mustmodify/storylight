@@ -388,7 +388,9 @@ CREATE TABLE IF NOT EXISTS commands (
     origin       TEXT NOT NULL,
     initiated_at REAL NOT NULL,
     ok           INTEGER NOT NULL,
-    size         INTEGER
+    size         INTEGER,
+    lane         TEXT,
+    ahead        INTEGER
 );
 CREATE TABLE IF NOT EXISTS stamps (
     id    TEXT NOT NULL REFERENCES commands(id),
@@ -493,6 +495,20 @@ CREATE TABLE IF NOT EXISTS lease_runs (
 
 /// A store whose `leases` table lacks `column` gets it (`cold` defaults to
 /// cold, the safe side; `capped` to not capped), so its rows keep working.
+/// A store made before #765 has no `lane` and `ahead` on its commands: add them (the old rows keep NULL).
+fn add_commands_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), String> {
+    let mut st = conn.prepare("PRAGMA table_info(commands)").map_err(|e| e.to_string())?;
+    let names: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
+    if names.iter().any(|n| n == column) {
+        return Ok(());
+    }
+    // Another session may add it between the look and the ALTER: that is fine.
+    match conn.execute_batch(&format!("ALTER TABLE commands ADD COLUMN {column} {ddl};")) {
+        Err(e) if !e.to_string().contains("duplicate column") => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn add_lease_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), String> {
     let has = |c: &Connection| -> Result<bool, String> {
         let sql: String = c
@@ -559,6 +575,9 @@ pub struct CommandRow {
     pub initiated_at: f64,
     pub ok: bool,
     pub size: Option<i64>,
+    /// The request lane it waited in, and how many were ahead of it there (#765).
+    pub lane: String,
+    pub ahead: i64,
     pub stamps: Vec<StampRow>,
 }
 
@@ -573,8 +592,8 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
     for r in rows {
         tx.execute("DELETE FROM stamps WHERE id=?1", [&r.id]).map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size) VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size],
+            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size, lane, ahead) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size, r.lane, r.ahead],
         )
         .map_err(|e| e.to_string())?;
         for st in &r.stamps {
@@ -672,6 +691,8 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
     conn.execute_batch(LEASE_RUNS_TABLE).map_err(|e| e.to_string())?;
     upgrade_leases(&conn)?;
+    add_commands_column(&conn, "lane", "TEXT")?;
+    add_commands_column(&conn, "ahead", "INTEGER")?;
     add_lease_column(&conn, "cold", "INTEGER NOT NULL DEFAULT 1")?;
     add_lease_column(&conn, "capped", "INTEGER NOT NULL DEFAULT 0")?;
     // #721: a JW lease (the green worktree's, or asked for with `for_jw`) goes first and the dev holders in its way yield;
@@ -4560,6 +4581,33 @@ mod tests {
         );
     }
 
+    /// #765: a store made before `lane` and `ahead` existed gains the columns when it is opened, and keeps its old rows.
+    #[test]
+    fn an_old_store_gains_the_lane_and_ahead_columns() {
+        let dir = std::env::temp_dir().join(format!("sl-oldstore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE commands (id TEXT PRIMARY KEY, command TEXT NOT NULL, origin TEXT NOT NULL, initiated_at REAL NOT NULL, ok INTEGER NOT NULL, size INTEGER);
+                 INSERT INTO commands VALUES ('old','stack.set','frontend',1.0,1,NULL);",
+            )
+            .unwrap();
+        }
+        write_timings(&db, &[timing_row("new", "stack.set", 2.0)]).unwrap();
+        let conn = open(&db).unwrap();
+        let got: Vec<(String, Option<String>, Option<i64>)> = conn
+            .prepare("SELECT id, lane, ahead FROM commands ORDER BY initiated_at")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(got, vec![("old".into(), None, None), ("new".into(), Some("lane:stack.set".into()), Some(2))]);
+    }
+
     #[test]
     fn queue_samples_are_written_reported_by_queue_and_purged_and_cleared() {
         let dir = std::env::temp_dir().join(format!("sl-queues-{}", std::process::id()));
@@ -4619,6 +4667,8 @@ mod tests {
             initiated_at: at,
             ok: true,
             size: Some(3),
+            lane: "lane:stack.set".into(),
+            ahead: 2,
             stamps: vec![st("initiated", at), st("applied", at + 0.02)],
         }
     }
