@@ -24,7 +24,7 @@
         size: "m",
         sort: { collection: "time", stack: "time" },
         flagFilter: "all",
-        winnow: null,
+        winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null,
         scroll: { grid: 0, column: 0, frames: 0 },
@@ -141,6 +141,11 @@
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));
+
+  // --- view: winnow-view ---
+  /// The whole winnow state replaced (opening it for a stack makes a fresh one), or a few of its keys changed.
+  def("winnow.state.set", (v, d, { state }) => same(lib(v, { winnow: Object.assign({ on: false, page: 0, pass: 1, id: null, title: "", details: false }, state) }), d));
+  def("winnow.state.patch", (v, d, { patch }) => same(lib(v, { winnow: with_(v.library.winnow, patch) }), d));
 
   // --- view: the palette ---
   def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));

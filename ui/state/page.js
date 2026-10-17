@@ -81,6 +81,27 @@
     },
   });
 
+  // winnowState: winnow-view's state, as an object over view.library.winnow (a write to a key is a patch, an assignment replaces it); the
+  // old loose variable, until VS8.
+  const wAt = (k) => SL.getState().view.library.winnow[k];
+  const winnowProxy = new Proxy(
+    {},
+    {
+      get: (_, k) => wAt(k),
+      set: (_, k, v) => (SL.dispatch({ type: "winnow.state.patch", patch: { [k]: v } }, { silent: true }), true),
+      has: (_, k) => k in SL.getState().view.library.winnow,
+      ownKeys: () => Object.keys(SL.getState().view.library.winnow),
+      getOwnPropertyDescriptor: (_, k) => (k in SL.getState().view.library.winnow ? { value: wAt(k), enumerable: true, configurable: true, writable: true } : undefined),
+    }
+  );
+  Object.defineProperty(window, "winnowState", {
+    configurable: true,
+    get: () => winnowProxy,
+    set: (state) => {
+      SL.dispatch({ type: "winnow.state.set", state }, { silent: true });
+    },
+  });
+
   // The stored dimensions, the colour labels and the hand scores, the same way: dimsMap, labelMap and handScores are the old objects as
   // views over data.photos[key].dims|label|score. A write through them paints nothing, as before.
   const fieldProxy = (plural, field) => {
