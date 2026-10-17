@@ -7346,7 +7346,8 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let (w, h) = (6000u32, 4000u32); // 24 MP
+        // The window at its 24 MP cap, and the working image of a 45 MP raw (11.6 MP: what a slider drag in fit view re-runs).
+        for (w, h) in [(6000u32, 4000u32), (4096u32, 2732u32)] {
         let make = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("timing"),
@@ -7362,15 +7363,19 @@ mod tests {
         let src = make(wgpu::TextureUsages::TEXTURE_BINDING);
         let dst = make(wgpu::TextureUsages::STORAGE_BINDING);
         let pass = DenoisePass::new(&device);
-        for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
-            pass.run(&device, &queue, &src, &dst, amounts, 1.0, &noise::NoiseTable::default()); // warm up
-            device.poll(wgpu::PollType::Wait).unwrap();
-            let t = Instant::now();
-            for _ in 0..5 {
-                pass.run(&device, &queue, &src, &dst, amounts, 1.0, &noise::NoiseTable::default());
+        // An ordinary photo, and a noisy one (shadows at 0.018, like _T1A7296): the noisy one also runs the wide colour rings.
+        for (name, table) in [("ordinary", noise::NoiseTable::default()), ("noisy", noise::NoiseTable { spread: [0.018; 8] })] {
+            for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
+                pass.run(&device, &queue, &src, &dst, amounts, 1.0, &table); // warm up
+                device.poll(wgpu::PollType::Wait).unwrap();
+                let t = Instant::now();
+                for _ in 0..5 {
+                    pass.run(&device, &queue, &src, &dst, amounts, 1.0, &table);
+                }
+                device.poll(wgpu::PollType::Wait).unwrap();
+                eprintln!("denoise {name} {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
             }
-            device.poll(wgpu::PollType::Wait).unwrap();
-            eprintln!("denoise {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
+        }
         }
     }
 

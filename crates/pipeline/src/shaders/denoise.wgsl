@@ -105,6 +105,16 @@ fn spread_at(s: f32) -> f32 {
     return band_spread(7);
 }
 
+// How much more noise the photo has in its darkest bands than an ordinary frame: 0 for a clean frame (the colour filter is
+// exactly as calibrated), up to 1 for one like JW's _T1A7296 (ISO 10000, shadows at about twice the ordinary spread and more).
+// Its colour filter then accepts neighbours of a much wider range of colours as "the same surface" (5 times the tolerance at 1):
+// wider RINGS (9 and 17 photosites, 100 taps) did not help at all (colour speckle .0182 -> .0189 on _T1A7296) and cost nothing
+// measurable; the tolerance did (.0182 -> .0080).
+fn chroma_gate() -> f32 {
+    let dark = (np.spread0.x + np.spread0.y + np.spread0.z) / 3.0;
+    return clamp((dark - 0.008) / 0.012, 0.0, 1.0);
+}
+
 // The colour filter's tolerance for the brightness of "the same surface" at
 // brightness `s`, in this texture's texels (a texel holding `site` photosites
 // carries 1/site of a photosite's noise).
@@ -143,7 +153,7 @@ fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, apart: f32) -> vec3<f32>
     // and a difference of two neighbours' ratios has more than that), which in
     // the shadows of a noisy frame is far more than the 0.5 that is enough in
     // the lights. Five of those, never less than 0.5.
-    let tol = max(0.5, 10.0 * max(spread_at(sc), BASE_SPREAD) / (np.site.x * sc));
+    let tol = max(0.5, 10.0 * max(spread_at(sc), BASE_SPREAD) / (np.site.x * sc)) * (1.0 + 4.0 * chroma_gate());
     let site = np.site.x;
     let step = max(i32(round(apart / site)), 1);
     let grain = 2.0 * grain_at(sc);
