@@ -3631,6 +3631,8 @@ function reorderOpenDrawer() {
   probeDrawerAspects(newPanel);
   layoutDrawer();
   if (scrollEl) scrollEl.scrollTop = st;
+  // At level 3 the frame on show keeps its place in the column: a third of the way down, as when it opened (#741, #730).
+  if (previewViewIsOpen()) scrollFrameColumnTo(previewView.path, PV_FRAME_FRAC);
 }
 
 // Subscribe once: the backend publishes quality/ranked when a collection's scores
