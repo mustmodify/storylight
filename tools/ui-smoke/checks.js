@@ -7219,7 +7219,35 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows only the name and the close button", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none");
+        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector(".size-picker")).display === "none");
+        {
+          // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
+          const dg = () => drawer().querySelector(".frame-grid");
+          const files = () => [...dg().querySelectorAll("figure")].map((f) => f.dataset.file).join();
+          const lastFig = [...dg().querySelectorAll("figure")].at(-1);
+          const keep = { flag: flagMap[pathKey(lastFig.dataset.path)], key: sortKeys.stack };
+          flagMap[pathKey(lastFig.dataset.path)] = 1; // the last frame is picked: sorted by flag it comes first
+          sortKeys.stack = "time";
+          const before = files();
+          const shownPath = previewView.path;
+          const menu = drawer().querySelector("#menu-sort-stack");
+          const sortRect = R(menu), nameRect = R(drawer().querySelector(".loupe-title")), closeRect = R(drawer().querySelector('[data-act="back"]'));
+          ok("at level 3 the Sort button is under the stack's name row, and on the column's side of the close button", sortRect.top >= nameRect.bottom - 1 && sortRect.right <= closeRect.right + 1, JSON.stringify([sortRect, nameRect, closeRect]));
+          menu.click();
+          const cardRect = R(drawer().querySelector("#card-sort-stack"));
+          ok("level 3: the open Sort card is on screen", cardRect.width > 50 && cardRect.left >= 0 && cardRect.right <= innerWidth && cardRect.bottom <= innerHeight, JSON.stringify(cardRect));
+          const radio = drawer().querySelector('#card-sort-stack [data-sort="flag"]');
+          radio.checked = true;
+          radio.dispatchEvent(new Event("change", { bubbles: true }));
+          await wait(80);
+          ok("level 3: choosing Flag in the column's Sort re-sorts the frames in place", sortKeys.stack === "flag" && files() !== before && files().split(",")[0] === lastFig.dataset.file, `${before} -> ${files()}`);
+          ok("...the preview stays open on the same frame", previewViewIsOpen() && previewView.path === shownPath);
+          const shownFig = frameFigureOf(shownPath), box = drawer().querySelector(".loupe-scroll").getBoundingClientRect(), sr = shownFig && R(shownFig);
+          ok("...and that frame is in view in the column", !!sr && sr.top >= box.top - 1 && sr.bottom <= box.bottom + 1, JSON.stringify([sr, box.top, box.bottom]));
+          press("Escape");
+          if (keep.flag === undefined) delete flagMap[pathKey(lastFig.dataset.path)]; else flagMap[pathKey(lastFig.dataset.path)] = keep.flag;
+          sortKeys.stack = keep.key;
+        }
         ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
         // the column's shapes (#722): a horizontal frame fills it, neighbouring verticals share a row, a lone vertical sits at half
         {
