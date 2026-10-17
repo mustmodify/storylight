@@ -6,6 +6,10 @@
 //! Exists because v3 rewrites every stored path and v4 adds an id to every
 //! addressable row: both are the kind of migration you want to have already
 //! watched run against real data before it runs against the only copy.
+//!
+//! The copy is made with SQLite itself (`VACUUM INTO`, a consistent snapshot even with the app open and its WAL
+//! half-written); the original is only read. Every table that exists before or after is compared, so a table a
+//! migration drops is listed, and the meta keys a migration writes are printed (#402).
 
 use std::collections::BTreeMap;
 
@@ -55,6 +59,22 @@ fn backslashes(conn: &Connection) -> Result<Vec<(String, i64)>> {
     Ok(out)
 }
 
+/// The meta table as key -> value, so the keys a migration wrote can be shown.
+fn meta(conn: &Connection) -> BTreeMap<String, String> {
+    let Ok(mut st) = conn.prepare("SELECT key, value FROM meta") else { return BTreeMap::new() };
+    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1).unwrap_or_default())))
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+}
+
+fn after_meta_has(conn: &Connection, key: &str) -> bool {
+    conn.query_row("SELECT count(*) FROM meta WHERE key=?1", [key], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+}
+
+/// A table a migration drops on purpose, and the version that drops it: its rows moved elsewhere (v14 turns
+/// `pile_members` into `entries`), so its going is not a loss. Any other table that disappears is.
+const DROPPED_ON_PURPOSE: &[(&str, i64)] = &[("pile_members", 14)];
+
 fn version(conn: &Connection) -> i64 {
     conn.query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| {
         r.get::<_, String>(0)
@@ -72,21 +92,17 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let copy = dir.join("catalog.slcat");
 
-    // Copy the settled database plus its WAL, so the rehearsal sees exactly
-    // what the app would see.
-    std::fs::copy(&src, &copy)?;
-    for suffix in ["-wal", "-shm"] {
-        let mut from = src.clone().into_os_string();
-        from.push(suffix);
-        let mut to = copy.clone().into_os_string();
-        to.push(suffix);
-        let _ = std::fs::copy(std::path::PathBuf::from(from), std::path::PathBuf::from(to));
+    // A consistent snapshot through SQLite, WAL included, however the app is writing at the moment.
+    {
+        let from = Connection::open_with_flags(&src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        from.execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])?;
     }
 
     let before_conn = Connection::open(&copy)?;
     let before_version = version(&before_conn);
     let before = census(&before_conn)?;
     let before_slashes = backslashes(&before_conn)?;
+    let before_meta = meta(&before_conn);
     drop(before_conn);
 
     println!("BEFORE  schema v{before_version}");
@@ -109,18 +125,41 @@ fn main() -> Result<()> {
 
     println!("\nAFTER   schema v{after_version}");
     let mut lost = false;
-    for (t, n) in &after {
-        let was = before.get(t).copied().unwrap_or(0);
-        let mark = if *n < was {
+    let tables: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for t in tables {
+        let was = before.get(t).copied();
+        let Some(n) = after.get(t).copied() else {
+            // The table is gone. Fine when a migration this catalog crossed drops it on purpose; a loss otherwise.
+            let on_purpose = DROPPED_ON_PURPOSE.iter().any(|(name, v)| name == t && before_version < *v && *v <= after_version);
+            if !on_purpose {
+                lost = true;
+            }
+            let mark = if on_purpose { "  (dropped by a migration, on purpose)" } else { "  <-- TABLE LOST" };
+            println!("  {t:<16} {} -> (gone){mark}", was.unwrap_or(0));
+            continue;
+        };
+        let was = was.unwrap_or(0);
+        // v14 deletes, on purpose, the piles that lost every member to another pile.
+        let v14_piles = t == "piles" && before_version < 14 && after_meta_has(&after_conn, "v14_dropped_memberships");
+        let mark = if n < was && v14_piles {
+            "  (v14 deletes piles whose members all went to another pile)"
+        } else if n < was {
             lost = true;
             "  <-- ROWS LOST"
-        } else if *n > was {
+        } else if n > was {
             "  (new)"
         } else {
             ""
         };
         println!("  {t:<16} {was} -> {n}{mark}");
     }
+    let after_meta = meta(&after_conn);
+    let written: Vec<String> = after_meta
+        .iter()
+        .filter(|(k, v)| before_meta.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k} = {}", if v.len() > 60 { format!("{}…", &v[..60]) } else { v.clone() }))
+        .collect();
+    println!("  meta keys the migrations wrote or changed: {written:#?}");
     println!("  columns still holding a backslash: {after_slashes:?}");
 
     // Spot-check the two things the migrations promise.
