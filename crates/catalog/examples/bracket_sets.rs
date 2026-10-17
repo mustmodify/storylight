@@ -18,7 +18,7 @@ use storylight_library as lib;
 
 fn main() -> anyhow::Result<()> {
     let copy = std::env::args().nth(1).expect("usage: bracket_sets <catalog copy>");
-    let (cat, _) = Catalog::open_at(Path::new(&copy), None, None)?;
+    let (cat, _) = Catalog::open_copy(Path::new(&copy))?;
     let mut rows: Vec<(String, String)> = Vec::new();
     for (dir, name, ..) in cat.collections()? {
         let prefix = ing::pathkey::dir_prefix(&dir);
