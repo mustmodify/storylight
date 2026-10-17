@@ -5,7 +5,7 @@
 // touches them. They are not in the Lightroom sidecar.
 
 /// pathKey -> the score, 0 to 4.3 (no entry: the measured score stands).
-let handScores = {};
+const handScores = SL.scoreProxy; // data.photos[key].score in the store; this is the old object as a view over it
 
 /// The most a hand score can be: the best-of-stack scale is 0 to 4, and a hand score may sit a little above it.
 const HAND_SCORE_MAX = 4.3;
@@ -43,7 +43,7 @@ function loadScores(dir, here) {
   return invoke("library_scores", { dir })
     .then((m) => {
       if (here && !here()) return;
-      handScores = { ...(here ? {} : handScores), ...(m || {}) };
+      SL.dispatch({ type: "fact/scores.loaded", scores: m || {}, replace: !!here });
       repaintForScores(Object.keys(m || {}));
     })
     .catch(() => {});
