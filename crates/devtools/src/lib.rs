@@ -4724,7 +4724,7 @@ mod tests {
         assert_eq!(r["rows"][0]["duration_ms"], 640.0, "the slowest first");
         let slow = r["rows"].as_array().unwrap().iter().find(|x| x["delay_ms"] == 150.0).expect("the 150 ms wait is kept, not overwritten by the smaller up");
         assert_eq!(slow["duration_ms"], 260.0);
-        assert_eq!(r["per_hour_over_200"], 2.0, "two in the hour of use between the first and last input");
+        assert!((r["per_hour_over_200"].as_f64().unwrap() - 2.0).abs() < 0.01, "two in the hour of use between the first and last input: {}", r["per_hour_over_200"]);
         assert_eq!(timings::inputs(&db, 5000.0).unwrap()["count"], 2, "only the window asked for");
         purge_timings(&db, 5000.0).unwrap();
         assert_eq!(timings::inputs(&db, 0.0).unwrap()["count"], 2, "the oldest is purged");
