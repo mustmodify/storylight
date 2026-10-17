@@ -65,6 +65,20 @@
   SL.dimsProxy = fieldProxy("dims", "dims");
   SL.labelProxy = fieldProxy("labels", "label");
   SL.scoreProxy = fieldProxy("scores", "score");
+  // qualityScores: filename -> record, for the open collection.
+  const qAt = (k) => (typeof k === "string" ? SL.getState().data.quality[k] : undefined);
+  const qPut = (k, value) => (SL.dispatch({ type: "fact/quality.set", filename: k, value }, { silent: true }), true);
+  SL.qualityProxy = new Proxy(
+    {},
+    {
+      get: (_, k) => qAt(k),
+      set: (_, k, v) => qPut(k, v),
+      deleteProperty: (_, k) => qPut(k, null),
+      has: (_, k) => qAt(k) !== undefined,
+      ownKeys: () => Object.keys(SL.getState().data.quality),
+      getOwnPropertyDescriptor: (_, k) => (qAt(k) === undefined ? undefined : { value: qAt(k), enumerable: true, configurable: true, writable: true }),
+    }
+  );
 
   // The open collection's stacks. `groupings` is the old loose variable as an accessor over the store: reading it gives the array that
   // was last set (the same object), writing it loads the store (silently: the writer paints, as before). Removed with the other loose
