@@ -25,7 +25,8 @@
 //! proof that backend code receives bus messages — the same guarantee the JS
 //! side gets.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use storylight_bus::{bus, Filter, Message, Origin, Subscription};
@@ -35,8 +36,83 @@ use crate::applog;
 
 /// The Tauri event the backend→frontend bridge emits on. `ui/bus.js` is the sole
 /// listener; it re-dispatches to JS topic-subscribers. One event name for the
-/// whole bus keeps the webview from growing a listener per topic.
+/// whole bus keeps the webview from growing a listener per topic. Its payload is an array of messages, in the
+/// order they were published (a lone message object is still understood, for the older callers).
 const BRIDGE_EVENT: &str = "bus://message";
+
+/// The bridge sends to the window at most once per this (one frame, #761): whatever is waiting then goes as one emit.
+const BRIDGE_MIN_GAP: Duration = Duration::from_millis(16);
+
+/// Facts that replace each other: of these topics a batch keeps only the newest (#761). Everything else, and above all every
+/// reply (`<topic>/done`, `<topic>/failed`), is kept and goes in order.
+const REPLACEABLE: &[&str] = &["health/sample", "bus/warning"];
+
+/// The messages waiting to go to the window (#761). The bus's one dispatcher thread calls the bridge subscriber for every
+/// message; `app.emit` waits while the window is busy, and every later message for every subscriber waited behind it (a
+/// `ui.log.add` took 3.6 s on 2026-10-11 and a flag's reply waited 2.8 s for it). So the subscriber only pushes here and
+/// returns at once, and a thread of its own sends what is waiting, as one emit, at most once per frame.
+pub struct Outbox {
+    queue: Mutex<Vec<Message>>,
+    wake: Condvar,
+}
+
+impl Outbox {
+    pub fn new() -> Arc<Outbox> {
+        Arc::new(Outbox { queue: Mutex::new(Vec::new()), wake: Condvar::new() })
+    }
+
+    /// Queue `m` for the window and return at once.
+    pub fn push(&self, m: Message) {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).push(m);
+        self.wake.notify_one();
+    }
+
+    /// Everything waiting, in order; waits for something to be there.
+    fn take(&self) -> Vec<Message> {
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        while q.is_empty() {
+            q = self.wake.wait(q).unwrap_or_else(|p| p.into_inner());
+        }
+        std::mem::take(&mut *q)
+    }
+}
+
+/// A batch for the window: the messages in order, with the older of each replaceable fact dropped. A reply is never dropped.
+pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
+    let mut newest: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, m) in batch.iter().enumerate() {
+        if REPLACEABLE.contains(&m.topic.as_str()) {
+            newest.insert(m.topic.as_str(), i);
+        }
+    }
+    let keep: Vec<bool> = batch.iter().enumerate().map(|(i, m)| !REPLACEABLE.contains(&m.topic.as_str()) || newest.get(m.topic.as_str()) == Some(&i)).collect();
+    batch.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
+}
+
+/// The bridge thread: sends everything waiting to `send` as one batch, at most once per [`BRIDGE_MIN_GAP`]. `send` may block
+/// as long as the window is busy; only this thread waits, and what arrives meanwhile goes in the next batch.
+pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 'static) {
+    std::thread::Builder::new()
+        .name("storylight-bridge".into())
+        .spawn(move || {
+            let mut last: Option<Instant> = None;
+            loop {
+                let first = outbox.take();
+                // a frame since the last emit, and whatever else arrives meanwhile goes with it
+                if let Some(t) = last {
+                    let since = t.elapsed();
+                    if since < BRIDGE_MIN_GAP {
+                        std::thread::sleep(BRIDGE_MIN_GAP - since);
+                    }
+                }
+                let mut batch = first;
+                batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
+                send(coalesce(batch));
+                last = Some(Instant::now());
+            }
+        })
+        .expect("spawn storylight-bridge");
+}
 
 /// The process's long-lived subscriptions. A `Subscription` unsubscribes on
 /// Drop, so the bridge and the diagnostic firehose must be held for the life of
@@ -46,10 +122,15 @@ static SUBS: OnceLock<Mutex<Vec<Subscription>>> = OnceLock::new();
 /// Install the backend bus subscribers. Call once, from `setup`.
 pub fn init(app: tauri::AppHandle) {
     // Backend → frontend bridge: forward every backend-origin message to the
-    // webview. `app.emit` is safe from this background (dispatcher) thread.
-    let bridge = bus().subscribe(Filter::All, move |m| {
+    // webview. The subscriber only queues it (the bus's one dispatcher thread must never wait on the window, #761); the
+    // bridge thread sends what is waiting, as one emit, at most once per frame.
+    let outbox = Outbox::new();
+    spawn_bridge(outbox.clone(), move |batch| {
+        let _ = app.emit(BRIDGE_EVENT, &batch);
+    });
+    let bridge = bus().subscribe_named("window bridge", Filter::All, move |m| {
         if m.origin == Origin::Backend {
-            let _ = app.emit(BRIDGE_EVENT, m);
+            outbox.push(m.clone());
         }
     });
 
@@ -59,7 +140,7 @@ pub fn init(app: tauri::AppHandle) {
     // shaped (a scan started, a task finished), never per-frame, so this stays
     // quiet. It is also the standing proof that a Rust subscriber receives every
     // message — the backend half of JW's "both JS and backend subscribers".
-    let firehose = bus().subscribe(Filter::All, |m| {
+    let firehose = bus().subscribe_named("app log firehose", Filter::All, |m| {
         let from = match m.origin {
             Origin::Backend => "backend",
             Origin::Frontend => "frontend",
@@ -137,6 +218,117 @@ fn is_uuid(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !ok() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A bus with the bridge wired the way `init` wires it, its sender `send`, and a second subscriber that records when each
+    /// message reached it.
+    fn rig(send: impl Fn(Vec<Message>) + Send + 'static) -> (storylight_bus::Bus, Arc<Mutex<Vec<(String, Instant)>>>) {
+        let bus = storylight_bus::Bus::new();
+        let outbox = Outbox::new();
+        spawn_bridge(outbox.clone(), send);
+        let sub = bus.subscribe(Filter::All, move |m| outbox.push(m.clone()));
+        std::mem::forget(sub);
+        let seen: Arc<Mutex<Vec<(String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let other = bus.subscribe(Filter::All, move |m| log.lock().unwrap().push((m.topic.clone(), Instant::now())));
+        std::mem::forget(other);
+        (bus, seen)
+    }
+
+    #[test]
+    fn a_window_that_blocks_for_400_ms_does_not_hold_up_the_other_subscribers() {
+        let sent: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let (bus, seen) = rig(move |batch| {
+            std::thread::sleep(Duration::from_millis(400)); // the window is busy
+            s.lock().unwrap().push(batch.into_iter().map(|m| m.topic).collect());
+        });
+        bus.publish(Message::backend("fact/one", Value::Null));
+        std::thread::sleep(Duration::from_millis(60)); // the bridge is now inside its blocked send
+        let t0 = Instant::now();
+        bus.publish(Message::backend("fact/two", Value::Null));
+        bus.publish(Message::backend("fact/three/done", Value::Null));
+        wait_for("the other subscriber to hear both", || seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").count() == 2);
+        let late = seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").map(|(_, at)| at.duration_since(t0)).max().unwrap();
+        assert!(late < Duration::from_millis(20), "the other subscriber waited {late:?} behind the window");
+        // and the window still gets everything, in order, once it is free
+        wait_for("the window to be sent all three", || sent.lock().unwrap().concat().len() == 3);
+        assert_eq!(sent.lock().unwrap().concat(), ["fact/one", "fact/two", "fact/three/done"]);
+    }
+
+    #[test]
+    fn fifty_health_samples_in_one_frame_reach_the_window_as_the_newest_and_every_reply_arrives() {
+        let sent: Arc<Mutex<Vec<Vec<Message>>>> = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap(); // the window is busy until this is let go
+        let g = gate.clone();
+        let (bus, _seen) = rig(move |batch| {
+            drop(g.lock().unwrap());
+            s.lock().unwrap().push(batch);
+        });
+        bus.publish(Message::backend("fact/first", Value::Null)); // held in the blocked send
+        std::thread::sleep(Duration::from_millis(40));
+        for i in 0..50 {
+            bus.publish(Message::backend("health/sample", serde_json::json!({ "n": i })));
+            if i % 10 == 0 {
+                bus.publish(Message::backend(format!("job{i}/done"), serde_json::json!({ "n": i })));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        drop(held);
+        wait_for("everything to be sent", || {
+            let all: Vec<_> = sent.lock().unwrap().iter().flatten().map(|m| m.topic.clone()).collect();
+            all.iter().filter(|t| t.ends_with("/done")).count() == 5 && all.iter().any(|t| t == "health/sample")
+        });
+        let all: Vec<Message> = sent.lock().unwrap().iter().flatten().cloned().collect();
+        let samples: Vec<_> = all.iter().filter(|m| m.topic == "health/sample").collect();
+        assert_eq!(samples.len(), 1, "50 samples published in one frame go as one: {}", samples.len());
+        assert_eq!(samples[0].payload["n"], 49, "and it is the newest");
+        let done: Vec<_> = all.iter().filter(|m| m.topic.ends_with("/done")).map(|m| m.topic.clone()).collect();
+        assert_eq!(done, ["job0/done", "job10/done", "job20/done", "job30/done", "job40/done"], "no reply is dropped, and they stay in order");
+    }
+
+    #[test]
+    fn the_window_is_sent_to_at_most_once_per_frame() {
+        let emits = Arc::new(AtomicUsize::new(0));
+        let e = emits.clone();
+        let (bus, _seen) = rig(move |_| {
+            e.fetch_add(1, Ordering::SeqCst);
+        });
+        let t0 = Instant::now();
+        for i in 0..200 {
+            bus.publish(Message::backend(format!("fact/{i}"), Value::Null));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        let frames = t0.elapsed().as_millis() / 16 + 2;
+        assert!(emits.load(Ordering::SeqCst) as u128 <= frames, "{} emits in {:?} ({frames} frames)", emits.load(Ordering::SeqCst), t0.elapsed());
+        assert!(emits.load(Ordering::SeqCst) >= 2, "but not one for the whole run");
+    }
+
+    #[test]
+    fn coalesce_keeps_the_newest_of_a_replaceable_fact_and_never_drops_a_reply() {
+        let m = |t: &str, n: i64| {
+            let mut x = Message::backend(t, serde_json::json!({ "n": n }));
+            if t.ends_with("/done") {
+                x.reply_to = Some(format!("req{n}"));
+            }
+            x
+        };
+        let out = coalesce(vec![m("health/sample", 1), m("a/done", 2), m("health/sample", 3), m("other", 4), m("bus/warning", 5), m("bus/warning", 6), m("a/done", 7)]);
+        let got: Vec<_> = out.iter().map(|x| (x.topic.as_str(), x.payload["n"].as_i64().unwrap())).collect();
+        assert_eq!(got, [("a/done", 2), ("health/sample", 3), ("other", 4), ("bus/warning", 6), ("a/done", 7)]);
+    }
 
     #[test]
     fn only_a_uuid_is_an_id() {

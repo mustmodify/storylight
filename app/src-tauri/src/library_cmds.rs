@@ -581,12 +581,10 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
     }
     let positions = cat.positions_of(path).map_err(err)?;
     let entered = cat.entered_files(path).map_err(err)?;
-    let mut out = arrange(out, &positions, &entered);
-    // Splits/merges/stacks are already baked into the stored stacks; only names can
-    // have changed since (rename doesn't re-scan), so re-apply just those.
-    let names = cat.names(SCOPE).map_err(err)?;
-    lib::decorate(&mut out, &names);
-    Ok(out)
+    // Splits, merges, stacks and names are all in the stored stacks (a rename writes the stack's own name), so nothing is
+    // re-applied by file: a name stored under a photo's key (`names`, keyed folder|first file) followed that photo to
+    // wherever it went, onto a loose photo or another stack (#309).
+    Ok(arrange(out, &positions, &entered))
 }
 
 /// Open a collection from persisted state (the fast path). Empty vec when it has
@@ -724,8 +722,21 @@ pub async fn library_scan_progress(
     // partial tick and for the final result — not snapshotted once — or a
     // mid-scan rename/merge/stack visibly reverts at the next repaint.
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
+    // Incremental cluster (listed before the bar's total is known, which counts only what this scan will handle, #308): images grouping has already handled (in a stack, or
+    // loose in the collection) are left alone; only the ungrouped are
+    // fingerprinted and clustered. On a first visit nothing has an entry, so
+    // this clusters everything; when new files were added it groups just those.
+    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
+    // The stacks that exist now; one the user makes during the scan may grow.
+    let stacks_before: std::collections::HashSet<String> =
+        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
+    // What this scan will handle, listed now: see persist_draft_stacks.
+    let attempted = media_files(&path, &stacked);
+
     let cat_for_ticker = cat.0.clone();
-    let total = count_media(&path);
+    // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
+    // folder: adding 20 photos to a grouped 4,000-photo folder is a 20-frame scan (#308).
+    let total = attempted.len();
     let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "grouping"));
     let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
@@ -849,17 +860,6 @@ pub async fn library_scan_progress(
         });
     }
 
-    // Incremental cluster: images grouping has already handled (in a stack, or
-    // loose in the collection) are left alone; only the ungrouped are
-    // fingerprinted and clustered. On a first visit nothing has an entry, so
-    // this clusters everything; when new files were added it groups just those.
-    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
-    // The stacks that exist now; one the user makes during the scan may grow.
-    let stacks_before: std::collections::HashSet<String> =
-        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
-    // What this scan will handle, listed now: see persist_draft_stacks.
-    let attempted = media_files(&path, &stacked);
-
     let scan_path = path.clone();
     let counter2 = counter.clone();
     let buf2 = buf.clone();
@@ -936,27 +936,35 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
+    // Populate the store and return it read back, so the result carries stack
+    // uuids for later mutations. On a blocking thread (it writes the catalog).
+    let cat_p = cat.0.clone();
+    let path_p = path.clone();
+    let final_result = match tauri::async_runtime::spawn_blocking(move || {
+        grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
+        persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            // the piles were not saved: the scan did not finish (#308)
+            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "scanId": sid }));
+            return Err(err(e));
+        }
+    };
+    // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({
             "path": path,
             "name": name,
-            "stacks": decorated.len(),
+            "stacks": final_result.len(),
             "total": total,
             "elapsedMs": fingerprint_ms,
             "scanId": sid,
         }),
     );
-    // Populate the store and return it read back, so the result carries stack
-    // uuids for later mutations. On a blocking thread (it writes the catalog).
-    let cat_p = cat.0.clone();
-    let path_p = path.clone();
-    let final_result = tauri::async_runtime::spawn_blocking(move || {
-        grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
-        persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
-    })
-    .await
-    .map_err(err)?;
     Ok(final_result)
 }
 
@@ -3176,6 +3184,41 @@ mod tile_dates_tests {
         assert_eq!(names, ["New", "Old"], "sorted by the shoot date");
         assert!(cards[0].start.starts_with("2023-11"), "{}", cards[0].start);
         assert_eq!(cards[0].portrait, Some(true), "the stored dimensions say portrait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod stack_name_tests {
+    use super::*;
+    use storylight_catalog::{Catalog, ExifRow, NewDraftStack};
+
+    /// #309: a stack's name belongs to the stack, not to its first photo. A name stored under a photo's key (the
+    /// `names` table, keyed `folder|first file`) must not turn up on that photo once it is a loose photo, nor
+    /// replace the name of a stack that photo is now in.
+    #[test]
+    fn a_name_follows_its_stack_not_the_photo_it_was_first_stored_under() {
+        let root = std::env::temp_dir().join(format!("sl-stack-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
+        cat.collection_add(&dir, "shoot", "registered").unwrap();
+        let rows: Vec<ExifRow> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"]
+            .iter()
+            .map(|f| ExifRow { path: format!("{dir}/{f}"), model: None, exif_json: None, captured_at: Some(1000), width: None, height: None })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        // "Sunset" was given when a.cr3 led the stack; a.cr3 has since been dragged out, and b+c stay as the stack "Sunset"
+        cat.set_name(SCOPE, &lib::grouping_key(&dir, "a.cr3"), Some("Sunset")).unwrap();
+        // another stack, d alone is loose; and a stack named "Dunes" whose first photo, a.cr3, was once named "Sunset"
+        cat.replace_draft_stacks(&dir, &[NewDraftStack { name: Some("Sunset".into()), files: vec!["b.cr3".into(), "c.cr3".into()] }]).unwrap();
+
+        let out = open_stacks(&cat, &dir).unwrap();
+        let by_first = |f: &str| out.iter().find(|g| g.frames.first().is_some_and(|x| x.filename.eq_ignore_ascii_case(f))).unwrap_or_else(|| panic!("no grouping starts at {f}: {:?}", out.iter().map(|g| (&g.key, &g.name)).collect::<Vec<_>>()));
+        assert_eq!(by_first("a.cr3").name, None, "a loose photo is not named by a stale name stored under its file");
+        assert_eq!(by_first("b.cr3").name.as_deref(), Some("Sunset"), "the stack keeps its own name");
+        assert_eq!(by_first("d.cr3").name, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -4868,6 +4868,29 @@
     }
   });
 
+  // --- the backend sends the window one batch at a time (#761) ----------------------------------------------
+  // The bus's dispatcher no longer waits on the window: the bridge sends what is waiting as one array, in the order it was published.
+  section("a batch from the backend", () => {
+    const got = [];
+    const stop = Bus.on("batchtest/", (payload, msg) => got.push(msg.topic + ":" + (payload && payload.n)));
+    try {
+      window.__SL_EMIT("bus://message", [
+        { id: "a", topic: "batchtest/one", payload: { n: 1 }, origin: "backend" },
+        { id: "b", topic: "batchtest/two/done", payload: { n: 2 }, origin: "backend", reply_to: "nobody" },
+        { id: "c", topic: "batchtest/three", payload: { n: 3 }, origin: "backend" },
+      ]);
+      ok("an array from the bridge is delivered message by message, in order", got.join(" ") === "batchtest/one:1 batchtest/two/done:2 batchtest/three:3", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", { id: "d", topic: "batchtest/lone", payload: { n: 4 }, origin: "backend" });
+      ok("a lone message object still is", got.join(" ") === "batchtest/lone:4", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty batch is nothing", got.length === 0);
+    } finally {
+      if (typeof stop === "function") stop();
+    }
+  });
+
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
@@ -6039,6 +6062,15 @@
       const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
       ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
       ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      // #765: "Waiting in line": a row and a graph per queue, in words, the longest first.
+      const line = view.querySelector("[data-queue-section]");
+      ok("(#765) the Efficiency tab has a Waiting in line section with a row per queue and a graph for each",
+        !!line && line.querySelectorAll("[data-queue-table] tr[data-queue]").length === 2 && line.querySelectorAll("[data-queue-graph]").length === 2,
+        line && line.innerHTML.slice(0, 300));
+      const dispRow = line && line.querySelector("[data-queue='dispatcher']");
+      ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
+      ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
+      ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
       eff.querySelector("[data-eff-command]").value = "stack.set";
       eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
       await wait(20);
