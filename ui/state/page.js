@@ -45,6 +45,15 @@
     }
   );
 
+  // openGrouping: the open stack's key, as an accessor over view.library.stack (the old loose variable, until VS8).
+  Object.defineProperty(window, "openGrouping", {
+    configurable: true,
+    get: () => SL.getState().view.library.stack,
+    set: (key) => {
+      SL.dispatch({ type: "library.stack.set", key: key || null }, { silent: true });
+    },
+  });
+
   // The stored dimensions, the colour labels and the hand scores, the same way: dimsMap, labelMap and handScores are the old objects as
   // views over data.photos[key].dims|label|score. A write through them paints nothing, as before.
   const fieldProxy = (plural, field) => {

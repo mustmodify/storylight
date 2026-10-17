@@ -226,8 +226,8 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    view-state tests, `node tools/state-test/run.js` (under a second, no build; it fails
    a transformation in ui/state/ that has no case). A change to ui/bus.js, ui/state/ or the
    devboard also gets the real-frame run, `node tools/ui-smoke/realframe-run.js <the built
-   ui-smoke.html>` (about a minute and a half; the same suite in real time, where animation
-   frames fire, and a SKIP counts as a failure: a check that always skips tests nothing). Then
+   ui-smoke.html>` (about a minute and a half; the same suite in real time at JW's 2194 x 1234 window,
+   where animation frames fire and the layout checks that need that size run, and a SKIP counts as a failure: a check that always skips tests nothing). Then
    the seed: `scripts\worktree.cmd seed` (section 1; works from any shell or
    session, the Bash and PowerShell tools included: the launcher sets the
    execution policy and the script ignores native stderr, #583). Warm, the whole run is 2–4 min (2026-09-12); estimate the
