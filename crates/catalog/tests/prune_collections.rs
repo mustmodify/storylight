@@ -148,3 +148,22 @@ fn a_library_root_under_an_underscore_folder_does_not_lose_its_collections() {
     assert_eq!(removed, vec!["Scratch shoot".to_string(), "_contact-sheets".to_string()], "{removed:?}");
     assert_eq!(names(&db), vec!["Butterflies".to_string(), "Safari".to_string()]);
 }
+
+/// #301, the edge: a collection that IS the library root has nothing below it to test, so it is kept even when the
+/// root sits under an underscore folder.
+#[test]
+fn a_collection_that_is_the_library_root_is_kept() {
+    let db = tmpdir("rootself").join("catalog.slcat").to_path_buf();
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let mut s = cat.settings();
+    s.library_root = "D:/_Archive/Photography".into();
+    cat.save_settings(&s).unwrap();
+    cat.collection_add("d:/_archive/photography", "Photography", "registered").unwrap();
+    cat.collection_add("d:/_archive/photography/2025/trip", "Trip", "registered").unwrap();
+
+    let removed = cat.prune_excluded_collections().unwrap();
+    drop(cat);
+
+    assert!(removed.is_empty(), "{removed:?}");
+    assert_eq!(names(&db), vec!["Photography".to_string(), "Trip".to_string()]);
+}

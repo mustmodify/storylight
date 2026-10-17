@@ -168,12 +168,13 @@ function fullViewEl() {
 }
 
 /// Open full-view on `path`, a frame of `g`. False when the photo is not in the stack.
-function fullViewOpen(path, g) {
+function fullViewOpen(path, g, { fromPreview = false } = {}) {
   if (!g) return false;
   const frames = fullViewFrames(g);
   const index = frames.findIndex((f) => f.path === path);
   if (index < 0) return false;
-  fullView = { frames, index, g, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
+  fullView = { frames, index, g, fromPreview, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
   fullViewEl().hidden = false;
   document.body.classList.add("fullview-open");
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
@@ -484,6 +485,7 @@ function fullViewFlag(flag) {
 function fullViewClose(focus = true) {
   if (!fullView) return;
   const { frames, index } = fullView;
+  const toPreview = fullView.fromPreview && typeof previewViewIsOpen === "function" && previewViewIsOpen();
   fullViewDeepRelease();
   fullViewDeepReset();
   fullView = null;
@@ -512,6 +514,13 @@ function fullViewClose(focus = true) {
     const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
     if (fig) fig.scrollIntoView({ block: "nearest" });
   }
+  // Back to preview-view on the photo full-view ended on (#743)
+  if (toPreview) {
+    const path = frames[index].path;
+    if (previewView && previewView.path !== path) previewViewShow(path);
+    const fig = frameFigureOf(path);
+    if (fig) scrollFrameNear(fig);
+  }
 }
 
 /// Back: one zoom level out, and when the photo is not zoomed, out of full-view. True when it
@@ -527,11 +536,11 @@ function fullViewBack() {
 /// cache), so the photo does not blank or turn back into the unedited one while the raw decodes.
 async function fullViewEdit() {
   if (!fullView) return;
-  const { frames, index, g } = fullView;
+  const { frames, index, g, fromPreview } = fullView;
   const path = frames[index].path;
   fullViewClose(false);
   await invoke("open_preview", { path }).catch(() => {});
-  openInDevelop(path, g, { fromFullView: true });
+  openInDevelop(path, g, { fromFullView: true, fromFullViewPreview: fromPreview });
 }
 
 // Keys while it is open. Capture phase and stopped: the drawer's and Develop's handlers, which

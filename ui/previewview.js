@@ -51,6 +51,11 @@ function previewViewEl() {
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
+  // A double click on the picture opens it in full-view; full-view's Back returns here (#743).
+  el.querySelector(".pv-photo").addEventListener("dblclick", (ev) => {
+    ev.preventDefault();
+    if (previewView) fullViewOpen(previewView.path, previewView.g, { fromPreview: true });
+  });
   const pic = el.querySelector(".pv-pic");
   pic.addEventListener("load", () => {
     pic.classList.add("shown");
