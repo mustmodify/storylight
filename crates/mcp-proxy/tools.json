@@ -36,7 +36,7 @@
   },
   {
     "name": "capture_time_list",
-    "description": "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight shows a collection's dates from EXIF capture time once its camera-info pass has run, and falls back to mtime before that; mtime is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Stack time-ordering still uses mtime. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
+    "description": "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight shows a collection's dates from EXIF capture time once its camera-info pass has run, and falls back to mtime before that; mtime is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Stacks are split and ordered by the same EXIF capture time (read when the scan fingerprints each frame), and fall back to mtime only for a frame with none. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
     "inputSchema": {
       "type": "object",
       "properties": {
