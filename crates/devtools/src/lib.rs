@@ -3988,8 +3988,8 @@ mod tests {
         let text = std::fs::read_to_string(&pids).expect("the command started its grandchild before the cap (PowerShell was slow?)");
         let ids: Vec<u32> = text.split_whitespace().map(|n| n.parse().unwrap()).collect();
         assert_eq!(ids.len(), 2, "{text}");
-        // A kill is asynchronous on a busy machine: give it a moment.
-        for _ in 0..30 {
+        // A kill is asynchronous on a busy machine: give it up to 10 s (it returns the moment the tree is gone; #676).
+        for _ in 0..100 {
             if !ids.iter().any(|p| pid_alive(*p)) {
                 break;
             }
