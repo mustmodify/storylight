@@ -168,13 +168,22 @@ function cropKeyOf(src) {
   try { return decodeURIComponent(m[1]); } catch (e) { return null; }
 }
 
-/// Place one thumbnail's crop window (does nothing until it has loaded and has hints).
+/// Where a photo with NOTHING stored is cropped from (#758): a portrait photo in a box wider or squarer than it is takes
+/// its upper part, since faces sit there far more often than in the middle; a landscape photo stays centred. When
+/// detections arrive the real hint replaces it. Null leaves the CSS as it is.
+function cropFallback(imgAspect, boxAspect) {
+  if (!(imgAspect > 0) || !(boxAspect > 0)) return null;
+  return imgAspect < 1 && imgAspect < boxAspect / 1.001 ? { x: 50, y: 25 } : null;
+}
+
+/// Place one thumbnail's crop window (does nothing until it has loaded and its hints, or their absence, are known).
 function applyCropFocus(img) {
   const key = cropKeyOf(img.getAttribute("src"));
-  const hints = key && cropHintsOf.get(key);
-  if (!hints || img.dataset.noCropFocus) return;
+  if (!key || !cropHintsOf.has(key) || img.dataset.noCropFocus) return;
   if (getComputedStyle(img).objectFit !== "cover") return;
-  const pos = cropFocus(hints, img.naturalWidth / img.naturalHeight, img.clientWidth / img.clientHeight);
+  const imgAspect = img.naturalWidth / img.naturalHeight, boxAspect = img.clientWidth / img.clientHeight;
+  const hints = cropHintsOf.get(key);
+  const pos = hints ? cropFocus(hints, imgAspect, boxAspect) : cropFallback(imgAspect, boxAspect);
   img.style.objectPosition = pos ? `${pos.x.toFixed(1)}% ${pos.y.toFixed(1)}%` : "";
 }
 

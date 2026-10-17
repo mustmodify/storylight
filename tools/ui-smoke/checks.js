@@ -12099,7 +12099,18 @@
       document.body.append(none);
       trackCropImg(none);
       await wait(400);
-      ok("...and one with nothing stored is left to its CSS", none.style.objectPosition === "", none.style.objectPosition);
+      ok("...and a portrait with nothing stored takes its upper part (50% 25%) in a wider box", /^50(\.0)?% 25(\.0)?%$/.test(none.style.objectPosition), none.style.objectPosition);
+      ok("the fallback: a portrait in a wider or square box 50% 25%, a landscape or a box that does not crop stays centred", JSON.stringify(cropFallback(2 / 3, 2.4)) === JSON.stringify({ x: 50, y: 25 }) && JSON.stringify(cropFallback(2 / 3, 1)) === JSON.stringify({ x: 50, y: 25 }) && cropFallback(1.5, 2.4) === null && cropFallback(1.5, 0.8) === null && cropFallback(2 / 3, 0.5) === null);
+      const land = document.createElement("img");
+      Object.defineProperty(land, "naturalWidth", { value: 600 });
+      Object.defineProperty(land, "naturalHeight", { value: 400 });
+      land.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      land.src = thumbSrc("e:/crop/landscape-nobody.cr3", 320);
+      document.body.append(land);
+      trackCropImg(land);
+      await wait(400);
+      ok("...and a landscape with nothing stored stays centred", land.style.objectPosition === "", land.style.objectPosition);
+      land.remove();
       // hidden until the hints arrive, never longer than 150 ms, and a path already asked is not asked again
       const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "crop_hints").length;
       const before = asks();
