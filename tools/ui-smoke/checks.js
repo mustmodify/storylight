@@ -1598,11 +1598,13 @@
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
     const wasLib = onScreen("library");
     try {
-      // These layout numbers were tuned in a page where the Welcome screen is still showing beside the Library (both were "active", which
-      // makes the page wider than the 800 px headless window); the screens are one now, so the old picture is made on purpose. The
-      // realistic case, JW's 2194 x 1234 window, is what the real-frame run (SL_WINDOW=2194x1234) checks.
+      // These numbers are about JW's 2194 x 1234 window (the widths and the height the layout plans against); a smaller page cannot show
+      // them, so they run in the real-frame run, which is that size.
+      if (window.innerWidth < 2000 || window.innerHeight < 1100) {
+        skip("frame columns at level 3: the page", `needs JW's 2194 x 1234 window; this one is ${window.innerWidth} x ${window.innerHeight} (the real-frame run is that size)`);
+        return;
+      }
       setScreen("library");
-      views.home.classList.add("active");
       openCollection = openCollection || { name: "c", path: "E:/x" };
       const frames = Array.from({ length: 11 }, (_, i) => ({ filename: `q${i}.cr3`, path: `E:/x/q${i}.cr3`, captured: `10:${i}` }));
       const g = { key: "pvc", uuid: "u-pvc", is_stack: true, count: 11, start: 0, end: 0, frames, name: "PVC" };
@@ -1666,7 +1668,6 @@
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(dimsMap)) delete dimsMap[k];
       Object.assign(dimsMap, saved.dims);
-      views.home.classList.remove("active");
       toggleScreen("library", wasLib);
     }
   });
@@ -12521,6 +12522,20 @@
     } catch (e) {
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+
+    // --- store.flush() is an escape hatch from one draw per frame (Tech Lead, 2026-10-11): the allowed call sites are listed here, and a
+    // new one fails the suite until it is argued for and added ---
+    section("SL.flush() call sites", () => {
+      const ALLOWED = { "main.js": 1 }; // showView: it measures the screen it has just shown
+      const found = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/")) continue; // the store itself
+        const n = (sc.textContent.match(/SL\.flush\(/g) || []).length;
+        if (n) found[file] = n;
+      }
+      ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
+    });
 
     // --- navigation is drawn from the store (VS3): the screen showing is view.screen, and the .active classes follow it ---
     section("the screen showing is view.screen", () => {
