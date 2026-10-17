@@ -12064,6 +12064,97 @@
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- cropped thumbnails keep the eyes in (#758) ---
+    try {
+      const inWindow = (pos, axis, win, a, b) => {
+        const start = (axis === "y" ? pos.y : pos.x) / 100 * (1 - win);
+        return a >= start - 1e-6 && b <= start + win + 1e-6;
+      };
+      // a standing portrait (2:3) in a wide card (2.4:1): only 28% of its height shows
+      const win = (2 / 3) / 2.4;
+      const face = { eyes: [[0.46, 0.13], [0.54, 0.13]], faces: [[0.4, 0.08, 0.6, 0.2]], persons: [[0.3, 0.05, 0.7, 0.95]] };
+      const p1 = cropFocus(face, 2 / 3, 2.4);
+      ok("a portrait cover in a wide card: the eyes and the face are inside the window", !!p1 && p1.x === 50 && inWindow(p1, "y", win, 0.08, 0.2), JSON.stringify(p1));
+      const heads = cropFocus({ eyes: [], faces: [], persons: [[0.1, 0.3, 0.4, 0.95], [0.5, 0.32, 0.9, 0.97]] }, 2 / 3, 2.4);
+      ok("a cover with only person boxes keeps the tops of the boxes inside the window", !!heads && inWindow(heads, "y", win, 0.3, 0.32), JSON.stringify(heads));
+      ok("a photo with nothing stored is cropped as before (no position)", cropFocus(null, 2 / 3, 2.4) === null && cropFocus({ eyes: [], faces: [], persons: [] }, 2 / 3, 2.4) === null);
+      ok("the same inputs give the same window", JSON.stringify(cropFocus(face, 2 / 3, 2.4)) === JSON.stringify(cropFocus(face, 2 / 3, 2.4)));
+      ok("a picture the box does not crop needs no position", cropFocus(face, 1.5, 1.5) === null);
+      // landscape in a tall card: the sides are cut and a face at the right edge is kept
+      const side = cropFocus({ eyes: [[0.88, 0.4]], faces: [[0.82, 0.3, 0.95, 0.5]], persons: [] }, 1.5, 0.8);
+      ok("a landscape cover in a tall card slides sideways to the face", !!side && side.y === 50 && side.x > 50 && inWindow(side, "x", 0.8 / 1.5, 0.82, 0.95), JSON.stringify(side));
+      // two faces that cannot both fit: the larger comes first
+      const crowd = cropFocus({ eyes: [], faces: [[0.05, 0.3, 0.3, 0.7], [0.8, 0.3, 0.85, 0.4]], persons: [] }, 1.5, 0.8);
+      ok("when the faces do not all fit, the largest is kept", !!crowd && inWindow(crowd, "x", 0.8 / 1.5, 0.05, 0.3), JSON.stringify(crowd));
+      // the page: a thumbnail whose photo has stored hints gets its object-position when they arrive
+      const path = "e:/crop/camille1.cr3";
+      window.__SL_CANNED.crop_hints = { [pathKey(path)]: face };
+      const img = document.createElement("img");
+      Object.defineProperty(img, "naturalWidth", { value: 400 });
+      Object.defineProperty(img, "naturalHeight", { value: 600 });
+      img.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      img.src = thumbSrc(path, 320);
+      document.body.append(img);
+      ok("an image added outside the watched views (the body) is not tracked", !cropImgs.has(img));
+      trackCropImg(img);
+      await wait(400);
+      const set = img.style.objectPosition;
+      ok("a thumbnail in the page is placed from the stored hints", /^50% (\d+(\.\d+)?)%$/.test(set) && parseFloat(set.split(" ")[1]) < 20, set);
+      const none = document.createElement("img");
+      Object.defineProperty(none, "naturalWidth", { value: 400 });
+      Object.defineProperty(none, "naturalHeight", { value: 600 });
+      none.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      none.src = thumbSrc("e:/crop/nobody.cr3", 320);
+      document.body.append(none);
+      trackCropImg(none);
+      await wait(400);
+      ok("...and a portrait with nothing stored takes its upper part (50% 25%) in a wider box", /^50(\.0)?% 25(\.0)?%$/.test(none.style.objectPosition), none.style.objectPosition);
+      ok("the fallback: a portrait in a wider or square box 50% 25%, a landscape or a box that does not crop stays centred", JSON.stringify(cropFallback(2 / 3, 2.4)) === JSON.stringify({ x: 50, y: 25 }) && JSON.stringify(cropFallback(2 / 3, 1)) === JSON.stringify({ x: 50, y: 25 }) && cropFallback(1.5, 2.4) === null && cropFallback(1.5, 0.8) === null && cropFallback(2 / 3, 0.5) === null);
+      const land = document.createElement("img");
+      Object.defineProperty(land, "naturalWidth", { value: 600 });
+      Object.defineProperty(land, "naturalHeight", { value: 400 });
+      land.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      land.src = thumbSrc("e:/crop/landscape-nobody.cr3", 320);
+      document.body.append(land);
+      trackCropImg(land);
+      await wait(400);
+      ok("...and a landscape with nothing stored stays centred", land.style.objectPosition === "", land.style.objectPosition);
+      land.remove();
+      // hidden until the hints arrive, never longer than 150 ms, and a path already asked is not asked again
+      const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "crop_hints").length;
+      const before = asks();
+      const again = document.createElement("img");
+      Object.defineProperty(again, "naturalWidth", { value: 400 });
+      Object.defineProperty(again, "naturalHeight", { value: 600 });
+      again.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      again.src = thumbSrc(path, 640); // the same photo, another size
+      document.body.append(again);
+      trackCropImg(again);
+      await wait(20);
+      ok("a thumbnail of a photo already hinted is placed at once and not held back", !again.classList.contains("crop-wait") && again.style.objectPosition !== "", `${again.className} ${again.style.objectPosition}`);
+      ok("...and the backend is not asked for it a second time", asks() === before, `${before} -> ${asks()}`);
+      again.remove();
+      const slow = document.createElement("img");
+      Object.defineProperty(slow, "naturalWidth", { value: 400 });
+      Object.defineProperty(slow, "naturalHeight", { value: 600 });
+      slow.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      window.__SL_CROP_DELAY = 600; // the backend answers late
+      slow.src = thumbSrc("e:/crop/slowpoke.cr3", 320);
+      document.body.append(slow);
+      trackCropImg(slow);
+      await wait(30);
+      ok("a thumbnail whose hints are not in yet is hidden", slow.classList.contains("crop-wait"));
+      await wait(250);
+      ok("...and is shown after 150 ms at the latest, whatever the backend does", !slow.classList.contains("crop-wait"));
+      window.__SL_CROP_DELAY = 0;
+      slow.remove();
+      img.remove();
+      none.remove();
+      window.__SL_CANNED.crop_hints = {};
+    } catch (e) {
+      results.push({ name: "face-aware crops (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
     try {
       const r = paletteRig();

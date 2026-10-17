@@ -724,8 +724,21 @@ pub async fn library_scan_progress(
     // partial tick and for the final result — not snapshotted once — or a
     // mid-scan rename/merge/stack visibly reverts at the next repaint.
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
+    // Incremental cluster (listed before the bar's total is known, which counts only what this scan will handle, #308): images grouping has already handled (in a stack, or
+    // loose in the collection) are left alone; only the ungrouped are
+    // fingerprinted and clustered. On a first visit nothing has an entry, so
+    // this clusters everything; when new files were added it groups just those.
+    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
+    // The stacks that exist now; one the user makes during the scan may grow.
+    let stacks_before: std::collections::HashSet<String> =
+        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
+    // What this scan will handle, listed now: see persist_draft_stacks.
+    let attempted = media_files(&path, &stacked);
+
     let cat_for_ticker = cat.0.clone();
-    let total = count_media(&path);
+    // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
+    // folder: adding 20 photos to a grouped 4,000-photo folder is a 20-frame scan (#308).
+    let total = attempted.len();
     let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "grouping"));
     let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
@@ -849,17 +862,6 @@ pub async fn library_scan_progress(
         });
     }
 
-    // Incremental cluster: images grouping has already handled (in a stack, or
-    // loose in the collection) are left alone; only the ungrouped are
-    // fingerprinted and clustered. On a first visit nothing has an entry, so
-    // this clusters everything; when new files were added it groups just those.
-    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
-    // The stacks that exist now; one the user makes during the scan may grow.
-    let stacks_before: std::collections::HashSet<String> =
-        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
-    // What this scan will handle, listed now: see persist_draft_stacks.
-    let attempted = media_files(&path, &stacked);
-
     let scan_path = path.clone();
     let counter2 = counter.clone();
     let buf2 = buf.clone();
@@ -936,27 +938,35 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
+    // Populate the store and return it read back, so the result carries stack
+    // uuids for later mutations. On a blocking thread (it writes the catalog).
+    let cat_p = cat.0.clone();
+    let path_p = path.clone();
+    let final_result = match tauri::async_runtime::spawn_blocking(move || {
+        grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
+        persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            // the piles were not saved: the scan did not finish (#308)
+            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "scanId": sid }));
+            return Err(err(e));
+        }
+    };
+    // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({
             "path": path,
             "name": name,
-            "stacks": decorated.len(),
+            "stacks": final_result.len(),
             "total": total,
             "elapsedMs": fingerprint_ms,
             "scanId": sid,
         }),
     );
-    // Populate the store and return it read back, so the result carries stack
-    // uuids for later mutations. On a blocking thread (it writes the catalog).
-    let cat_p = cat.0.clone();
-    let path_p = path.clone();
-    let final_result = tauri::async_runtime::spawn_blocking(move || {
-        grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
-        persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
-    })
-    .await
-    .map_err(err)?;
     Ok(final_result)
 }
 
