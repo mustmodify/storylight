@@ -130,7 +130,12 @@
 
   // The one listener for the whole bus: every backend-origin message arrives
   // here as a `bus://message` event and is dispatched to JS subscribers.
-  listen("bus://message", (ev) => dispatch(ev.payload));
+  // The backend sends what is waiting as one array a frame at most (#761), in the order published; a lone message object is understood too.
+  listen("bus://message", (ev) => {
+    const p = ev.payload;
+    if (Array.isArray(p)) for (const m of p) dispatch(m);
+    else dispatch(p);
+  });
 
   window.Bus = {
     /// Subscribe to every message whose topic starts with `prefix`. `cb` is

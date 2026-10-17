@@ -4868,6 +4868,29 @@
     }
   });
 
+  // --- the backend sends the window one batch at a time (#761) ----------------------------------------------
+  // The bus's dispatcher no longer waits on the window: the bridge sends what is waiting as one array, in the order it was published.
+  section("a batch from the backend", () => {
+    const got = [];
+    const stop = Bus.on("batchtest/", (payload, msg) => got.push(msg.topic + ":" + (payload && payload.n)));
+    try {
+      window.__SL_EMIT("bus://message", [
+        { id: "a", topic: "batchtest/one", payload: { n: 1 }, origin: "backend" },
+        { id: "b", topic: "batchtest/two/done", payload: { n: 2 }, origin: "backend", reply_to: "nobody" },
+        { id: "c", topic: "batchtest/three", payload: { n: 3 }, origin: "backend" },
+      ]);
+      ok("an array from the bridge is delivered message by message, in order", got.join(" ") === "batchtest/one:1 batchtest/two/done:2 batchtest/three:3", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", { id: "d", topic: "batchtest/lone", payload: { n: 4 }, origin: "backend" });
+      ok("a lone message object still is", got.join(" ") === "batchtest/lone:4", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty batch is nothing", got.length === 0);
+    } finally {
+      if (typeof stop === "function") stop();
+    }
+  });
+
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };

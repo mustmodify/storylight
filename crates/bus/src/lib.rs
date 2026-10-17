@@ -118,6 +118,10 @@ pub struct BusStats {
     pub slow_requests: u64,
     /// The most recent slow one: its topic and how long it took, in ms.
     pub last_slow: Option<(String, u64)>,
+    /// The subscriber that was the most recent slow broadcast callback (#761 A3), by the name it subscribed under.
+    pub last_slow_subscriber: Option<String>,
+    /// Every subscriber that has run slow: its name, how many slow calls, and the worst, in ms; the one with most slow calls first.
+    pub slow_subscribers: Vec<(String, u64, u64)>,
 }
 
 /// How many messages are waiting in one queue (the one being handled counts: it is still ahead of whoever joins), and the most
@@ -170,9 +174,24 @@ struct Health {
     slow_callbacks: AtomicU64,
     slow_requests: AtomicU64,
     last_slow: Mutex<Option<(String, u64)>>,
+    last_slow_subscriber: Mutex<Option<String>>,
+    /// subscriber name -> (slow calls, worst ms)
+    slow_by: Mutex<HashMap<String, (u64, u64)>>,
 }
 
 impl Health {
+    /// A slow broadcast callback, by whom: the subscriber's name joins the topic the shared slot already names.
+    fn note_slow_subscriber(&self, name: &str, took: Duration) {
+        if let Ok(mut l) = self.last_slow_subscriber.lock() {
+            *l = Some(name.to_string());
+        }
+        if let Ok(mut m) = self.slow_by.lock() {
+            let e = m.entry(name.to_string()).or_insert((0, 0));
+            e.0 += 1;
+            e.1 = e.1.max(took.as_millis() as u64);
+        }
+    }
+
     fn note_slow(&self, counter: &AtomicU64, topic: &str, took: Duration) {
         counter.fetch_add(1, Relaxed);
         if let Ok(mut l) = self.last_slow.lock() {
@@ -356,6 +375,8 @@ impl Filter {
 /// anything but the call itself.
 struct Sub {
     id: u64,
+    /// What the subscriber called itself (`subscribe_named`), for the slow-subscriber stats; "subscriber #N" when it did not.
+    name: String,
     filter: Filter,
     cb: Mutex<Box<dyn Fn(&Message) + Send>>,
 }
@@ -478,6 +499,7 @@ impl Bus {
                         let took = t0.elapsed();
                         if took > SLOW_CALLBACK {
                             disp_health.note_slow(&disp_health.slow_callbacks, &msg.topic, took);
+                            disp_health.note_slow_subscriber(&sub.name, took);
                         }
                     }
                     disp_queue.gauge.leave();
@@ -704,8 +726,20 @@ impl Bus {
         filter: Filter,
         cb: impl Fn(&Message) + Send + 'static,
     ) -> Subscription {
+        self.subscribe_named(None::<&'static str>, filter, cb)
+    }
+
+    /// [`Bus::subscribe`] under a name, so the bus's slow-subscriber stats say WHO was slow, not only which topic it was slow on
+    /// (#761 A3). An unnamed subscriber is called "subscriber #N".
+    pub fn subscribe_named(
+        &self,
+        name: impl Into<Option<&'static str>>,
+        filter: Filter,
+        cb: impl Fn(&Message) + Send + 'static,
+    ) -> Subscription {
         let id = self.next_id.fetch_add(1, Relaxed);
-        let sub = Arc::new(Sub { id, filter, cb: Mutex::new(Box::new(cb)) });
+        let name = name.into().map(str::to_string).unwrap_or_else(|| format!("subscriber #{id}"));
+        let sub = Arc::new(Sub { id, name, filter, cb: Mutex::new(Box::new(cb)) });
         if let Ok(mut v) = self.subs.lock() {
             v.push(sub);
         }
@@ -731,6 +765,13 @@ impl Bus {
             slow_callbacks: self.health.slow_callbacks.load(Relaxed),
             slow_requests: self.health.slow_requests.load(Relaxed),
             last_slow: self.health.last_slow.lock().ok().and_then(|l| l.clone()),
+            last_slow_subscriber: self.health.last_slow_subscriber.lock().ok().and_then(|l| l.clone()),
+            slow_subscribers: {
+                let mut v: Vec<(String, u64, u64)> =
+                    self.health.slow_by.lock().map(|m| m.iter().map(|(k, (n, w))| (k.clone(), *n, *w)).collect()).unwrap_or_default();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                v
+            },
         }
     }
 }
@@ -1201,6 +1242,32 @@ mod tests {
         let r = bus.receive("gone/soon", |_m| Ok(Value::Null));
         drop(r);
         assert!(bus.request(Message::backend("gone/soon", Value::Null)).is_err());
+    }
+
+    /// #761 A3: the stats name the slow SUBSCRIBER, not only the topic it was slow on.
+    #[test]
+    fn the_stats_name_the_slow_subscriber() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<()>();
+        let _quick = bus.subscribe_named("quick one", Filter::exact("who/slow"), |_m| {});
+        let _slow = bus.subscribe_named("the bridge", Filter::exact("who/slow"), move |_m| {
+            std::thread::sleep(SLOW_CALLBACK + Duration::from_millis(30));
+            let _ = tx.send(());
+        });
+        let _anon = bus.subscribe(Filter::exact("who/anon"), |_m| std::thread::sleep(SLOW_CALLBACK + Duration::from_millis(10)));
+        bus.publish(Message::backend("who/slow", Value::Null));
+        rx.recv_timeout(WAIT).unwrap();
+        bus.publish(Message::backend("who/slow", Value::Null));
+        rx.recv_timeout(WAIT).unwrap();
+        bus.publish(Message::backend("who/anon", Value::Null));
+        std::thread::sleep(Duration::from_millis(150));
+        let s = bus.stats();
+        assert_eq!(s.slow_subscribers.len(), 2, "{:?}", s.slow_subscribers);
+        assert_eq!((s.slow_subscribers[0].0.as_str(), s.slow_subscribers[0].1), ("the bridge", 2), "the most slow calls first: {:?}", s.slow_subscribers);
+        assert!(s.slow_subscribers[0].2 >= 80, "its worst is in ms: {:?}", s.slow_subscribers);
+        assert!(s.slow_subscribers[1].0.starts_with("subscriber #"), "an unnamed one still has a name: {:?}", s.slow_subscribers);
+        assert_eq!(s.last_slow_subscriber.as_deref(), Some(s.slow_subscribers[1].0.as_str()), "and the latest one is named too");
+        assert!(!s.slow_subscribers.iter().any(|x| x.0 == "quick one"), "a quick subscriber is not listed");
     }
 
     #[test]
