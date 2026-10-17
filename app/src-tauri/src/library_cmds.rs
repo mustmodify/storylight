@@ -3081,7 +3081,9 @@ mod seed_fact_tests {
                 .cloned()
                 .collect()
         };
-        for _ in 0..150 {
+        // Up to 20 s: it returns the moment the fact arrives, and under load the bus (one dispatcher for every test in this process) can
+        // be slow to deliver (#702: 3 s was not always enough).
+        for _ in 0..1000 {
             if !mine_now().is_empty() {
                 break;
             }

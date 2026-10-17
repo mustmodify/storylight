@@ -1509,15 +1509,25 @@ mod tests {
     /// stored capture time first, the file's own time for the rest, then the name.
     #[test]
     fn capture_order_sorts_by_the_stored_time_then_the_files_own_then_the_name() {
-        let dir = folder("order", &["z1.jpg", "y2.jpg", "x3.jpg", "b.jpg", "a.jpg"]);
+        let dir = folder("order", &["z1.jpg", "y2.jpg", "x3.jpg", "b.jpg", "a.jpg", "c.jpg"]);
         let path = |n: &str| Path::new(&dir).join(n);
         let mut stored = HashMap::new();
         for (n, t) in [("z1.jpg", 300), ("y2.jpg", 100), ("x3.jpg", 200)] {
             stored.insert(canon(&path(n).to_string_lossy()), t);
         }
-        let sorted = capture_order(["a.jpg", "b.jpg", "x3.jpg", "y2.jpg", "z1.jpg"].iter().map(|n| path(n)).collect(), &stored);
+        // The files with no stored time go by the file's own time, whole seconds, then by name. The test sets those times itself: files
+        // written one after the other get whatever seconds the clock was at, and a tick between "b" and "a" put b first (#715). "c" is
+        // older than the other two and last by name, so the file time is shown to come before the name.
+        let set_mtime = |n: &str, secs: u64| {
+            let t = std::time::UNIX_EPOCH + Duration::from_secs(secs);
+            std::fs::OpenOptions::new().write(true).open(path(n)).unwrap().set_modified(t).unwrap();
+        };
+        set_mtime("a.jpg", 1_000_000);
+        set_mtime("b.jpg", 1_000_000);
+        set_mtime("c.jpg", 999_000);
+        let sorted = capture_order(["a.jpg", "b.jpg", "c.jpg", "x3.jpg", "y2.jpg", "z1.jpg"].iter().map(|n| path(n)).collect(), &stored);
         let names: Vec<String> = sorted.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["y2.jpg", "x3.jpg", "z1.jpg", "a.jpg", "b.jpg"], "known times first (shot order), then by file time and name");
+        assert_eq!(names, ["y2.jpg", "x3.jpg", "z1.jpg", "c.jpg", "a.jpg", "b.jpg"], "known times first (shot order), then by file time and name");
     }
 
     /// #225 (backend): after the first few fingerprints of a scan the partial holds the
