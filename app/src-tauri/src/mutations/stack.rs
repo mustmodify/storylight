@@ -84,15 +84,34 @@ pub fn handle_reset(
 ) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
     let actor = super::actor_of(&msg.payload);
-    let begun = bus.call(Message::backend(RESET_BEGIN, json!({ "path": path })), LANE_TURN)?;
+    let keep_kept = keep_kept_of(&msg.payload);
+    let begun = bus.call(Message::backend(RESET_BEGIN, json!({ "path": path, "keep_kept": keep_kept })), LANE_TURN)?;
     let scanned = scan(cat, path, msg.payload.get("params"));
-    // Recorded even if the scan failed: the kept stacks are gone either way, and
+    // Recorded even if the scan failed: the stacks are gone (or, keeping the kept ones, the drafts) either way, and
     // the entry is what lets undo bring them back.
     bus.call(
-        Message::backend(RESET_FINISH, json!({ "path": path, "before": begun["before"], "by": msg.id, "actor": actor })),
+        Message::backend(
+            RESET_FINISH,
+            json!({ "path": path, "before": begun["before"], "by": msg.id, "actor": actor, "keep_kept": keep_kept }),
+        ),
         LANE_TURN,
     )?;
+    // The Similarity slider's value is kept for the collection once the re-cluster has run with it (#304).
+    if keep_kept && scanned.is_ok() {
+        if let Some(p) = msg.payload.get("params") {
+            if let (Some(d), Some(g)) = (p.get("max_distance").and_then(Value::as_u64), p.get("gap_secs").and_then(Value::as_i64)) {
+                if let Err(e) = cat.grouping_params_set(path, d as u32, g) {
+                    crate::applog::warn("proc", &format!("the Similarity value for {} was not kept: {e}", pathkey::display(path)));
+                }
+            }
+        }
+    }
     Ok(json!({ "groupings": scanned? }))
+}
+
+/// `keep_kept` on a `stack.reset`: re-cluster only the drafts and leave every kept stack as it is (the Similarity slider, #304).
+fn keep_kept_of(payload: &Value) -> bool {
+    payload.get("keep_kept").and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn all_stacks(tx: &CatalogTx, collection: &str) -> anyhow::Result<Vec<StackSnap>> {
@@ -129,6 +148,10 @@ pub fn reset_begin(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
     let collection = pathkey::canon_keep_case(path);
     let before = cat.transaction(|tx| all_stacks(tx, &collection)).map_err(|e| e.to_string())?;
+    if keep_kept_of(&msg.payload) {
+        // Only drafts change, and the re-cluster replaces them: nothing is forgotten here, so there is no note to recover from.
+        return Ok(json!({ "before": before }));
+    }
     let note = json!({ "collection": collection, "before": before }).to_string();
     cat.meta_set(&pending_key(&collection), &note).map_err(|e| e.to_string())?;
     if let Err(e) = cat.reset_collection_structure(path, super::name::SCOPE) {
@@ -193,7 +216,11 @@ pub fn reset_finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
                     // Undone exactly like a stack edit: put the "before" stacks back.
                     topic: TOPIC,
                     actor,
-                    label: format!("Reset to drafts ({kept} kept stack{})", if kept == 1 { "" } else { "s" }),
+                    label: if keep_kept_of(&msg.payload) {
+                        format!("Similarity changed ({kept} kept stack{} kept)", if kept == 1 { "" } else { "s" })
+                    } else {
+                        format!("Reset to drafts ({kept} kept stack{})", if kept == 1 { "" } else { "s" })
+                    },
                 },
                 &forward,
                 &inverse,
@@ -451,6 +478,56 @@ mod tests {
         assert_eq!(recover_resets(&c), 1, "one reset was cut off");
         assert_eq!(kept_uuids(&c, &coll), vec![kept.clone()], "the kept stack is back, as itself");
         assert_eq!(recover_resets(&c), 0, "and there is nothing more to do");
+    }
+
+    /// #304: moving the Similarity slider re-clusters the drafts and keeps every kept stack, as one undo step, and remembers the
+    /// value for the collection.
+    #[test]
+    fn a_reset_that_keeps_the_kept_stacks_replaces_only_the_drafts_in_one_undo_step() {
+        let (c, coll, kept) = kept_shoot("keepkept");
+        let drafts_before: Vec<String> = c.stacks_of(&coll).unwrap().into_iter().filter(|s| s.draft).map(|s| s.uuid).collect();
+        assert_eq!(drafts_before.len(), 1, "c and d are a draft");
+        let c = std::sync::Arc::new(c);
+        let bus = storylight_bus::Bus::new();
+        let lane_cat = c.clone();
+        let _lane = bus.receive_lane(&[RESET_BEGIN, RESET_FINISH], move |m| match m.topic.as_str() {
+            RESET_BEGIN => reset_begin(&lane_cat, m),
+            _ => reset_finish(&lane_cat, m),
+        });
+        // The new clustering splits c and d apart.
+        let coll2 = coll.clone();
+        let fresh = move |c: &Catalog, _p: &str, _params: Option<&Value>| -> Result<Value, String> {
+            c.replace_draft_stacks(
+                &coll2,
+                &[
+                    storylight_catalog::NewDraftStack { name: None, files: files(&["c.png"]) },
+                    storylight_catalog::NewDraftStack { name: None, files: files(&["d.png"]) },
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        };
+        let msg = Message::backend(RESET, json!({ "path": coll, "keep_kept": true, "params": { "max_distance": 5, "gap_secs": 120 } }));
+        handle_reset(&bus, &c, &msg, &fresh).unwrap();
+        assert_eq!(kept_uuids(&c, &coll), vec![kept.clone()], "the kept stack is untouched, same uuid");
+        assert_eq!(c.stacks_of(&coll).unwrap().iter().filter(|s| s.draft).count(), 2, "the drafts were re-clustered");
+        assert_eq!(c.grouping_params_get(&coll).unwrap(), Some((5, 120)), "the value is kept for the collection");
+        assert_eq!(recover_resets(&c), 0, "nothing was forgotten, so nothing is pending");
+        // One undo brings the old drafts back and still has the kept stack.
+        assert!(matches!(super::history::step(&c, super::history::LIBRARY, false, Actor::User).unwrap(), super::history::Outcome::Applied { .. }));
+        let now = c.stacks_of(&coll).unwrap();
+        assert_eq!(now.iter().filter(|s| s.draft).count(), 1, "undo: the one draft again");
+        assert!(now.iter().any(|s| s.uuid == kept && !s.draft));
+    }
+
+    #[test]
+    fn a_collection_with_no_chosen_similarity_has_none_and_an_unregistered_one_keeps_nothing() {
+        let (c, coll, _kept) = kept_shoot("simdefault");
+        assert_eq!(c.grouping_params_get(&coll).unwrap(), None, "none chosen: the default applies");
+        c.grouping_params_set("C:/not/registered", 9, 60).unwrap();
+        assert_eq!(c.grouping_params_get("C:/not/registered").unwrap(), None);
+        c.grouping_params_set(&coll, 20, 90).unwrap();
+        assert_eq!(c.grouping_params_get(&coll).unwrap(), Some((20, 90)));
     }
 
     #[test]

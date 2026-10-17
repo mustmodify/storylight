@@ -1937,6 +1937,32 @@ impl Catalog {
         Ok(rows)
     }
 
+    /// The meta key a collection's grouping parameters (the Similarity slider) are kept under: by the collection's uuid, so a
+    /// renamed or moved folder keeps its value (#304).
+    fn grouping_params_key(&self, collection_path: &str) -> Result<Option<String>> {
+        let uuid: Option<String> = self
+            .reader()
+            .query_row("SELECT uuid FROM collections WHERE path=?1", [pathkey::canon_keep_case(collection_path)], |r| r.get(0))
+            .optional()?;
+        Ok(uuid.map(|u| format!("similarity:{u}")))
+    }
+
+    /// The grouping parameters (`max_distance`, `gap_secs`) chosen for this collection, or `None` when none was chosen (the
+    /// defaults apply).
+    pub fn grouping_params_get(&self, collection_path: &str) -> Result<Option<(u32, i64)>> {
+        let Some(key) = self.grouping_params_key(collection_path)? else { return Ok(None) };
+        Ok(self.meta_get(&key)?.and_then(|v| {
+            let v: serde_json::Value = serde_json::from_str(&v).ok()?;
+            Some((u32::try_from(v.get("max_distance")?.as_u64()?).ok()?, v.get("gap_secs")?.as_i64()?))
+        }))
+    }
+
+    /// Remember the grouping parameters chosen for this collection. A collection that is not registered keeps nothing.
+    pub fn grouping_params_set(&self, collection_path: &str, max_distance: u32, gap_secs: i64) -> Result<()> {
+        let Some(key) = self.grouping_params_key(collection_path)? else { return Ok(()) };
+        self.meta_set(&key, &serde_json::json!({ "max_distance": max_distance, "gap_secs": gap_secs }).to_string())
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
