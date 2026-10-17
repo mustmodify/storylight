@@ -131,6 +131,12 @@ photos and at the window's edges; the name and the trophy show faintly over a ph
 the counts line at the top left (small, dim, on a soft shadow), the controls top right and the page arrows bottom right, which fade out
 when the pointer is still. The temporary **Details** toggle draws the stack view's tiles instead of bare photos (compare-view.md, 3.0).
 
+## A grid card's flag mark (JW, 2026-10-11, #752)
+
+A card's flag state is always the badge at its **top right**, whether the card is a stack or a single photo: a stack's count (grey "N
+unflagged", green "check N" when all are flagged), a picked photo's green flag, and a rejected photo's or an all-rejected stack's white cross on red
+(at least 4.5:1). An unflagged single has no badge. The top left is the change dot, never a flag.
+
 ## The change dot (JW, 2026-10-11, #747)
 
 A photo an operation is about to change shows a small accent dot (8 px, with a dark ring so it reads on light and dark photos) in the

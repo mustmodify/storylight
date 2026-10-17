@@ -875,18 +875,8 @@
       background: var(--accent); color: #1a1408; font-weight: 700; font-size: 11.5px;
       border-radius: 20px; padding: 2px 8px; box-shadow: 0 2px 6px rgba(0,0,0,.5);
     }
-    /* Aggregate pick/reject flags on a grid card (#130). Top-left, opposite the
-       count badge. A single shows one glyph; a stack shows nonzero counts. */
-    .stack .stack-flags {
-      position: absolute; left: -6px; top: -8px; z-index: 20; display: flex; gap: 4px;
-    }
-    .stack .stack-flags b {
-      font-size: 11.5px; font-weight: 700; line-height: 1;
-      border-radius: 20px; padding: 3px 7px; box-shadow: 0 2px 6px rgba(0,0,0,.5);
-      background: var(--raised);
-    }
-    .stack .stack-flags b.pick { color: var(--good); }
-    .stack .stack-flags b.rej { color: var(--bad); }
+    /* A grid card's flag state is always the badge at the top right (#752): a stack's count, a picked photo's flag, a rejected photo's or
+       an all-rejected stack's cross. The top left is the change dot (#747). */
     /* The stack tile's flag bar (#557): picks green, rejects red, unflagged photos
        grey, as wide as their share of the stack. */
     .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
@@ -895,7 +885,7 @@
     .flag-bar i.uf { background: #6b6b6b; }
     .stack .count.unflagged { background: #6b6b6b; color: #f2f2f2; }
     .stack .count.done { background: var(--good); color: #0c1a0c; }
-    .stack .count.rejected { background: #4a4a4a; color: #b0b0b0; }
+    .stack .count.rejected { background: color-mix(in srgb, var(--bad) 78%, #000); color: #fff; } /* white on red, 5.9:1 (JW: "hard to see") */
     .grouping-cap small .pk { color: var(--good); }
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .uf { color: var(--dim); }

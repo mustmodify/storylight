@@ -34,6 +34,12 @@ struct DenoiseParams {
     // each average a 2×2 quad (so they carry about half the grain). Reach and
     // grain are set in photosites, so the result matches across the switch.
     site: vec4<f32>,
+    // The photo's noise (noise.rs): the spread of sqrt(brightness + FLOOR) per
+    // photosite in eight brightness bands, dark to light (spread0: bands 0-3,
+    // spread1: bands 4-7). One table per photo, the same for fit view, the
+    // window and the export.
+    spread0: vec4<f32>,
+    spread1: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -47,11 +53,74 @@ const REC709 = vec3<f32>(0.2126, 0.7152, 0.0722);
 // specks at or below black still look like the dark surface around them.
 const FLOOR = 0.002;
 
-// How far apart, in sqrt(brightness), two photosites can be and still count as
-// the same surface at full strength: about three times the grain of an R5 at
-// ISO 800 (sqrt-space grain ≈ 0.5 / sqrt(electrons at white)), so full
-// strength still holds at ISO 3200.
-const GRAIN = 0.03;
+// The tolerance for "the same surface", in sqrt(brightness), is a multiple of
+// the photo's own measured noise spread (noise.rs), so a frame whose shadows
+// carry four times the noise gets four times the tolerance (JW's _T1A7296,
+// ISO 10000, where the old fixed tolerance, 0.03, read the noise as edges).
+//
+// Luminance: the multiple is one curve of the slider, fitted to JW's Lightroom
+// exports on four photos (docs/design/noise-reduction-high-iso.md): Luminance
+// 30 is 1.8 spreads, 60 is 3, 90 is 5, 100 is 6; knots below, straight lines
+// between them.
+const LUM_KNOTS = array<vec2<f32>, 5>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(0.3, 1.8), vec2<f32>(0.6, 3.0), vec2<f32>(0.9, 5.0), vec2<f32>(1.0, 6.0));
+
+fn lum_multiple(a: f32) -> f32 {
+    for (var i = 1; i < 5; i = i + 1) {
+        if (a <= LUM_KNOTS[i].x) {
+            let t = (a - LUM_KNOTS[i - 1].x) / (LUM_KNOTS[i].x - LUM_KNOTS[i - 1].x);
+            return mix(LUM_KNOTS[i - 1].y, LUM_KNOTS[i].y, t);
+        }
+    }
+    return LUM_KNOTS[4].y;
+}
+
+// Colour: three spreads, and never less than an ordinary frame's (0.01): a clean
+// frame's colour speckle stays where it was calibrated.
+const GRAIN_SPREADS = 3.0;
+const BASE_SPREAD = 0.01;
+
+// The centres of the eight brightness bands of noise.rs, in sqrt(brightness +
+// FLOOR), and the photo's spread at brightness `s` between them. Per photosite.
+const BAND_AT = array<f32, 8>(0.07, 0.125, 0.185, 0.27, 0.385, 0.535, 0.72, 0.91);
+
+fn band_spread(b: i32) -> f32 {
+    let i = clamp(b, 0, 7);
+    if (i < 4) {
+        return np.spread0[i];
+    }
+    return np.spread1[i - 4];
+}
+
+fn spread_at(s: f32) -> f32 {
+    if (s <= BAND_AT[0]) {
+        return band_spread(0);
+    }
+    for (var b = 1; b < 8; b = b + 1) {
+        if (s <= BAND_AT[b]) {
+            let t = (s - BAND_AT[b - 1]) / (BAND_AT[b] - BAND_AT[b - 1]);
+            return mix(band_spread(b - 1), band_spread(b), t);
+        }
+    }
+    return band_spread(7);
+}
+
+// How much more noise the photo has in its darkest bands than an ordinary frame: 0 for a clean frame (the colour filter is
+// exactly as calibrated), up to 1 for one like JW's _T1A7296 (ISO 10000, shadows at about twice the ordinary spread and more).
+// Its colour filter then accepts neighbours of a much wider range of colours as "the same surface" (5 times the tolerance at 1):
+// wider RINGS (9 and 17 photosites, 100 taps) did not help at all (colour speckle .0182 -> .0189 on _T1A7296) and cost nothing
+// measurable; the tolerance did (.0182 -> .0080).
+fn chroma_gate() -> f32 {
+    let dark = (np.spread0.x + np.spread0.y + np.spread0.z) / 3.0;
+    return clamp((dark - 0.008) / 0.012, 0.0, 1.0);
+}
+
+// The colour filter's tolerance for the brightness of "the same surface" at
+// brightness `s`, in this texture's texels (a texel holding `site` photosites
+// carries 1/site of a photosite's noise).
+fn grain_at(s: f32) -> f32 {
+    return GRAIN_SPREADS * max(spread_at(s), BASE_SPREAD) / np.site.x;
+}
 
 fn at(p: vec2<i32>) -> vec3<f32> {
     let q = clamp(p, vec2<i32>(0), vec2<i32>(np.dims.xy) - vec2<i32>(1));
@@ -79,10 +148,15 @@ fn chroma(c: vec3<f32>) -> vec3<f32> {
 // apart is still the same surface; speckle sits inside that, a red/green edge
 // far outside it.
 fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, apart: f32) -> vec3<f32> {
-    let tol = 0.5;
+    // A colour ratio is brightness over brightness: its noise is the brightness
+    // noise over the brightness itself (2 * spread / s in sqrt terms, per channel,
+    // and a difference of two neighbours' ratios has more than that), which in
+    // the shadows of a noisy frame is far more than the 0.5 that is enough in
+    // the lights. Five of those, never less than 0.5.
+    let tol = max(0.5, 10.0 * max(spread_at(sc), BASE_SPREAD) / (np.site.x * sc)) * (1.0 + 4.0 * chroma_gate());
     let site = np.site.x;
     let step = max(i32(round(apart / site)), 1);
-    let grain = 2.0 * GRAIN / site;
+    let grain = 2.0 * grain_at(sc);
     var csum = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var j = -2; j <= 2; j = j + 1) {
@@ -116,12 +190,16 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         // In photosites: a texel holding `site` of them is that much farther
         // away, and carries 1/site of a photosite's grain.
         let site = np.site.x;
-        let sigma = lum_amt * GRAIN / site;
+        let sigma = max(lum_multiple(lum_amt) * spread_at(sc) / site, 1e-5);
         var sum = 0.0;
         var wsum = 0.0;
         for (var j = -2; j <= 2; j = j + 1) {
             for (var i = -2; i <= 2; i = i + 1) {
-                let o = vec2<f32>(f32(i), f32(j)) * site;
+                // The same weights in TEXELS whatever the view: a fit-view texel already averages `site` x `site`
+                // photosites, so its noise is smaller but independent of its neighbours', and the same taps then
+                // leave the same share of it as in the 100 % window (measured: weighting by photosite distance left
+                // 0.47 of the grain in fit view against 0.29 in the window).
+                let o = vec2<f32>(f32(i), f32(j));
                 let l = lum(at(p + vec2<i32>(i, j)));
                 let d = root(l) - sc;
                 let w = exp(-dot(o, o) / 4.5 - d * d / (2.0 * sigma * sigma));

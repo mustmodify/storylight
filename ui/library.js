@@ -2159,9 +2159,9 @@ function collapseInto(source, target) {
 function updateStackCountInPlace(el, g) {
   const small = el.querySelector(".grouping-cap small");
   if (!small) return false;
-  if (g.count > 1 && !el.querySelector(".stack .count")) return false; // needs a badge
   const badge = el.querySelector(".stack .count");
-  if (badge) badge.textContent = g.count;
+  if (g.count > 1 && (!badge || badge.dataset.single)) return false; // needs a count badge (a single's flag badge is not one)
+  if (badge && !badge.dataset.single) badge.textContent = g.count;
   const nameEl = el.querySelector(".grouping-cap .grouping-name.unnamed");
   if (nameEl && !g.name) nameEl.textContent = `${g.count} image${g.count === 1 ? "" : "s"}`;
   const tr = timeRange(g.start, g.end);
@@ -4368,21 +4368,23 @@ function paintGridFlags() {
       if (bar) bar.innerHTML = stackBarHtml({ pick, rej, unflagged });
       const small = n.querySelector(".grouping-cap small");
       if (small) small.innerHTML = stackMetaHtml(g, { pick, rej, unflagged }, timeRange(g.start, g.end));
-      stack.querySelector(".stack-flags")?.remove();
       return;
     }
-    // A single photo: its own glyph.
-    let holder = stack.querySelector(".stack-flags");
+    // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
+    // left to right here"): a pick is the green done badge with a flag, a reject the white-on-red cross, an unflagged photo has none.
+    let badge = stack.querySelector(":scope > .count");
     if (!pick && !rej) {
-      if (holder) holder.remove();
+      if (badge) badge.remove();
       return;
     }
-    if (!holder) {
-      holder = document.createElement("span");
-      holder.className = "stack-flags";
-      stack.appendChild(holder);
+    if (!badge) {
+      badge = document.createElement("span");
+      stack.appendChild(badge);
     }
-    holder.innerHTML = pick ? `<b class="pick">⚑</b>` : `<b class="rej">✕</b>`;
+    badge.textContent = pick ? "\u2691" : "\u2715";
+    badge.className = `count ${pick ? "done" : "rejected"}`;
+    badge.dataset.single = "1"; // a single's flag, not a stack's count
+    badge.title = pick ? "Picked" : "Rejected";
   });
 }
 

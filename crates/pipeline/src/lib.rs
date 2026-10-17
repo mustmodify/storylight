@@ -18,6 +18,7 @@ pub mod lens;
 pub mod lensfun;
 pub mod look;
 pub mod masks;
+pub mod noise;
 pub mod rcd;
 mod cancel;
 pub mod rawread;
@@ -1017,6 +1018,8 @@ struct DenoiseUniform {
     amounts: [f32; 4], // luminance, colour mix, ring-3 and ring-5 weights
     dims: [u32; 4],    // image size in texels
     site: [f32; 4],    // photosites per texel (1, or 2 for a raw's working image)
+    spread0: [f32; 4], // the photo's noise per brightness band (noise.rs), bands 0-3
+    spread1: [f32; 4], // bands 4-7
 }
 
 /// Noise reduction for the full-resolution window (denoise.wgsl): reads the
@@ -1102,13 +1105,22 @@ impl DenoisePass {
 
     /// Denoise `src` into `dst` (same size) with `amounts` (luminance, colour).
     /// Submitted, not waited on.
-    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2], site: f32) {
-        self.run_shaped(device, queue, src, dst, Self::shape(amounts), site);
+    #[allow(clippy::too_many_arguments)]
+    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2], site: f32, noise: &noise::NoiseTable) {
+        self.run_shaped(device, queue, src, dst, Self::shape(amounts), site, noise);
     }
 
-    fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4], site: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4], site: f32, noise: &noise::NoiseTable) {
         let (w, h) = (src.width(), src.height());
-        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0], site: [site, 0.0, 0.0, 0.0] };
+        let sp = noise.spread;
+        let u = DenoiseUniform {
+            amounts: s,
+            dims: [w, h, 0, 0],
+            site: [site, 0.0, 0.0, 0.0],
+            spread0: [sp[0], sp[1], sp[2], sp[3]],
+            spread1: [sp[4], sp[5], sp[6], sp[7]],
+        };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&u));
         // Level 0 of each: a storage binding can't span several mips, and the
         // working image's copy has a chain (rebuilt after this pass).
@@ -1923,6 +1935,9 @@ struct ImagePlane {
     /// a JPEG/TIFF/PNG or a non-Bayer raw, which have no window. The pyramid
     /// Texture/Clarity/Dehaze read stays the original.
     denoised: Option<Denoised>,
+    /// How noisy the photo is (noise.rs), measured once when it was loaded from its as-shot pixels, before any Develop
+    /// slider, and used by every noise-reduction pass over it: the working image's, the 100 % window's and the export's.
+    noise: noise::NoiseTable,
     /// The edge-aware base plane Highlights and Shadows weigh a pixel by (#650); None when it
     /// could not be made (the display weighs the pixel by itself, as before).
     base: Option<BasePlane>,
@@ -2528,6 +2543,59 @@ impl Viewport {
         Ok(out)
     }
 
+    /// The photo's noise table (noise.rs), read from sixteen strips of the working image's mip 0 as it was developed: before any
+    /// Develop slider, so Exposure and the tone sliders cannot change it. `site` is the photosites a texel averages (2 for a
+    /// raw's working image, 1 for a finished image). A readback that fails gives an ordinary frame's table, which is what the
+    /// old fixed tolerance was.
+    fn measure_noise(&self, texture: &wgpu::Texture, w: u32, h: u32, site: f32) -> noise::NoiseTable {
+        const STRIP: u32 = 18;
+        const STRIPS: u32 = 16;
+        if h < STRIP * 2 || w < STRIP {
+            return noise::NoiseTable::default();
+        }
+        let n = STRIPS.min(h / STRIP);
+        let padded = (w * 8 + 255) & !255; // Rgba16Float: 8 bytes a texel
+        let strip_bytes = (padded * STRIP) as u64;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("noise-strips"),
+            size: strip_bytes * n as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("noise-strips") });
+        for i in 0..n {
+            let y = if n == 1 { 0 } else { (h - STRIP) * i / (n - 1) };
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: i as u64 * strip_bytes, bytes_per_row: Some(padded), rows_per_image: Some(STRIP) },
+                },
+                wgpu::Extent3d { width: w, height: STRIP, depth_or_array_layers: 1 },
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        if self.device.poll(wgpu::PollType::Wait).is_err() || !matches!(rx.recv(), Ok(Ok(()))) {
+            return noise::NoiseTable::default();
+        }
+        let data = slice.get_mapped_range();
+        let mut luma = Vec::with_capacity((w * STRIP * n) as usize);
+        for row in 0..(STRIP * n) as usize {
+            let (strip, j) = (row / STRIP as usize, row % STRIP as usize);
+            let start = strip as u64 * strip_bytes + j as u64 * padded as u64;
+            let texels: &[half::f16] = bytemuck::cast_slice(&data[start as usize..start as usize + w as usize * 8]);
+            luma.extend(texels.chunks_exact(4).map(|p| 0.2126 * p[0].to_f32() + 0.7152 * p[1].to_f32() + 0.0722 * p[2].to_f32()));
+        }
+        drop(data);
+        buffer.unmap();
+        noise::measure_strips(&luma, w as usize, (STRIP * n) as usize, STRIP as usize, site)
+    }
+
     /// Render the developed frame at full size, `tile` pixels square at a time, each tile
     /// drawn as the Develop view of that part of the frame at 1:1 (one pane whose window is
     /// the tile plus `margin` pixels of context, so the full-resolution window and every
@@ -2787,7 +2855,7 @@ impl Viewport {
         }
         let d = img.denoised.as_mut().expect("made above");
         d.noise = noise;
-        self.denoise.run(&self.device, &self.queue, &img.texture, &d.texture, noise, if img.raw { 2.0 } else { 1.0 });
+        self.denoise.run(&self.device, &self.queue, &img.texture, &d.texture, noise, if img.raw { 2.0 } else { 1.0 }, &img.noise);
         build_mips(&self.device, &self.mipgen, &d.texture, img.width, img.height, mips, &self.queue);
         // A re-run writes into the same texture, which the bind group holds.
         if fresh {
@@ -2799,6 +2867,7 @@ impl Viewport {
     /// re-run or dropped to follow the sliders. A refused copy leaves the
     /// window shown as demosaiced.
     fn denoise_window(&mut self, noise: [f32; 2]) {
+        let table = self.image.as_ref().map_or_else(noise::NoiseTable::default, |i| i.noise);
         let Some(d) = &mut self.detail else { return };
         if noise == [0.0, 0.0] {
             let had = d.denoised.take().is_some();
@@ -2824,7 +2893,7 @@ impl Viewport {
         }
         let out = d.denoised.as_mut().expect("made above");
         out.noise = noise;
-        self.denoise.run(&self.device, &self.queue, &d.texture, &out.texture, noise, 1.0);
+        self.denoise.run(&self.device, &self.queue, &d.texture, &out.texture, noise, 1.0, &table);
         if fresh {
             self.rebind();
         }
@@ -3277,7 +3346,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
 
@@ -3362,6 +3431,8 @@ impl Viewport {
             })
         });
         self.lens = None;
+        // Two photosites a texel: the working image averages each 2 x 2 quad.
+        let noise = self.measure_noise(&texture, w, h, 2.0);
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -3372,6 +3443,7 @@ impl Viewport {
             raw: true,
             base_look: d.base_look,
             denoised: None,
+            noise,
             base,
         });
         self.detail = None;
@@ -3423,7 +3495,7 @@ impl Viewport {
         let t = Instant::now();
         let mip_levels = mip_count_for(w, h);
         // STORAGE for the convert (and the mipgen pass) to write; TEXTURE for
-        // display sampling.
+        // display sampling (COPY_SRC for the noise measure).
         let texture = allocate_texture(
             &self.device,
             "working-image",
@@ -3431,7 +3503,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
         self.convert_into(&texture, d)?;
@@ -3466,6 +3538,7 @@ impl Viewport {
             })
         });
         self.lens = None;
+        let noise = self.measure_noise(&texture, w, h, 1.0);
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -3476,6 +3549,7 @@ impl Viewport {
             raw: false,
             base_look: false,
             denoised: None,
+            noise,
             base,
         });
         self.detail = None;
@@ -5767,6 +5841,103 @@ mod tests {
 
     /// Luminance noise reduction smooths grain in flat areas and leaves a real
     /// edge sharp.
+    /// #78: a frame whose shadows carry several times an ordinary frame's noise (JW's _T1A7296, ISO 10000). The old fixed
+    /// tolerance read that noise as edges and left almost all of it; the tolerance from the photo's own measured noise removes it
+    /// and still keeps a hard edge. (The default table stands for the old fixed tolerance.)
+    #[test]
+    fn noisy_shadows_are_smoothed_by_the_tolerance_the_photo_measures() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let mut uniform = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let n = 128usize;
+        // Dark left half (sqrt-brightness 0.12, noise 0.05: four times an ordinary frame's), light right half (0.6, noise 0.01).
+        let luma: Vec<f32> = (0..n * n)
+            .map(|k| {
+                let (level, sigma) = if k % n < n / 2 { (0.12f32, 0.05f32) } else { (0.6, 0.01) };
+                let s = (level + sigma * ((0..12).map(|_| uniform()).sum::<f32>() - 6.0)).max(0.0);
+                s * s - noise::FLOOR
+            })
+            .collect();
+        let rgb: Vec<[f32; 3]> = luma.iter().map(|&l| [l; 3]).collect();
+        let table = noise::measure(&luma, n, n, 1.0);
+        assert!(table.spread[1] > 0.04, "the shadows read as noisy: {:?}", table.spread);
+        let shaped = DenoisePass::shape([0.6, 0.0]);
+        let measured = run_denoise_shaped(&device, &queue, &rgb, n as u32, n as u32, shaped, &table, 1.0);
+        let fixed = run_denoise_shaped(&device, &queue, &rgb, n as u32, n as u32, shaped, &noise::NoiseTable::default(), 1.0);
+        // Grain left in the dark half, away from the edge and the border.
+        let grain = |img: &[[f32; 3]]| -> f32 {
+            let vals: Vec<f32> = (4..n - 4).flat_map(|y| (4..n / 2 - 6).map(move |x| (x, y))).map(|(x, y)| (img[y * n + x][1].max(0.0) + noise::FLOOR).sqrt()).collect();
+            spread(&vals)
+        };
+        let before = grain(&rgb);
+        let (kept_fixed, kept_measured) = (grain(&fixed) / before, grain(&measured) / before);
+        assert!(kept_fixed > 0.8, "the old fixed tolerance leaves nearly all of it: {kept_fixed:.3}");
+        assert!(kept_measured < 0.5, "the measured tolerance removes at least half: {kept_measured:.3}");
+        // The edge between the halves still holds: the columns either side keep their side's level.
+        let column = |img: &[[f32; 3]], x: usize| (4..n - 4).map(|y| (img[y * n + x][1].max(0.0) + noise::FLOOR).sqrt()).sum::<f32>() / (n - 8) as f32;
+        assert!(column(&measured, n / 2 - 1) < 0.2 && column(&measured, n / 2) > 0.5, "{} {}", column(&measured, n / 2 - 1), column(&measured, n / 2));
+    }
+
+    /// #78 (the Tech Lead's condition 1): ONE noise table per photo, the same for every view. A raw's fit view is a half-size
+    /// image whose texels each average a 2 x 2 quad of photosites; the 100 % window is the photosites themselves. Measured from
+    /// either, the table is the same per photosite, and noise reduction at the same slider leaves the same share of the grain
+    /// in both (within 10 %).
+    #[test]
+    fn fit_view_and_the_window_leave_the_same_share_of_grain() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // Gaussian noise in sqrt-brightness, 0.03 per photosite, around 0.5 (band 5 of the table).
+        let mut state = 0x2545F4914F6CDD1Du64;
+        let mut uniform = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let (wn, fnn) = (512usize, 256usize);
+        let window: Vec<f32> = (0..wn * wn)
+            .map(|_| {
+                let s = 0.5 + 0.03 * ((0..12).map(|_| uniform()).sum::<f32>() - 6.0);
+                s * s - noise::FLOOR
+            })
+            .collect();
+        let fit: Vec<f32> = (0..fnn * fnn)
+            .map(|k| {
+                let (x, y) = (k % fnn * 2, k / fnn * 2);
+                (window[y * wn + x] + window[y * wn + x + 1] + window[(y + 1) * wn + x] + window[(y + 1) * wn + x + 1]) / 4.0
+            })
+            .collect();
+        let (table_w, table_f) = (noise::measure(&window, wn, wn, 1.0), noise::measure(&fit, fnn, fnn, 2.0));
+        let (tw, tf) = (table_w.spread[5], table_f.spread[5]);
+        assert!((tw - tf).abs() <= 0.10 * tw.max(tf), "the table per photosite is the same from either view: {tw} vs {tf}");
+        let grey = |v: &[f32]| -> Vec<[f32; 3]> { v.iter().map(|&l| [l; 3]).collect() };
+        // Grain left: the spread of sqrt-brightness over the interior, before and after.
+        let grain = |img: &[[f32; 3]], n: usize| -> f32 {
+            let vals: Vec<f32> = (4..n - 4).flat_map(|y| (4..n - 4).map(move |x| (x, y))).map(|(x, y)| (img[y * n + x][1].max(0.0) + noise::FLOOR).sqrt()).collect();
+            spread(&vals)
+        };
+        let shaped = DenoisePass::shape([0.5, 0.0]);
+        let out_w = run_denoise_shaped(&device, &queue, &grey(&window), wn as u32, wn as u32, shaped, &table_w, 1.0);
+        let out_f = run_denoise_shaped(&device, &queue, &grey(&fit), fnn as u32, fnn as u32, shaped, &table_f, 2.0);
+        let share_w = grain(&out_w, wn) / grain(&grey(&window), wn);
+        let share_f = grain(&out_f, fnn) / grain(&grey(&fit), fnn);
+        eprintln!("grain left at Luminance 50: window {share_w:.3}, fit view {share_f:.3}");
+        assert!(
+            (share_w - share_f).abs() <= 0.10 * share_w.max(share_f),
+            "the same share of the grain is left in the window ({share_w:.3}) and in fit view ({share_f:.3})"
+        );
+    }
+
     #[test]
     fn luminance_noise_reduction_smooths_grain_but_keeps_edges() {
         let Some((device, queue)) = gpu_device() else {
@@ -5913,8 +6084,9 @@ mod tests {
         let (lw, lh) = (lr.width() as usize, lr.height() as usize);
         let lr: Vec<[f32; 3]> = lr.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
 
-        // The middle 2400×2400 photosites of the sensor.
-        let size = 2400u32;
+        // The middle 2400×2400 photosites of the sensor (STORYLIGHT_WINDOW=<n> for a smaller square: an export with
+        // lens correction on is scaled a little, and a smaller window sits closer to the centre where it matters least).
+        let size = std::env::var("STORYLIGHT_WINDOW").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2400);
         let (ew, eh) = (d.w * 2, d.h * 2);
         let rect = [(ew - size) / 2, (eh - size) / 2, size, size];
         let window = run_gpu_pass(
@@ -5930,9 +6102,12 @@ mod tests {
         let window: Vec<[f32; 3]> = window.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
         let flags = if d.base_look { 1 << 5 } else { 0 };
         let site = [1.0 / size as f32, 1.0 / size as f32];
+        // The photo's noise, measured as the app does (noise.rs), here from the full-resolution window.
+        let table = noise::measure(&window.iter().map(|p| luma_of(*p)).collect::<Vec<_>>(), size as usize, size as usize, 1.0);
+        eprintln!("noise table (sqrt-brightness spread per band, per photosite): {:?}", table.spread.map(|v| (v * 10000.0).round() / 10000.0));
         let ours = |sharpen: f32, lum: f32, color: f32| -> Vec<[f32; 3]> {
             let src = if lum > 0.0 || color > 0.0 {
-                run_denoise(&device, &queue, &window, size, size, [lum, color])
+                run_denoise_shaped(&device, &queue, &window, size, size, DenoisePass::shape([lum, color]), &table, 1.0)
             } else {
                 window.clone()
             };
@@ -5953,12 +6128,58 @@ mod tests {
         eprintln!("window found in the export at ({x}, {y}) of {lw}x{lh}");
         let lr_crop: Vec<[f32; 3]> = (0..s).flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| lr[(y + j) * lw + x + i]).collect();
 
-        let (flat, textured) = masks(&lr_crop, s);
+        // STORYLIGHT_LR_MASK=<export>: the flat and textured areas come from this export (a scene's Lum 0 one) instead of the
+        // compared one, so every export of a scene is measured on the same pixels (#78). Its window is found the same way, and
+        // both positions are printed: they should be the same.
+        let mask_crop = match std::env::var("STORYLIGHT_LR_MASK") {
+            Ok(path) => {
+                let m = image::open(&path).expect("open the mask export").into_rgb8();
+                let (mw, mh) = (m.width() as usize, m.height() as usize);
+                let m: Vec<[f32; 3]> = m.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
+                let (mx, my) = locate(&base, s, &m, mw, mh);
+                eprintln!("window found in the mask export at ({mx}, {my}); {}", if (mx, my) == (x, y) { "the same place" } else { "NOT the same place: do not trust this run" });
+                (0..s).flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| m[(my + j) * mw + mx + i]).collect()
+            }
+            Err(_) => lr_crop.clone(),
+        };
+        let (flat, textured) = masks(&mask_crop, s);
         let report = |name: &str, img: &[[f32; 3]]| {
             let m = measure(img, s, &flat, &textured);
             eprintln!("{name:<32} crispness {:.4}   grain {:.4}   colour speckle {:.4}", m[0], m[1], m[2]);
         };
-        report("Lightroom (40 / 0 / 25)", &lr_crop);
+        report("Lightroom (the export)", &lr_crop);
+        // STORYLIGHT_DUMP_DIR=<dir> STORYLIGHT_DUMP_LABEL=<name>: write the middle 800 x 800 of the window as PNGs, Lightroom's
+        // export (`<name>-lightroom.png`) and ours at Luminance 0, 30, 60 and 90 (`<name>-ours-<n>.png`), for the side-by-side
+        // page JW looks at (#78). Pictures stay out of git: the folder is outside the repository.
+        if let (Ok(dir), Ok(label)) = (std::env::var("STORYLIGHT_DUMP_DIR"), std::env::var("STORYLIGHT_DUMP_LABEL")) {
+            let crop = |img: &[[f32; 3]]| -> image::RgbImage {
+                let side = 800usize.min(s);
+                let (x0, y0) = ((s - side) / 2, (s - side) / 2);
+                image::RgbImage::from_fn(side as u32, side as u32, |x, y| {
+                    let p = img[(y0 + y as usize) * s + x0 + x as usize];
+                    image::Rgb(p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
+                })
+            };
+            std::fs::create_dir_all(&dir).expect("make the dump folder");
+            crop(&lr_crop).save(Path::new(&dir).join(format!("{label}-lightroom.png"))).expect("save");
+            for lum in [0.0, 0.3, 0.6, 0.9] {
+                crop(&ours(0.4, lum, 0.25)).save(Path::new(&dir).join(format!("{label}-ours-{:.0}.png", lum * 100.0))).expect("save");
+            }
+        }
+        // STORYLIGHT_SWEEP_LUM=1: our Luminance from 0 to 100 at Lightroom's other defaults, to read off which of ours
+        // matches the export's grain and speckle (#78).
+        if std::env::var("STORYLIGHT_SWEEP_LUM").is_ok() {
+            for lum in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0] {
+                report(&format!("ours (40 / {:.0} / 25)", lum * 100.0), &ours(0.4, lum, 0.25));
+            }
+            // STORYLIGHT_SWEEP_COLOR=1 adds our Color from 0 to 100 (Luminance 0).
+            if std::env::var("STORYLIGHT_SWEEP_COLOR").is_ok() {
+                for color in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    report(&format!("ours (40 / 0 / {:.0}) colour", color * 100.0), &ours(0.4, 0.0, color));
+                }
+            }
+            return;
+        }
         // In Lightroom's units: the row to compare is 40 / 0 / 25.
         for (sharpen, color) in [
             (0.4, 0.25),
@@ -7140,7 +7361,8 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let (w, h) = (6000u32, 4000u32); // 24 MP
+        // The window at its 24 MP cap, and the working image of a 45 MP raw (11.6 MP: what a slider drag in fit view re-runs).
+        for (w, h) in [(6000u32, 4000u32), (4096u32, 2732u32)] {
         let make = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("timing"),
@@ -7156,26 +7378,31 @@ mod tests {
         let src = make(wgpu::TextureUsages::TEXTURE_BINDING);
         let dst = make(wgpu::TextureUsages::STORAGE_BINDING);
         let pass = DenoisePass::new(&device);
-        for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
-            pass.run(&device, &queue, &src, &dst, amounts, 1.0); // warm up
-            device.poll(wgpu::PollType::Wait).unwrap();
-            let t = Instant::now();
-            for _ in 0..5 {
-                pass.run(&device, &queue, &src, &dst, amounts, 1.0);
+        // An ordinary photo, and a noisy one (shadows at 0.018, like _T1A7296): the noisy one also runs the wide colour rings.
+        for (name, table) in [("ordinary", noise::NoiseTable::default()), ("noisy", noise::NoiseTable { spread: [0.018; 8] })] {
+            for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
+                pass.run(&device, &queue, &src, &dst, amounts, 1.0, &table); // warm up
+                device.poll(wgpu::PollType::Wait).unwrap();
+                let t = Instant::now();
+                for _ in 0..5 {
+                    pass.run(&device, &queue, &src, &dst, amounts, 1.0, &table);
+                }
+                device.poll(wgpu::PollType::Wait).unwrap();
+                eprintln!("denoise {name} {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
             }
-            device.poll(wgpu::PollType::Wait).unwrap();
-            eprintln!("denoise {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
+        }
         }
     }
 
     /// Run the noise-reduction pass over a `w`×`h` linear RGB image (one
     /// photosite per pixel) and read the result back.
     fn run_denoise(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, amounts: [f32; 2]) -> Vec<[f32; 3]> {
-        run_denoise_shaped(device, queue, rgb, w, h, DenoisePass::shape(amounts))
+        run_denoise_shaped(device, queue, rgb, w, h, DenoisePass::shape(amounts), &noise::NoiseTable::default(), 1.0)
     }
 
     /// [`run_denoise`] with the shader's own (luminance, colour mix, spacing).
-    fn run_denoise_shaped(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, shaped: [f32; 4]) -> Vec<[f32; 3]> {
+    #[allow(clippy::too_many_arguments)]
+    fn run_denoise_shaped(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, shaped: [f32; 4], table: &noise::NoiseTable, site: f32) -> Vec<[f32; 3]> {
         let make = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-denoise"),
@@ -7198,7 +7425,7 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        DenoisePass::new(device).run_shaped(device, queue, &src, &dst, shaped, 1.0);
+        DenoisePass::new(device).run_shaped(device, queue, &src, &dst, shaped, site, table);
         let row_bytes = w * 8;
         let padded = (row_bytes + 255) & !255;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {

@@ -69,6 +69,17 @@ fn main() -> anyhow::Result<()> {
         if old.len() != new.len() {
             lines.push(format!("{name}: {} bracket(s) before, {} now", old.len(), new.len()));
         }
+        // what the rules still let through with more than three raws: a real bracket rarely has more
+        for files in new.values().filter(|f| f.len() > 3) {
+            let detail: Vec<String> = files
+                .iter()
+                .map(|f| {
+                    let (_, x) = &facts_of[f];
+                    format!("{f} iso {} {} f/{} ev {}", x.iso.map_or("?".into(), |i| i.to_string()), x.shutter.clone().unwrap_or("?".into()), x.aperture.map_or("?".into(), |a| a.to_string()), lib::rawcheck::ev100(x).map_or("?".into(), |e| format!("{e:.2}")))
+                })
+                .collect();
+            lines.push(format!("  KEPT with {} raws in {name}: {}", files.len(), detail.join(" ; ")));
+        }
         for (id, files) in &old {
             if new.contains_key(id) {
                 continue;
