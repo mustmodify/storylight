@@ -24,10 +24,22 @@ const EDGES: [f32; BANDS - 1] = [0.10, 0.15, 0.22, 0.32, 0.45, 0.62, 0.82];
 /// denoise.wgsl.
 pub const FLOOR: f32 = 0.002;
 
-/// The spread an ordinary frame has in the square root of brightness, per photosite: about a third of the old fixed tolerance
-/// `GRAIN` (0.03, "three times the grain of an R5 at ISO 800"). Bands with no usable blocks fall back to it, and no band
-/// reads lower than it.
+/// The spread assumed for an ordinary frame in the square root of brightness, per photosite: about a third of the old fixed
+/// tolerance `GRAIN` (0.03, "three times the grain of an R5 at ISO 800"). It is what a band with no usable blocks, or an image
+/// that could not be read, falls back to.
 pub const BASE_SPREAD: f32 = 0.01;
+
+/// The least a measured band may read, per photosite: a clean frame's real spread (JW's _T1A4849-2 reads 0.002 to 0.006). The
+/// luminance filter takes it as it is; the colour filter keeps the ordinary frame's [`BASE_SPREAD`] as its own least (see
+/// denoise.wgsl), which is what kept its colour speckle where it was on clean frames.
+
+/// The most a measured band may read, per photosite. The noisiest real band measured is about 0.035 (_T1A7296's lights); a band
+/// reading far above that is texture the quiet-blocks rule could not get past (_T1A7747's stage lights read 0.10 to 0.17), and
+/// would make the filter smooth the picture itself.
+pub const MAX_SPREAD: f32 = 0.05;
+
+/// The least a measured band may read. Written out so the rule above is a number.
+pub const MIN_SPREAD: f32 = 0.002;
 
 /// Noise spread per brightness band, in sqrt-brightness units per photosite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,15 +84,23 @@ const MIN_BLOCKS: usize = 6;
 /// pixels, one pixel per photosite or `site` photosites across. The table is returned PER PHOTOSITE (`site` undoes the
 /// averaging).
 pub fn measure(luma: &[f32], w: usize, h: usize, site: f32) -> NoiseTable {
+    measure_strips(luma, w, h, h, site)
+}
+
+/// [`measure`] over an image made of horizontal strips `strip_h` rows high stacked one above the other (a few strips read back
+/// from a big image instead of all of it): a block never straddles two strips. `strip_h == h` is the whole image.
+pub fn measure_strips(luma: &[f32], w: usize, h: usize, strip_h: usize, site: f32) -> NoiseTable {
     let root = |l: f32| (l.max(0.0) + FLOOR).sqrt();
     let mut per_band: [Vec<f32>; BANDS] = Default::default();
-    if w >= BLOCK + 2 && h >= BLOCK + 2 {
-        // Blocks on a grid, a few thousand at most, never the border row/column (the 3 x 3 average needs both sides).
-        let (nx, ny) = ((w - 2) / BLOCK, (h - 2) / BLOCK);
+    if w >= BLOCK + 2 && strip_h >= BLOCK + 2 && h >= strip_h {
+        // Blocks on a grid, a few thousand at most, never the border row/column of a strip (the 3 x 3 average needs both
+        // sides).
+        let (nx, strips, per_strip) = ((w - 2) / BLOCK, h / strip_h, (strip_h - 2) / BLOCK);
+        let ny = strips * per_strip;
         let step = (((nx * ny) as f32 / 4096.0).sqrt().ceil() as usize).max(1);
         for by in (0..ny).step_by(step) {
             for bx in (0..nx).step_by(step) {
-                let (x0, y0) = (1 + bx * BLOCK, 1 + by * BLOCK);
+                let (x0, y0) = (1 + bx * BLOCK, (by / per_strip) * strip_h + 1 + (by % per_strip) * BLOCK);
                 let (mut sum, mut sum2, mut mean_s) = (0.0f64, 0.0f64, 0.0f64);
                 for y in y0..y0 + BLOCK {
                     for x in x0..x0 + BLOCK {
@@ -114,12 +134,12 @@ pub fn measure(luma: &[f32], w: usize, h: usize, site: f32) -> NoiseTable {
         }
     }
     // A band with too few blocks takes its nearest measured neighbour (noise changes smoothly with brightness), else the
-    // base spread; no band reads below the base.
+    // base spread; no band reads below MIN_SPREAD or above MAX_SPREAD.
     let measured: Vec<usize> = (0..BANDS).filter(|&b| !table[b].is_nan()).collect();
     let mut spread = [BASE_SPREAD / site.max(1.0); BANDS];
     for b in 0..BANDS {
         if let Some(&near) = measured.iter().min_by_key(|&&m| (m as i32 - b as i32).abs()) {
-            spread[b] = table[near].max(BASE_SPREAD * site.max(1.0).recip());
+            spread[b] = table[near].clamp(MIN_SPREAD / site.max(1.0), MAX_SPREAD / site.max(1.0));
         }
     }
     // Per photosite.
@@ -163,11 +183,21 @@ mod tests {
     /// Noise on a flat surface is read to within 10 %, at three sizes of noise and in three bands.
     #[test]
     fn a_flat_surface_reads_its_noise() {
-        for &(level, sigma) in &[(0.12f32, 0.02f32), (0.4, 0.04), (0.7, 0.08)] {
+        for &(level, sigma) in &[(0.12f32, 0.02f32), (0.4, 0.04), (0.7, 0.045)] {
             let t = measure(&image(256, 256, sigma, |_, _| level), 256, 256, 1.0);
             let b = band_of(level);
             assert!(near(t.spread[b], sigma, 0.10), "level {level}: wanted {sigma}, read {:?}", t.spread);
         }
+    }
+
+    /// A band never reads below a clean frame's spread nor above the most noise a real frame has: a very textured or very noisy
+    /// patch is texture, not noise.
+    #[test]
+    fn a_band_reads_between_the_least_and_the_most() {
+        let t = measure(&image(256, 256, 0.15, |_, _| 0.5), 256, 256, 1.0);
+        assert_eq!(t.spread[band_of(0.5)], MAX_SPREAD, "{:?}", t.spread);
+        let t = measure(&image(256, 256, 0.0005, |_, _| 0.5), 256, 256, 1.0);
+        assert_eq!(t.spread[band_of(0.5)], MIN_SPREAD, "{:?}", t.spread);
     }
 
     /// A hard edge and a smooth gradient through the picture do not read as noise: the quiet blocks hold the noise.
@@ -210,6 +240,23 @@ mod tests {
         let b = band_of(0.4);
         assert!(near(fine.spread[b], sigma_site, 0.1) && near(coarse.spread[b], sigma_site, 0.1), "{:?} vs {:?}", fine.spread, coarse.spread);
         assert!(near(fine.at_site(2.0).spread[b], sigma_site / 2.0, 0.1));
+    }
+
+    /// Strips read back from a big image (18 rows each, stacked) give the noise of the image they were cut from, and no block
+    /// reaches across two strips: the seam between a light strip and a dark one is not an edge in any block.
+    #[test]
+    fn stacked_strips_read_like_the_image_they_came_from() {
+        let (w, strip) = (512, 18);
+        let mut rng = Rng(777);
+        let luma: Vec<f32> = (0..w * strip * 6)
+            .map(|k| {
+                let level = if (k / w / strip) % 2 == 0 { 0.2f32 } else { 0.7 };
+                let s = (level + 0.03 * rng.gauss()).max(0.0);
+                s * s - FLOOR
+            })
+            .collect();
+        let t = measure_strips(&luma, w, strip * 6, strip, 1.0);
+        assert!(near(t.spread[band_of(0.2)], 0.03, 0.10) && near(t.spread[band_of(0.7)], 0.03, 0.10), "{:?}", t.spread);
     }
 
     /// An image with no usable blocks, or too small, reads as an ordinary frame.
