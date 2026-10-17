@@ -133,6 +133,7 @@ const CANNED = {
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   library_flags: {},
+  library_grouping_params: { gap_secs: 120, max_distance: 12 }, // the Similarity value chosen for a collection (#304); the default when none was
   library_labels: {},
   library_scores: {},
   library_dims: {},
