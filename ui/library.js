@@ -1476,7 +1476,6 @@ async function enterCollection(c, focusFrame) {
   showView("library");
   openCollection = c;
   openGrouping = null;
-  nameFilter = "";
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
   qualityScores = {};
@@ -2456,7 +2455,6 @@ function renderCollection(keepLoupe = false) {
            header's right edge. -->
       <div class="actions actions-split">
         <div class="actions-main">
-          ${nameFilter ? `<span class="match-chip" id="match-chip">matches “${esc(nameFilter)}” <button type="button" id="match-clear" title="Clear the search filter" aria-label="Clear the search filter">×</button></span>` : ""}
           ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
@@ -4124,11 +4122,7 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 /// kept as the letters of its flags, with the presets under their button names.
 const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
 let flagFilter = "all";
-/// A text the palette's "elsewhere" search left on the collection it opened (docs/design/
-/// command-palette.md section 3a): only frames whose filename holds it are shown. A session
-/// filter like the flag filter: cleared by its chip and by opening another collection.
-let nameFilter = "";
-const filterOn = () => flagFilter !== "all" || !!nameFilter;
+const filterOn = () => flagFilter !== "all";
 
 /// The filter for these letters ("pur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
@@ -4138,7 +4132,6 @@ const filterForLetters = (letters) => {
 
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
-  if (nameFilter && !String(path).split(/[\\/]/).pop().toLowerCase().includes(nameFilter.toLowerCase())) return false;
   if (filter === "all") return true;
   const f = flagOf(path);
   return (FILTER_LETTERS[filter] || filter).includes(f === 1 ? "p" : f === -1 ? "r" : "u");
@@ -4156,7 +4149,7 @@ function visibleStacks(list, filter = flagFilter) {
   return sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf);
 }
 function filterStacks(list, filter) {
-  if (filter === "all" && !nameFilter) return list;
+  if (filter === "all") return list;
   const out = [];
   for (const g of list) {
     const frames = (g.frames || []).filter((f) => framePassesFilter(filter, f.path));
@@ -6777,28 +6770,14 @@ function paletteGoTo(path) {
   return true;
 }
 
-/// Set (or, with "", clear) the search filter on the open collection, as setFlagFilter does.
-function setNameFilter(text) {
-  nameFilter = String(text || "").trim();
-  renderCollectionLive(!!document.querySelector(".stack-loupe"));
-  reorderOpenDrawer();
-  applyFlagFilter();
-  slog(`search filter: ${nameFilter || "off"}`);
-}
-
-document.addEventListener("click", (e) => {
-  if (e.target.closest && e.target.closest("#match-clear")) setNameFilter("");
-});
-
 /// Enter on an "elsewhere" row (docs/design/command-palette.md section 3a): a photo opens its
 /// collection and its stack, a stack opens the collection and the stack, a collection opens
-/// with `text` kept as a filter. `hit` is a library_search row.
+/// as it is, with no filter (JW, 2026-10-11, #753; enterCollection clears one left from before). `hit` is a library_search row.
 async function paletteGoElsewhere(hit, text) {
   const c = await invoke("library_describe", { path: hit.collection }).catch(() => null);
   if (!c) return false;
   if (hit.kind === "collection") {
     await enterCollection(c);
-    setNameFilter(text);
   } else {
     await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
   }

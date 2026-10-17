@@ -145,10 +145,12 @@ skip for now). Each row says where it is: `_T1A0234.CR3 · Juniper Picnic 91`,
 Grouped by collection, at most 3 rows per collection then `+N more`, at most
 8 rows in all. Enter on a photo row opens its collection and scrolls to it;
 on a stack row opens the collection and the stack; on a collection row
-opens the collection **with the search kept as a filter** — the collection
-view's session filters (Picks only / Hide rejects) gain a "matches …" entry,
-cleared like them. That is the "screen of results" without a new screen: it
-is the collection you would have landed in, filtered.
+opens the collection **as it is, with no filter** (JW, 2026-10-11, #753: "I was
+searching for a title, found it, so I don't need a filter anymore"; it was
+the search kept as a "matches …" filter, and a filter left from before is
+cleared as the collection opens). The "matches …" filter is gone altogether (the
+Tech Lead, 2026-10-11: nothing set it any more; "if JW ever wants a text filter
+it will be designed fresh").
 
 A first word that matches no command well (nothing starts with it or has a word starting with it) is a search
 too (#695, JW: "/sun" should show the sunrise and sunset collections): after a short pause (`searchImplicitAfterMs`,
@@ -354,9 +356,8 @@ Built as §0 says: no greying (a refusal shows in the strip and nothing is sent)
    it). The UI asks once `palette.searchWideAfterMs` (150; the index replaced `LIKE`, #697) passes with no keystroke, and drops the rows at the
    next keystroke. Rows: a divider, then hits grouped by collection (3 each, "+N more in <collection>"), 8 rows
    in all; the list scrolls past that. Enter: a photo or a stack opens its collection at that frame
-   (`enterCollection(c, filename)`); a collection opens with `nameFilter` set, shown as a "matches ..." chip
-   in the collection header with a clear button, cleared on opening another collection. The filter is a
-   session filter beside the flag filter (`filterOn()`).
+   (`enterCollection(c, filename)`); a collection opens as it is, with no filter (#753; the "matches ..."
+   filter that used to be kept here is gone).
 10. **Top or bottom** is `#palette.top|.bottom` and a select in Settings (applies at once). At the bottom the
     element is moved to the last row of the body grid and its list is `column-reverse`. Both this and
     `searchWideAfterMs` live in `localStorage` (`storylight.palette.settings`), not in the typed backend
