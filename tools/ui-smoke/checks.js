@@ -12329,6 +12329,26 @@
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- /caption: a caption by the palette (#529) ---
+    try {
+      const r3 = paletteRig();
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k3");
+        const plan = (t) => paletteCompute(t).plan;
+        const p1 = plan("caption . misty morning");
+        ok("/caption . <text> captions the selection, the text verbatim", p1.topic === "photo.caption.set" && !!p1.payload && p1.payload.caption === "misty morning" && p1.payload.paths.length > 0, JSON.stringify(p1));
+        const p2 = plan("caption .");
+        ok("/caption . with no text clears the caption", p2.topic === "photo.caption.set" && p2.payload && p2.payload.caption === null, JSON.stringify(p2));
+        selectedGroupings.clear();
+        ok("/caption with nothing selected is refused and sends nothing", /nothing is selected/.test(plan("caption . misty").error || "") && !plan("caption . misty").payload);
+      } finally {
+        r3.done();
+      }
+    } catch (e) {
+      results.push({ name: "caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---
     try {
       const r = paletteRig();

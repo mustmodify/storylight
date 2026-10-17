@@ -482,6 +482,24 @@ function paletteStageB(entry, rest, p, spaced = false) {
         };
       }
     }
+  } else if (entry.command === "photo.caption.set") {
+    // /caption <photo | .> <text>: a line about the photo (#529), one undo step; no text clears the caption.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const n = paths.length;
+      const photos = `${n} photo${n === 1 ? "" : "s"}`;
+      plan = {
+        topic: "photo.caption.set",
+        payload: { paths, caption: value || null, actor: "user" },
+        what: value ? `Caption ${photos} "${value}"` : `Clear the caption of ${photos}`,
+        word,
+      };
+    }
   } else if (entry.command === "photo.tag.set") {
     // /tag <photo | .> <word>, /untag <photo | .> <word>: a hand correction of the tags (#691), one undo step. Several
     // words may be given, separated by commas.
