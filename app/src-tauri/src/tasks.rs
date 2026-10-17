@@ -776,7 +776,8 @@ where
         // async runtime. The task is already registered above; while the throttle
         // holds it at red it is marked `waiting`, so the panel says so.
         throttle_for_job(resource, class, task);
-        let r = f(task);
+        // A panic in the work is an error that says what panicked (#760: "panicked" alone hid why every model download failed)
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))).unwrap_or_else(|p| Err(panicked(&spec.label, &*p)));
         (active, r)
     })
     .await;
@@ -870,15 +871,30 @@ where
     let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
     let task = active.id();
+    let label = spec.label.clone();
     tauri::async_runtime::spawn_blocking(move || {
         throttle_for_job(resource, class, task);
-        match f(task) {
-            Ok(detail) => active.finish(&detail),
-            Err(e) if e.downcast_ref::<storylight_pipeline::Cancelled>().is_some() => active.fail("cancelled"),
-            Err(e) => active.fail(&e.to_string()),
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))) {
+            Ok(Ok(detail)) => active.finish(&detail),
+            Ok(Err(e)) if e.downcast_ref::<storylight_pipeline::Cancelled>().is_some() => active.fail("cancelled"),
+            Ok(Err(e)) => active.fail(&e.to_string()),
+            // the task's detail and the log say what panicked (#760)
+            Err(p) => active.fail(&panicked(&label, &*p).to_string()),
         }
     });
     task
+}
+
+/// What a panic in a task's work says: its message, in the task's error and in the log. Before this the task showed only "panicked"
+/// and the message went nowhere, which hid why every model download failed (#760).
+fn panicked(label: &str, payload: &(dyn std::any::Any + Send)) -> anyhow::Error {
+    let text = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(no message)".to_string());
+    applog::warn("tasks", &format!("{label} panicked: {text}"));
+    anyhow::anyhow!("panicked: {text}")
 }
 
 #[cfg(test)]
@@ -1283,6 +1299,23 @@ mod progress_tests {
         let id = early.id();
         drop(early);
         assert_eq!(detail(id), ("error".to_string(), "cancelled".to_string()), "a plain drop is still a cancel");
+    }
+
+    /// #760: a job that panics fails its task with the panic's message (and logs it), not with a bare "panicked".
+    #[test]
+    fn a_job_task_that_panics_says_what_panicked() {
+        let spec = Spec { kind: "test", label: "a job that blows up".into(), resource: Resource::Io, class: Class::Action, total: 0 };
+        let _quiet = storylight_ingest::PanicQuiet::new();
+        let id = spawn_job_task(spec, |_| -> anyhow::Result<String> { panic!("the TLS provider is not there") });
+        let mut detail = String::new();
+        for _ in 0..200 {
+            if let Some(t) = list().into_iter().find(|t| t.id == id).filter(|t| t.state == "error") {
+                detail = t.detail;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(detail, "panicked: the TLS provider is not there");
     }
 
     #[test]

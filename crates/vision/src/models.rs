@@ -197,8 +197,17 @@ pub fn fetch_to(url: &str, dest: &Path, bytes: u64, sha256: &str, progress: &mut
     done
 }
 
+/// The HTTP agent. ureq 3 does not take its TLS provider from the features built in: a default config says Rustls whatever was
+/// compiled, and with only `native-tls` built the first https request PANICKED ("provider is Rustls but feature is not enabled"),
+/// so every model download failed within milliseconds (#760). The provider this crate builds with (native-tls: Windows' own
+/// certificate store) is named.
+fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+    ureq::Agent::new_with_config(ureq::config::Config::builder().tls_config(tls).build())
+}
+
 fn fetch_part(url: &str, part: &Path, bytes: u64, sha256: &str, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-    let mut resp = ureq::get(url).call().map_err(|e| anyhow!("{url}: {e}"))?;
+    let mut resp = agent().get(url).call().map_err(|e| anyhow!("{url}: {e}"))?;
     let mut body = resp.body_mut().as_reader();
     let mut out = std::fs::File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut hash = Sha256::new();
@@ -291,6 +300,28 @@ mod tests {
         let e = fetch_to(&serve(body.clone()), &other, 10, &sum(&body), &mut |_| true).unwrap_err();
         assert!(e.to_string().contains("more than"), "{e}");
         assert!(!other.exists() && !d.join("n.onnx.part").exists());
+    }
+
+    /// #760: every model URL is https, and ureq 3 takes its TLS provider from the config, not from the features built in: with
+    /// only native-tls compiled the first https request PANICKED ("provider is Rustls but feature is not enabled"), so every
+    /// download failed within milliseconds. The peer here accepts and closes, so the handshake cannot succeed: an error, never
+    /// a panic. (The other tests serve plain http on 127.0.0.1 and never reached the check.)
+    #[test]
+    fn an_https_fetch_fails_with_an_error_not_a_panic() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                drop(s);
+            }
+        });
+        let d = dir("https");
+        let url = format!("https://127.0.0.1:{port}/m.onnx");
+        let dest = d.join("m.onnx");
+        let tried = std::panic::catch_unwind(|| fetch_to(&url, &dest, 10, "x", &mut |_| true));
+        let outcome = tried.expect("an https request must not panic");
+        assert!(outcome.is_err(), "no TLS server answered: an error");
+        assert!(!dest.exists() && !d.join("m.onnx.part").exists());
     }
 
     #[test]
