@@ -400,6 +400,9 @@
 
   window.Bus.timing = {
     now: stampNow,
+    get on() {
+      return timingOn; // dev mode: whether timings are being taken (the store's dev warnings ask)
+    },
     set on(v) {
       timingOn = !!v;
       if (timingOn) {

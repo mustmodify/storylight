@@ -469,8 +469,17 @@ pub(crate) mod tests {
         DECODED.lock().unwrap().iter().filter(|d| **d == canon).count()
     }
 
+    /// This run's own folder: the process id and the moment it started, made empty. A folder left by an earlier run that had the same
+    /// process id still held the moved copy, and copy_verified failed with "file already exists" (#703).
     fn root() -> PathBuf {
-        std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()))
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("sl-analysis-test-{}-{nanos}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            dir
+        })
+        .clone()
     }
 
     /// The folder every test in this binary caches into, held for the whole run
@@ -507,7 +516,13 @@ pub(crate) mod tests {
         fs::create_dir_all(&dir).unwrap();
         let to = dir.join(from.file_name().unwrap());
         storylight_ingest::copy_verified(from, &to).unwrap();
-        assert_eq!(stamp(from), stamp(&to), "a verified copy keeps the mtime");
+        // copy_verified restores the original's time on a best-effort basis (a time that cannot be set is ignored, by ruling), and a file that
+        // moves keeps its own: what these tests are about is the record following the file, so the moved file gets the time itself (#666).
+        if stamp(from) != stamp(&to) {
+            let when = fs::metadata(from).unwrap().modified().unwrap();
+            fs::OpenOptions::new().write(true).open(&to).unwrap().set_modified(when).unwrap();
+        }
+        assert_eq!(stamp(from), stamp(&to), "the moved file keeps the mtime");
         to
     }
 

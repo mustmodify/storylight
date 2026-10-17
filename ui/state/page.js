@@ -54,28 +54,48 @@
     },
   });
 
-  // focusFile: the cursor's file name, as an accessor over view.library.photo (the old loose variable, until VS8). The view holds the
-  // photo's path when it is one of the open stack's frames (what reconcile follows), and the name as given otherwise.
+  // focusFile: the cursor's file name, as an accessor over view.library.photo (the old loose variable, until VS8). The view always holds the
+  // photo's PATH (reconcile and data.stackOf look photos up by path, so a bare name would read as gone). The setter finds the frame of
+  // that name in the open stack, else anywhere in the open collection; a name nobody has is stored as null, and in dev mode that is a
+  // warning naming the caller, so a case that passes a name we do not know shows up instead of hiding.
+  const frameNamed = (file) => {
+    try {
+      const f = (loupeFrames || []).find((x) => x.filename === file);
+      if (f) return f;
+    } catch (_) {
+      // before library.js has declared loupeFrames
+    }
+    for (const st of SL.getState().data.open) for (const f of st.frames || []) if (f.filename === file) return f;
+    return null;
+  };
+  const frameAtPath = (path) => {
+    try {
+      const f = (loupeFrames || []).find((x) => x.path === path);
+      if (f) return f;
+    } catch (_) {
+      // before library.js has declared loupeFrames
+    }
+    const d = SL.getState().data;
+    const st = d.stacks[d.stackOf[SLState.keyOf(path)]];
+    return st ? (st.frames || []).find((x) => x.path === path) || null : null;
+  };
   Object.defineProperty(window, "focusFile", {
     configurable: true,
     get: () => {
       const p = SL.getState().view.library.photo;
       if (p == null) return null;
-      try {
-        const f = (loupeFrames || []).find((x) => x.path === p);
-        if (f) return f.filename; // the frame's own name (a real file name is the path's last part; a fixture's need not be)
-      } catch (_) {
-        // before library.js has declared loupeFrames
-      }
-      return String(p).split(/[\/]/).pop();
+      const f = frameAtPath(p);
+      return f ? f.filename : String(p).split(/[\\/]/).pop(); // a real file name is the path's last part; a fixture's need not be
     },
     set: (file) => {
-      let path = file == null ? null : file;
-      try {
-        const f = file == null ? null : (loupeFrames || []).find((x) => x.filename === file);
+      let path = null;
+      if (file != null) {
+        const f = frameNamed(file);
         if (f) path = f.path;
-      } catch (_) {
-        // before library.js has declared loupeFrames: the name stands
+        else if (window.Bus && window.Bus.timing && window.Bus.timing.on) {
+          const caller = String(new Error().stack || "").split("\n")[2] || "";
+          slog(`focusFile = "${file}": no frame of the open collection has that name, so the cursor is cleared (${caller.trim()})`, "warn");
+        }
       }
       SL.dispatch({ type: "library.photo.move", path }, { silent: true });
     },
