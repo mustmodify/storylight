@@ -12064,6 +12064,25 @@
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a library walk's notice (#324) ---
+    try {
+      const hint = () => document.querySelector(".key-hint")?.textContent || "";
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 92, cancelled: false }, origin: "backend" });
+      await wait(30);
+      ok("a walk that found collections says how many, and where", hint() === "Found 92 collections in E:\\Photography", hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 0, cancelled: false }, origin: "backend" });
+      await wait(30);
+      ok("...and one that found none says nothing", hint() === "", hint());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 1, cancelled: true }, origin: "backend" });
+      await wait(30);
+      ok("...a cancelled one says it stopped", hint() === "Stopped after finding 1 collection in E:\\Photography", hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+    } catch (e) {
+      results.push({ name: "library walk notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- cropped thumbnails keep the eyes in (#758) ---
     try {
       const inWindow = (pos, axis, win, a, b) => {

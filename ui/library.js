@@ -3754,6 +3754,17 @@ if (window.Bus) window.Bus.on("quality/ranked", (p) => {
   else if (p.done) qualityDone(p.collection);
   else refreshRanking(p.collection);
 });
+// A library walk ended (#324): one notice with the count, and the lists show what it found.
+if (window.Bus) window.Bus.on("library/collections.found", (p) => {
+  if (!p) return;
+  const n = Number(p.count) || 0;
+  if (n > 0 || p.cancelled) showKeyHint(`${p.cancelled ? "Stopped after finding" : "Found"} ${n} collection${n === 1 ? "" : "s"} in ${p.root}`);
+  if (n > 0) {
+    const view = activeViewName();
+    if (view === "home") showHome();
+    else if (view === "library" && !openCollection) renderLibraryRoot();
+  }
+});
 // The raw check (library_cmds.rs spawn_raw_check) judged more frames on their
 // raw: re-read the open collection's scores. ensureQuality skips a pass already
 // in flight.

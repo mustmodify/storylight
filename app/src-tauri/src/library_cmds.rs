@@ -1778,19 +1778,55 @@ fn registered_name(path: &str) -> String {
     ing::pathkey::display_name(path)
 }
 
-/// Register an existing folder as a library collection.
+/// Register an existing folder as a library collection, and every folder under it that holds photos as a nested
+/// collection (a background task; the notice says how many, #324).
 #[tauri::command(async)]
 pub fn library_add_collection(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<lib::Collection, String> {
-    let p = PathBuf::from(&path);
+    add_collection_core(&cat.0, &path)
+}
+
+/// [`library_add_collection`] without the Tauri state.
+pub(crate) fn add_collection_core(cat: &std::sync::Arc<storylight_catalog::Catalog>, path: &str) -> Result<lib::Collection, String> {
+    let p = PathBuf::from(path);
     if !p.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
-    let name = registered_name(&path);
-    cat.0.collection_add(&path, &name, "registered").map_err(err)?;
-    Ok(lib::describe_collection(&path, &name, None))
+    let name = registered_name(path);
+    cat.collection_add(path, &name, "registered").map_err(err)?;
+    start_walk(cat.clone(), path.to_string());
+    Ok(lib::describe_collection(path, &name, None))
+}
+
+/// The bus fact a walk announces when it ends: `{ root, count, cancelled }`.
+pub const COLLECTIONS_FOUND: &str = "library/collections.found";
+
+/// Register every folder under `root` that holds photos, in the background (#324): a chore with a Tasks-panel row that
+/// can be cancelled, collections marked `walked` (the mark #89 and #61 need to tell a walked folder from a deliberate one),
+/// folders already registered left as they are. Ends by announcing [`COLLECTIONS_FOUND`] with the count. Returns the
+/// task id.
+pub fn start_walk(cat: std::sync::Arc<storylight_catalog::Catalog>, root: String) -> u64 {
+    let spec = crate::tasks::Spec {
+        kind: "library-walk",
+        label: format!("Finding collections in {}", ing::pathkey::display_name(&root)),
+        resource: crate::tasks::Resource::Io,
+        class: crate::tasks::Class::Chore,
+        total: 0,
+    };
+    crate::tasks::spawn_job_task(spec, move |task| {
+        let cancel = storylight_pipeline::CancelFlag::default();
+        crate::tasks::register_cancel(task, cancel.clone());
+        let added = cat.walk_register(Path::new(&root), true, true, &|| cancel.is_set()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let cancelled = cancel.is_set();
+        crate::bus_bridge::publish(COLLECTIONS_FOUND, serde_json::json!({ "root": root, "count": added.len(), "cancelled": cancelled }));
+        crate::applog::proc(&format!("library walk of {}: {} new collection(s){}", crate::applog::base(&root), added.len(), if cancelled { " (cancelled)" } else { "" }));
+        if cancelled {
+            return Err(anyhow::Error::new(storylight_pipeline::Cancelled));
+        }
+        Ok(format!("Found {} collection{}", added.len(), if added.len() == 1 { "" } else { "s" }))
+    })
 }
 
 /// Move a set of frames out of `source_path` into a brand-new collection folder
@@ -3186,6 +3222,42 @@ mod tile_dates_tests {
         assert_eq!(names, ["New", "Old"], "sorted by the shoot date");
         assert!(cards[0].start.starts_with("2023-11"), "{}", cards[0].start);
         assert_eq!(cards[0].portrait, Some(true), "the stored dimensions say portrait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// #324: Add collection registers the folder and every photo-holding folder under it as nested collections
+    /// ("walk"), also a folder outside the library root.
+    #[test]
+    fn add_collection_registers_the_folder_and_the_photo_folders_below_it() {
+        let root = std::env::temp_dir().join(format!("sl-add-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let parent = root.join("Trips");
+        for (dir, file) in [("Safari", "s.cr3"), ("Safari/Birds", "b.cr3"), ("_exports", "x.jpg")] {
+            std::fs::create_dir_all(parent.join(dir)).unwrap();
+            std::fs::write(parent.join(dir).join(file), b"raw").unwrap();
+        }
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        add_collection_core(&cat, &parent.to_string_lossy()).unwrap();
+        let rows = || {
+            let walked = cat.walked_collections().unwrap();
+            let mut v: Vec<(String, bool)> = cat.collections().unwrap().into_iter().map(|c| (c.1, walked.contains(&c.0))).collect();
+            v.sort();
+            v
+        };
+        let start = std::time::Instant::now();
+        while rows().len() < 3 && start.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            rows(),
+            vec![("Birds".to_string(), true), ("Safari".to_string(), true), ("Trips".to_string(), false)],
+            "the folder itself is the user's own add; the folders below it are walked; _exports is skipped"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
