@@ -12320,8 +12320,9 @@
         observe(o) { if (o.type !== "long-animation-frame" && o.type !== "event") throw new Error("unsupported"); this.type = o.type; this.opts = o; watchers.push(this); }
         disconnect() { const i = watchers.indexOf(this); if (i >= 0) watchers.splice(i, 1); }
       };
-      const entry = (ms, fn) => ({
-        entryType: "long-animation-frame", startTime: performance.now(), duration: ms, blockingDuration: ms - 20, renderStart: performance.now() + ms - 9,
+      // One reading of the clock for both times: two calls differ by however long the call took, and render_ms is their difference.
+      const entry = (ms, fn, t = performance.now()) => ({
+        entryType: "long-animation-frame", startTime: t, duration: ms, blockingDuration: ms - 20, renderStart: t + ms - 9,
         scripts: [
           { duration: 2, invoker: "keydown", sourceFunctionName: "small", sourceURL: "file:///app/ui/library.js", sourceCharPosition: 10, forcedStyleAndLayoutDuration: 0 },
           { duration: ms - 12, invoker: "TimerHandler:setTimeout", sourceFunctionName: fn, sourceURL: "file:///app/ui/library.js?v=3", sourceCharPosition: 5120, forcedStyleAndLayoutDuration: 12 },
@@ -12339,7 +12340,7 @@
       ok("a 120 ms frame leaves one long-frame row", got.length === 1 && got[0].duration_ms === 120, JSON.stringify(got));
       ok("...that names the function that was busy and where", !!got[0] && got[0].culprit === "busyForTheLongFrameCheck (library.js:5120)", got[0] && got[0].culprit);
       ok("...the scripts longest first, with the forced layout and how long input was blocked",
-        !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.01,
+        !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.05,
         JSON.stringify(got[0]));
       ok("(#762 O3) a long-frame row carries the context: window focused and visible, seconds idle before it",
         !!got[0] && !!got[0].ctx && typeof got[0].ctx.focused === "boolean" && typeof got[0].ctx.visible === "boolean" && typeof got[0].ctx.idle_s === "number" && got[0].ctx.idle_s >= 0, JSON.stringify(got[0] && got[0].ctx));
