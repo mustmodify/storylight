@@ -1016,8 +1016,12 @@ impl CatalogTx<'_> {
     /// Place `order`'s elements in that order, spaced so a later insert has
     /// room. Elements not listed keep their position.
     pub fn set_order(&self, coll: i64, order: &[Element]) -> Result<()> {
-        let items = order_positions(&positions_in(&self.tx, coll)?, order);
-        set_positions_in(&self.tx, coll, &items)
+        let current = positions_in(&self.tx, coll)?;
+        let items = order_positions(&current, order);
+        // Only what moved is written (#384): an unchanged position would still rewrite its row and fire the stamp trigger.
+        let now: std::collections::HashMap<&Element, &Option<i64>> = current.iter().map(|(el, p)| (el, p)).collect();
+        let moved: Vec<(Element, Option<i64>)> = items.into_iter().filter(|(el, p)| now.get(el) != Some(&p)).collect();
+        set_positions_in(&self.tx, coll, &moved)
     }
 
     /// The id of a registered collection, by canonical path (keep-case).
@@ -1259,20 +1263,35 @@ impl CatalogTx<'_> {
     /// (TODO #165(a): the scan used to write its mtime guess over it on every open,
     /// undoing #60).
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
+        self.load_image_cached(path, captured_at, &mut std::collections::HashMap::new())
+    }
+
+    /// [`CatalogTx::load_image`] for a batch: `folders` remembers which collection each folder is, so the lookup (which cannot use
+    /// the path index) runs once per folder instead of once per photo (#384). A row that already says what the scan would write
+    /// is not touched: rewriting it rewrote its EXIF and stats blobs and then, through the stamp trigger, wrote it again.
+    pub fn load_image_cached(
+        &self,
+        path: &str,
+        captured_at: Option<i64>,
+        folders: &mut std::collections::HashMap<String, Option<i64>>,
+    ) -> Result<()> {
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| key.clone());
-        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        let folder = pathkey::parent(&key).map(str::to_string).unwrap_or_default();
+        let coll = *folders.entry(folder).or_insert_with(|| Catalog::collection_for_photo(&self.tx, &key));
+        let capture = exif_captured_at("photos.exif");
         self.tx.execute(
             &format!(
                 "INSERT INTO photos(path, collection_id, filename, captured_at, edited_at)
                  VALUES(?1, ?2, ?3, ?4, 0)
                  ON CONFLICT(path) DO UPDATE SET
                    collection_id=COALESCE(photos.collection_id, excluded.collection_id),
-                   captured_at=COALESCE({}, excluded.captured_at)",
-                exif_captured_at("photos.exif")
+                   captured_at=COALESCE({capture}, excluded.captured_at)
+                 WHERE photos.collection_id IS NULL
+                    OR photos.captured_at IS NOT COALESCE({capture}, excluded.captured_at)"
             ),
             params![key, coll, filename, captured_at],
         )?;
@@ -2900,7 +2919,8 @@ impl Catalog {
     /// Store loaded metadata for a batch of images in one transaction (the Load
     /// pass). Updates only `captured_at` on rows that already exist.
     pub fn load_images(&self, images: &[LoadedImage]) -> Result<()> {
-        self.in_chunks(images, LOAD_CHUNK, |tx, img| tx.load_image(&img.path, img.captured_at))
+        let mut folders = std::collections::HashMap::new();
+        self.in_chunks(images, LOAD_CHUNK, |tx, img| tx.load_image_cached(&img.path, img.captured_at, &mut folders))
     }
 
     /// Photos that have just landed in a collection (an import's files), as
@@ -4487,7 +4507,8 @@ fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i6
         "INSERT INTO photos(path, collection_id, filename, edited_at) VALUES(?1, ?2, ?3, 0)
          ON CONFLICT(path) DO UPDATE SET
            collection_id=COALESCE(photos.collection_id, excluded.collection_id),
-           filename=excluded.filename",
+           filename=excluded.filename
+         WHERE photos.collection_id IS NULL OR photos.filename IS NOT excluded.filename",
         params![key, coll, filename],
     )?;
     Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0))?)
@@ -4626,9 +4647,10 @@ pub enum Element {
 pub fn order_positions(current: &[(Element, Option<i64>)], order: &[Element]) -> Vec<(Element, Option<i64>)> {
     let mut items: Vec<(Element, Option<i64>)> =
         order.iter().enumerate().map(|(i, el)| (el.clone(), Some((i as i64 + 1) * ORDER_GAP))).collect();
+    let listed: std::collections::HashSet<&Element> = order.iter().collect();
     let mut rest: Vec<(i64, Element)> = current
         .iter()
-        .filter_map(|(el, p)| p.filter(|_| !order.contains(el)).map(|p| (p, el.clone())))
+        .filter_map(|(el, p)| p.filter(|_| !listed.contains(el)).map(|p| (p, el.clone())))
         .collect();
     rest.sort();
     let n = items.len() as i64;
@@ -5075,6 +5097,29 @@ mod tests {
             "1 stays in the kept stack, and b (both members placed) is not made"
         );
         assert!(stacks.iter().any(|p| !p.draft && p.files.len() == 3), "the kept stack is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #384: a photo row that already says what the scan would write is left alone. Rewriting it rewrote its EXIF and stats
+    /// blobs, and the stamp trigger then wrote it a second time to bump `updated_at`: a reopen of a 4000-photo collection did all
+    /// that for nothing. The proof is the stamp: a row that was written would have `updated_at` moved on.
+    #[test]
+    fn loading_images_that_are_already_as_loaded_does_not_rewrite_their_rows() {
+        let (cat, dir) = bulk_catalog("noop-load", 50);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let imgs: Vec<super::LoadedImage> = (0..50).map(|i| super::LoadedImage { path: path(i), captured_at: Some(1_700_000_000 + i as i64) }).collect();
+        cat.load_images(&imgs).unwrap();
+        let stamp = |i: usize| -> i64 { cat.lock_conn().query_row("SELECT updated_at FROM photos WHERE path=?1", [path(i)], |r| r.get(0)).unwrap() };
+        cat.lock_conn().execute("UPDATE photos SET updated_at = 5", []).unwrap();
+        cat.load_images(&imgs).unwrap();
+        assert!((0..50).all(|i| stamp(i) == 5), "nothing changed: no row was written");
+        let mut changed = imgs.clone();
+        changed[7].captured_at = Some(1_800_000_000);
+        cat.load_images(&changed).unwrap();
+        assert_ne!(stamp(7), 5, "a photo whose capture time changed is written");
+        assert_eq!(stamp(8), 5, "and only that one");
+        let at: i64 = cat.lock_conn().query_row("SELECT captured_at FROM photos WHERE path=?1", [path(7)], |r| r.get(0)).unwrap();
+        assert_eq!(at, 1_800_000_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
