@@ -32,8 +32,9 @@ impl Kind {
 /// The table's rows in the order a command passes through them: `(name, kind,
 /// from log event, to log event)`. A span is named for its work; a hop for the
 /// two log events it lies between.
-const ROWS: [(&str, Kind, &str, &str); 14] = [
-    ("send", Kind::Span, "initiated", "sent"),
+const ROWS: [(&str, Kind, &str, &str); 15] = [
+    ("input delay", Kind::Hop, "initiated", "input_handling"),
+    ("send", Kind::Span, "input_handling", "sent"),
     ("bus transit and inbox wait", Kind::Hop, "sent", "received"),
     ("receive", Kind::Span, "received", "prepared"),
     ("prepared to writer request", Kind::Hop, "prepared", "writer_requested"),
@@ -70,8 +71,11 @@ struct Request {
 }
 
 impl Request {
+    /// `to - from` in ms. A request the page started with no key press or click before it (a timer, Claude, a test) has no
+    /// `input_handling`, and its `send` runs from `initiated`: the handler began the moment it was decided.
     fn gap_ms(&self, from: &str, to: &str) -> Option<f64> {
-        Some((self.at.get(to)? - self.at.get(from)?) * 1000.0)
+        let start = self.at.get(from).or_else(|| if from == "input_handling" { self.at.get("initiated") } else { None })?;
+        Some((self.at.get(to)? - start) * 1000.0)
     }
 
     /// `ui_painted - initiated`, or `replied - initiated` when the UI half is missing.
@@ -228,6 +232,47 @@ pub fn queues(db: &Path, since: f64) -> Result<Value, String> {
     Ok(json!({ "queues": queues }))
 }
 
+/// The most slow inputs the Efficiency tab lists.
+const INPUTS_LISTED: usize = 10;
+
+/// The page's slow inputs since `since` (#762 O2b), the INP headline: `{count, over_200_ms, over_500_ms, worst_ms, per_hour_over_200,
+/// rows: [the slowest ten: {at, kind, delay_ms, processing_ms, duration_ms}]}`. The browser reports only interactions over 16 ms, so
+/// `count` is of slow ones. web.dev's INP: good up to 200 ms to the next paint, poor over 500. `per_hour_over_200` is over the hours
+/// between the first and the last input or command in the window (null under a quarter of an hour: too short to be a rate).
+pub fn inputs(db: &Path, since: f64) -> Result<Value, String> {
+    let conn = open(db)?;
+    let mut st = conn
+        .prepare("SELECT at, kind, delay_ms, processing_ms, duration_ms FROM inputs WHERE at >= ?1 ORDER BY duration_ms DESC, at")
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([since], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?, r.get::<_, f64>(4)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let over = |ms: f64| rows.iter().filter(|r| r.4 > ms).count();
+    let (first, last): (Option<f64>, Option<f64>) = conn
+        .query_row(
+            "SELECT min(t), max(t) FROM (SELECT at AS t FROM inputs WHERE at >= ?1 UNION ALL SELECT initiated_at FROM commands WHERE initiated_at >= ?1)",
+            [since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let hours = match (first, last) {
+        (Some(a), Some(b)) => (b - a) / 3600.0,
+        _ => 0.0,
+    };
+    let per_hour = if hours >= 0.25 { json!(over(200.0) as f64 / hours) } else { Value::Null };
+    let listed: Vec<Value> = rows
+        .iter()
+        .take(INPUTS_LISTED)
+        .map(|(at, kind, delay, processing, total)| json!({ "at": at, "kind": kind, "delay_ms": delay, "processing_ms": processing, "duration_ms": total }))
+        .collect();
+    Ok(json!({
+        "count": rows.len(), "over_200_ms": over(200.0), "over_500_ms": over(500.0),
+        "worst_ms": rows.first().map(|r| r.4).unwrap_or(0.0), "per_hour_over_200": per_hour, "rows": listed,
+    }))
+}
+
 /// The most frames the long-frames table lists.
 const LONG_FRAMES_LISTED: usize = 30;
 
@@ -269,10 +314,10 @@ pub fn long_frames(db: &Path, since: f64) -> Result<Value, String> {
     Ok(json!({ "count": rows.len(), "worst_ms": rows.first().map(|r| r.1).unwrap_or(0.0), "frames": frames, "by_culprit": by_culprit }))
 }
 
-/// Delete every timing, queue sample and long frame.
+/// Delete every timing, queue sample, long frame and input.
 pub fn clear(db: &Path) -> Result<(), String> {
     let conn = open(db)?;
-    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands; DELETE FROM queue_samples; DELETE FROM long_frames;").map_err(|e| e.to_string())
+    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands; DELETE FROM queue_samples; DELETE FROM long_frames; DELETE FROM inputs;").map_err(|e| e.to_string())
 }
 
 /// Write the window's requests to a CSV next to the store, one line per request
@@ -337,6 +382,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("dev.sqlite")
+    }
+
+    /// #762 O2b: a key press handled 150 ms late shows an "input delay" hop of about 150 ms before "send"; a request with no key press before
+    /// it has no such hop, and its send runs from `initiated` as before.
+    #[test]
+    fn a_key_press_handled_late_shows_an_input_delay_hop_before_send() {
+        let db = scratch("input-delay");
+        write_timings(
+            &db,
+            &[
+                request("late", 1000.0, &[("initiated", 0.0), ("input_handling", 0.150), ("sent", 0.152), ("received", 0.153), ("replied", 0.200)]),
+                request("timer", 1001.0, &[("initiated", 0.0), ("sent", 0.002), ("received", 0.003), ("replied", 0.050)]),
+            ],
+        )
+        .unwrap();
+        let v = report(&db, "stack.set", 0.0, 100).unwrap();
+        let row = |name: &str| v["rows"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap().clone();
+        let near = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-6;
+        let delay = row("input delay");
+        assert_eq!((delay["kind"].as_str(), delay["count"].as_i64()), (Some("hop"), Some(1)), "only the request a key press started has it");
+        assert!(near(&delay["max_ms"], 150.0), "{delay}");
+        let send = row("send");
+        assert_eq!(send["count"], 2);
+        assert!(near(&send["max_ms"], 2.0) && near(&send["median_ms"], 2.0), "send starts at the handler, not at the key press: {send}");
+        assert!(near(&row("end to end")["max_ms"], 200.0), "end to end still runs from the key press");
+        assert_eq!(v["rows"][0]["name"], "input delay", "the first hop");
     }
 
     #[test]

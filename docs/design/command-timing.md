@@ -99,6 +99,7 @@ log event later is a new name, nothing else changes.
 | Log log event (in order) | Meaning | Who records it |
 |---|---|---|
 | `initiated` | the key press, the drop, the tool call or the test began the command (not a drag's start, §3.1) | the sender |
+| `input_handling` | the page's first listener got the key press or drop (Event Timing's processingStart). `initiated` is now the event's own timestamp, so `initiated`→`input_handling` is the **input delay**, the page's wait before it could answer (#762 O2b). Absent for a request no key press started | `ui/bus.js` |
 | `sent` | the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
 | `received` | the receiver thread pulled it from its inbox | the bus |
 | `prepared` | parsed, `enabled` checked, about to run | `execute` |
@@ -114,7 +115,7 @@ log event later is a new name, nothing else changes.
 | `ui_paint_started` | the `requestAnimationFrame` callback ran | the screen, via `Bus.timing.painted(id)` |
 | `ui_painted` | the frame after it (`requestAnimationFrame` twice; the second fires once the first frame is on screen) | the screen, via `Bus.timing.painted(id)` |
 
-The spans the tab names from these pairs: **send** (`initiated`→`sent`),
+The spans the tab names from these pairs: **send** (`input_handling`→`sent`; `initiated`→`sent` when no key press started the request), the hop **input delay** (`initiated`→`input_handling`),
 **receive** (`received`→`prepared`), **writer wait**
 (`writer_requested`→`writer_acquired`), **apply**
 (`writer_acquired`→`applied`), **readback** (`readback_started`→
