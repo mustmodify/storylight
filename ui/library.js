@@ -1470,7 +1470,7 @@ async function enterCollection(c, focusFrame) {
   openGrouping = null;
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
-  qualityScores = {};
+  SL.dispatch({ type: "fact/quality.loaded", scores: {} });
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
@@ -2581,7 +2581,7 @@ function gridClickSelect(key, e) {
 }
 
 // Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
-let qualityScores = {};
+const qualityScores = SL.qualityProxy; // data.quality in the store; this is the old object as a view over it
 // Collections whose sharpness pass is in flight. Per collection, not one global
 // flag: with a single flag, opening collection B while A's pass ran started
 // nothing for B (#165).
@@ -2650,7 +2650,7 @@ function qualityPartial(path, frames) {
   // Stale guard: scores for a collection the user has left are not painted onto
   // the one now open. The pass still runs and caches its results.
   if (!openCollection || openCollection.path !== path) return;
-  Object.assign(qualityScores, frames);
+  SL.dispatch({ type: "fact/quality.loaded", scores: frames, replace: false });
   updateCoversFor(frames);
   if (openLoupeG && openLoupeG.frames.some((f) => frames[f.filename])) reorderOpenDrawer();
   paintQualityBadges();

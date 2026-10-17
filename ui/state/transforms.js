@@ -37,6 +37,7 @@
       open: [], // the open collection's stacks exactly as the screen holds them (the array `groupings` is today); the next three are its index
       stacks: {}, // key -> the stack (a grouping: { key, frames: [{ filename, path }], name, cover, ... } or { key, photos: [paths], ... })
       order: {}, // collection key -> [stack keys], for the open collection
+      quality: {}, // filename -> the quality record of the open collection
       cache: {}, // collection key -> the stacks last seen for it, so re-entering a collection shows them at once
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
@@ -219,6 +220,17 @@
   defField("dims", "dims", "dims");
   defField("labels", "label", "labels");
   defField("scores", "score", "scores");
+  // The quality scores of the open collection, keyed by filename (not path: a collection's files are unique by name): filename -> the
+  // record the scorer returned. `replace` as for the fields above.
+  def("fact/quality.loaded", (v, d, { scores, replace }) => same(v, with_(d, { quality: replace === false ? Object.assign({}, d.quality, scores || {}) : Object.assign({}, scores || {}) })));
+  def("fact/quality.set", (v, d, { filename, value }) => {
+    const want = value === null ? undefined : value;
+    if (d.quality[filename] === want) return same(v, d);
+    const quality = Object.assign({}, d.quality);
+    if (want === undefined) delete quality[filename];
+    else quality[filename] = want;
+    return same(v, with_(d, { quality }));
+  });
   /// Flags of photos outside the open collection (a Home filler's folder), added to what is held.
   def("fact/flags.merged", (v, d, { flags }) => table["fact/photo.flag.changed"](v, d, { changes: Object.keys(flags || {}).map((p) => ({ path: p, after: flags[p] })) }));
 
