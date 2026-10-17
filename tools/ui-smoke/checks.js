@@ -11863,12 +11863,19 @@
         const rest = after.slice(div + 1);
         ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
         ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · pisgah)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
+        // #757: "+N more" opens its group in place; the input keeps the keyboard.
+        const moreRow = r.rows().find((n) => n.classList.contains("more"));
+        moreRow.click();
+        const opened = labels().slice(div + 1);
+        ok("elsewhere: '+N more' opens the group in place, all five zoo photos, and the row is gone", opened.filter((t) => /_T1A5811/.test(t)).length === 5 && !r.rows().some((n) => n.classList.contains("more")), opened.join(" / "));
+        ok("elsewhere: ...the palette lets the list grow and the input keeps focus", $("palette-list").classList.contains("expanded") && document.activeElement === $("palette-input"), String(document.activeElement && document.activeElement.id));
         r.type("search 5811x");
         ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => n.classList.contains("divider")));
         await wait(250);
         // Enter on a collection row opens it with the search kept as a filter.
         r.type("search 5811");
         await wait(250);
+        ok("elsewhere: a group opened with '+N more' stays open while you keep typing", r.rows().filter((n) => /_T1A5811/.test(n.textContent) && n.classList.contains("else")).length === 5 && !r.rows().some((n) => n.classList.contains("more")), r.rows().map((n) => n.textContent).join(" / "));
         const rows = r.rows();
         const first = rows.findIndex((n) => n.classList.contains("else"));
         palette.sel = first;
@@ -11897,6 +11904,105 @@
       }
     } catch (e) {
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      const realEnter = window.enterCollection;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 40;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const coll = (name, path, facts) => ({ kind: "collection", name, path, collection: path, member: null, fuzzy: false, facts });
+        window.__SL_CANNED.library_search = [
+          coll("Witchy Vibe Test Shoot 1", "E:/p/witchy1", { cover: "E:/p/witchy1/a.cr3", first_at: Date.UTC(2026, 9, 5, 12) / 1000, photos: 1797, stacks: 156 }),
+          coll("Witchy Vibe with a title long enough that it has to be cut short by an ellipsis rather than wrap", "E:/p/witchy2", { cover: "E:/p/witchy2/a.cr3", first_at: Date.UTC(2026, 6, 4, 12) / 1000, photos: 1, stacks: 1 }),
+          coll("Witchy never opened", "E:/p/witchy3", { cover: null, first_at: null, photos: 0, stacks: 0 }),
+          { kind: "stack", name: "witchy hat", path: "E:/p/witchy1", collection: "E:/p/witchy1", member: "b.cr3", fuzzy: false },
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/p/witchy1", name: "Witchy Vibe Test Shoot 1", present: true };
+        r.open("witchy");
+        await wait(250);
+        const list = document.getElementById("palette-list");
+        const tiles = () => [...list.querySelectorAll(".palette-row.tile")];
+        const cmds = () => [...list.querySelectorAll(".palette-row.command")];
+        const rect = (el) => el.getBoundingClientRect();
+        ok("witchy shows three collection tiles on the grid", tiles().length === 3 && list.classList.contains("grid") && list.classList.contains("tiled"), `${tiles().length} ${list.className}`);
+        // "witchy" matches no command, so none is drawn: a command's cell is measured as the palette would draw it
+        const colW = parseFloat(getComputedStyle(list).gridTemplateColumns.split(" ")[0]);
+        const cellH = paletteCellHeight(list);
+        const rowGap = parseFloat(getComputedStyle(list).rowGap) || 0;
+        ok("each tile is one grid column wide: as wide as a command's cell", tiles().every((t) => Math.abs(rect(t).width - colW) <= 1.5), `${tiles().map((t) => Math.round(rect(t).width)).join(",")} vs ${Math.round(colW)}`);
+        ok("...and two command rows tall (two rows and the gap between)", tiles().every((t) => Math.abs(rect(t).height - (2 * cellH + rowGap)) <= 1.5), `${tiles().map((t) => Math.round(rect(t).height)).join(",")} vs ${Math.round(2 * cellH + rowGap)}`);
+        ok("...the grid's own numbers (JW's window is 320 x 106 at six across)", colW > 0 && cellH > 0, `${Math.round(colW)} x ${Math.round(2 * cellH + rowGap)}`);
+        const colGap = parseFloat(getComputedStyle(list).columnGap) || 0;
+        ok("the tiles sit on the grid's columns", tiles().every((t) => { const k = (rect(t).left - rect(list).left - parseFloat(getComputedStyle(list).paddingLeft || 0)) / (colW + colGap); return Math.abs(k - Math.round(k)) < 0.05; }), tiles().map((t) => Math.round(rect(t).left)).join(","));
+        const t1 = tiles()[0];
+        ok("a tile has an image, a title, a date and a counts line", !!t1.querySelector("img.pt-img") && /Witchy Vibe Test Shoot 1/.test(t1.querySelector(".pt-title").textContent) && t1.querySelector(".pt-date").textContent === "Oct 5, 2026" && t1.querySelector(".pt-counts").textContent === "1,797 photos \u00b7 156 stacks", t1.textContent);
+        ok("...the image is 3:2 and fills the tile's height", Math.abs(rect(t1.querySelector(".pt-img")).width / rect(t1.querySelector(".pt-img")).height - 1.5) <= 0.05 && Math.abs(rect(t1.querySelector(".pt-img")).height - rect(t1).height) <= 1.5, `${Math.round(rect(t1.querySelector(".pt-img")).width)}x${Math.round(rect(t1.querySelector(".pt-img")).height)} in ${Math.round(rect(t1).height)}`);
+        ok("...and it asks for the cached thumbnail, never a render", /thumb\.localhost/.test(t1.querySelector("img.pt-img").src) && !/rendered/.test(t1.querySelector("img.pt-img").src), t1.querySelector("img.pt-img").src);
+        ok("a count of one reads singular", /1 photo \u00b7 1 stack$/.test(tiles()[1].querySelector(".pt-counts").textContent), tiles()[1].querySelector(".pt-counts").textContent);
+        ok("a collection never opened says so instead of counts", tiles()[2].querySelector(".pt-counts").textContent === "not opened yet" && !tiles()[2].querySelector(".pt-date"), tiles()[2].textContent);
+        ok("a long title is cut with an ellipsis on one line", getComputedStyle(tiles()[1].querySelector(".pt-title")).textOverflow === "ellipsis" && getComputedStyle(tiles()[1].querySelector(".pt-title")).whiteSpace === "nowrap");
+        const overlaps = (t) => {
+          const ls = [...t.querySelectorAll(".pt-title, .pt-date, .pt-counts, .pt-both")].filter((e) => getComputedStyle(e).display !== "none").map(rect);
+          const tr = rect(t.querySelector(".pt-text"));
+          return ls.some((a, i) => ls.some((b, j) => j > i && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)) || ls.some((a) => a.top < tr.top - 1 || a.bottom > tr.bottom + 1);
+        };
+        ok("no two text lines overlap, and every line is inside the tile", tiles().every((t) => !overlaps(t)), tiles().map(overlaps).join(","));
+        ok("a stack row of the same search still takes a whole line of the grid", (() => { const row = r.rows().find((n) => /witchy hat/.test(n.textContent)); return !!row && Math.abs(rect(row).width - rect(list).width) <= 20; })());
+        // too short for three lines: the date and the counts share one
+        list.style.setProperty("--pal-cell-h", "18px");
+        paletteCompactTiles(list);
+        const dbg = tiles().map((t) => `${Math.round(rect(t).height)}:${t.querySelector(".pt-text").scrollHeight}/${t.querySelector(".pt-text").clientHeight}`).join(" ");
+        ok("a tile too short for three lines puts the date and the counts on one, and still does not overlap", tiles().slice(0, 2).every((t) => t.classList.contains("compact")) && tiles().every((t) => !overlaps(t)), `${tiles().map((t) => t.classList.contains("compact")).join(",")} ${tiles().map(overlaps).join(",")} ${dbg}`);
+        r.type("witchy");
+        await wait(250);
+
+        // keys: arrows across and down, Enter opens the collection, unfiltered
+        const sel = () => r.rows().findIndex((n) => n.classList.contains("sel"));
+        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile"));
+        paletteDraw();
+        const first = sel();
+        r.key("ArrowRight");
+        ok("ArrowRight moves from tile to tile", sel() === first + 1 && !!r.rows()[sel()] && r.rows()[sel()].classList.contains("tile"), `${first} -> ${sel()} of ${r.rows().length}`);
+        r.key("ArrowLeft");
+        ok("ArrowLeft goes back", sel() === first);
+        r.key("ArrowDown");
+        ok("ArrowDown goes to what is below it on the screen: the next line, not the next place in the list", rect(r.rows()[sel()]).top >= rect(r.rows()[first]).bottom - 1 && sel() !== first, `${first} -> ${sel()}`);
+        r.key("ArrowUp");
+        ok("ArrowUp comes back to the tile", sel() === first, `${first} -> ${sel()}`);
+        ok("the selected tile has the same highlight as a selected command", getComputedStyle(r.rows()[sel()]).backgroundColor === (() => { const c = document.createElement("div"); c.className = "palette-row command sel"; list.appendChild(c); const b = getComputedStyle(c).backgroundColor; c.remove(); return b; })());
+        entered.length = 0;
+        r.key("Enter");
+        await wait(50);
+        ok("Enter on a tile opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/witchy1" && entered[0][1] === undefined, JSON.stringify(entered));
+        ok("a click on a tile does the same", (() => { r.open("witchy"); return true; })());
+        await wait(250);
+        entered.length = 0;
+        tiles()[1].click();
+        await wait(50);
+        const described = window.__SL_CALLS.filter((x) => x.cmd === "library_describe").map((x) => x.args.path);
+        ok("...the tile clicked (the canned describe answers with one collection, so the request names which)", entered.length === 1 && described[described.length - 1] === "E:/p/witchy2", JSON.stringify([entered, described.slice(-2)]));
+        // a stack row still opens its stack
+        r.open("witchy");
+        await wait(250);
+        palette.sel = r.rows().findIndex((n) => /witchy hat/.test(n.textContent));
+        paletteDraw();
+        entered.length = 0;
+        r.key("Enter");
+        await wait(50);
+        ok("a stack row of the search still opens its stack", entered.length === 1 && entered[0][1] === "b.cr3", JSON.stringify(entered));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette collection tiles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
@@ -12223,6 +12329,26 @@
       }
     } catch (e) {
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- /caption: a caption by the palette (#529) ---
+    try {
+      const r3 = paletteRig();
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k3");
+        const plan = (t) => paletteCompute(t).plan;
+        const p1 = plan("caption . misty morning");
+        ok("/caption . <text> captions the selection, the text verbatim", p1.topic === "photo.caption.set" && !!p1.payload && p1.payload.caption === "misty morning" && p1.payload.paths.length > 0, JSON.stringify(p1));
+        const p2 = plan("caption .");
+        ok("/caption . with no text clears the caption", p2.topic === "photo.caption.set" && p2.payload && p2.payload.caption === null, JSON.stringify(p2));
+        selectedGroupings.clear();
+        ok("/caption with nothing selected is refused and sends nothing", /nothing is selected/.test(plan("caption . misty").error || "") && !plan("caption . misty").payload);
+      } finally {
+        r3.done();
+      }
+    } catch (e) {
+      results.push({ name: "caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---

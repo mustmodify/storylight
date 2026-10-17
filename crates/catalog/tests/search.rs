@@ -1,7 +1,7 @@
 //! The palette's "elsewhere" search (#528, docs/design/command-palette.md §3,
 //! test 15): one read over catalog columns only.
 
-use storylight_catalog::{Catalog, SearchKind};
+use storylight_catalog::{Catalog, LoadedImage, SearchKind};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("storylight-search-test-{name}-{}", std::process::id()));
@@ -117,4 +117,34 @@ fn it_matches_a_photos_caption() {
     assert!(cat.search("100%", 20).unwrap().is_empty(), "a percent sign is not a wildcard");
     assert_eq!(cat.captions_under("e:/photography/2026/witchy").unwrap().len(), 1);
     assert_eq!(cat.captions_under("e:/photography/2026/other").unwrap().len(), 0);
+}
+
+#[test]
+fn a_collection_hit_carries_what_its_palette_tile_shows() {
+    let cat = open("tile");
+    cat.collection_add("e:/p/witchy", "Witchy Vibe Test Shoot 1", "import").unwrap();
+    cat.collection_add("e:/p/never", "Witchy never opened", "import").unwrap();
+    cat.photo_add(&[photo("e:/p/witchy", "b.CR3"), photo("e:/p/witchy", "a.CR3"), photo("e:/p/witchy", "c.CR3")]).unwrap();
+    cat.load_images(&[
+        LoadedImage { path: "e:/p/witchy/b.cr3".into(), captured_at: Some(2_000) },
+        LoadedImage { path: "e:/p/witchy/a.cr3".into(), captured_at: Some(1_000) },
+        LoadedImage { path: "e:/p/witchy/c.cr3".into(), captured_at: Some(3_000) },
+    ])
+    .unwrap();
+    cat.stack_create("e:/p/witchy", &["a.cr3".to_string(), "b.cr3".to_string()], Some("pair")).unwrap();
+
+    let hits = cat.search("witchy", 20).unwrap();
+    let opened = hits.iter().find(|h| h.kind == SearchKind::Collection && h.name == "Witchy Vibe Test Shoot 1").expect("the collection is found");
+    let f = opened.facts.as_ref().expect("a collection hit has its tile facts");
+    assert_eq!((f.photos, f.stacks, f.first_at), (3, 1, Some(1_000)), "{f:?}");
+    assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/a.cr3"), "with no chosen cover it is the earliest photo");
+
+    cat.collection_set_cover("e:/p/witchy", Some("e:/p/witchy/c.cr3")).unwrap();
+    let hits = cat.search("witchy", 20).unwrap();
+    let f = hits.iter().find(|h| h.name == "Witchy Vibe Test Shoot 1").unwrap().facts.clone().unwrap();
+    assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/c.cr3"), "a chosen cover wins");
+
+    let never = hits.iter().find(|h| h.name == "Witchy never opened").unwrap().facts.clone().unwrap();
+    assert_eq!((never.photos, never.stacks, never.first_at, never.cover), (0, 0, None, None), "a collection never opened has nothing catalogued");
+    assert!(hits.iter().filter(|h| h.kind != SearchKind::Collection).all(|h| h.facts.is_none()), "only a collection hit has tile facts");
 }

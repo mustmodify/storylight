@@ -52,9 +52,13 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
+  // The "+N more" rows opened in place (#757), by their id: a group shows all of itself once its id is here.
+  expanded: new Set(),
 };
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
 const PALETTE_ROWS = 8;
+/// Most collection tiles a search shows (#754): two rows of the command grid's six across.
+const PALETTE_TILES = 12;
 
 /// The words run lately, newest first, as { word: rank } (a convenience on this machine,
 /// not data: localStorage, and fine if it is not there).
@@ -127,8 +131,8 @@ function paletteCompute(text) {
     // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
     const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
     const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
-    const cmdRows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
-    if (cands.length > PALETTE_ROWS) cmdRows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    const cmdRows = cands.slice(0, palette.expanded.has("commands") ? cands.length : PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
       const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
       const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
@@ -180,8 +184,9 @@ function paletteSelectionRow() {
 }
 
 function palettePhotoRows(frames, max = PALETTE_ROWS) {
-  const rows = frames.slice(0, max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
-  if (frames.length > max) rows.push({ kind: "more", label: `+${frames.length - max} more` });
+  const open = palette.expanded.has("photos");
+  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
+  if (frames.length > max && !open) rows.push({ kind: "more", id: "photos", label: `+${frames.length - max} more` });
   return rows;
 }
 
@@ -192,24 +197,48 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
   const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
   if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
+  // A collection hit that carries its facts is a tile on the command grid (#754), before the rows of stacks and photos.
+  const isTile = (h) => h.kind === "collection" && !!h.facts;
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
   // exact hits before loose (typo) ones, then collections, stacks, photos
   const hits = palette.else.hits.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
   for (const h of hits) {
+    if (isTile(h)) continue;
     if (!groups.has(h.collection)) groups.set(h.collection, []);
     groups.get(h.collection).push(h);
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  const tiles = hits.filter(isTile).slice(0, PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
   const plain = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
   const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
-    for (const h of hits.slice(0, 3)) shown.push({ kind: "else", hit: h, label: label(h) });
-    if (hits.length > 3) shown.push({ kind: "more", label: `+${hits.length - 3} more in ${where(hits[0])}` });
+    const id = `else:${hits[0].collection}`;
+    const open = palette.expanded.has(id);
+    for (const h of hits.slice(0, open ? hits.length : 3)) shown.push({ kind: "else", hit: h, label: label(h) });
+    if (hits.length > 3 && !open) shown.push({ kind: "more", id, label: `+${hits.length - 3} more in ${where(hits[0])}` });
   }
-  return [...rows, ...shown.slice(0, PALETTE_ROWS)];
+  return [...rows, ...tiles, ...(palette.expanded.size ? shown : shown.slice(0, PALETTE_ROWS))];
+}
+
+/// "1,797" and "1 photo": a count with its word.
+const paletteCount = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}${Number(n) === 1 ? "" : "s"}`;
+
+/// The three lines of a collection tile: the title, the date of its first photo ("Oct 5, 2026") and its counts, or
+/// "not opened yet" for a collection that has nothing catalogued; and the two together for a tile too short for three.
+function paletteTileLines(hit) {
+  const f = hit.facts || {};
+  const date = f.first_at ? new Date(f.first_at * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+  const counts = f.photos ? `${paletteCount(f.photos, "photo")} \u00b7 ${paletteCount(f.stacks || 0, "stack")}` : "not opened yet";
+  return { title: hit.name, date, counts, both: [date, counts].filter(Boolean).join(" \u00b7 ") };
+}
+
+function paletteTileHtml(hit) {
+  const l = paletteTileLines(hit);
+  const cover = hit.facts && hit.facts.cover ? `<img class="pt-img" alt="" src="${esc(thumbSrc(hit.facts.cover))}">` : `<span class="pt-img"></span>`;
+  return `${cover}<span class="pt-text"><span class="pt-title">${esc(l.title)}</span>${l.date ? `<span class="pt-date">${esc(l.date)}</span>` : ""}<span class="pt-counts">${esc(l.counts)}</span><span class="pt-both">${esc(l.both)}</span></span>`;
 }
 
 /// The tags of a photo in view, lower case; none until the lookup has answered.
@@ -453,6 +482,24 @@ function paletteStageB(entry, rest, p, spaced = false) {
         };
       }
     }
+  } else if (entry.command === "photo.caption.set") {
+    // /caption <photo | .> <text>: a line about the photo (#529), one undo step; no text clears the caption.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const n = paths.length;
+      const photos = `${n} photo${n === 1 ? "" : "s"}`;
+      plan = {
+        topic: "photo.caption.set",
+        payload: { paths, caption: value || null, actor: "user" },
+        what: value ? `Caption ${photos} "${value}"` : `Clear the caption of ${photos}`,
+        word,
+      };
+    }
   } else if (entry.command === "photo.tag.set") {
     // /tag <photo | .> <word>, /untag <photo | .> <word>: a hand correction of the tags (#691), one undo step. Several
     // words may be given, separated by commas.
@@ -534,20 +581,71 @@ function paletteDraw() {
   }
   palette.view = c;
   const list = $("palette-list");
-  list.classList.toggle("grid", input.value === "");
+  // Collection tiles sit on the command grid (#754): with any tile showing, the search is the grid too, and the other rows
+  // (stacks, photos, notes) take a whole line of it.
+  const tiled = c.rows.some((r) => r.tile);
+  list.classList.toggle("grid", input.value === "" || tiled);
+  list.classList.toggle("tiled", tiled);
+  list.classList.toggle("expanded", palette.expanded.size > 0);
+  list.style.removeProperty("--pal-cell-h");
   list.innerHTML = c.rows
     .map((r, i) => {
-      const cls = `palette-row ${r.kind}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
+      const cls = `palette-row ${r.kind}${r.tile ? " tile" : ""}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more") ? " sel" : ""}`;
+      if (r.tile) return `<div class="${cls}" data-i="${i}" title="${esc(r.hit.name)}">${paletteTileHtml(r.hit)}</div>`;
       const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
     })
     .join("");
+  if (tiled) paletteFitTiles(list);
   $("palette-status").textContent = "";
   $("palette-status").classList.remove("error");
   list.querySelector(".palette-row.sel")?.scrollIntoView({ block: "nearest" });
   markTarget(c.marks);
   paletteSyncCutout();
+}
+
+/// The tiles' size comes from the grid itself (#754): a tile is one column wide and two command rows tall, so the row height is
+/// what a command row measures (read after it is drawn; the rows are then fixed at it). A tile whose three lines would not fit
+/// its height puts the date and the counts on one line rather than shrinking the text or letting lines overlap.
+function paletteCellHeight(list) {
+  let cmd = list.querySelector(".palette-row.command");
+  let probe = null;
+  if (!cmd) {
+    // a search that matches no command draws none: measure a command's cell as it would be drawn
+    probe = document.createElement("div");
+    probe.className = "palette-row command";
+    probe.innerHTML = `<span class="palette-label">command</span><span class="palette-hint">/command &lt;photo&gt;</span>`;
+    probe.style.visibility = "hidden";
+    list.appendChild(probe);
+    cmd = probe;
+  }
+  const h = cmd.getBoundingClientRect().height;
+  if (probe) probe.remove();
+  return h;
+}
+
+function paletteFitTiles(list) {
+  const h = paletteCellHeight(list);
+  if (h > 0) list.style.setProperty("--pal-cell-h", `${Math.ceil(h)}px`);
+  paletteCompactTiles(list);
+}
+
+function paletteCompactTiles(list) {
+  for (const t of list.querySelectorAll(".palette-row.tile")) {
+    t.classList.remove("compact");
+    const text = t.querySelector(".pt-text");
+    if (text && text.scrollHeight > text.clientHeight + 1) t.classList.add("compact");
+  }
+}
+
+/// A "+N more" row opens its group in place (#757): the rows appear where it was, the highlight stays on the first new one,
+/// and the input keeps the keyboard.
+function paletteExpand(row) {
+  if (!row || !row.id) return;
+  palette.expanded.add(row.id);
+  paletteDraw();
+  $("palette-input").focus();
 }
 
 function paletteSay(text, isError = true) {
@@ -634,6 +732,7 @@ function paletteOpen() {
   palette.sel = 0;
   palette.lock = null;
   palette.lastKey = "";
+  palette.expanded = new Set();
   $("palette").hidden = false;
   $("palette-input").value = "";
   paletteDraw();
@@ -711,7 +810,7 @@ window.addEventListener(
 
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
-  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
+  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more" ? i : -1)).filter((i) => i >= 0);
   const grid = $("palette-list").classList.contains("grid");
   const across = grid ? getComputedStyle($("palette-list")).gridTemplateColumns.split(" ").length : 1;
   const move = (d) => {
@@ -719,6 +818,28 @@ $("palette-input").addEventListener("keydown", (e) => {
     const at = pickable.indexOf(palette.sel);
     palette.sel = at < 0 ? pickable[d > 0 ? 0 : pickable.length - 1] : pickable[Math.max(0, Math.min(pickable.length - 1, at + d))];
     paletteDraw();
+  };
+  // Up and down on a grid of tiles and commands go to the nearest one above or below, as the eye sees them: a tile is two rows
+  // tall and a stack or photo row is a whole line, so a step of `across` places in the list is not a step on the screen (#754).
+  const moveVertical = (dir) => {
+    const list = $("palette-list");
+    const cur = list.querySelector(`.palette-row[data-i="${palette.sel}"]`);
+    if (!cur) return move(dir * across);
+    const cr = cur.getBoundingClientRect(), cx = (cr.left + cr.right) / 2;
+    let best = null;
+    for (const i of pickable) {
+      if (i === palette.sel) continue;
+      const r = list.querySelector(`.palette-row[data-i="${i}"]`)?.getBoundingClientRect();
+      if (!r) continue;
+      const gap = dir > 0 ? r.top - cr.bottom : cr.top - r.bottom;
+      if (gap < -1) continue;
+      const score = [Math.max(0, gap), Math.abs((r.left + r.right) / 2 - cx)];
+      if (!best || score[0] < best.score[0] - 1 || (Math.abs(score[0] - best.score[0]) <= 1 && score[1] < best.score[1])) best = { i, score };
+    }
+    if (best) {
+      palette.sel = best.i;
+      paletteDraw();
+    }
   };
   switch (e.key) {
     case "Escape":
@@ -728,11 +849,11 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "ArrowDown":
       e.preventDefault();
       e.stopPropagation();
-      return move(across);
+      return $("palette-list").classList.contains("tiled") ? moveVertical(1) : move(across);
     case "ArrowUp":
       e.preventDefault();
       e.stopPropagation();
-      return move(-across);
+      return $("palette-list").classList.contains("tiled") ? moveVertical(-1) : move(-across);
     case "ArrowRight":
     case "ArrowLeft":
       if (!grid) return e.stopPropagation(); // in a line of text they move the caret
@@ -746,6 +867,7 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "Enter":
       e.preventDefault();
       e.stopPropagation();
+      if (rows[palette.sel] && rows[palette.sel].kind === "more") return paletteExpand(rows[palette.sel]);
       return paletteEnter(e.shiftKey);
     default:
       e.stopPropagation(); // the single-letter hotkeys are off while you type here
@@ -762,6 +884,10 @@ $("palette-list").addEventListener("click", (e) => {
   if (!row) return;
   const i = Number(row.dataset.i);
   const r = palette.view && palette.view.rows[i];
+  if (r && r.kind === "more") {
+    paletteExpand(r);
+    return $("palette-input").focus();
+  }
   if (!r || (r.kind !== "command" && r.kind !== "photo" && r.kind !== "else")) return;
   palette.sel = i;
   if (r.kind === "else") return paletteEnter(false);
