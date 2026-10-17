@@ -404,6 +404,7 @@ function previewViewOpen(path, g) {
     const loupe = document.querySelector(".stack-loupe:not(.leaving)");
     const first = loupe ? frameRects(loupe) : null;
     previewView = { g, path };
+    SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view open is level 3
     previewViewEl();
     document.body.classList.add("preview-view-open");
     slog("preview-view open");
@@ -511,6 +512,7 @@ function previewViewClose(quiet) {
   if (pvCap && pvCap.field) pvCaptionEnd(true);
   const shown = previewView.path;
   previewView = null;
+  if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1)
   const el = document.getElementById("preview-view");
   if (el) {
     el.hidden = true;
