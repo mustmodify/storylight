@@ -45,5 +45,38 @@
     }
   );
 
+  // The open collection's stacks. `groupings` is the old loose variable as an accessor over the store: reading it gives the array that
+  // was last set (the same object), writing it loads the store (silently: the writer paints, as before). Removed with the other loose
+  // variables in step VS8, when the readers take the stacks from the store.
+  const openPath = () => {
+    try {
+      return (openCollection && openCollection.path) || "";
+    } catch (_) {
+      return ""; // before library.js has declared it
+    }
+  };
+  Object.defineProperty(window, "groupings", {
+    configurable: true,
+    get: () => SL.getState().data.open,
+    set: (list) => {
+      SL.dispatch({ type: "fact/stacks.loaded", collection: openPath(), stacks: Array.isArray(list) ? list : [] }, { silent: true });
+    },
+  });
+  // The stacks last seen per collection (groupingsCache): the same Map-like calls over data.cache.
+  const cache = () => SL.getState().data.cache;
+  SL.stackCache = {
+    get: (p) => cache()[SLState.keyOf(p)],
+    has: (p) => SLState.keyOf(p) in cache(),
+    set(p, stacks) {
+      SL.dispatch({ type: "fact/stacks.cached", collection: p, stacks }, { silent: true });
+      return this;
+    },
+    delete(p) {
+      const had = SLState.keyOf(p) in cache();
+      SL.dispatch({ type: "fact/stacks.dropped", collection: p }, { silent: true });
+      return had;
+    },
+  };
+
   window.SL = SL;
 })();
