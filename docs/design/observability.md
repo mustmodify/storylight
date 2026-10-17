@@ -51,13 +51,23 @@ each one measured before anything is fixed.
 
 ## 4. Plan, in order (each: measure, post the numbers, then fix what they name)
 
-**O1. Main-thread watchdog plus named main-thread work (#761, high).** The watchdog posts to the window thread every 100
+**O0. The likely cause of today's slowness, found while planning (#761 A, high, first).** The Code Reviewer's read-only
+analysis (board 1158) matched every slow moment today to a "slow subscriber" warning. The bus's one dispatcher thread
+writes a log line for every message, and applog writes each line to stderr first, on the calling thread. JW's debug
+build has a console window, so a stuck console write, or one paused by a selection, stalls the dispatcher. The same
+thread also waits on a synchronous emit to the window. Fix: logging goes through a writer thread and never blocks the
+caller, the window hand-off gets its own batching thread, and the stats name the slow subscriber. Confirm first by
+timing the stderr write.
+
+**O1. Main-thread watchdog plus named main-thread work (#761 B, if stalls remain after O0).** The watchdog posts to the window thread every 100
 ms and records stalls over 150 ms (start, length, fully or partly blocked, focus/visibility, idle time before). Every
 sync tauri command and main-thread callback we own carries a timer that names it when it takes over 50 ms. The
 Efficiency tab gets a "window thread stall" row and marks stalls on the over-time graph. Exit: after a day of JW's use,
 every stall over 300 ms has a name, and the top cause is fixed.
 
-**O2. Web page frames (LoAF).** A PerformanceObserver for 'long-animation-frame' (fallback 'longtask') records frames
+**O2. Web page frames (LoAF) and input timing (#762).** Also start the clock at the input: the Event Timing API gives
+each key or click's input delay and its time to the next paint, joined to the bus request by interactionId. Headline:
+inputs over 200 ms to paint per hour (INP: good ≤ 200, poor > 500). A PerformanceObserver for 'long-animation-frame' (fallback 'longtask') records frames
 over 50 ms with their script attribution, input delay and render time, into the same store as one more row. This tells
 a JS-side freeze (our rendering) from a Rust-side one (O1).
 
@@ -71,6 +81,11 @@ When a stall (O1), a long frame (O2) or an end-to-end over 500 ms happens, write
 file next to the dev store, and link it from the Efficiency tab's row. It opens in ui.perfetto.dev. Our own command
 stamps go in the same file as spans, so one picture shows everything that ran during the slow moment.
 
+**O7. Queue depth on every queue (#765, high).** JW: "The question is 'how many messages are waiting in line?'"
+Every queue (the bus dispatcher, each request lane, the writer, the UI bridge and the task throttle) gets a depth
+gauge. Every message records how many were ahead of it, and the Efficiency tab charts depth over time per queue. That,
+not the wait time alone, decides where more workers would help: a line that grows behind one busy worker needs another.
+
 **O5. Errors and rates.** The Efficiency table gets a count of failed requests per command and requests per minute,
 completing RED. Percentiles stay computed from raw values (we keep them all; no histogram needed at this volume).
 
@@ -83,15 +98,29 @@ add traffic or show up as slow commands. The dev store keeps 14 days and then pr
 - No always-on sampling profiler. Windows' own tools (WPR/WPA) are for a dev chasing one named problem; the flight
   recorder covers the everyday case.
 - No alerts or budgets beyond applog's existing perf lines. We look at the numbers; we don't page anyone.
-- Batching state changes per frame and adding parallel workers were looked at on 2026-10-11 and don't fit today's data:
-  the backend waits are about 0 ms, and the slow cases are isolated presses, not bursts (#761's MEASURED section).
-  Revisit only if O1 to O3 show bursts.
+- More parallel workers: deciding needs queue depth (O7), not wait times alone. What we know now is that the request
+  lanes and the writer show about 0 ms of waiting, while the dispatcher has one thread for every subscriber and does
+  back up. #761 A gives the window hand-off its own worker.
+- Batching was looked at the same day. Batching commands doesn't fit, because the slow cases are isolated presses. But
+  batching the hand-off to the window does: the bus's single dispatcher thread waits on a synchronous emit to the
+  webview, so a busy window holds up every message. #761 part A fixes that first.
 
 ## 6. Order and size
 
 O1 first: it targets today's felt slowness, a dev for half a day plus a day of JW's normal use. O2 and O3 next, a couple
 of hours each, same store and same tab. O4 is the largest, about a day; do it after O1 to O3 show what to span. O5 and
 O6 are small and fit wherever. Each lands with fail-first tests as the todos say.
+
+## Later, from the Code Reviewer's research (board 1154), not yet planned
+
+- USE per resource (busy %, queue depth, oldest item's age) for the writer, the bus, the background queues and tokio.
+  Queue depth is O7; busy % and oldest age join it when O7 lands.
+- tokio runtime metrics and tokio-metrics' scheduled duration if async work shows up in the timelines.
+- wgpu-profiler GPU scopes (TIMESTAMP_QUERY) for viewport and render time.
+- Dev-only tools for one named problem: Tracy (on demand), tokio-console, WPR/WPA with Microsoft's WebView2_CPU.wprp
+  profile for unknown blockers (context-switch wait chains), and the CDP tracing ring buffer.
+- Panics lose their message in tasks, bus receivers, subscribers, decodes and render-fill; only render.rs and main.rs
+  capture it. Fold that into #764, or Dev-1's download fix if it's general.
 
 ## Sources
 

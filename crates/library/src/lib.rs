@@ -2400,6 +2400,35 @@ fn subject_issues(s: &subjects::Subjects, burst: rubric::face::Burst) -> Vec<Iss
     out
 }
 
+/// Where in a photo the eyes, faces and heads are, from the detections already stored (#758): what a crop of its thumbnail
+/// keeps inside. Fractions of the upright frame, 0..1.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct CropHints {
+    /// The eye landmarks of the faces, largest face first (x, y).
+    pub eyes: Vec<[f32; 2]>,
+    /// The faces, largest first (x1, y1, x2, y2).
+    pub faces: Vec<[f32; 4]>,
+    /// The person boxes, most confident first (x1, y1, x2, y2): their tops are where the heads are.
+    pub persons: Vec<[f32; 4]>,
+}
+
+/// The crop hints of one frame's stored detections; `None` when it has no eye, face or person at all.
+pub fn crop_hints_of(s: &subjects::Subjects) -> Option<CropHints> {
+    let r = |b: &subjects::Rect| [b.x1, b.y1, b.x2, b.y2];
+    let hints = CropHints {
+        eyes: s.faces.iter().filter_map(|f| f.landmarks).flat_map(|lm| [[lm[0].0, lm[0].1], [lm[1].0, lm[1].1]]).collect(),
+        faces: s.faces.iter().map(|f| r(&f.rect)).collect(),
+        persons: s.persons.iter().map(|p| r(&p.rect)).collect(),
+    };
+    (!hints.faces.is_empty() || !hints.persons.is_empty()).then_some(hints)
+}
+
+/// [`crop_hints_of`] for the photo at `path`, read from its stored analysis record: no decode, no detector run. `None`
+/// when nothing is stored yet (the thumbnail is cropped as before, and again when the detections arrive).
+pub fn crop_hints(path: &str) -> Option<CropHints> {
+    crop_hints_of(analysis::stored(Path::new(path))?.subjects.as_ref()?)
+}
+
 /// For the `first_pass_bench` example: a frame's stored record (no decode),
 /// as (subjects, sharpness, whole-frame blown area, issues, rank score). Not
 /// used by the app.
@@ -3338,5 +3367,39 @@ mod exif_stop_tests {
         all.dedup();
         assert_eq!(all.len(), files.len(), "and no file was read twice");
         assert_eq!(reads.lock().unwrap().len(), files.len());
+    }
+}
+
+#[cfg(test)]
+mod crop_hint_tests {
+    use super::*;
+    use crate::subjects::{Face, Person, Rect, Subjects};
+
+    fn rect(x1: f32, y1: f32, x2: f32, y2: f32) -> Rect {
+        Rect { x1, y1, x2, y2 }
+    }
+
+    fn face(r: Rect, eyes: Option<[(f32, f32); 5]>) -> Face {
+        Face { rect: r, score: 0.9, landmarks: eyes, tiled: false, px: (100, 100), luma: None, vs_rest_ev: None, spread_ev: None, left_right_ev: None, top_bottom_ev: None, sharp: None, eyes: None }
+    }
+
+    fn subjects(faces: Vec<Face>, persons: Vec<Person>) -> Subjects {
+        Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons, faces, tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 }
+    }
+
+    /// #758: what a cropped thumbnail keeps inside is read from the stored detections: both eyes of every face with
+    /// landmarks, the faces and the person boxes; a frame with nobody has no hints.
+    #[test]
+    fn the_stored_detections_become_crop_hints() {
+        let lm = [(0.46, 0.13), (0.54, 0.13), (0.5, 0.16), (0.47, 0.19), (0.53, 0.19)];
+        let s = subjects(
+            vec![face(rect(0.4, 0.08, 0.6, 0.2), Some(lm)), face(rect(0.7, 0.3, 0.75, 0.35), None)],
+            vec![Person { rect: rect(0.3, 0.05, 0.7, 0.95), score: 0.8, blown: None }],
+        );
+        let h = crop_hints_of(&s).unwrap();
+        assert_eq!(h.eyes, vec![[0.46, 0.13], [0.54, 0.13]], "eyes only from a face that has landmarks");
+        assert_eq!(h.faces, vec![[0.4, 0.08, 0.6, 0.2], [0.7, 0.3, 0.75, 0.35]]);
+        assert_eq!(h.persons, vec![[0.3, 0.05, 0.7, 0.95]]);
+        assert_eq!(crop_hints_of(&subjects(vec![], vec![])), None, "nobody found: nothing to keep inside");
     }
 }
