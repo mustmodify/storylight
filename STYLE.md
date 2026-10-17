@@ -221,11 +221,17 @@ many fillers** to add so the block ends in a flush rectangle:
 Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
 frame reads portrait, not a cropped box) while every row fills the width:
 
-- Target tile height `≈ sqrt((W·availH)/(N·avgAr))`, clamped, so the frames
-  roughly fill the visible drawer area (a small stack shows big frames).
-- Grow each row (`figs[i..=j]`) adding aspect ratios until the fill-width height
-  (`(W − gaps)/Σar`) drops to the target, then set every tile in the row to that
-  height and `height·ar` width. Last partial row is left at target height.
+- Stack sizes: S/M/L = 7/5/3 landscape photos across, between the stack card
+  width (MIN) and the visible height (MAX) (JW, 2026-10-11, #742; counts from
+  the Tech Lead). The target tile height is that of n landscape (3:2) photos
+  filling the row, never above the visible height; fewer across when a tile
+  would be narrower than the stack card.
+- Grow each row (`figs[i..=j]`) adding aspect ratios while the fill-width height
+  (`(W − gaps)/Σar`) stays at or above the target, so a portrait-heavy row holds
+  more photos, then set every tile in the row to the fill-width height and
+  `height·ar` width, the whole pixels shared out so the row ends at the right
+  edge. A row taller than the visible height is capped at it and the width left
+  over stays empty. Last partial row is left at the target height.
 - `data-ar` per figure carries the true aspect; re-run on resize
   (`scheduleDrawerLayout`). DOM order is never touched — that's the whole reason
   it's flex-wrap justified rows and not transform-positioned.

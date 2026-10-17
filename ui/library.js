@@ -3445,6 +3445,10 @@ function frameColumnRows(ars, colW, gap) {
   return rows;
 }
 
+/// How many landscape photos S, M and L put across the frame column (#742), and the shape they are counted in.
+const DRAWER_ACROSS = { s: 7, m: 5, l: 3 };
+const DRAWER_AR = 1.5;
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3489,60 +3493,45 @@ function layoutDrawer() {
   const cs = getComputedStyle(grid);
   const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   if (W <= 0) return;
+  // clientWidth is a whole number, rounded: a fractional width rounded up is a pixel the tiles do not have
+  const Wfit = Math.min(grid.clientWidth, grid.getBoundingClientRect().width) - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   const scroll = grid.closest(".loupe-scroll");
   // the room for a tile, less the line under its photo (#719), so a row of tiles fits what is visible
   const availH = scroll ? Math.max(160, scroll.clientHeight - 40 - TILE_LINE) : 400 - TILE_LINE;
   const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
   const N = figs.length;
-  const avgAr = ars.reduce((a, b) => a + b, 0) / N || 1.5;
-  // Target tile height so the frames roughly fill the visible drawer area.
-  let target = Math.sqrt((W * availH) / (N * avgAr));
-  // A photo in the drawer is at least 1.5 x the height of a shrunk stack card, at every size, so it is clear which is
-  // the thing being looked at (#705); a stack with too many photos for that scrolls.
-  const floorH = Math.max(110, 1.5 * stackColumnCardWidth());
-  target = Math.max(floorH, Math.min(target, availH, 560));
-  // Size picker: S is the fit above; L is a tier above the fit (at least the
-  // collection's stack-tile edge, 210px, see .groupings, but with true aspect),
-  // never taller than the visible area; M is halfway. A small stack's fit is
-  // already near the 210 edge, so L must grow from the fit, not cap at 210.
-  const large = Math.min(Math.max(availH, floorH), Math.max(210, target * 1.5));
-  if (loupeSize === "l") target = large;
-  else if (loupeSize === "m") target = (target + large) / 2;
+  // S, M and L are a whole number of landscape (3:2) photos across the frame column (JW, 2026-10-11, #742; the Tech Lead's
+  // counts, 1066). A row is justified to the full width and takes photos while its height stays at or above the height
+  // n landscape photos would have, so a portrait-heavy row holds more photos and every full row ends at the right edge.
+  // MIN: a tile is never narrower than the stack card (the column at the left); fewer across until it is not. MAX: a row
+  // is never taller than what is visible; the width left over then stays empty. The last row is left-aligned at that height.
+  const tileAt = (k) => (W - GAP * (k - 1)) / k;
+  const minW = stackColumnCardWidth();
+  let n = DRAWER_ACROSS[loupeSize] || DRAWER_ACROSS.s;
+  while (n > 1 && tileAt(n) < minW) n--;
+  const h = Math.min(tileAt(n) / DRAWER_AR, availH);
   let i = 0;
   while (i < N) {
-    // Grow the row until its fill-width height drops to the target (row is full).
     let j = i, sumAr = ars[i];
-    let rowH = W / sumAr;
-    let partial;
-    if (loupeSize === "s") {
-      // (and never one that would take the photos below the floor: a stack column's 1.5 x rule)
-      while (rowH > target && j + 1 < N && (W - GAP * (j + 1 - i)) / (sumAr + ars[j + 1]) >= floorH) {
-        j++;
-        sumAr += ars[j];
-        rowH = (W - GAP * (j - i)) / sumAr;
-      }
-      partial = rowH > target; // ran out of frames before filling the row
-    } else {
-      // M and L: a tile is never shorter than the target. A justified row
-      // stretches to the full width, which for a small stack makes the tiles
-      // SHORTER than the fit (two frames side by side at 397px when the fit
-      // says 456), so S, M and L came out the same. Take frames only while the
-      // row stays at or above the target; the row is then left-aligned (like
-      // a trailing partial one) at the target height.
-      while (j + 1 < N && (W - GAP * (j + 1 - i)) / (sumAr + ars[j + 1]) >= target) {
-        j++;
-        sumAr += ars[j];
-        rowH = (W - GAP * (j - i)) / sumAr;
-      }
-      partial = true;
+    while (j + 1 < N && (W - GAP * (j + 1 - i)) / (sumAr + ars[j + 1]) >= h - 0.01) {
+      j++;
+      sumAr += ars[j];
     }
-    const h = partial ? Math.min(target, rowH) : rowH;
+    const rowH = (W - GAP * (j - i)) / sumAr;
+    const rowIsLast = j === N - 1;
+    const rowTall = rowIsLast ? Math.min(h, rowH) : Math.min(rowH, availH);
+    // A row that is full and not capped by MAX ends exactly at the right edge: the whole pixels it has (the grid's width
+    // less the gaps) are shared out by cumulative rounding, so no tile is a pixel over (#531: an overflowing tile wraps
+    // into the next row, keeping its own row's height) and the leftover is not a few pixels per tile.
+    const fills = !rowIsLast && rowH <= availH;
+    const room = Math.floor(Wfit) - GAP * (j - i);
+    let cum = 0, used = 0;
     for (let k = i; k <= j; k++) {
-      // Floored, not rounded: a justified row fills the width exactly, so one
-      // tile rounded up overflows the grid and the row's last tile wraps into
-      // the next row, keeping its own row's height (#531).
-      figs[k].style.height = Math.floor(h) + TILE_LINE + "px";
-      figs[k].style.width = Math.floor(h * ars[k]) + "px";
+      cum += ars[k];
+      const w = fills ? Math.round((cum / sumAr) * room) - used : Math.floor(rowTall * ars[k]);
+      used += w;
+      figs[k].style.height = Math.floor(rowTall) + TILE_LINE + "px";
+      figs[k].style.width = w + "px";
     }
     i = j + 1;
   }
