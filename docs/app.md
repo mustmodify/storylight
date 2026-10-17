@@ -931,11 +931,12 @@ of here — this list is what's built but incomplete or approximate.
   the corruption rebuild, and LR sidecar interop all work in tests and on this
   machine, but haven't seen real-world mileage. The LR-import interop test
   (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
-  against a real LR install yet. Color labels exist in schema only — no UI.
+  against a real LR install yet.
 - **Demosaic is simple**: the whole image is a 2×2 quad collapse at half
   resolution (~950 ms CPU → a few ms GPU); zoomed in, the visible area is
-  demosaiced at full resolution with Malvar-He-Cutler. Neither is
-  AMaZE/RCD-grade.
+  demosaiced at full resolution with the setting's method: Malvar-He-Cutler,
+  or RCD (#76, `rcd.rs` and demosaic.wgsl; see pipeline.md). The half-resolution
+  quad collapse is not AMaZE/RCD-grade.
 - Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
   pyramid built per image load, sampled as local contrast — see
   `crates/pipeline/src/shaders/mipgen.wgsl`), noise reduction and capture
@@ -947,7 +948,6 @@ of here — this list is what's built but incomplete or approximate.
 - No split for a *collection*, only for events and groupings.
 - Quality thresholds are absolute and fitted to a few collections: they want recalibration across more, and sensor noise inflates the sharpness number. A score cannot see expression, gesture or the moment (see People and faces for what it does read).
 - New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
-- Frame drag-to-stack "moves" via a union stack; built without live testing.
 - **Auto-tags are camera-fact, develop-state and people.** On opening a collection,
   two background passes read each frame once and store the results: a metadata
   pass (camera/lens/ISO/shutter/focal/orientation/capture time) and an

@@ -1598,9 +1598,10 @@ impl Catalog {
         conn.pragma_update(None, "wal_autocheckpoint", checkpoint::SAFETY_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", checkpoint::JOURNAL_LIMIT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        // Wait, don't fail, on a lock. Matters most for the second process:
-        // `--mcp` opens the same file, and without a timeout a write collision
-        // returns SQLITE_BUSY immediately instead of waiting its short turn.
+        // Wait, don't fail, on a lock. The app's own connections (the writer and the
+        // read pool), a second Storylight started by mistake, and the dev tools and
+        // examples that open the file share it, and without a timeout a write
+        // collision returns SQLITE_BUSY immediately instead of waiting its short turn.
         conn.busy_timeout(BUSY_TIMEOUT)?;
 
         // Numbered migration ladder: reads the recorded version, applies only
