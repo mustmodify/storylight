@@ -92,6 +92,30 @@ fn spawn_writer(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send 
     writer
 }
 
+/// A panic is logged and the log flushed before the process can go on to die (#761, the Tech Lead's check): the line is queued and
+/// `note_panic` waits for it, and everything logged before it, to be written. The hook installed at start calls it for every panic,
+/// caught or not; the default hook then prints to stderr as it always did.
+fn note_panic(w: &Writer, line: String) {
+    enqueue(w, line);
+    flush_writer(w, Duration::from_millis(500));
+}
+
+/// Install the panic hook: the panic's message, where and on which thread, in the log, flushed. Before this a panic that nothing
+/// caught printed to stderr only, which goes nowhere in a release build.
+pub fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(w) = WRITER.get() {
+            let text = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let thread = std::thread::current().name().unwrap_or("?").to_string();
+            let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+            note_panic(w, format!("{ts} ERROR sys  panic on thread {thread} at {at}: {text}"));
+        }
+        default(info);
+    }));
+}
+
 /// Wait up to `bound` for every line logged so far to be written (the exit, a test). True when they all were.
 pub fn flush(bound: Duration) -> bool {
     let Some(w) = WRITER.get() else { return true };
@@ -167,6 +191,7 @@ pub fn init() {
     let file = OpenOptions::new().create(true).append(true).open(file_for(&dir, day)).ok();
     let _ = SINK.set(Mutex::new(Sink { day, file }));
     let _ = WRITER.set(spawn_writer(write_to_sink));
+    install_panic_hook();
 
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
     sys(&format!(
@@ -338,6 +363,18 @@ mod tests {
         assert!(flush_writer(&w, Duration::from_secs(10)), "the flush waits for them all");
         let lines: Vec<String> = wrote.lock().unwrap().iter().map(|(l, _)| l.clone()).filter(|l| l.starts_with("line ")).collect();
         assert_eq!(lines, ["line 0", "line 1", "line 2", "line 3", "line 4"], "in order, none lost");
+    }
+
+    /// The Tech Lead's check: a line logged just before a panic, and the panic's own, are in the file by the time the hook returns.
+    #[test]
+    fn a_line_logged_just_before_a_panic_is_written_before_the_hook_returns() {
+        let (w, wrote) = slow_writer(Duration::from_millis(40));
+        enqueue(&w, "just before".into());
+        enqueue(&w, "and this".into());
+        note_panic(&w, "the panic itself".into());
+        // no waiting here: the process may be gone a moment after the hook returns
+        let got: Vec<String> = wrote.lock().unwrap().iter().map(|(l, _)| l.clone()).collect();
+        assert_eq!(got, ["just before", "and this", "the panic itself"], "{got:?}");
     }
 
     /// A full queue drops the line and says so; it never waits.
