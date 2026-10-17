@@ -249,6 +249,11 @@ frame, and only the grid cards that hold a changed photo repaint their marks. Sa
 | 10 quick undos: handler median / last correct paint after the last fact | 6.6 ms / 49 ms | 0.1 ms / 51-58 ms |
 | Level and stack right after each undo | 10/10 | 10/10 |
 
+The floor, shown and not assumed (Tech Lead, 2026-10-11): a dispatch that changes nothing, measured the same way (the call to the
+second frame), takes **33.3 ms** (three runs: 33.3, 33.3, 33.4). So 33 ms is two frames of the harness, and the flag change (33-41 ms
+in the same runs) is at the floor. The time from the key event to the end of the callback that drew the change is **20 ms median**
+(14-24 ms in eight presses, three runs: 20.5, 22.1, 19.7): about one frame, 16.7 ms, plus a few ms of painting.
+
 The target line, P on a grid card to paint: 33-60 ms against 16 ms. It is at the two-frame floor of the measurement (the key is
 handled, the next frame paints it, the next frame is where the harness looks), and the handler no longer does the painting. The grid's
 own stale check (all cards) still runs in the frame; VS5 removes it with the keyed patch.

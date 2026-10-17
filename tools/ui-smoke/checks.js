@@ -12607,6 +12607,30 @@
     } catch (e) {
       results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- the store's batching on the real next-frame path (VS2): the page's own store draws synchronously under this suite, so a
+    // second one, scheduled exactly as the app schedules it (requestAnimationFrame), is the one that shows the batching ---
+    try {
+      const store = SLState.createStore({ schedule: (fn) => requestAnimationFrame(fn), now: () => performance.now() });
+      const seen = [];
+      const out = document.createElement("div");
+      document.body.appendChild(out);
+      store.render((next) => {
+        seen.push(next.view.library.size);
+        out.textContent = next.view.library.size;
+      });
+      store.dispatch({ type: "library.size.set", size: "s" });
+      store.dispatch({ type: "library.size.set", size: "l" });
+      store.dispatch({ type: "library.size.set", size: "m" });
+      ok("three dispatches in one frame have drawn nothing yet", seen.length === 0 && out.textContent === "", JSON.stringify(seen));
+      // frames do not fire in a background tab: wait up to a second for two, and say "cannot observe" if they never come
+      const frames = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+      if (!frames) skip("the next frame calls the renderer exactly once", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+      else ok("...and the next frame calls the renderer exactly once, with the last state, and the screen shows it", seen.length === 1 && seen[0] === "m" && out.textContent === "m", JSON.stringify(seen) + " " + out.textContent);
+      out.remove();
+    } catch (e) {
+      results.push({ name: "store batching on requestAnimationFrame (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;
     render();
