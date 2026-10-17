@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 27;
+pub const CURRENT_VERSION: i64 = 28;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -126,6 +126,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         25 => v25_score_edits(tx),
         26 => v26_collection_removed(tx),
         27 => v27_photos_collection_index(tx),
+        28 => v28_collection_walked(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1106,6 +1107,16 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v28 — a collection the library walk found (#324): `collections.walked` is 1 for a folder the background walk of the
+/// library root, or of a folder added with Add collection, registered by itself, 0 for one the user added or imported
+/// (the default, so every collection that exists keeps its meaning). The `source` column cannot say it: it is
+/// `CHECK (source IN ('import','registered'))`, and changing a CHECK means rebuilding a table that stacks and photos
+/// reference. #89 and #61 read the mark to tell a walked folder from a deliberate one.
+fn v28_collection_walked(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE collections ADD COLUMN walked INTEGER NOT NULL DEFAULT 0;")?;
     Ok(())
 }
 

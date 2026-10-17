@@ -94,6 +94,9 @@ pub fn appdata_dir() -> PathBuf {
     PathBuf::from(base).join("Storylight")
 }
 
+/// How deep a library walk goes below its start folder.
+const WALK_MAX_DEPTH: usize = 16;
+
 pub fn catalog_path() -> PathBuf {
     appdata_dir().join("catalog.slcat")
 }
@@ -4350,7 +4353,7 @@ impl Catalog {
             s.library_root = root.clone();
             let _ = self.save_settings(&s);
         }
-        self.register_media_dirs(Path::new(&root), 0);
+        let _ = self.walk_register(Path::new(&root), false, false, &|| false);
     }
 
     /// Directories the scan must not turn into collections.
@@ -4373,39 +4376,63 @@ impl Catalog {
             || lower.starts_with("temporary folder")
     }
 
-    fn register_media_dirs(&self, dir: &Path, depth: usize) {
-        if depth > 4 {
-            return;
+    /// Register every folder under `root` that holds photos as a collection (marked `walked` when `mark_walked`), and
+    /// return the ones that were new (#324). A folder already in the catalog (even one the user removed) is left exactly as it is. A folder
+    /// below `root` whose name starts with `_` or `.`, or is a scratch folder, is skipped with everything inside it
+    /// ([`Catalog::is_excluded_dir`], the rule the startup prune uses); `root` itself is not tested. `include_root`
+    /// registers `root` too when it holds photos directly. Only the listing of folders is read: no sidecar, no
+    /// thumbnail. `cancelled` is asked before each folder; what was registered by then stays.
+    pub fn walk_register(&self, root: &Path, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool) -> Result<Vec<String>> {
+        let mut added = Vec::new();
+        self.walk_dir(root, 0, mark_walked, include_root, cancelled, &mut added)?;
+        Ok(added)
+    }
+
+    /// The collections the library walk registered by itself (`walked` = 1), canonical paths: what #89 and #61 read to
+    /// tell a walked folder from a deliberate one.
+    pub fn walked_collections(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM collections WHERE walked=1 AND removed_at IS NULL ORDER BY id")?;
+        let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    fn walk_dir(&self, dir: &Path, depth: usize, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, added: &mut Vec<String>) -> Result<()> {
+        if depth > WALK_MAX_DEPTH || cancelled() {
+            return Ok(());
         }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
         let mut has_media = false;
         let mut subdirs = Vec::new();
         for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if p.is_dir() {
-                // Excluded at the parent, so the walk never descends into one
-                // — a scratch directory's children are scratch too.
-                let skip = p
-                    .file_name()
-                    .map(|n| Self::is_excluded_dir(&n.to_string_lossy()))
-                    .unwrap_or(false);
-                if !skip {
-                    subdirs.push(p);
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                // (a symlink or junction is not a directory here, so the walk cannot loop)
+                // Excluded at the parent, so the walk never descends into one: a scratch directory's children are scratch too.
+                if e.file_name().to_str().is_some_and(Self::is_excluded_dir) {
+                    continue;
                 }
-            } else if ing::is_media_path(&p) {
+                subdirs.push(e.path());
+            } else if kind.is_file() && ing::is_media_path(&e.path()) {
                 has_media = true;
             }
         }
-        if has_media && depth > 0 {
-            let name = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let _ = self.collection_add(&pathkey::from_path(&dir), &name, "registered");
+        if has_media && (depth > 0 || include_root) {
+            let canon = pathkey::canon_keep_case(&pathkey::from_path(dir));
+            let known: i64 = self.reader().query_row("SELECT count(*) FROM collections WHERE path=?1", [&canon], |r| r.get(0))?;
+            if known == 0 {
+                let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                self.collection_add(&canon, &name, "registered")?;
+                if mark_walked {
+                    self.writer().execute("UPDATE collections SET walked=1 WHERE path=?1", [&canon])?;
+                }
+                added.push(canon);
+            }
         }
         for s in subdirs {
-            self.register_media_dirs(&s, depth + 1);
+            self.walk_dir(&s, depth + 1, mark_walked, include_root, cancelled, added)?;
         }
+        Ok(())
     }
 }
 

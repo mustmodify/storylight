@@ -60,6 +60,11 @@ pub fn init_on(bus: &Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
     bus.receive_lane(TOPICS, move |m| handle(&cat, m))
 }
 
+/// The library root as a comparable key: canonical, without a trailing slash; empty when none is set.
+fn root_key(root: &str) -> String {
+    storylight_catalog::pathkey::canon(root.trim()).trim_end_matches('/').to_string()
+}
+
 fn text<'a>(m: &'a Message, field: &str) -> Result<&'a str, String> {
     m.payload.get(field).and_then(Value::as_str).ok_or_else(|| format!("{}: {field} (text) is required", m.topic))
 }
@@ -94,7 +99,7 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     Ok(())
 }
 
-fn handle(cat: &Catalog, m: &Message) -> Result<Value, String> {
+fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
     let err = |e: anyhow::Error| e.to_string();
     match m.topic.as_str() {
         LOG_ADD => {
@@ -122,8 +127,15 @@ fn handle(cat: &Catalog, m: &Message) -> Result<Value, String> {
             let settings: storylight_ingest::Settings =
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
             validate_settings(&settings)?;
+            let before = root_key(&cat.settings().library_root);
             cat.save_settings(&settings).map_err(err)?;
             crate::render::note_settings(&settings);
+            // A new library root is walked at once, in the background: every folder under it that holds photos becomes a
+            // collection, with no prompt (#324).
+            let now = root_key(&settings.library_root);
+            if !now.is_empty() && now != before {
+                crate::library_cmds::start_walk(cat.clone(), settings.library_root.trim().to_string());
+            }
         }
         INGEST_NAME_SET => crate::ingest_cmds::set_event_name(cat, text(m, "key")?, text(m, "name")?)?,
         other => return Err(format!("{other} is not a UI write")),
@@ -153,7 +165,10 @@ mod tests {
     #[test]
     fn a_bad_setting_is_refused_by_field_and_the_old_ones_stay() {
         let (bus, cat, _lane) = lane("settings");
-        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        // a folder of its own: setting a library root now walks it (#324), and the system temp folder is no tree to walk
+        let here_dir = std::env::temp_dir().join(format!("sl-ui-writes-root-{}", std::process::id()));
+        std::fs::create_dir_all(&here_dir).unwrap();
+        let here = here_dir.to_string_lossy().into_owned();
         let good = storylight_ingest::Settings { library_root: here.clone(), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
         bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": good })), WAIT).unwrap();
         assert_eq!(cat.settings().library_root, here);
@@ -176,6 +191,42 @@ mod tests {
         empty.export_folder = String::new();
         empty.lensfun_folder = String::new();
         bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": empty })), WAIT).unwrap();
+    }
+
+    /// #324: setting the library root registers every folder under it that holds photos, in the background and with no
+    /// prompt, marked "walk"; a scratch folder (`_`/`.`) and the folders in it are left out; setting the same root
+    /// again adds nothing.
+    #[test]
+    fn setting_the_library_root_registers_the_photo_folders_under_it() {
+        let (bus, cat, _lane) = lane("walkroot");
+        let root = std::env::temp_dir().join(format!("sl-walk-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, file) in [("ShootA", "a.cr3"), ("ShootB", "b.cr3"), ("ShootB/Nested", "c.cr3"), ("_scratch", "d.cr3"), ("_scratch/Inner", "e.cr3")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), b"raw").unwrap();
+        }
+        std::fs::create_dir_all(root.join("Empty")).unwrap();
+        let settings = storylight_ingest::Settings { library_root: root.to_string_lossy().into_owned(), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
+        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": settings })), WAIT).unwrap();
+        let walked = || {
+            let marked = cat.walked_collections().unwrap();
+            let mut v = cat.collections().unwrap();
+            v.retain(|c| marked.contains(&c.0));
+            v
+        };
+        let start = std::time::Instant::now();
+        while walked().len() < 3 && start.elapsed() < WAIT {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let names: Vec<String> = { let mut n: Vec<String> = walked().into_iter().map(|c| c.1).collect(); n.sort(); n };
+        assert_eq!(names, vec!["Nested", "ShootA", "ShootB"], "{:?}", cat.collections().unwrap());
+        // the same root again, with another setting changed: no new walk, nothing added
+        let mut again = cat.settings();
+        again.gap_secs = 7200;
+        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": again })), WAIT).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(walked().len(), 3);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Writes sent one after another are applied in that order: the last one wins,
