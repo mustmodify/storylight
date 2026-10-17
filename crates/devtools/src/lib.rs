@@ -390,7 +390,11 @@ CREATE TABLE IF NOT EXISTS commands (
     ok           INTEGER NOT NULL,
     size         INTEGER,
     lane         TEXT,
-    ahead        INTEGER
+    ahead        INTEGER,
+    focused      INTEGER,
+    visible      INTEGER,
+    idle_s       REAL,
+    tasks        TEXT
 );
 CREATE TABLE IF NOT EXISTS stamps (
     id    TEXT NOT NULL REFERENCES commands(id),
@@ -416,7 +420,11 @@ CREATE TABLE IF NOT EXISTS long_frames (
     blocking_ms REAL NOT NULL,
     render_ms   REAL NOT NULL,
     culprit     TEXT NOT NULL,
-    scripts     TEXT NOT NULL
+    scripts     TEXT NOT NULL,
+    focused     INTEGER,
+    visible     INTEGER,
+    idle_s      REAL,
+    tasks       TEXT
 );
 CREATE INDEX IF NOT EXISTS long_frames_by_time ON long_frames(at);
 -- Key presses and clicks the page was slow to answer (#762 O2b), from the browser's Event Timing: one row per interaction (a key's
@@ -430,6 +438,10 @@ CREATE TABLE IF NOT EXISTS inputs (
     delay_ms      REAL NOT NULL,
     processing_ms REAL NOT NULL,
     duration_ms   REAL NOT NULL,
+    focused       INTEGER,
+    visible       INTEGER,
+    idle_s        REAL,
+    tasks         TEXT,
     PRIMARY KEY (page, interaction)
 );
 CREATE INDEX IF NOT EXISTS inputs_by_time ON inputs(at);
@@ -511,13 +523,18 @@ CREATE TABLE IF NOT EXISTS lease_runs (
 /// cold, the safe side; `capped` to not capped), so its rows keep working.
 /// A store made before #765 has no `lane` and `ahead` on its commands: add them (the old rows keep NULL).
 fn add_commands_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), String> {
-    let mut st = conn.prepare("PRAGMA table_info(commands)").map_err(|e| e.to_string())?;
+    add_column(conn, "commands", column, ddl)
+}
+
+/// A store made before a column existed gets it (the old rows keep NULL).
+fn add_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Result<(), String> {
+    let mut st = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|e| e.to_string())?;
     let names: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
     if names.iter().any(|n| n == column) {
         return Ok(());
     }
     // Another session may add it between the look and the ALTER: that is fine.
-    match conn.execute_batch(&format!("ALTER TABLE commands ADD COLUMN {column} {ddl};")) {
+    match conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl};")) {
         Err(e) if !e.to_string().contains("duplicate column") => Err(e.to_string()),
         _ => Ok(()),
     }
@@ -580,9 +597,22 @@ pub struct StampRow {
     pub at: f64,
 }
 
+/// The context a measurement was taken in (#762 O3): was the window focused and visible, how long had the user been idle before
+/// the input, and which background tasks were running (their kinds, comma-joined; empty = none). Each is `None` when unknown (a
+/// request an MCP tool made has no window).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Context {
+    pub focused: Option<bool>,
+    pub visible: Option<bool>,
+    pub idle_s: Option<f64>,
+    pub tasks: Option<String>,
+}
+
 /// One request and its events, as the collector hands them over.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandRow {
+    /// Where the window and the user were when it began (#762 O3).
+    pub ctx: Context,
     pub id: String,
     pub command: String,
     pub origin: String,
@@ -606,8 +636,8 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
     for r in rows {
         tx.execute("DELETE FROM stamps WHERE id=?1", [&r.id]).map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size, lane, ahead) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size, r.lane, r.ahead],
+            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size, lane, ahead, focused, visible, idle_s, tasks) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size, r.lane, r.ahead, r.ctx.focused, r.ctx.visible, r.ctx.idle_s, r.ctx.tasks],
         )
         .map_err(|e| e.to_string())?;
         for st in &r.stamps {
@@ -657,6 +687,7 @@ pub struct LongFrame {
     pub render_ms: f64,
     pub culprit: String,
     pub scripts: String,
+    pub ctx: Context,
 }
 
 /// Write long frames into the dev store at `db`, in one transaction.
@@ -668,8 +699,8 @@ pub fn write_long_frames(db: &Path, rows: &[LongFrame]) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     for r in rows {
         tx.execute(
-            "INSERT INTO long_frames(at, duration_ms, blocking_ms, render_ms, culprit, scripts) VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![r.at, r.duration_ms, r.blocking_ms, r.render_ms, r.culprit, r.scripts],
+            "INSERT INTO long_frames(at, duration_ms, blocking_ms, render_ms, culprit, scripts, focused, visible, idle_s, tasks) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            rusqlite::params![r.at, r.duration_ms, r.blocking_ms, r.render_ms, r.culprit, r.scripts, r.ctx.focused, r.ctx.visible, r.ctx.idle_s, r.ctx.tasks],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -686,6 +717,7 @@ pub struct InputRow {
     pub delay_ms: f64,
     pub processing_ms: f64,
     pub duration_ms: f64,
+    pub ctx: Context,
 }
 
 /// Write inputs into the dev store at `db`, in one transaction. An interaction seen again (its key up after its key down) keeps the
@@ -698,10 +730,10 @@ pub fn write_inputs(db: &Path, rows: &[InputRow]) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     for r in rows {
         tx.execute(
-            "INSERT INTO inputs(page, interaction, at, kind, delay_ms, processing_ms, duration_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)
+            "INSERT INTO inputs(page, interaction, at, kind, delay_ms, processing_ms, duration_ms, focused, visible, idle_s, tasks) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT(page, interaction) DO UPDATE SET delay_ms = max(delay_ms, excluded.delay_ms),
                processing_ms = max(processing_ms, excluded.processing_ms), duration_ms = max(duration_ms, excluded.duration_ms)",
-            rusqlite::params![r.page, r.interaction, r.at, r.kind, r.delay_ms, r.processing_ms, r.duration_ms],
+            rusqlite::params![r.page, r.interaction, r.at, r.kind, r.delay_ms, r.processing_ms, r.duration_ms, r.ctx.focused, r.ctx.visible, r.ctx.idle_s, r.ctx.tasks],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -740,6 +772,13 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     upgrade_leases(&conn)?;
     add_commands_column(&conn, "lane", "TEXT")?;
     add_commands_column(&conn, "ahead", "INTEGER")?;
+    // #762 O3: the context a measurement was taken in (focus, visibility, idle before the input, background tasks running).
+    for table in ["commands", "long_frames", "inputs"] {
+        add_column(&conn, table, "focused", "INTEGER")?;
+        add_column(&conn, table, "visible", "INTEGER")?;
+        add_column(&conn, table, "idle_s", "REAL")?;
+        add_column(&conn, table, "tasks", "TEXT")?;
+    }
     add_lease_column(&conn, "cold", "INTEGER NOT NULL DEFAULT 1")?;
     add_lease_column(&conn, "capped", "INTEGER NOT NULL DEFAULT 0")?;
     // #721: a JW lease (the green worktree's, or asked for with `for_jw`) goes first and the dev holders in its way yield;
@@ -4655,6 +4694,61 @@ mod tests {
         assert_eq!(got, vec![("old".into(), None, None), ("new".into(), Some("lane:stack.set".into()), Some(2))]);
     }
 
+    /// #762 O3: every command, long frame and slow input carries the context it was taken in, and the three filters (first input after 10 s
+    /// idle, window not focused, a background task running) change what each table counts. A store made before the columns existed gains them.
+    #[test]
+    fn measurements_carry_their_context_and_the_filters_change_the_counts() {
+        let dir = std::env::temp_dir().join(format!("sl-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        {
+            // a store from before O3: both tables exist without the context columns
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE long_frames (at REAL NOT NULL, duration_ms REAL NOT NULL, blocking_ms REAL NOT NULL, render_ms REAL NOT NULL, culprit TEXT NOT NULL, scripts TEXT NOT NULL);
+                 CREATE TABLE inputs (page INTEGER NOT NULL, interaction INTEGER NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, delay_ms REAL NOT NULL, processing_ms REAL NOT NULL, duration_ms REAL NOT NULL, PRIMARY KEY (page, interaction));
+                 INSERT INTO long_frames VALUES (1.0, 90.0, 40.0, 5.0, 'old', '[]');",
+            )
+            .unwrap();
+        }
+        let ctx = |focused: bool, idle: f64, tasks: &str| Context { focused: Some(focused), visible: Some(true), idle_s: Some(idle), tasks: Some(tasks.into()) };
+        // four commands: the first press after a long idle; one in an unfocused window; one with a quality pass running; one with all quiet
+        let mut a = timing_row("a", "stack.set", 100.0);
+        a.ctx = ctx(true, 42.0, "");
+        let mut b = timing_row("b", "stack.set", 101.0);
+        b.ctx = ctx(false, 0.5, "");
+        let mut c = timing_row("c", "stack.set", 102.0);
+        c.ctx = ctx(true, 1.0, "quality,grouping");
+        let mut d = timing_row("d", "stack.set", 103.0);
+        d.ctx = ctx(true, 2.0, "");
+        let e = timing_row("e", "stack.set", 104.0); // no context known (a tool's request)
+        write_timings(&db, &[a, b, c, d, e]).unwrap();
+        let count = |f: &timings::Filters| timings::report_filtered(&db, "", 0.0, 100, f).unwrap()["count"].as_i64().unwrap();
+        let none = timings::Filters::default();
+        let only = |idle: bool, unfocused: bool, task: bool| timings::Filters { idle_10s: idle, unfocused, task_running: task };
+        assert_eq!(count(&none), 5);
+        assert_eq!(count(&only(true, false, false)), 1, "the first press after 10 s idle");
+        assert_eq!(count(&only(false, true, false)), 1, "the window was not focused");
+        assert_eq!(count(&only(false, false, true)), 1, "a task was running");
+        assert_eq!(count(&only(true, false, true)), 0, "the filters add up: idle and a task running is nobody");
+        assert_eq!(timings::Filters::parse(&["idle10".into(), "task".into(), "nonsense".into()]), only(true, false, true));
+        // long frames and slow inputs, the same
+        let lf = |at: f64, c: Context| LongFrame { at, duration_ms: 100.0, blocking_ms: 50.0, render_ms: 5.0, culprit: "x".into(), scripts: "[]".into(), ctx: c };
+        write_long_frames(&db, &[lf(2.0, ctx(true, 30.0, "")), lf(3.0, ctx(false, 1.0, "grouping"))]).unwrap();
+        assert_eq!(timings::long_frames(&db, 0.0).unwrap()["count"], 3, "the frame from the old store is still there");
+        assert_eq!(timings::long_frames_filtered(&db, 0.0, &only(true, false, false)).unwrap()["count"], 1);
+        assert_eq!(timings::long_frames_filtered(&db, 0.0, &only(false, true, true)).unwrap()["count"], 1, "unfocused with a task running");
+        let inp = |n: i64, c: Context| InputRow { page: 1, interaction: n, at: 5.0, kind: "keydown".into(), delay_ms: 0.0, processing_ms: 1.0, duration_ms: 300.0, ctx: c };
+        write_inputs(&db, &[inp(1, ctx(true, 20.0, "")), inp(2, ctx(true, 1.0, ""))]).unwrap();
+        assert_eq!(timings::inputs_filtered(&db, 0.0, &only(true, false, false)).unwrap()["count"], 1);
+        assert_eq!(timings::inputs(&db, 0.0).unwrap()["count"], 2);
+        // what is stored is what was sent
+        let conn = open(&db).unwrap();
+        let (f, v, i, t): (i64, i64, f64, String) = conn.query_row("SELECT focused, visible, idle_s, tasks FROM commands WHERE id='c'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!((f, v, i, t.as_str()), (1, 1, 1.0, "quality,grouping"));
+    }
+
     #[test]
     fn queue_samples_are_written_reported_by_queue_and_purged_and_cleared() {
         let dir = std::env::temp_dir().join(format!("sl-queues-{}", std::process::id()));
@@ -4689,7 +4783,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("dev.sqlite");
-        let f = |at: f64, ms: f64, culprit: &str| LongFrame { at, duration_ms: ms, blocking_ms: ms - 10.0, render_ms: 8.0, culprit: culprit.into(), scripts: "[]".into() };
+        let f = |at: f64, ms: f64, culprit: &str| LongFrame { at, duration_ms: ms, blocking_ms: ms - 10.0, render_ms: 8.0, culprit: culprit.into(), scripts: "[]".into(), ctx: Context::default() };
         write_long_frames(&db, &[f(10.0, 80.0, "paintGridFlags"), f(11.0, 130.0, "renderCollection"), f(12.0, 60.0, "paintGridFlags")]).unwrap();
         let r = timings::long_frames(&db, 0.0).unwrap();
         assert_eq!(r["count"], 3);
@@ -4713,7 +4807,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("dev.sqlite");
-        let i = |n: i64, at: f64, delay: f64, total: f64| InputRow { page: 1, interaction: n, at, kind: "keydown".into(), delay_ms: delay, processing_ms: 5.0, duration_ms: total };
+        let i = |n: i64, at: f64, delay: f64, total: f64| InputRow { page: 1, interaction: n, at, kind: "keydown".into(), delay_ms: delay, processing_ms: 5.0, duration_ms: total, ctx: Context::default() };
         // two hours of use: one slow key press (its up is the same interaction), one very slow, one only a little slow
         write_inputs(&db, &[i(1, 3600.0, 150.0, 260.0), i(2, 7200.0, 20.0, 640.0), i(3, 7200.5, 0.0, 80.0)]).unwrap();
         write_inputs(&db, &[i(1, 3600.1, 10.0, 30.0)]).unwrap();
@@ -4735,6 +4829,7 @@ mod tests {
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {
         let st = |log_event: &str, at: f64| StampRow { log_event: log_event.into(), at };
         CommandRow {
+            ctx: Context::default(),
             id: id.into(),
             command: command.into(),
             origin: "frontend".into(),

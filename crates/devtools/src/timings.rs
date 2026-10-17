@@ -11,6 +11,41 @@ use serde_json::{json, Value};
 
 use crate::open;
 
+/// Which measurements the Efficiency tab shows (#762 O3): all of them, or only those taken in a context. They add up: the rows
+/// shown are those that satisfy every one switched on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Filters {
+    /// The first input after 10 s or more of the user doing nothing.
+    pub idle_10s: bool,
+    /// The window was not focused.
+    pub unfocused: bool,
+    /// A background task was running.
+    pub task_running: bool,
+}
+
+impl Filters {
+    /// The filter words the UI sends: `idle10`, `unfocused`, `task`; an unknown word is ignored.
+    pub fn parse(words: &[String]) -> Filters {
+        let has = |w: &str| words.iter().any(|x| x == w);
+        Filters { idle_10s: has("idle10"), unfocused: has("unfocused"), task_running: has("task") }
+    }
+
+    /// The SQL conditions (each starting ` AND `) on the context columns of a table, `prefix` before each column name.
+    fn sql(&self, prefix: &str) -> String {
+        let mut s = String::new();
+        if self.idle_10s {
+            s.push_str(&format!(" AND {prefix}idle_s >= 10"));
+        }
+        if self.unfocused {
+            s.push_str(&format!(" AND {prefix}focused = 0"));
+        }
+        if self.task_running {
+            s.push_str(&format!(" AND {prefix}tasks IS NOT NULL AND {prefix}tasks <> ''"));
+        }
+        s
+    }
+}
+
 /// What a row of the table measures.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -84,7 +119,7 @@ impl Request {
     }
 }
 
-fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Request>), String> {
+fn read(db: &Path, command: &str, since: f64, filters: &Filters) -> Result<(Vec<String>, Vec<Request>), String> {
     let conn = open(db)?;
     let mut commands: Vec<String> = Vec::new();
     {
@@ -98,10 +133,11 @@ fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Reques
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     {
         let mut st = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, command, initiated_at, ok, size, lane, ahead FROM commands
-                 WHERE (?1 = '' OR command = ?1) AND initiated_at >= ?2 ORDER BY initiated_at",
-            )
+                 WHERE (?1 = '' OR command = ?1) AND initiated_at >= ?2{} ORDER BY initiated_at",
+                filters.sql("")
+            ))
             .map_err(|e| e.to_string())?;
         let rows = st
             .query_map(rusqlite::params![command, since], |r| {
@@ -124,10 +160,11 @@ fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Reques
         }
     }
     let mut st = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT s.id, s.log_event, s.at FROM stamps s JOIN commands c ON c.id = s.id
-             WHERE (?1 = '' OR c.command = ?1) AND c.initiated_at >= ?2",
-        )
+             WHERE (?1 = '' OR c.command = ?1) AND c.initiated_at >= ?2{}",
+            filters.sql("c.")
+        ))
         .map_err(|e| e.to_string())?;
     let rows = st
         .query_map(rusqlite::params![command, since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?)))
@@ -145,7 +182,12 @@ fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Reques
 /// (unix seconds, 0 = all time): the table, and the newest `last_n` requests
 /// with their numbers for the graphs.
 pub fn report(db: &Path, command: &str, since: f64, last_n: usize) -> Result<Value, String> {
-    let (commands, requests) = read(db, command, since)?;
+    report_filtered(db, command, since, last_n, &Filters::default())
+}
+
+/// [`report`] of the requests that satisfy `filters`.
+pub fn report_filtered(db: &Path, command: &str, since: f64, last_n: usize, filters: &Filters) -> Result<Value, String> {
+    let (commands, requests) = read(db, command, since, filters)?;
     let mut rows = Vec::new();
     let mut names: Vec<(&str, Kind, Option<(&str, &str)>)> = ROWS.iter().map(|(n, k, a, b)| (*n, *k, Some((*a, *b)))).collect();
     names.push((END_TO_END, Kind::EndToEnd, None));
@@ -240,9 +282,14 @@ const INPUTS_LISTED: usize = 10;
 /// `count` is of slow ones. web.dev's INP: good up to 200 ms to the next paint, poor over 500. `per_hour_over_200` is over the hours
 /// between the first and the last input or command in the window (null under a quarter of an hour: too short to be a rate).
 pub fn inputs(db: &Path, since: f64) -> Result<Value, String> {
+    inputs_filtered(db, since, &Filters::default())
+}
+
+/// [`inputs`] of those that satisfy `filters`.
+pub fn inputs_filtered(db: &Path, since: f64, filters: &Filters) -> Result<Value, String> {
     let conn = open(db)?;
     let mut st = conn
-        .prepare("SELECT at, kind, delay_ms, processing_ms, duration_ms FROM inputs WHERE at >= ?1 ORDER BY duration_ms DESC, at")
+        .prepare(&format!("SELECT at, kind, delay_ms, processing_ms, duration_ms FROM inputs WHERE at >= ?1{} ORDER BY duration_ms DESC, at", filters.sql("")))
         .map_err(|e| e.to_string())?;
     let rows = st
         .query_map([since], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?, r.get::<_, f64>(4)?)))
@@ -279,9 +326,14 @@ const LONG_FRAMES_LISTED: usize = 30;
 /// The web page's long frames since `since` (#762): `{count, worst_ms, frames: [the worst 30, longest first], by_culprit:
 /// [{culprit, count, total_ms, worst_ms}]}`, the script that held up most frames first.
 pub fn long_frames(db: &Path, since: f64) -> Result<Value, String> {
+    long_frames_filtered(db, since, &Filters::default())
+}
+
+/// [`long_frames`] of those that satisfy `filters`.
+pub fn long_frames_filtered(db: &Path, since: f64, filters: &Filters) -> Result<Value, String> {
     let conn = open(db)?;
     let mut st = conn
-        .prepare("SELECT at, duration_ms, blocking_ms, render_ms, culprit, scripts FROM long_frames WHERE at >= ?1 ORDER BY duration_ms DESC, at")
+        .prepare(&format!("SELECT at, duration_ms, blocking_ms, render_ms, culprit, scripts FROM long_frames WHERE at >= ?1{} ORDER BY duration_ms DESC, at", filters.sql("")))
         .map_err(|e| e.to_string())?;
     let rows = st
         .query_map([since], |r| {
@@ -324,7 +376,7 @@ pub fn clear(db: &Path) -> Result<(), String> {
 /// with every log event as a column (stamps in unix seconds), for a Claude
 /// session to read. Returns the file's path.
 pub fn export_csv(db: &Path, command: &str, since: f64) -> Result<String, String> {
-    let (_, requests) = read(db, command, since)?;
+    let (_, requests) = read(db, command, since, &Filters::default())?;
     let mut events: Vec<String> = requests.iter().flat_map(|r| r.at.keys().cloned()).collect();
     events.sort();
     events.dedup();
@@ -365,6 +417,7 @@ mod tests {
 
     fn request(id: &str, at: f64, gaps: &[(&str, f64)]) -> CommandRow {
         CommandRow {
+            ctx: crate::Context::default(),
             id: id.into(),
             command: "stack.set".into(),
             origin: "frontend".into(),

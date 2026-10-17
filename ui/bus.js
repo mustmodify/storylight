@@ -82,18 +82,38 @@
   let lastInputAt = 0;
   let lastHandledAt = 0;
   const recentInput = () => (stampNow() - lastHandledAt <= INPUT_WINDOW_S ? lastInputAt : 0);
-  for (const type of ["keydown", "drop"]) {
+  // When the user last did anything (a key, a click, a scroll, a drop): the context of a measurement says how long they had been
+  // idle before it (#762 O3). The newest 200, oldest first.
+  const inputLog = [];
+  const INPUT_LOG_KEEP = 200;
+  const bornOf = (e, now) => (e && typeof e.timeStamp === "number" && e.timeStamp > 0 ? Math.min((performance.timeOrigin + e.timeStamp) / 1000, now) : now);
+  for (const type of ["keydown", "pointerdown", "wheel", "drop"]) {
     window.addEventListener(
       type,
       (e) => {
         const now = stampNow();
-        const born = e && typeof e.timeStamp === "number" && e.timeStamp > 0 ? (performance.timeOrigin + e.timeStamp) / 1000 : now;
-        lastInputAt = Math.min(born, now);
-        lastHandledAt = now;
+        const born = bornOf(e, now);
+        inputLog.push(born);
+        if (inputLog.length > INPUT_LOG_KEEP) inputLog.shift();
+        if (type === "keydown" || type === "drop") {
+          lastInputAt = born;
+          lastHandledAt = now;
+        }
       },
-      true
+      { capture: true, passive: true }
     );
   }
+  // Seconds since the last input strictly before `at`; with none (the page has just loaded) since the page started.
+  function idleBefore(at) {
+    for (let i = inputLog.length - 1; i >= 0; i--) if (inputLog[i] < at - 1e-6) return Math.max(0, at - inputLog[i]);
+    return Math.max(0, at - performance.timeOrigin / 1000);
+  }
+  // Where the window and the user were at `at` (unix seconds): focus and visibility are read now, which is within a second of the
+  // measurement for everything that is reported.
+  function contextAt(at) {
+    return { focused: !!document.hasFocus(), visible: document.visibilityState === "visible", idle_s: idleBefore(at) };
+  }
+  const contexts = new Map(); // request id -> context
   const LOG_EVENTS_KEEP_MS = 10000; // a request nobody paints for is forgotten
   let timingOn = false;
   function logEvent(id, log_event, at = stampNow()) {
@@ -205,7 +225,11 @@
       const initiatedAt = timingOn ? (opts && opts.initiated) || fromInput || stampNow() : undefined;
       if (timingOn) {
         logEvents.set(id, fromInput ? [{ log_event: "input_handling", at: lastHandledAt }] : []);
-        setTimeout(() => logEvents.delete(id), LOG_EVENTS_KEEP_MS);
+        contexts.set(id, contextAt(initiatedAt));
+        setTimeout(() => {
+          logEvents.delete(id);
+          contexts.delete(id);
+        }, LOG_EVENTS_KEEP_MS);
       }
       // Listening before the request exists, so even an instant reply is heard.
       const settled = new Promise((resolve, reject) => {
@@ -254,7 +278,9 @@
       requestAnimationFrame(() => {
         l.push({ log_event: "ui_painted", at: stampNow() });
         logEvents.delete(id);
-        invoke("timing_report", { report: { id, log_events: l } }).catch(() => {});
+        const ctx = contexts.get(id);
+        contexts.delete(id);
+        invoke("timing_report", { report: { id, log_events: l, ctx } }).catch(() => {});
       });
     });
   }
@@ -298,9 +324,10 @@
         render_ms: e.renderStart > 0 ? Math.max(0, e.startTime + e.duration - e.renderStart) : 0,
         culprit: scripts.length ? scriptLabel(scripts[0]) : "(no script: style, layout or paint)",
         scripts,
+        ctx: contextAt(at),
       };
     }
-    return { at, duration_ms: e.duration, blocking_ms: Math.max(0, e.duration - 50), render_ms: 0, culprit: "(long task: the browser names no script)", scripts: [] };
+    return { at, duration_ms: e.duration, blocking_ms: Math.max(0, e.duration - 50), render_ms: 0, culprit: "(long task: the browser names no script)", scripts: [], ctx: contextAt(at) };
   }
   function flushLongFrames() {
     longFlush = 0;
@@ -323,6 +350,7 @@
       delay_ms: e.processingStart - e.startTime,
       processing_ms: e.processingEnd - e.processingStart,
       duration_ms: e.duration,
+      ctx: contextAt((performance.timeOrigin + e.startTime) / 1000),
     };
   }
   function startInputs() {
