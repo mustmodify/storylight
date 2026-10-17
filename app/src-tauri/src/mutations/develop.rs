@@ -388,9 +388,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     }))
 }
 
-/// "Auto on 8 photos".
+/// "Auto fix on 8 photos".
 fn label_auto(n: usize, actor: Actor) -> String {
-    let what = format!("Auto on {n} photo{}", if n == 1 { "" } else { "s" });
+    let what = format!("Auto fix on {n} photo{}", if n == 1 { "" } else { "s" });
     match actor {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,
@@ -594,6 +594,14 @@ fn label(keys: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The history says "Auto fix on N photos" (JW, 2026-10-11, #737: the button is Auto fix), and Claude's runs say so too.
+    #[test]
+    fn the_history_calls_auto_fix_by_its_name() {
+        assert_eq!(label_auto(1, Actor::User), "Auto fix on 1 photo");
+        assert_eq!(label_auto(8, Actor::User), "Auto fix on 8 photos");
+        assert_eq!(label_auto(2, Actor::Assistant), "Claude: Auto fix on 2 photos");
+    }
+
     /// #151: a hue picked off the photo is the hue a range mask reads: pure red is 0, a sky blue is near 210,
     /// and a grey (or nothing) has none to select by.
     #[test]

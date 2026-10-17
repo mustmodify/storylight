@@ -42,6 +42,7 @@ const PRESET_WORDS = {
 };
 
 const AUTO_WORDS = {
+  name: "Auto fix",
   nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
   running: (n) => `Auto fix on ${n} photos (see Tasks)`,
   done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
@@ -105,20 +106,37 @@ async function autoRun(paths, pooled = false) {
     showKeyHint(AUTO_WORDS.nowhere);
     return false;
   }
+  // every photo it will change shows the "marked for change" dot until its edit lands (#747): each unmarks as its develop.changed
+  // fact arrives (marks.js), and all of them on any ending, so none stays marked after an error, a cancel or an unchanged photo
+  markForChange(paths, AUTO_WORDS.name);
   try {
     const req = pooled ? { paths, pooled } : { paths };
     if (autoFixStrength < 100) req.strength = autoFixStrength;
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
+      autoTasks.set(r.task, paths); // a task: the dots go on its task/done or task/error
       showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
       return true;
     }
+    unmarkForChange(paths);
     showKeyHint(AUTO_WORDS.done(paths.length));
     return true;
   } catch (err) {
+    unmarkForChange(paths);
     showKeyHint(String((err && err.message) || err));
     return false;
   }
+}
+
+/// The photos of each running Auto fix task, by task id: the dots go when the task ends, whichever way (#747).
+const autoTasks = new Map();
+if (window.Bus) {
+  window.Bus.on("task/", (payload, msg) => {
+    if (!payload || !autoTasks.has(payload.id)) return;
+    if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
+    unmarkForChange(autoTasks.get(payload.id));
+    autoTasks.delete(payload.id);
+  });
 }
 
 /// Apply the preset `name` to `paths`: one request, one step in the history.
