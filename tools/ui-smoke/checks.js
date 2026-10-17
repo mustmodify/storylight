@@ -12348,6 +12348,14 @@
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the view-state core is loaded (VS1, #766): the same files the node tests run ---
+    section("view-state core", () => {
+      ok("SLState is on the page with its table, reconcile and store", !!window.SLState && typeof SLState.createStore === "function" && typeof SLState.reconcile === "function" && SLState.types().length >= 10, String(window.SLState && SLState.types && SLState.types().length));
+      const st = SLState.createStore({ schedule: () => {}, now: () => 0 });
+      st.dispatch({ type: "library.size.set", size: "l" });
+      ok("a dispatch changes the view and leaves the data object alone", st.getState().view.library.size === "l" && st.getState().data === st.drawn().data);
+    });
+
     // --- /caption: a caption by the palette (#529) ---
     try {
       const r3 = paletteRig();
