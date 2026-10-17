@@ -110,9 +110,13 @@
     const first = photo || (st && st.photos.length ? st.photos[0] : null);
     return same(lib(v, { stack: key, level: v.library.level === 3 ? 3 : 2, photo: first }), d);
   });
-  /// The open stack's key and nothing else (null closes it): the old assignment `openGrouping = key`, kept for the code that still
-  /// writes it; library.stack.open / .close are the transformations that also say the level and the cursor.
-  def("library.stack.set", (v, d, { key }) => same(lib(v, { stack: key || null }), d));
+  /// The open stack's key (null closes it): the old assignment `openGrouping = key`, kept for the code that still writes it. The level
+  /// follows the key, as it always did in the screen: no stack is level 1, a stack opened from the grid is level 2 (a level 3 stays 3: the
+  /// preview follows the stack). library.stack.open / .close also say the cursor.
+  def("library.stack.set", (v, d, { key }) => {
+    const level = key ? (v.library.level === 1 ? 2 : v.library.level) : 1;
+    return same(lib(v, { stack: key || null, level }), d);
+  });
   def("library.stack.close", (v, d) => same(lib(v, { stack: null, level: 1 }), d));
   def("library.level.set", (v, d, { level }) => {
     if (![1, 2, 3].includes(level)) throw new Error(`level ${level} is not 1, 2 or 3`);
