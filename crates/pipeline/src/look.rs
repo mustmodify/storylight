@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn a_look_made_by_settings_is_matched_from_its_numbers() {
         let Some(mut render) = renderer() else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let mut made = PipelineParams::default();
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn half_a_stop_of_brightness_is_found_as_half_a_stop() {
         let Some(mut render) = renderer() else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let mut made = PipelineParams::default();
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn the_photos_own_matched_values_are_reset_and_the_rest_kept() {
         let Some(mut render) = renderer() else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let mut made = PipelineParams::default();

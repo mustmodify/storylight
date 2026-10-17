@@ -4536,6 +4536,32 @@ mod tests {
     }
 
     /// Headless device with the same limits load_image relies on.
+    /// A test that needs a GPU found none. A skip: printed, and the test returns. With `STORYLIGHT_REQUIRE_GPU` set (the staging
+    /// run sets it, CONTRIBUTING section 3) it is a FAILURE: a machine with no DX12 adapter must not report "ok" for tests that
+    /// never ran (#349).
+    pub(crate) fn no_gpu(what: &str) {
+        skip_or_fail(what, std::env::var("STORYLIGHT_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"));
+    }
+
+    fn skip_or_fail(what: &str, required: bool) {
+        if required {
+            panic!("no {what}, and STORYLIGHT_REQUIRE_GPU is set: the GPU tests cannot be skipped on this machine");
+        }
+        eprintln!("skipping: no {what}");
+    }
+
+    /// #349: with the GPU required, a missing adapter fails the test instead of passing it; without, it is a skip.
+    #[test]
+    #[should_panic(expected = "STORYLIGHT_REQUIRE_GPU")]
+    fn a_skipped_gpu_test_fails_when_the_gpu_is_required() {
+        skip_or_fail("DX12 adapter", true);
+    }
+
+    #[test]
+    fn a_skipped_gpu_test_is_a_skip_when_the_gpu_is_not_required() {
+        skip_or_fail("DX12 adapter", false);
+    }
+
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -4893,7 +4919,7 @@ mod tests {
     #[test]
     fn each_params_index_moves_its_own_slider() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         type Colour = [f32; 3];
@@ -5050,7 +5076,7 @@ mod tests {
     #[test]
     fn each_vignette_index_shapes_its_own_part_of_the_vignette() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // The factor the display shader gives the pixel at frame position `t` (0..1 across
@@ -5122,7 +5148,7 @@ mod tests {
     #[test]
     fn each_texture_and_clarity_index_moves_its_own_slider() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let side = 16u32;
@@ -5168,7 +5194,7 @@ mod tests {
     #[test]
     fn write_params_packs_each_slider_at_its_p_position() {
         let Some(mut vp) = test_viewport(64, 64) else {
-            eprintln!("skipping: no GPU window");
+            crate::tests::no_gpu("GPU window");
             return;
         };
         let p = &mut vp.params;
@@ -5273,7 +5299,7 @@ mod tests {
     #[test]
     fn positive_dehaze_clears_haze_as_a_share_of_each_pixels_own_darkest_channel() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let rgb: Vec<[f32; 3]> = [0.4f32, 1.0].iter().map(|&g| [g; 3]).collect();
@@ -5293,7 +5319,7 @@ mod tests {
     #[test]
     fn the_light_sliders_move_a_raw_as_lightroom_does_and_leave_a_jpeg_alone() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let scene = [0.05f32, 0.18, 0.3, 0.5, 0.7, 1.0];
@@ -5360,7 +5386,7 @@ mod tests {
     #[test]
     fn vibrance_and_saturation_move_a_raw_as_lightroom_does() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // Scene colours from nearly grey to strongly coloured, at a middling brightness.
@@ -5404,7 +5430,7 @@ mod tests {
     #[test]
     fn contrast_keeps_a_picture_at_minus_100_and_pivots_on_middle_grey() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // 64 greys log-spaced from 0.01 to 1.0 (6.6 stops), then middle grey.
@@ -5459,7 +5485,7 @@ mod tests {
     #[test]
     fn dehaze_clears_haze_without_crushing_the_picture() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // 64 greys log-spaced from 0.01 to 1.0, then middle grey.
@@ -5524,7 +5550,7 @@ mod tests {
     #[test]
     fn texture_is_strong_and_never_cuts_an_edge_to_black() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (128u32, 128u32);
@@ -5576,7 +5602,7 @@ mod tests {
     #[test]
     fn texture_and_clarity_act_the_same_at_every_zoom() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
@@ -5686,7 +5712,7 @@ mod tests {
     #[test]
     fn clarity_weights_shadows_and_midtones_not_only_light_tones() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
@@ -5739,7 +5765,7 @@ mod tests {
     #[test]
     fn negative_clarity_softens_a_bright_spot_instead_of_blackening_it() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let side = 64u32;
@@ -5796,7 +5822,7 @@ mod tests {
     #[test]
     fn the_default_look_on_the_gpu_matches_the_cpu() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let values = [0.0, 0.002, 0.01, 0.03, 0.0625, 0.12, 0.25, 0.5, 0.8, 1.0, 1.5, 2.5];
@@ -5847,7 +5873,7 @@ mod tests {
     #[test]
     fn noisy_shadows_are_smoothed_by_the_tolerance_the_photo_measures() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let mut state = 0x9E3779B97F4A7C15u64;
@@ -5893,7 +5919,7 @@ mod tests {
     #[test]
     fn fit_view_and_the_window_leave_the_same_share_of_grain() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // Gaussian noise in sqrt-brightness, 0.03 per photosite, around 0.5 (band 5 of the table).
@@ -5941,7 +5967,7 @@ mod tests {
     #[test]
     fn luminance_noise_reduction_smooths_grain_but_keeps_edges() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 16u32);
@@ -5974,7 +6000,7 @@ mod tests {
     #[test]
     fn color_noise_reduction_evens_colour_without_bleeding() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 16u32);
@@ -6017,7 +6043,7 @@ mod tests {
     #[test]
     fn luminance_noise_reduction_smooths_specks_at_black() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (16u32, 16u32);
@@ -6039,7 +6065,7 @@ mod tests {
     #[test]
     fn sharpening_a_denoised_window_does_not_bring_the_grain_back() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 16u32);
@@ -6076,7 +6102,7 @@ mod tests {
             return;
         };
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let d = Viewport::decode_raw(Path::new(&raw_path), None, &CancelFlag::default(), true).expect("decode the raw");
@@ -6357,7 +6383,7 @@ mod tests {
     #[test]
     fn a_high_amount_keeps_getting_stronger() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 4u32);
@@ -6376,7 +6402,7 @@ mod tests {
     #[test]
     fn a_saturated_edge_is_sharpened_both_ways() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 4u32);
@@ -6452,7 +6478,10 @@ mod tests {
         extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
-        gpu_device()?; // no adapter: the one reason to skip
+        if gpu_device().is_none() {
+            no_gpu("GPU adapter"); // the one reason to skip (a failure when the GPU is required)
+            return None;
+        }
         let hwnd = unsafe {
             let hinstance = GetModuleHandleW(None).expect("the module handle for the test window");
             let class = WNDCLASSW {
@@ -6489,7 +6518,7 @@ mod tests {
     #[test]
     fn a_gpu_error_during_a_draw_is_seen_by_the_test_step() {
         let Some(mut vp) = test_viewport(64, 64) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert!(draw_error(&mut vp).is_ok(), "a clean draw is clean");
@@ -6541,7 +6570,7 @@ mod tests {
     #[test]
     fn an_export_comes_out_the_same_whatever_the_tile_size() {
         let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw(2048)).expect("load");
@@ -6561,7 +6590,7 @@ mod tests {
     #[test]
     fn a_window_is_the_same_pixels_as_that_part_of_the_full_export() {
         let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw(2048)).expect("load");
@@ -6624,7 +6653,7 @@ mod tests {
             develop_grey(true, 128, 128, checker, -1.0, 0.0),
             develop_grey(false, 128, 128, checker, -1.0, 0.0),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let contrast = |img: &ExportImage| {
@@ -6657,7 +6686,7 @@ mod tests {
         let step = |x: u32, _y: u32| if x < 64 { 240u8 } else { 30u8 };
         for (what, highlights, shadows) in [("Highlights -100", -1.0, 0.0), ("Shadows +100", 0.0, 1.0)] {
             let Some(img) = develop_grey(true, 128, 64, step, highlights, shadows) else {
-                eprintln!("skipping: no GPU adapter");
+                crate::tests::no_gpu("GPU adapter");
                 return;
             };
             let at = |x: u32| img.rgb[((32 * img.w + x) * 3) as usize] as i32;
@@ -6674,7 +6703,7 @@ mod tests {
     fn the_base_plane_changes_nothing_with_highlights_and_shadows_at_zero() {
         let ramp = |x: u32, y: u32| ((x * 2 + y) % 256) as u8;
         let (Some(a), Some(b)) = (develop_grey(true, 128, 64, ramp, 0.0, 0.0), develop_grey(false, 128, 64, ramp, 0.0, 0.0)) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert_eq!(a.rgb, b.rgb, "identical with the sliders at 0");
@@ -6687,7 +6716,7 @@ mod tests {
     #[test]
     fn the_base_plane_is_cheap_on_a_big_working_image() {
         let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let (w, h) = (4096u32, 2731u32);
@@ -6745,7 +6774,7 @@ mod tests {
             develop_with(128, 16, bands, |_| {}),
             develop_with(128, 16, bands, |vp| vp.masks = vec![lum_mask(0.0, 0.0, 1.0, 0.0, 0.0)]),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert_eq!(none.rgb, empty.rgb, "a mask that selects everything and adds nothing");
@@ -6763,7 +6792,7 @@ mod tests {
                 vp.masks = vec![m];
             }),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let cols = [16u32, 48, 80, 112]; // the middle of each band
@@ -6789,7 +6818,7 @@ mod tests {
                 vp.masks = vec![m];
             }),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let worst = (0..256).map(|x| (at(&global, x) - at(&local, x)).abs()).max().unwrap();
@@ -6804,7 +6833,7 @@ mod tests {
         let m = lum_mask(0.45, 0.12, 0.65, 0.1, 0.8);
         let m2 = m.clone();
         let (Some(base), Some(lit)) = (develop_with(256, 8, ramp, |_| {}), develop_with(256, 8, ramp, move |vp| vp.masks = vec![m2])) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
@@ -6832,7 +6861,7 @@ mod tests {
                 vp.mask_overlay = 1;
             }),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
@@ -6877,7 +6906,7 @@ mod tests {
             develop_rgb(96, 8, bands, |_| {}),
             develop_rgb(96, 8, bands, |vp| vp.masks = vec![hue_mask(215.0, 40.0, 20.0, 0.2, 1.0)]),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let blue = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 2) as usize] as i32;
@@ -6903,7 +6932,7 @@ mod tests {
         let m = hue_mask(350.0, 30.0, 25.0, 0.3, 0.8); // red, across the 0/360 seam
         let m2 = m.clone();
         let Some(lit) = develop_rgb(256, 4, sweep, move |vp| vp.masks = vec![m2]) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let to_lin = |g: f64| if g <= 0.04045 { g / 12.92 } else { ((g + 0.055) / 1.055).powf(2.4) };
@@ -6948,7 +6977,7 @@ mod tests {
             }),
             develop_rgb(8, 4, neutral, |vp| vp.masks = vec![blue_mask(-1.0)]),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert_eq!(plain.rgb, masked.rgb, "a neutral grey is not sky blue: the mask selects nothing");
@@ -6996,7 +7025,7 @@ mod tests {
             let m = gradient_mask(kind, 1.0);
             let m2 = m.clone();
             let Some(img) = develop_with(w, h, |_, _| 100, move |vp| vp.masks = vec![m2]) else {
-                eprintln!("skipping: no GPU adapter");
+                crate::tests::no_gpu("GPU adapter");
                 return;
             };
             let mut worst = 0;
@@ -7039,7 +7068,7 @@ mod tests {
             assert_eq!(vp.mask_raster_tag(2), "ramp");
             vp.masks = vec![m2];
         }) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let mut worst = 0;
@@ -7078,7 +7107,7 @@ mod tests {
         };
         for orientation in [1u32, 6, 8, 3] {
             let Some(img) = develop_oriented(128, 64, orientation, 100, |vp| vp.masks = vec![top_to_bottom()]) else {
-                eprintln!("skipping: no GPU adapter");
+                crate::tests::no_gpu("GPU adapter");
                 return;
             };
             let h = img.h;
@@ -7116,7 +7145,7 @@ mod tests {
             vp.masks = vec![left_to_right()];
             vp.params.rotate_quarters = 1;
         }) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert_eq!((img.w, img.h), (64, 128), "a quarter turn swaps the sides");
@@ -7153,7 +7182,7 @@ mod tests {
                 vp.mask_overlay = 1;
             }),
         ) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         let yellow = |img: &ExportImage, x: u32, y: u32| {
@@ -7175,7 +7204,7 @@ mod tests {
     #[test]
     fn an_export_in_tiles_matches_the_same_render_in_one_piece() {
         let Ok(mut vp) = Viewport::new_offscreen(2048, 2048, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw(2048)).expect("load");
@@ -7193,7 +7222,7 @@ mod tests {
     #[test]
     fn a_fit_render_is_the_export_shrunk_and_never_enlarged() {
         let Ok(mut vp) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw_wh(2048, 1024)).expect("load");
@@ -7226,7 +7255,7 @@ mod tests {
     #[test]
     fn a_straightened_export_has_no_seam_at_the_tile_edges() {
         let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw(2048)).expect("load");
@@ -7255,7 +7284,7 @@ mod tests {
     #[test]
     fn the_export_frame_follows_the_crop_and_the_rotation() {
         let Ok(mut vp) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert_eq!(vp.export_frame_size(), None, "no image yet");
@@ -7271,7 +7300,7 @@ mod tests {
     #[test]
     fn an_export_can_be_cancelled_between_tiles() {
         let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         vp.load_decoded(&synthetic_raw(1024)).expect("load");
@@ -7326,7 +7355,7 @@ mod tests {
     #[test]
     fn noise_reduction_follows_the_sliders_and_the_zoom() {
         let Some(mut vp) = test_viewport(256, 256) else {
-            eprintln!("skipping: no GPU window");
+            crate::tests::no_gpu("GPU window");
             return;
         };
         vp.load_decoded(&synthetic_raw(512)).expect("load");
@@ -7376,7 +7405,7 @@ mod tests {
     #[test]
     fn luminance_noise_reduction_reaches_the_full_resolution_window_and_the_export() {
         let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         // High-ISO grain: about +-7% around a mid-shadow, not the fixture's +-33%, which a filter
@@ -7424,7 +7453,7 @@ mod tests {
     #[ignore]
     fn denoise_pass_timing() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // The window at its 24 MP cap, and the working image of a 45 MP raw (11.6 MP: what a slider drag in fit view re-runs).
@@ -7527,7 +7556,7 @@ mod tests {
     #[test]
     fn sharpening_crisps_edges_and_masking_spares_faint_ones() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 4u32);
@@ -7576,7 +7605,7 @@ mod tests {
     #[test]
     fn masking_keeps_sharpening_off_shadow_grain() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (w, h) = (32u32, 16u32);
@@ -7806,7 +7835,7 @@ mod tests {
     #[test]
     fn gpu_demosaic_matches_cpu_math() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
 
@@ -7930,7 +7959,7 @@ mod tests {
     #[test]
     fn gpu_full_demosaic_matches_cpu_math() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (full_w, full_h) = (10u32, 8u32);
@@ -8011,7 +8040,7 @@ mod tests {
     #[test]
     fn gpu_rcd_matches_the_cpu_port() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (full_w, full_h) = (96u32, 80u32);
@@ -8063,7 +8092,7 @@ mod tests {
     #[test]
     fn full_and_half_resolution_agree_on_flat_colour() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let (full_w, full_h) = (12u32, 8u32);
@@ -8215,7 +8244,7 @@ mod tests {
     #[test]
     fn a_refused_window_is_none_not_a_panic() {
         let Some((device, _queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         assert!(allocate_window(&device, 64, 64).is_some());
@@ -8257,7 +8286,7 @@ mod tests {
     #[test]
     fn gpu_reconstructs_a_blown_neutral() {
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         // One output pixel from a 2×2 quad, every site at the white level so the
@@ -8288,16 +8317,15 @@ mod tests {
     }
 
     /// End-to-end parity on a real raw file: decode once, demosaic on both
-    /// paths, require f16-level agreement. Set STORYLIGHT_TEST_RAW to a raw
-    /// file path to enable; skipped otherwise.
+    /// paths, require f16-level agreement. Ignored (it needs a raw this repository does not hold): run it with
+    /// `STORYLIGHT_TEST_RAW=<raw> cargo test -p storylight-pipeline --lib -- --ignored gpu_demosaic_matches_cpu_on_real_raw`;
+    /// without the raw it FAILS, not passes (#349).
     #[test]
+    #[ignore = "needs STORYLIGHT_TEST_RAW: a raw file"]
     fn gpu_demosaic_matches_cpu_on_real_raw() {
-        let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
-            eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
-            return;
-        };
+        let path = std::env::var("STORYLIGHT_TEST_RAW").expect("set STORYLIGHT_TEST_RAW to a raw file (see this test's doc)");
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
 
@@ -8342,9 +8370,11 @@ mod tests {
     /// a spread of actually-blown Canon frames (R5 CR3, 5D3/40D CR2 — neutral
     /// skies plus a coloured highlight). This enforces the highlight-
     /// reconstruction mirror on *real* clipped data, not just synthetic pixels.
-    /// Skips cleanly when the dir is empty (fresh clones, CI), so nothing here
-    /// depends on the files being present. See live-tests/README.md.
+    /// Ignored (the corpus is gitignored, so a fresh clone or a worktree has none): `cargo test -p storylight-pipeline --lib --
+    /// --ignored gpu_demosaic_parity_live_tests` runs it, and an empty directory FAILS rather than passes (#349). See
+    /// live-tests/README.md.
     #[test]
+    #[ignore = "needs raws in crates/pipeline/live-tests (gitignored)"]
     fn gpu_demosaic_parity_live_tests() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("live-tests");
         let exts = ["cr3", "cr2", "crw", "nef", "arw", "raf", "rw2", "orf", "pef"];
@@ -8361,12 +8391,9 @@ mod tests {
             })
             .collect();
         raws.sort();
-        if raws.is_empty() {
-            eprintln!("skipping: no raws in {}", dir.display());
-            return;
-        }
+        assert!(!raws.is_empty(), "no raws in {}: this test needs the live-tests corpus (see live-tests/README.md)", dir.display());
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
 
@@ -8431,24 +8458,23 @@ mod tests {
     /// the two paths can quietly disagree. A mismatch here means slcli and the
     /// viewport render the same photo differently. Adobe Standard has no tone curve, so the Camera Matching
     /// profiles are the ones that cover `curve_at` (#363): the test fails if none of the profiles checked has one.
+    ///
+    /// Ignored (it needs a raw and the installed Adobe profiles): run it with `STORYLIGHT_TEST_RAW=<raw> cargo test -p
+    /// storylight-pipeline --lib -- --ignored gpu_matches_cpu_through_every_adobe_profile`; without the raw it FAILS, not
+    /// passes (#349).
     #[test]
+    #[ignore = "needs STORYLIGHT_TEST_RAW: a raw file, and its Adobe profiles installed"]
     fn gpu_matches_cpu_through_every_adobe_profile() {
-        let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
-            eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
-            return;
-        };
+        let path = std::env::var("STORYLIGHT_TEST_RAW").expect("set STORYLIGHT_TEST_RAW to a raw file (see this test's doc)");
         let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
+            crate::tests::no_gpu("DX12 adapter");
             return;
         };
         let mut raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
         crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let profiles = dcp::for_camera(&model);
-        if profiles.is_empty() {
-            eprintln!("skipping: no Adobe profile installed for {model}");
-            return;
-        }
+        assert!(!profiles.is_empty(), "no Adobe profile is installed for {model}: this test needs them");
         // In name order, so a failure names the same profile every run.
         let mut names: Vec<&String> = profiles.keys().collect();
         names.sort();

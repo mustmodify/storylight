@@ -47,7 +47,7 @@ fn renders(raw: rawler::RawImage) -> Option<(ExportImage, ExportImage)> {
 /// [`renders`] with `ev` stops of exposure applied.
 fn renders_at(raw: rawler::RawImage, ev: f32) -> Option<(ExportImage, ExportImage)> {
     let Ok(mut vp) = Viewport::new_offscreen(SIDE as u32 / 2, SIDE as u32 / 2, wgpu::TextureFormat::Rgba8Unorm) else {
-        eprintln!("skipping: no GPU adapter");
+        crate::tests::no_gpu("GPU adapter");
         return None;
     };
     vp.load_decoded(&decoded(raw)).expect("load");
