@@ -147,6 +147,11 @@
   def("winnow.state.set", (v, d, { state }) => same(lib(v, { winnow: Object.assign({ on: false, page: 0, pass: 1, id: null, title: "", details: false }, state) }), d));
   def("winnow.state.patch", (v, d, { patch }) => same(lib(v, { winnow: with_(v.library.winnow, patch) }), d));
 
+  // --- view: full-view (the whole photo at one-to-one): the photo's place in the stack and where the picture is zoomed to ---
+  def("full.open", (v, d, { index, level, cx, cy }) => same(lib(v, { full: { index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5 } }), d));
+  def("full.patch", (v, d, { patch }) => (v.library.full ? same(lib(v, { full: with_(v.library.full, patch) }), d) : same(v, d)));
+  def("full.close", (v, d) => same(v.library.full === null ? v : lib(v, { full: null }), d));
+
   // --- view: the palette ---
   def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));
   def("palette.close", (v, d) => same(with_(v, { palette: with_(v.palette, { open: false }) }), d));

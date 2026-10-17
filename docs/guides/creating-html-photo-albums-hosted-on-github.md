@@ -47,11 +47,16 @@ it once — that is what Storylight is for — then:
   straightening), so an album of picks they edited shows them as edited.
   `history_list` with `collection_id` and `filename` gives one named photo's
   Develop history.
-- Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album —
-  **after** looking at the grade histogram (`frame_metrics_get`): the sharpness
-  score reads low-texture scenes (fog, haze, sky) as soft, so if a good-looking
-  set grades mostly D/F, the score is wrong for this shoot — skip min_score and
-  look at the frames. Otherwise it earns its keep: a
+- Pass **`min_score`** (e.g. 2.0) so a weak frame can't slip into the album —
+  **after** looking at the grade histogram (`frame_metrics_get`). It holds back
+  a frame whose **weakest issue** scores below the bar: soft, blown highlights
+  (read from the raw when there is one), light on the main person or face, a soft
+  face, closed eyes (every frame counts as alone in its burst here, so a brief
+  blink counts). Each of these can misread a shoot: low-texture scenes (fog,
+  haze, sky) read as soft, and stage light reads as blown or as bad face light.
+  If a good-looking set grades mostly D/F, the score is wrong for this shoot —
+  read the reasons it prints, skip min_score and look at the frames.
+  Otherwise it earns its keep: a
   blurry pick once did. It reports what it held back and a grade histogram of
   everything requested; tell the person rather than dropping a frame silently.
 

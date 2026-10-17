@@ -308,8 +308,14 @@ This is a queue, not a log.
 - **A nearly-full disk stops disk work, and the banner says so** (JW: *"a full
   disk stops tasks: I'm fine with this. We can use the same banner created
   today to say 'Disk is nearly full, can't continue'"*). The disk's health
-  score is free space only, so a drive under 3% and under 10 GiB free holds
-  every disk and catalog-write chore until space is freed. Built by mcp-lhf.
+  score is free space only (`score_storage`, crates/metrics/src/lib.rs: the better of
+  a ramp on the free share, 3% to 15%, and one on the free GiB, 10 to 100), and the
+  stop is the red band, below 0.7 of 4: free space under about 5% AND under about
+  26 GiB, whichever is more generous (3% and 10 GiB is where the score reaches 0,
+  not where the stop begins). It holds every disk and catalog-write chore, and
+  clears only when the score is back at 1.0 (`DISK_FULL_CLEARS_AT`, tasks.rs): about 6%
+  or 32 GiB free. The numbers follow `score_storage`, so they move when its knees are
+  refit. Built by mcp-lhf.
   **mcp-lhf's choice:** the disk message appears as soon as disk work is
   waiting, not after 15 minutes like the other message, because a full disk
   won't recover by waiting. Reverse: in `RedClock::notice` (tasks.rs), require
@@ -687,7 +693,8 @@ Later you may get a response."
   tags, not 0-4 scores), the wording bands in `issues_of` (text keyed on a score),
   the rank weights, the weakest-link minimum and neutral fallbacks in
   `rank_parts` (aggregation, no weights added), `metrics::Score::band` and
-  `ui/score.js` (colours; the same 0.7 / 1.5 / 2.5 / 3.5 edges, spelled again),
+  `ui/score.js` (colours: a continuous ramp anchored at 0, 1, 2, 3 and 4.3, the continuous
+  form of `Score::band`),
   and `metrics::Score::grade`, ~~which rounds to the nearest whole point and so
   disagrees with `Score::letter` for 0.5 to 0.7 (D against F), which changing
   would alter its behaviour~~ (since 2026-08-30, "one grade letter": it reads the

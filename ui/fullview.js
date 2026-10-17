@@ -174,7 +174,18 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
   const index = frames.findIndex((f) => f.path === path);
   if (index < 0) return false;
   // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
-  fullView = { frames, index, g, fromPreview, level: 0, cx: 0.5, cy: 0.5, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  // The plumbing (the frames, the decoded pictures, the timers) is this object; where the viewer is (the photo's index, the zoom level
+  // and the centre) is in the store, view.library.full, and reads and writes of those four go there.
+  fullView = { frames, g, fromPreview, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  for (const k of ["index", "level", "cx", "cy"]) {
+    Object.defineProperty(fullView, k, {
+      enumerable: true,
+      configurable: true,
+      get: () => (SL.getState().view.library.full || {})[k],
+      set: (v) => SL.dispatch({ type: "full.patch", patch: { [k]: v } }, { silent: true }),
+    });
+  }
+  SL.dispatch({ type: "full.open", index, level: 0, cx: 0.5, cy: 0.5 });
   fullViewEl().hidden = false;
   document.body.classList.add("fullview-open");
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
@@ -485,6 +496,7 @@ function fullViewClose(focus = true) {
   fullViewDeepRelease();
   fullViewDeepReset();
   fullView = null;
+  SL.dispatch({ type: "full.close" });
   fullViewDrag = null;
   fullViewPctHeld = false;
   clearTimeout(fullViewPctTimer);
