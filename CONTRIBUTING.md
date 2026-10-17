@@ -215,8 +215,11 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    copy in `%LOCALAPPDATA%\Storylight\bin`, never from a `target/` you are
    building: cargo cannot replace an exe that is running, 2026-09-12):
    `git merge --ff-only main` there, then
-   `cargo test -j 2 --no-fail-fast --workspace` (every crate; ignored tests
-   stay ignored) and headless ui-smoke: `node tools/ui-smoke/build.js
+   `cargo test -j 2 --no-fail-fast --workspace` with `STORYLIGHT_REQUIRE_GPU=1`
+   set (a GPU test that finds no DX12 adapter then FAILS instead of printing
+   "skipping" and passing, #349; ignored tests stay ignored, among them the
+   real-raw parity tests, which are run by hand: crates/pipeline/live-tests/README.md)
+   and headless ui-smoke: `node tools/ui-smoke/build.js
    target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu
    --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
    and read "N/M passed" from the dump (every check passes or SKIPs). Then

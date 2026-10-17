@@ -46,7 +46,7 @@ fn a_portrait_jpeg_opens_turned_once() {
     assert_eq!(d.bytes(), 16 * 8 * 4, "RGBA, 8 bits a channel");
 
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let stats = vp.load_decoded_image(&d).expect("load");
@@ -144,7 +144,7 @@ fn working_image(vp: &Viewport) -> Vec<[f32; 4]> {
 #[test]
 fn a_16_bit_png_keeps_its_bits_through_the_open() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let dir = scratch("sixteen");
@@ -184,7 +184,7 @@ fn a_16_bit_png_keeps_its_bits_through_the_open() {
 #[test]
 fn every_code_converts_to_the_srgb_formula_across_upload_bands() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let to_linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
@@ -442,7 +442,7 @@ fn a_tiff_strip_longer_than_the_limit_is_refused() {
 #[test]
 fn a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let limit = vp.max_texture_side();
@@ -486,7 +486,7 @@ fn a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport() {
 #[test]
 fn a_raw_wider_than_the_gpu_is_refused_and_the_viewport_stays_whole() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let limit = vp.max_texture_side();
@@ -530,7 +530,7 @@ fn a_raw_wider_than_the_gpu_is_refused_and_the_viewport_stays_whole() {
 #[ignore]
 fn non_raw_open_timing() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let dir = scratch("timing");
@@ -607,7 +607,7 @@ fn linear_light_is_taken_to_the_working_primaries_and_shrunk_by_averaging() {
 #[test]
 fn linear_light_reaches_the_working_image_unchanged() {
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     let (w, h) = (1500u32, 1100u32);

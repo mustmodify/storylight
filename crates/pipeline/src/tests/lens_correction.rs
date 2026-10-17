@@ -75,7 +75,7 @@ fn wander(img: &ExportImage, x_expected: f32, window: i32) -> f32 {
 
 fn render_lines(lens: Option<LensCorrection>, d: &Distortion, lines: &[f32]) -> Option<ExportImage> {
     let Ok(mut vp) = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm) else {
-        eprintln!("skipping: no GPU adapter");
+        crate::tests::no_gpu("GPU adapter");
         return None;
     };
     vp.load_decoded_image(&bent_lines(d, lines)).expect("load");
@@ -169,7 +169,7 @@ fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
         Some(vp.export_fit_rgb8(W).expect("render"))
     };
     let Some(plain) = render(None) else {
-        eprintln!("skipping: no GPU adapter");
+        crate::tests::no_gpu("GPU adapter");
         return;
     };
     let gap = |i: &ExportImage| level(i, W / 2, H / 2) - level(i, 4, 4);
@@ -185,7 +185,7 @@ fn a_vignetted_wall_comes_out_flat_with_the_profile_on() {
 fn a_flat_field_stays_flat_under_a_strong_tone_curve() {
     let (img, lens) = vignetted_wall();
     let Some(mut vp) = Viewport::new_offscreen(W, H, wgpu::TextureFormat::Rgba8Unorm).ok() else {
-        eprintln!("skipping: no GPU adapter");
+        crate::tests::no_gpu("GPU adapter");
         return;
     };
     vp.load_decoded_image(&img).expect("load");
@@ -210,7 +210,7 @@ fn a_flat_field_stays_flat_under_a_strong_tone_curve() {
 fn the_histogram_reads_the_corrected_tones() {
     let (img, lens) = vignetted_wall();
     let Some(mut vp) = test_viewport(64, 64) else {
-        eprintln!("skipping: no GPU window");
+        crate::tests::no_gpu("GPU window");
         return;
     };
     vp.load_decoded_image(&img).expect("load");
@@ -277,7 +277,7 @@ fn a_colour_fringe_closes_with_the_profile_on() {
         f32::NAN
     };
     let Some(plain) = render(None) else {
-        eprintln!("skipping: no GPU adapter");
+        crate::tests::no_gpu("GPU adapter");
         return;
     };
     let spread = |i: &ExportImage| (crossing(i, 0) - crossing(i, 1)).abs().max((crossing(i, 2) - crossing(i, 1)).abs());
