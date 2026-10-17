@@ -912,11 +912,29 @@
     .palette.bottom { grid-row: 4; border-bottom: 0; border-top: 1px solid var(--line); display: flex; flex-direction: column-reverse; }
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
+    .palette-list.expanded { max-height: calc(70vh - 5em); } /* a group opened in place grows the palette, to 70% of the window, then scrolls inside (#757) */
+    .palette-row.more { cursor: pointer; color: var(--text); }
     /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
     .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 8px; }
     /* The name above its syntax, not side by side (#694): room is not scarce here. */
     .palette-list.grid .palette-row { flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; }
     .palette-list.grid .palette-hint { margin-left: 0; }
+    /* Collection tiles (#754): one column of the command grid wide and two command rows tall (3:1 in JW's window), the cover at
+       3:2 and the title, the first date and the counts to its right. The row height is measured from a command row (JS), the
+       column is the grid's own. The other rows of a search take a whole line. */
+    .palette-list.tiled { grid-auto-rows: var(--pal-cell-h, 53px); }
+    .palette-list.tiled .palette-row:not(.command):not(.tile) { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; padding: 3px 8px; }
+    .palette-list.tiled .palette-row:not(.command):not(.tile) .palette-hint { margin-left: auto; }
+    .palette-list.grid .palette-row.tile { grid-row: span 2; flex-direction: row; align-items: stretch; gap: 10px; padding: 0 10px 0 0; overflow: hidden; cursor: pointer; color: var(--text); background: rgba(255,255,255,.04); }
+    .palette-list.grid .palette-row.tile.sel { background: rgba(255,255,255,.09); }
+    .palette-row.tile .pt-img { flex: none; height: 100%; aspect-ratio: 3 / 2; object-fit: cover; background: var(--raised); display: block; }
+    .palette-row.tile .pt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
+    .palette-row.tile .pt-title { font-size: 13px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .palette-row.tile .pt-date, .palette-row.tile .pt-counts, .palette-row.tile .pt-both { font-size: 12px; line-height: 1.25; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .palette-row.tile .pt-text > * { flex: none; } /* a line never shrinks into the next: too little room is the compact tile's business */
+    .palette-row.tile .pt-both { display: none; }
+    .palette-row.tile.compact .pt-date, .palette-row.tile.compact .pt-counts { display: none; }
+    .palette-row.tile.compact .pt-both { display: block; }
     .palette-row.else { cursor: pointer; color: var(--text); }
     .palette-row.spin::before { content: ""; width: 10px; height: 10px; border: 2px solid var(--faint); border-top-color: var(--text); border-radius: 50%; animation: palette-spin .8s linear infinite; flex: none; }
     @keyframes palette-spin { to { transform: rotate(360deg); } }

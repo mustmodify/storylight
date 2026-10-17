@@ -215,6 +215,19 @@ pub struct SearchHit {
     pub member: Option<String>,
     /// Found by a loose (typo) match, not an exact one (#697).
     pub fuzzy: bool,
+    /// For a collection: what its palette tile shows (#754), read in the same query, so there is no call per tile.
+    /// None for a stack or a photo.
+    pub facts: Option<CollectionHitFacts>,
+}
+
+/// A collection hit's tile facts: its cover (the chosen one, else its first photo), the capture time of its earliest photo,
+/// and how many photos and stacks it holds (both 0 for a collection never opened: nothing is catalogued in it yet).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CollectionHitFacts {
+    pub cover: Option<String>,
+    pub first_at: Option<i64>,
+    pub photos: i64,
+    pub stacks: i64,
 }
 
 /// One stack, resolved for display: members as both bare filenames and

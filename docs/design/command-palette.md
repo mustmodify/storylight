@@ -152,6 +152,22 @@ cleared as the collection opens). The "matches …" filter is gone altogether (t
 Tech Lead, 2026-10-11: nothing set it any more; "if JW ever wants a text filter
 it will be designed fresh").
 
+`+N more` is a row you can click (or reach with the arrows and press Enter): it opens its group in place (#757). The group's rows
+appear where the row was and the row goes; the palette grows to at most 70% of the window height, then scrolls inside; the input keeps
+focus. Typing on keeps it open (narrowing a list you opened should show all of the narrowed list); closing the palette closes it.
+
+**Collection hits are tiles (JW, 2026-10-11, #754).** JW, on a screenshot of collections as plain text rows: "I'm wondering what it would look
+like if it were three tiles, a preview image, title, a few stats like first date from photos and number of photos. Would have to be like 4x as
+wide as tall?" After mockups, looking at the command grid (six across, each about 320 x 53): "what's this proportion? Seems like it would take up
+at least 2 of these rows with the image..."; offered 4:1 or tiles on that grid two rows tall, he chose "Let's start with the 3:1". So a collection
+hit is a tile on the command grid, one column wide and two command rows tall (about 320 x 106 in his window; the column is the grid's own and the row
+height is a command cell's, measured, not a constant): the cover at 3:2 filling the tile's height (the collection's chosen cover, else its earliest
+photo, from the thumbnail cache, never a decode), and to its right the title on one line, the date of its first photo ("Oct 5, 2026") and
+"1,797 photos · 156 stacks" (a collection never opened says "not opened yet"). The text never overlaps: a tile too short for three lines puts the
+date and the counts on one. The search row carries these facts (`library_search`'s collection hits have `facts`), so there is no call per tile. Arrows
+move across and down the grid (down goes to what is below on the screen), Enter or a click opens the collection unfiltered (#753), and the selected tile
+has a selected command's highlight. Stack and photo hits stay one line each, a whole line of the grid.
+
 A first word that matches no command well (nothing starts with it or has a word starting with it) is a search
 too (#695, JW: "/sun" should show the sunrise and sunset collections): after a short pause (`searchImplicitAfterMs`,
 250 ms, not the 5 s of `/s`) the list shows the library's collections first, then stacks and photos, above the weak command
