@@ -64,6 +64,8 @@ struct Request {
     initiated_at: f64,
     ok: bool,
     size: Option<i64>,
+    lane: Option<String>,
+    ahead: Option<i64>,
     at: BTreeMap<String, f64>,
 }
 
@@ -93,7 +95,7 @@ fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Reques
     {
         let mut st = conn
             .prepare(
-                "SELECT id, command, initiated_at, ok, size FROM commands
+                "SELECT id, command, initiated_at, ok, size, lane, ahead FROM commands
                  WHERE (?1 = '' OR command = ?1) AND initiated_at >= ?2 ORDER BY initiated_at",
             )
             .map_err(|e| e.to_string())?;
@@ -105,6 +107,8 @@ fn read(db: &Path, command: &str, since: f64) -> Result<(Vec<String>, Vec<Reques
                     initiated_at: r.get(2)?,
                     ok: r.get::<_, i64>(3)? != 0,
                     size: r.get(4)?,
+                    lane: r.get(5)?,
+                    ahead: r.get(6)?,
                     at: BTreeMap::new(),
                 })
             })
@@ -173,7 +177,7 @@ pub fn report(db: &Path, command: &str, since: f64, last_n: usize) -> Result<Val
                 };
                 values.insert(name.to_string(), v.map_or(Value::Null, |v| json!(v)));
             }
-            json!({ "id": r.id, "command": r.command, "initiated_at": r.initiated_at, "ok": r.ok, "size": r.size, "values": values })
+            json!({ "id": r.id, "command": r.command, "initiated_at": r.initiated_at, "ok": r.ok, "size": r.size, "lane": r.lane, "ahead": r.ahead, "values": values })
         })
         .collect();
     Ok(json!({ "commands": commands, "count": requests.len(), "rows": rows, "requests": recent }))
@@ -238,14 +242,23 @@ pub fn export_csv(db: &Path, command: &str, since: f64) -> Result<String, String
     let mut events: Vec<String> = requests.iter().flat_map(|r| r.at.keys().cloned()).collect();
     events.sort();
     events.dedup();
-    let mut out = String::from("id,command,initiated_at,ok,size");
+    let mut out = String::from("id,command,initiated_at,ok,size,lane,ahead");
     for e in &events {
         out.push(',');
         out.push_str(e);
     }
     out.push('\n');
     for r in &requests {
-        out.push_str(&format!("{},{},{},{},{}", r.id, r.command, r.initiated_at, r.ok as i32, r.size.map_or(String::new(), |s| s.to_string())));
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}",
+            r.id,
+            r.command,
+            r.initiated_at,
+            r.ok as i32,
+            r.size.map_or(String::new(), |s| s.to_string()),
+            r.lane.clone().unwrap_or_default(),
+            r.ahead.map_or(String::new(), |s| s.to_string())
+        ));
         for e in &events {
             out.push(',');
             if let Some(at) = r.at.get(e) {
@@ -272,6 +285,8 @@ mod tests {
             initiated_at: at,
             ok: true,
             size: None,
+            lane: "lane:stack.set".into(),
+            ahead: 3,
             stamps: gaps.iter().map(|(e, t)| StampRow { log_event: (*e).into(), at: at + t }).collect(),
         }
     }
@@ -352,6 +367,7 @@ mod tests {
         let v = report(&db, "", 0.0, 5).unwrap();
         assert_eq!(v["requests"].as_array().unwrap().len(), 5);
         assert_eq!(v["requests"][4]["id"], "neg");
+        assert_eq!((v["requests"][4]["lane"].as_str(), v["requests"][4]["ahead"].as_i64()), (Some("lane:stack.set"), Some(3)), "#765: which line it waited in, and how far back");
         assert_eq!(v["commands"], json!(["stack.set"]));
         // The window: nothing before `since`.
         assert_eq!(report(&db, "", 1500.0, 100).unwrap()["count"], 2);
@@ -365,7 +381,7 @@ mod tests {
         let path = export_csv(&db, "", 0.0).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let mut lines = text.lines();
-        assert_eq!(lines.next().unwrap(), "id,command,initiated_at,ok,size,applied,initiated,replied");
+        assert_eq!(lines.next().unwrap(), "id,command,initiated_at,ok,size,lane,ahead,applied,initiated,replied");
         assert_eq!(lines.count(), 2);
         clear(&db).unwrap();
         assert_eq!(report(&db, "", 0.0, 10).unwrap()["count"], 0);

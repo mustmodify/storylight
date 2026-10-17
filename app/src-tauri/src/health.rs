@@ -52,6 +52,7 @@ pub fn latest() -> Option<Health> {
 /// score for storage (pass the catalog / cache root); `app` is for the live UI
 /// tick. Call once, from `setup`.
 pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
+    crate::tasks::adopt_throttle_gauges();
     std::thread::Builder::new()
         .name("storylight-health".into())
         .spawn(move || run(app, working_path))
@@ -98,7 +99,10 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
 
         // How long the lines were since the last tick (peaks), for the Efficiency tab's "Waiting in line" panel (#765).
-        crate::timing::queues(storylight_bus::timing::now(), storylight_bus::bus().queue_depths(true));
+        let mut lines = storylight_bus::bus().queue_depths(true);
+        let (waiting, peak) = storylight_catalog::timing::writer_line(true);
+        lines.push(storylight_bus::QueueDepth { name: "catalog writer".into(), depth: waiting, peak });
+        crate::timing::queues(storylight_bus::timing::now(), lines);
 
         let health = mon.sample();
         let band = health.low_score().band();

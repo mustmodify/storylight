@@ -191,7 +191,7 @@ CANNED.dev_timings = {
   ],
   requests: [
     { id: "a", command: "stack.set", initiated_at: 1000.0, ok: true, size: 3, values: { apply: 2.0, "bus transit and inbox wait": 0.4, "end to end": 21.0 } },
-    { id: "b", command: "stack.set", initiated_at: 1001.0, ok: false, size: null, values: { apply: 9.0, "bus transit and inbox wait": -1.5, "end to end": 40.0 } },
+    { id: "b", command: "stack.set", initiated_at: 1001.0, ok: false, size: null, lane: "lane:stack.set", ahead: 3, values: { apply: 9.0, "bus transit and inbox wait": -1.5, "end to end": 40.0 } },
     { id: "c", command: "stack.set", initiated_at: 1002.0, ok: true, size: 1, values: { apply: 1.0, "bus transit and inbox wait": 0.1, "end to end": 15.0 } },
   ],
 };

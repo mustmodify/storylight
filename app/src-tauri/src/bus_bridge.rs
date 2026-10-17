@@ -54,16 +54,26 @@ const REPLACEABLE: &[&str] = &["health/sample", "bus/warning"];
 pub struct Outbox {
     queue: Mutex<Vec<Message>>,
     wake: Condvar,
+    /// How many messages are waiting here for the window (#765).
+    line: Arc<storylight_bus::Gauge>,
 }
 
 impl Outbox {
     pub fn new() -> Arc<Outbox> {
-        Arc::new(Outbox { queue: Mutex::new(Vec::new()), wake: Condvar::new() })
+        Arc::new(Outbox { queue: Mutex::new(Vec::new()), wake: Condvar::new(), line: Arc::new(storylight_bus::Gauge::default()) })
+    }
+
+    /// The gauge of how many messages are waiting here, for the bus to report with its own queues.
+    pub fn line(&self) -> Arc<storylight_bus::Gauge> {
+        self.line.clone()
     }
 
     /// Queue `m` for the window and return at once.
     pub fn push(&self, m: Message) {
-        self.queue.lock().unwrap_or_else(|p| p.into_inner()).push(m);
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        q.push(m);
+        self.line.join();
+        drop(q);
         self.wake.notify_one();
     }
 
@@ -73,7 +83,11 @@ impl Outbox {
         while q.is_empty() {
             q = self.wake.wait(q).unwrap_or_else(|p| p.into_inner());
         }
-        std::mem::take(&mut *q)
+        let taken = std::mem::take(&mut *q);
+        for _ in 0..taken.len() {
+            self.line.leave();
+        }
+        taken
     }
 }
 
@@ -125,6 +139,7 @@ pub fn init(app: tauri::AppHandle) {
     // webview. The subscriber only queues it (the bus's one dispatcher thread must never wait on the window, #761); the
     // bridge thread sends what is waiting, as one emit, at most once per frame.
     let outbox = Outbox::new();
+    bus().adopt_gauge("window bridge", outbox.line());
     spawn_bridge(outbox.clone(), move |batch| {
         let _ = app.emit(BRIDGE_EVENT, &batch);
     });
@@ -242,6 +257,19 @@ mod tests {
         let other = bus.subscribe(Filter::All, move |m| log.lock().unwrap().push((m.topic.clone(), Instant::now())));
         std::mem::forget(other);
         (bus, seen)
+    }
+
+    /// #765: the outbox counts the messages waiting for the window, and the count falls to nothing once the bridge takes them.
+    #[test]
+    fn the_outbox_counts_what_is_waiting_for_the_window() {
+        let outbox = Outbox::new();
+        let line = outbox.line();
+        for i in 0..3 {
+            outbox.push(Message::backend(format!("fact/{i}"), Value::Null));
+        }
+        assert_eq!(line.read(false), (3, 3));
+        assert_eq!(outbox.take().len(), 3);
+        assert_eq!(line.read(false), (0, 3), "taken: nothing waits, the peak is remembered");
     }
 
     #[test]
