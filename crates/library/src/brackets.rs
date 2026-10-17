@@ -5,8 +5,10 @@
 //! detection"), made a pure function over what the catalog already stores.
 //!
 //! A bracket is a run of frames each within `window` seconds of the one before,
-//! holding at least two raws whose metered EV spans `min_span` stops or more.
-//! Fixed-settings bursts never trip the span test, however fast.
+//! holding at least two raws whose metered EV spans `min_span` stops or more,
+//! and no two of them at the same exposure. Fixed-settings bursts never trip
+//! the span test, however fast; a burst whose exposure the camera moves in pairs
+//! (auto ISO) is caught by the repeated-exposure rule (#748).
 //!
 //! Roles (JW, 2026-09-05: a Canon R5 set is three raws plus the camera's own
 //! HDR JPG):
@@ -72,6 +74,9 @@ pub struct Shot {
     pub raw: bool,
     /// Metered EV at ISO 100 ([`crate::rawcheck::ev100`]); None when unknown.
     pub ev: Option<f64>,
+    /// The ISO the frame was shot at; None when the header had none. A bracket varies the shutter (or the aperture),
+    /// never the ISO (#748).
+    pub iso: Option<u32>,
     /// The caller checked the file and Storylight cannot read its pixels (see
     /// [`is_unreadable_output`]). Only meaningful for a derived `.dng`.
     pub unreadable: bool,
@@ -107,10 +112,12 @@ pub fn is_unreadable_output(shot: &Shot) -> bool {
 /// set, and at least this many stops between its darkest and brightest raw.
 pub const WINDOW_SECS: i64 = 2;
 pub const MIN_SPAN_EV: f64 = 1.0;
+/// The least two raws of one bracket differ in metered EV: a repeated exposure is a burst, not a bracket (#748).
+pub const MIN_EV_APART: f64 = 0.5;
 
 /// A `Shot` from the facts the catalog or the fingerprint cache holds.
 pub fn shot_of(filename: &str, epoch: i64, raw: bool, ev: Option<f64>, unreadable: bool) -> Shot {
-    Shot { filename: filename.to_string(), epoch, raw, ev, unreadable, multi: false }
+    Shot { filename: filename.to_string(), epoch, raw, ev, iso: None, unreadable, multi: false }
 }
 
 /// The `Shot`s of a scan's frames (capture time, raw flag and metered EV come
@@ -118,13 +125,37 @@ pub fn shot_of(filename: &str, epoch: i64, raw: bool, ev: Option<f64>, unreadabl
 pub fn shots_of_frames(frames: &[crate::Frame]) -> Vec<Shot> {
     frames
         .iter()
-        .map(|f| Shot { multi: storylight_ingest::multiexp::marker(&f.path).is_some(), ..shot_of(&f.filename, f.epoch, f.raw, f.ev, f.unreadable) })
+        .map(|f| Shot { iso: f.iso, multi: storylight_ingest::multiexp::marker(&f.path).is_some(), ..shot_of(&f.filename, f.epoch, f.raw, f.ev, f.unreadable) })
         .collect()
 }
 
 /// Tag every bracket among `shots`. Frames in no bracket are absent from the
 /// result. `window` is the most seconds between neighbours of one set.
 pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, BracketTag> {
+    detect_with(shots, window, min_span, Rules::DEFAULT)
+}
+
+/// The extra rules a run must meet to be a bracket, on top of the span (#748).
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// Every raw at the same ISO. Measured on JW's catalog (2026-10-11) and NOT used: his older body brackets with
+    /// auto ISO, so real three-frame AEB sets change ISO.
+    pub one_iso: bool,
+    /// No two raws within [`MIN_EV_APART`] of each other: a burst repeats exposures, a bracket never does.
+    pub distinct_ev: bool,
+}
+
+impl Rules {
+    /// What detection does.
+    pub const DEFAULT: Rules = Rules { one_iso: false, distinct_ev: true };
+    /// The detection before #748.
+    pub const OLD: Rules = Rules { one_iso: false, distinct_ev: false };
+    /// Both rules, to count what one ISO would have cost.
+    pub const BOTH: Rules = Rules { one_iso: true, distinct_ev: true };
+}
+
+/// [`detect`] with other rules, so a tool can count what they change on a real catalog.
+pub fn detect_with(shots: &[Shot], window: i64, min_span: f64, rules: Rules) -> HashMap<String, BracketTag> {
     let mut out = HashMap::new();
     let mut sorted: Vec<&Shot> = Vec::new();
     for s in shots {
@@ -148,7 +179,7 @@ pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, Bra
             j += 1;
         }
         if (2..=MAX_LEN).contains(&(j - i)) {
-            tag_run(&sorted[i..j], min_span, &mut out);
+            tag_run(&sorted[i..j], min_span, rules, &mut out);
         }
         i = j;
     }
@@ -156,7 +187,7 @@ pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, Bra
 }
 
 /// Decide whether one time-run is a bracket and, if so, label its frames.
-fn tag_run(run: &[&Shot], min_span: f64, out: &mut HashMap<String, BracketTag>) {
+fn tag_run(run: &[&Shot], min_span: f64, rules: Rules, out: &mut HashMap<String, BracketTag>) {
     let inputs: Vec<usize> =
         (0..run.len()).filter(|&k| run[k].raw && !is_derived_name(&run[k].filename)).collect();
     if inputs.len() < 2 {
@@ -171,6 +202,24 @@ fn tag_run(run: &[&Shot], min_span: f64, out: &mut HashMap<String, BracketTag>) 
     let hi = evs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if hi - lo < min_span {
         return;
+    }
+    if rules.one_iso {
+        // A frame whose ISO the header did not give says nothing either way.
+        let mut isos = inputs.iter().filter_map(|&k| run[k].iso);
+        if let Some(first) = isos.next() {
+            if isos.any(|i| i != first) {
+                return;
+            }
+        }
+    }
+    if rules.distinct_ev {
+        // No repeated exposure: every raw is at least MIN_EV_APART from every other (the camera moves a burst's exposure
+        // in pairs under auto ISO; a bracket never repeats one).
+        let mut sorted = evs.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        if sorted.windows(2).any(|w| w[1] - w[0] < MIN_EV_APART - 1e-9) {
+            return;
+        }
     }
     let median = {
         let mut s = evs.clone();
@@ -201,7 +250,58 @@ mod tests {
     use super::*;
 
     fn shot(name: &str, epoch: i64, raw: bool, ev: Option<f64>) -> Shot {
-        Shot { filename: name.into(), epoch, raw, ev, unreadable: false, multi: false }
+        Shot { filename: name.into(), epoch, raw, ev, iso: None, unreadable: false, multi: false }
+    }
+
+    /// A shot with its ISO, for the rules about one ISO.
+    fn iso_shot(name: &str, epoch: i64, ev: f64, iso: u32) -> Shot {
+        Shot { iso: Some(iso), ..shot(name, epoch, true, Some(ev)) }
+    }
+
+    /// #748, JW's Into The Orchard 7:49pm stack: seven raws in under four seconds, auto ISO 12800/8000/10000,
+    /// the exposures in pairs. Its metered EVs span two stops, so the old span test called it an HDR 7.
+    #[test]
+    fn an_auto_iso_stage_burst_is_not_a_bracket() {
+        let burst = vec![
+            iso_shot("_T1A6180.CR3", 100, -0.68, 12800),
+            iso_shot("_T1A6181.CR3", 100, -0.68, 12800),
+            iso_shot("_T1A6182.CR3", 101, 1.32, 8000),
+            iso_shot("_T1A6183.CR3", 101, 1.32, 8000),
+            iso_shot("_T1A6184.CR3", 102, 0.68, 10000),
+            iso_shot("_T1A6185.CR3", 102, 0.68, 10000),
+            iso_shot("_T1A6186.CR3", 103, -0.68, 12800),
+        ];
+        assert!(detect(&burst, WINDOW_SECS, MIN_SPAN_EV).is_empty(), "the repeated exposures leave it alone");
+        assert!(!detect_with(&burst, WINDOW_SECS, MIN_SPAN_EV, Rules::OLD).is_empty(), "the rules before #748 took it for a bracket");
+    }
+
+    /// A repeated exposure is a burst. A changed ISO alone is not (#748 measured: JW's older body brackets with auto ISO,
+    /// so a real three-frame AEB set changes ISO as it steps), though the option to require one ISO stays for counting.
+    #[test]
+    fn a_repeated_exposure_is_not_a_bracket_but_a_changed_iso_is_allowed() {
+        let repeated = vec![iso_shot("a.CR3", 100, 8.0, 100), iso_shot("b.CR3", 101, 10.0, 100), iso_shot("c.CR3", 102, 10.2, 100)];
+        assert!(detect(&repeated, WINDOW_SECS, MIN_SPAN_EV).is_empty(), "0.2 stop apart is a repeat");
+        // bh1a2402-2404: ISO 250/125/250, EV 14.97/15.97/13.97: a real AEB set under auto ISO
+        let aeb = vec![iso_shot("bh1a2402.CR3", 100, 14.97, 250), iso_shot("bh1a2403.CR3", 101, 15.97, 125), iso_shot("bh1a2404.CR3", 102, 13.97, 250)];
+        assert_eq!(detect(&aeb, WINDOW_SECS, MIN_SPAN_EV).len(), 3, "an auto-ISO AEB set stays a bracket");
+        assert!(detect_with(&aeb, WINDOW_SECS, MIN_SPAN_EV, Rules::BOTH).is_empty(), "one ISO would have dropped it");
+    }
+
+    /// The R5's in-camera set stays a bracket: one ISO, three exposures 2 stops apart, and the camera's JPG.
+    #[test]
+    fn a_real_set_at_one_iso_is_still_a_bracket() {
+        let set = vec![
+            iso_shot("_T1A8073.CR3", 100, 8.0, 100),
+            iso_shot("_T1A8074.CR3", 100, 10.0, 100),
+            iso_shot("_T1A8075.CR3", 101, 6.0, 100),
+            shot("_T1A8076.JPG", 101, false, None),
+        ];
+        let tags = detect(&set, WINDOW_SECS, MIN_SPAN_EV);
+        assert_eq!(tags.len(), 4, "{tags:?}");
+        assert_eq!(tags["_T1A8073.CR3"].role, Role::Base);
+        // exactly half a stop apart is still distinct
+        let half = vec![iso_shot("a.CR3", 100, 8.0, 100), iso_shot("b.CR3", 101, 8.5, 100), iso_shot("c.CR3", 102, 9.0, 100)];
+        assert_eq!(detect(&half, WINDOW_SECS, MIN_SPAN_EV).len(), 3);
     }
 
     /// The merge screen labels each source by its offset from the Base, so a tag carries
