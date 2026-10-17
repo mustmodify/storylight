@@ -10,6 +10,39 @@
 //! thread-local read.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// Threads waiting for the catalog's writer now, and the most there were since [`writer_line`] last reset it (#765). The writer is
+/// one lock, so this is the line for it: a command that is slow to start because of a long write shows up here.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+static WAITING_PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// (waiting now, the most waiting since the last reset); `reset` starts the peak again from now.
+pub fn writer_line(reset: bool) -> (usize, usize) {
+    let depth = WAITING.load(Relaxed);
+    let peak = WAITING_PEAK.load(Relaxed).max(depth);
+    if reset {
+        WAITING_PEAK.store(depth, Relaxed);
+    }
+    (depth, peak)
+}
+
+/// Held while a thread waits for the writer; dropping it (the lock is held, or the thread unwound) leaves the line.
+pub(crate) struct WriterWait;
+
+impl WriterWait {
+    pub(crate) fn join() -> WriterWait {
+        let now = WAITING.fetch_add(1, Relaxed) + 1;
+        WAITING_PEAK.fetch_max(now, Relaxed);
+        WriterWait
+    }
+}
+
+impl Drop for WriterWait {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, Relaxed);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -72,4 +105,24 @@ pub(crate) fn acquired(token: Option<f64>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #765: a thread waiting for the writer is counted while it waits and not after. The counters are the process's, and other
+    /// tests take the writer too, so this only claims what its own two waiters add.
+    #[test]
+    fn the_writer_line_counts_the_threads_waiting_for_it() {
+        let (before, _) = writer_line(false);
+        let a = WriterWait::join();
+        let b = WriterWait::join();
+        let (during, peak) = writer_line(false);
+        assert!(during >= before + 2 && peak >= before + 2, "two waiting: {during} now, peak {peak}");
+        drop(a);
+        drop(b);
+        let (after, _) = writer_line(true);
+        assert!(after < during, "they left the line: {after} after, {during} during");
+    }
 }

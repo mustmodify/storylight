@@ -1858,7 +1858,9 @@ impl Catalog {
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> WriterGuard<'_> {
         let asked = timing::requested();
+        let line = timing::WriterWait::join();
         let guard = self.lock_conn();
+        drop(line);
         timing::acquired(asked);
         WriterGuard { guard, checkpointer: &self.checkpointer }
     }
