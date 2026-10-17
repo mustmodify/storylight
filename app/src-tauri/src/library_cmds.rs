@@ -481,6 +481,7 @@ fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>, mti
         phash: String::new(),
         raw: ing::is_raw_path(Path::new(filename)),
         ev: None,
+        iso: None,
         unreadable: false,
     }
 }
