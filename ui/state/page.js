@@ -65,6 +65,21 @@
   SL.dimsProxy = fieldProxy("dims", "dims");
   SL.labelProxy = fieldProxy("labels", "label");
   SL.scoreProxy = fieldProxy("scores", "score");
+  // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (silent: the slider code
+  // paints and renders as it always did).
+  const eAt = (k) => (typeof k === "string" ? SL.getState().data.edit[k] : undefined);
+  const ePut = (k, value) => (SL.dispatch({ type: "develop/edit.set", key: k, value }, { silent: true }), true);
+  SL.editProxy = new Proxy(
+    {},
+    {
+      get: (_, k) => eAt(k),
+      set: (_, k, v) => ePut(k, v),
+      deleteProperty: (_, k) => ((k in SL.getState().data.edit && ePut(k, undefined)), true),
+      has: (_, k) => k in SL.getState().data.edit,
+      ownKeys: () => Object.keys(SL.getState().data.edit),
+      getOwnPropertyDescriptor: (_, k) => (k in SL.getState().data.edit ? { value: SL.getState().data.edit[k], enumerable: true, configurable: true, writable: true } : undefined),
+    }
+  );
   // qualityScores: filename -> record, for the open collection.
   const qAt = (k) => (typeof k === "string" ? SL.getState().data.quality[k] : undefined);
   const qPut = (k, value) => (SL.dispatch({ type: "fact/quality.set", filename: k, value }, { silent: true }), true);
