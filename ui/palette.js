@@ -825,7 +825,11 @@ $("palette-input").addEventListener("keydown", (e) => {
     const list = $("palette-list");
     const cur = list.querySelector(`.palette-row[data-i="${palette.sel}"]`);
     if (!cur) return move(dir * across);
-    const cr = cur.getBoundingClientRect(), cx = (cr.left + cr.right) / 2;
+    // The column you came from is kept while you go up and down (as a text editor keeps its column): down onto a full-width line and
+    // up again comes back to the same tile, not to whichever is nearest the middle of the line.
+    const cr = cur.getBoundingClientRect();
+    if (palette.goalX == null) palette.goalX = (cr.left + cr.right) / 2;
+    const cx = palette.goalX;
     let best = null;
     for (const i of pickable) {
       if (i === palette.sel) continue;
@@ -841,6 +845,7 @@ $("palette-input").addEventListener("keydown", (e) => {
       paletteDraw();
     }
   };
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") palette.goalX = null; // any other key starts a new column
   switch (e.key) {
     case "Escape":
       e.preventDefault();
