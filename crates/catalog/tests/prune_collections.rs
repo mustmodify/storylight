@@ -123,3 +123,28 @@ fn an_ordinary_collection_is_left_alone() {
     assert!(removed.is_empty(), "{removed:?}");
     assert_eq!(names(&db), vec!["Butterflies".to_string(), "Safari".to_string()]);
 }
+
+/// #301: a library root that sits under an underscore or dot folder is the user's choice. Only the folders below the
+/// root decide, so every collection under it survives; a scratch folder below the root still goes.
+#[test]
+fn a_library_root_under_an_underscore_folder_does_not_lose_its_collections() {
+    let db = tmpdir("rootunder").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let mut s = cat.settings();
+    s.library_root = "D:\\_Archive\\.photos".into();
+    cat.save_settings(&s).unwrap();
+
+    cat.collection_add("d:/_archive/.photos/2025/safari", "Safari", "registered").unwrap();
+    cat.collection_add("d:/_archive/.photos/2025/safari/butterflies", "Butterflies", "registered").unwrap();
+    cat.collection_add("d:/_archive/.photos/2025/safari/_contact-sheets", "_contact-sheets", "registered").unwrap();
+    // outside the root, the whole path is tested as it always was
+    cat.collection_add("e:/_scratch/shoot", "Scratch shoot", "registered").unwrap();
+
+    let removed = cat.prune_excluded_collections().unwrap();
+    drop(cat);
+
+    let mut removed = removed;
+    removed.sort();
+    assert_eq!(removed, vec!["Scratch shoot".to_string(), "_contact-sheets".to_string()], "{removed:?}");
+    assert_eq!(names(&db), vec!["Butterflies".to_string(), "Safari".to_string()]);
+}
