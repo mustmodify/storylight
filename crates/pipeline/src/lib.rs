@@ -6394,9 +6394,55 @@ mod tests {
         assert!((hue(s) - hue(p)).abs() < 0.01, "and stays the same red: {p:?} -> {s:?}");
     }
 
-    /// A hidden window and a real `Viewport` on it, as the app makes them
-    /// (render_smoke does the same). None without a GPU.
-    fn test_viewport(w: u32, h: u32) -> Option<Viewport> {
+    /// The window a test viewport draws to: destroyed when the test ends (the viewport, declared before it, goes first).
+    struct WindowGuard(windows::Win32::Foundation::HWND);
+
+    impl Drop for WindowGuard {
+        fn drop(&mut self) {
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+        }
+    }
+
+    /// A real `Viewport` and the hidden window it draws to.
+    struct TestViewport {
+        vp: Viewport,
+        _window: WindowGuard,
+    }
+
+    impl std::ops::Deref for TestViewport {
+        type Target = Viewport;
+        fn deref(&self) -> &Viewport {
+            &self.vp
+        }
+    }
+
+    impl std::ops::DerefMut for TestViewport {
+        fn deref_mut(&mut self) -> &mut Viewport {
+            &mut self.vp
+        }
+    }
+
+    /// Draw once; what went wrong, if the draw failed or the GPU reported an error while it ran. `render` returns Ok after an
+    /// uncaptured wgpu error (a validation failure in a pass the test is about), which only `lost` notes (#348).
+    fn draw_error(vp: &mut Viewport) -> Result<(), String> {
+        vp.render().map_err(|e| e.to_string())?;
+        match vp.lost() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// [`draw_error`] as a test step: a GPU error fails the test.
+    fn drawn(vp: &mut Viewport) {
+        if let Err(why) = draw_error(vp) {
+            panic!("the GPU reported an error while drawing: {why}");
+        }
+    }
+
+    /// A hidden window and a real `Viewport` on it, as the app makes them (render_smoke does the same). None only when the
+    /// machine has no GPU adapter; any other failure (the window, the constructor) fails the test instead of passing as a skip
+    /// (#348).
+    fn test_viewport(w: u32, h: u32) -> Option<TestViewport> {
         use windows::core::w;
         use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -6406,8 +6452,9 @@ mod tests {
         extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
+        gpu_device()?; // no adapter: the one reason to skip
         let hwnd = unsafe {
-            let hinstance = GetModuleHandleW(None).ok()?;
+            let hinstance = GetModuleHandleW(None).expect("the module handle for the test window");
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinstance.into(),
@@ -6430,9 +6477,28 @@ mod tests {
                 Some(hinstance.into()),
                 None,
             )
-            .ok()?
+            .expect("create the test window")
         };
-        Viewport::new(hwnd.0 as isize, w, h).ok()
+        let window = WindowGuard(hwnd);
+        let vp = Viewport::new(hwnd.0 as isize, w, h).expect("Viewport::new failed on a machine that has a GPU adapter");
+        Some(TestViewport { vp, _window: window })
+    }
+
+    /// #348: the draw step of a test sees a GPU error that `render` itself does not return. A validation error is made on the
+    /// viewport's device; the draw still says Ok (what let a broken noise-reduction bind group pass), the test step does not.
+    #[test]
+    fn a_gpu_error_during_a_draw_is_seen_by_the_test_step() {
+        let Some(mut vp) = test_viewport(64, 64) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert!(draw_error(&mut vp).is_ok(), "a clean draw is clean");
+        // a buffer far past the device's limits: a validation error reported, not returned
+        let _ = vp.device.create_buffer(&wgpu::BufferDescriptor { label: Some("too big"), size: u64::MAX / 4, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let _ = vp.device.poll(wgpu::PollType::Wait);
+        assert!(vp.render().is_ok(), "render itself returns Ok even then");
+        let why = draw_error(&mut vp).expect_err("the test step sees the error");
+        assert!(why.contains("GPU error"), "{why}");
     }
 
     /// Develop's edits as a test sets them: every kind of stage that reads a neighbourhood
@@ -7267,11 +7333,11 @@ mod tests {
         let working = |vp: &Viewport| vp.image.as_ref().unwrap().denoised.as_ref().map(|d| (d.texture.clone(), d.noise));
         let window = |vp: &Viewport| vp.detail.as_ref().and_then(|d| d.denoised.as_ref()).map(|d| (d.texture.clone(), d.noise));
 
-        vp.render().expect("render");
+        drawn(&mut vp);
         assert!(working(&vp).is_none(), "noise reduction off: no copy");
 
         vp.params.noise_color = 0.25;
-        vp.render().unwrap();
+        drawn(&mut vp);
         let (first, _) = working(&vp).expect("the working image's copy");
 
         // 4×: the pane shows a quarter of the frame's width at 256 px.
@@ -7282,23 +7348,23 @@ mod tests {
             label: None,
             label_px: 0.0,
         }];
-        vp.render().unwrap();
+        drawn(&mut vp);
         let (window_copy, _) = window(&vp).expect("zoomed in: the window's copy");
 
         vp.params.noise_color = 0.5;
-        vp.render().unwrap();
+        drawn(&mut vp);
         let (again, noise) = working(&vp).unwrap();
         assert!(again == first && noise == [0.0, 0.5], "the working copy re-ran in place");
         let (again, noise) = window(&vp).unwrap();
         assert!(again == window_copy && noise == [0.0, 0.5], "the window's copy re-ran in place");
 
         vp.params.noise_color = 0.0;
-        vp.render().unwrap();
+        drawn(&mut vp);
         assert!(working(&vp).is_none() && window(&vp).is_none(), "off: both copies dropped");
         assert!(vp.detail.is_some(), "the window itself stays while zoomed in");
 
         vp.panes.clear();
-        vp.render().unwrap();
+        drawn(&mut vp);
         assert!(vp.detail.is_none(), "zoomed out: the window is dropped");
     }
 
