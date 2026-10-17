@@ -57,7 +57,13 @@
   };
   const sameList = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
   const list = (a) => (Array.isArray(a) ? a : []);
-  const keyOf = (p) => String(p).replace(/\\/g, "/").toLowerCase(); // a photo's key: one spelling per file
+  // A photo's key: exactly main.js's pathKey, the backend's `pathkey::canon` (slashes forward, no trailing slash, ASCII capitals
+  // lowercased and nothing else), so a key made here matches the catalog's even for a folder like "Évora" (#266).
+  const keyOf = (path) => {
+    const trimmed = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const key = /^[A-Za-z]:$/.test(trimmed) ? trimmed + "/" : trimmed;
+    return key.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  };
   S.keyOf = keyOf;
   /// The photo -> stack map for a stacks table (the same thing fact/stacks.loaded keeps up to date); for tests and fixtures.
   S.stackOfFrom = (stacks) => {
@@ -154,6 +160,20 @@
     return same(v, with_(d, { photos }));
   });
 
+  /// A collection's flags as library_flags returns them (path -> 1 or -1): every flag is replaced by these.
+  def("fact/flags.loaded", (v, d, { flags }) => {
+    const photos = {};
+    for (const k of Object.keys(d.photos)) {
+      const rest = Object.assign({}, d.photos[k]);
+      delete rest.flag;
+      if (Object.keys(rest).length) photos[k] = rest;
+    }
+    for (const p of Object.keys(flags || {})) if (flags[p]) photos[keyOf(p)] = Object.assign({}, photos[keyOf(p)], { flag: flags[p] });
+    return same(v, with_(d, { photos }));
+  });
+  /// Flags of photos outside the open collection (a Home filler's folder), added to what is held.
+  def("fact/flags.merged", (v, d, { flags }) => table["fact/photo.flag.changed"](v, d, { changes: Object.keys(flags || {}).map((p) => ({ path: p, after: flags[p] })) }));
+
   // --- data: a request that changes the catalog (3.2): optimistic change, then confirm or roll back ---
   def("request/photo.flag.set", (v, d, { id, paths, flag }) => {
     const before = {};
@@ -163,7 +183,7 @@
       before[k] = d.photos[k] ? d.photos[k].flag || 0 : 0;
       photos[k] = Object.assign({}, d.photos[k], { flag: flag || 0 });
     }
-    return same(v, with_(d, { photos, pending: Object.assign({}, d.pending, { [id]: { paths: paths.map(keyOf), before } }) }));
+    return same(v, with_(d, { photos, pending: Object.assign({}, d.pending, { [id]: { paths: paths.map(keyOf), before, flag: flag || 0 } }) }));
   });
   def("request/confirmed", (v, d, { id }) => {
     if (!d.pending[id]) return same(v, d); // confirmed twice, or by the fact first: nothing to do
@@ -174,8 +194,14 @@
   def("request/refused", (v, d, { id }) => {
     const p = d.pending[id];
     if (!p) return same(v, d);
-    const photos = Object.assign({}, d.photos);
-    for (const k of p.paths) photos[k] = Object.assign({}, photos[k], { flag: p.before[k] });
+    let photos = d.photos;
+    // a path is put back only if it still holds the flag this request set: press P then X fast and let the P fail, and the photo
+    // keeps the X
+    for (const k of p.paths) {
+      if (((photos[k] || {}).flag || 0) !== p.flag) continue;
+      if (photos === d.photos) photos = Object.assign({}, photos);
+      photos[k] = Object.assign({}, photos[k], { flag: p.before[k] });
+    }
     const pending = Object.assign({}, d.pending);
     delete pending[id];
     return same(v, with_(d, { photos, pending }));

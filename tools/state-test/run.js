@@ -129,6 +129,17 @@ record("twenty dispatches in one frame make one draw, with the state of the end 
   store.dispatch({ type: "library.size.set", size: "s" }); // the same value: nothing to draw
   is(queued !== null);
 });
+record("a silent dispatch changes the state and draws nothing", () => {
+  let queued = null;
+  const store = S.createStore({ schedule: (fn) => (queued = fn), now: () => 0 });
+  const draws = [];
+  store.render((next) => draws.push(next.view.library.size));
+  store.dispatch({ type: "library.size.set", size: "l" }, { silent: true });
+  eq(store.getState().view.library.size, "l");
+  is(queued === null, "nothing was scheduled");
+  eq(store.drawn().view.library.size, "l");
+  eq(draws, []);
+});
 record("a dispatch of an unknown type throws", () => {
   const store = S.createStore({ schedule: () => {}, now: () => 0 });
   let threw = false;

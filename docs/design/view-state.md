@@ -233,3 +233,22 @@ handler alone (`paintGridFlags` walks every card), which is most of a frame; a p
 20-36 ms, over one frame. Under load the long frames (50-95 ms) appear. The cost of `dispatch` plus a transformation is measured when
 step 1 exists (aim under 0.2 ms each). Long frames come from a dev-mode `long-animation-frame` observer in the baseline page,
 which #762 will replace.
+
+### 7.1 Re-run after VS2, part 1: the flags live in `data` (Dev-2, 2026-10-11)
+
+Flags moved into `data.photos`; every flag change (a key, Claude, an undo) is a dispatch, the screen is drawn from a renderer once per
+frame, and only the grid cards that hold a changed photo repaint their marks. Same command, same synthetic collection, a quiet machine:
+
+| Case | Baseline | After |
+|---|---|---|
+| P on a grid card: key to handler done | 7.6-12 ms | 0.4 ms |
+| ...to the second frame (the floor is 2 frames, 33 ms) | 33-60 ms | 34 ms (a loaded run: 60-70 ms, as the baseline's) |
+| P in an open stack: handler / second frame | 2.4-3 ms / 33 ms | 0.4 ms / 33 ms |
+| P in preview-view: handler / second frame | 2.6-3.7 ms / 34 ms | 0.5 ms / 42 ms (33 ms in other runs) |
+| Burst of 20 P in 2 s, grid: draws per s / worst gap / last paint | 60 / 33 ms / 2.3 s | 60 / 17-33 ms / 2.2 s |
+| 10 quick undos: handler median / last correct paint after the last fact | 6.6 ms / 49 ms | 0.1 ms / 51-58 ms |
+| Level and stack right after each undo | 10/10 | 10/10 |
+
+The target line, P on a grid card to paint: 33-60 ms against 16 ms. It is at the two-frame floor of the measurement (the key is
+handled, the next frame paints it, the next frame is where the harness looks), and the handler no longer does the painting. The grid's
+own stale check (all cards) still runs in the frame; VS5 removes it with the keyed patch.
