@@ -1724,8 +1724,8 @@ fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
 }
 
 /// Read image stats for the media files directly under `dir` not in `skip`
-/// (canonical paths whose stored stats are current), on the below-normal index
-/// pool. Mirrors [`read_exif_under`]. A frame already measured is read from its
+/// (canonical paths whose stored stats are current), on the lowest-priority chore
+/// pool ([`chore_pool`]; the app queues the same work on the work queue). Mirrors [`read_exif_under`]. A frame already measured is read from its
 /// analysis record; one whose stats aren't current is measured from its cached
 /// thumbnail; only a frame with neither is decoded (once, measuring the rest
 /// too). Returns `(canonical, stats)`.

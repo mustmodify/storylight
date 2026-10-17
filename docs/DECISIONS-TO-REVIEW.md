@@ -459,7 +459,7 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   the pane shows the working image (it is close to 1:1 there anyway), because
   a window with no room to pan would be rebuilt every frame. The old window is
   dropped and retired with a non-blocking poll before a new one is allocated
-  (usually freed by then; not a blocking wait, which would stall the window
+  (usually freed by then; not a blocking wait, which would stall the render
   thread). A refused allocation falls back to the working image instead of
   crashing, and that size is not retried for the image (reviewer's 969ecaa
   #2/#3 and zoomfix #1-#3). Reverse: `DETAIL_MARGIN`, `DETAIL_MIN_MARGIN`,
@@ -537,12 +537,12 @@ JW asked to "finish 165". These are my calls.
   inputs, thumbnails) while its bytes are still in the OS cache. It's a chore,
   so it waits at red, and the import itself is finished before it starts.
   Reverse: delete the spawn at the end of `ingest_import` (ingest_cmds.rs).
-- **`open_image` runs its decode off the main thread; its GPU half still runs
-  there** (~106 ms), alongside `set_params`, `histogram` (~96 ms), zoom, crop
-  tool and viewport rect. This is an interim step, not a design: the reason I
-  gave for it (a DXGI deadlock) was tested and is false, and JW's rule is no
-  synchronous work on the window thread (CONTRIBUTING §6b). The fix is the
-  render thread in TODO #166.
+- **`open_image` runs its decode off the main thread, and its GPU half on the
+  render thread** (resolved: since the render thread, c6e3b72 and e0648f6, TODO
+  #166(a), every viewport command is a message to the one thread that owns the
+  Develop viewport; see the 2026-08-29 entry below and CONTRIBUTING §6b). The
+  older note here said the GPU half still ran on the window thread; it no longer
+  does.
 - **The event-edit commands (merge, unmerge, split, forget) run async under one
   lock.** They rescan the card, which is too slow for the main thread. The lock
   keeps two quick edits from interleaving, which the main thread used to
@@ -566,8 +566,9 @@ JW asked to "finish 165". These are my calls.
   #5/#6): a decoder that *hangs* (rather than crashing) still hangs the open
   that retries it after the 10 s wait; and a decode-ahead overtaken by leaving
   Develop isn't kept, so returning to that exact frame within a second or two
-  decodes it again. Both are rare and cost time, not correctness; TODO #166's
-  render thread is where decodes get a real owner. Reverse: n/a. (Since #533
+  decodes it again. Both are rare and cost time, not correctness; the render
+  thread does not own decodes, so a decode owner with a limit of one or two raw
+  decodes at once is still open (TODO #166's "decode side"). Reverse: n/a. (Since #533
   the decodes belong to the wanted list's workers, decodes.rs: the 10 s wait and
   the retry are gone, an open waits for its own photo's decode; a decode that
   hangs still holds that open.)

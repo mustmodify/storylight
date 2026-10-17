@@ -35,7 +35,7 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by path+mtime+size; written atomically |
-| Analysis cache | `%LOCALAPPDATA%\Storylightnalysis\<key>.json` | one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
+| Analysis cache | `%LOCALAPPDATA%\Storylight\analysis\<key>.json` | one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
 | Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by path+mtime+size (@crates/library/src/lib.rs) |
 | Logs | `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log` | daily files, pruned after 5 days (@app/src-tauri/src/applog.rs) |
 
