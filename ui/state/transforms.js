@@ -182,6 +182,30 @@
     for (const p of Object.keys(flags || {})) if (flags[p]) photos[keyOf(p)] = Object.assign({}, photos[keyOf(p)], { flag: flags[p] });
     return same(v, with_(d, { photos }));
   });
+  /// A collection's stored display dimensions as library_dims returns them (path -> [w, h]): every held dimension is replaced by these.
+  def("fact/dims.loaded", (v, d, { dims }) => {
+    const photos = {};
+    for (const k of Object.keys(d.photos)) {
+      const rest = Object.assign({}, d.photos[k]);
+      delete rest.dims;
+      if (Object.keys(rest).length) photos[k] = rest;
+    }
+    for (const p of Object.keys(dims || {})) if (dims[p]) photos[keyOf(p)] = Object.assign({}, photos[keyOf(p)], { dims: dims[p] });
+    return same(v, with_(d, { photos }));
+  });
+  /// One photo's dimensions set or cleared (null).
+  def("fact/dims.set", (v, d, { path, dims }) => {
+    const k = keyOf(path);
+    const cur = d.photos[k];
+    if (((cur || {}).dims || null) === (dims || null)) return same(v, d);
+    const photos = Object.assign({}, d.photos);
+    const next = Object.assign({}, cur);
+    if (dims) next.dims = dims;
+    else delete next.dims;
+    if (Object.keys(next).length) photos[k] = next;
+    else delete photos[k];
+    return same(v, with_(d, { photos }));
+  });
   /// Flags of photos outside the open collection (a Home filler's folder), added to what is held.
   def("fact/flags.merged", (v, d, { flags }) => table["fact/photo.flag.changed"](v, d, { changes: Object.keys(flags || {}).map((p) => ({ path: p, after: flags[p] })) }));
 
