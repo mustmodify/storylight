@@ -67,7 +67,7 @@ or `count` plus `offset`, and say in the reply how to fetch the rest.
 | `cat.stack_by_uuid(uuid)` | `Option<StackDetail>`: `uuid`, `name`, `collection_name`, `files`, `paths` |
 | `cat.collection_row_for_uuid(uuid)` + `cat.stacks_with_ids(row)` | a collection's stacks: `(uuid, name, files)` |
 | `cat.flags_under(dir)` | lowercased path -> flag (-1 / 0 / 1) |
-| `cat.analysis_under(dir)` | `(path, exif_json, stats_json)`; `tags_for(exif, stats)` (mcp.rs) derives tags |
+| `cat.analysis_under(dir)` | `(path, exif_json, stats_json)`; `tags_of_shown(...)` (mcp.rs) derives tags for the rows shown only: a derivation also reads the frame's analysis record from disk (a stat and a parse), so never for every row under a folder |
 | `cat.dims_under(dir)` | display-oriented `(width, height)` |
 
 Paths: never lowercase or join by hand — `storylight_ingest::pathkey` has

@@ -661,17 +661,10 @@ fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result
     let unreadable = times.iter().filter(|t| t.captured.is_none()).count();
 
     // Camera-fact tags come from the EXIF the index pass stored (no re-decode
-    // here). Empty until that pass has run for this collection.
+    // here). Empty until that pass has run for this collection. Derived for the rows shown only (#272).
     let edits = cat.tag_edits_under(&dir).unwrap_or_default();
-    let tag_map: std::collections::HashMap<String, Vec<String>> = cat
-        .analysis_under(&dir)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(p, exif, stats)| {
-            let t = tags_for(&p, exif.as_deref(), stats.as_deref(), &edits);
-            (p, t)
-        })
-        .collect();
+    let facts = analysis_facts_under(cat, &dir);
+    let tag_map = tags_of_shown(&facts, times.iter().take(limit).map(|t| pathkey::canon(&t.path)), |p, exif, stats| tags_for(p, exif, stats, &edits));
 
     let mut out = format!(
         "{} - {} media files, {drifted} with an mtime that disagrees with EXIF, {unreadable} with no readable capture time.\n\nfilename | captured (EXIF) | mtime | drift | tags\n",
@@ -704,6 +697,32 @@ fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result
         );
     }
     Ok(text_reply(out))
+}
+
+/// The stored EXIF and stats of the photos under a folder (subfolders included), by canonical path: one catalog read, no
+/// file touched.
+type AnalysisFacts = std::collections::HashMap<String, (String, Option<String>, Option<String>)>;
+
+fn analysis_facts_under(cat: &Catalog, dir: &str) -> AnalysisFacts {
+    cat.analysis_under(dir).unwrap_or_default().into_iter().map(|(p, exif, stats)| (pathkey::canon(&p), (p, exif, stats))).collect()
+}
+
+/// The tags of the photos a listing shows, by canonical path, and only of those: deriving one reads the frame's analysis
+/// record from disk (a stat and a parse), so a listing of 30 rows must not do it for every photo below the folder (#272).
+/// `derive` gets the path, the stored EXIF and the stored stats.
+fn tags_of_shown(
+    facts: &AnalysisFacts,
+    shown: impl IntoIterator<Item = String>,
+    mut derive: impl FnMut(&str, Option<&str>, Option<&str>) -> Vec<String>,
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    for key in shown {
+        if let Some((p, exif, stats)) = facts.get(&key) {
+            let tags = derive(p, exif.as_deref(), stats.as_deref());
+            out.insert(key, tags);
+        }
+    }
+    out
 }
 
 /// All tags for one photo: camera-fact tags from the catalog's EXIF blob,
@@ -1457,21 +1476,9 @@ fn frame_list(
     }
     let flags = cat.flags_under(&dir).unwrap_or_default();
     // Tags come from the stored EXIF + develop-state analysis, same as
-    // capture_time_list / photo_search (post-#120 refactor).
+    // capture_time_list / photo_search (post-#120 refactor), derived for the rows shown only (#272).
     let edits = cat.tag_edits_under(&dir).unwrap_or_default();
-    let tag_map: std::collections::HashMap<String, Vec<String>> = cat
-        .analysis_under(&dir)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(p, exif, stats)| {
-            let f = frame_tags_for(&p, exif.as_deref(), stats.as_deref(), &edits);
-            // Claude can tell a correction from a detection: a hand-added tag reads `bird (yours)`, a removed one is
-            // listed as `removed: bear` (#691).
-            let mut t: Vec<String> = f.all().into_iter().map(|t| if f.added.contains(&t) { format!("{t} (yours)") } else { t }).collect();
-            t.extend(f.removed.iter().map(|r| format!("removed: {r}")));
-            (p, t)
-        })
-        .collect();
+    let facts = analysis_facts_under(cat, &dir);
 
     // The capture time the catalog stored (EXIF, else the grouping scan's guess): no file is read.
     let captured: std::collections::HashMap<String, i64> = cat
@@ -1482,7 +1489,7 @@ fn frame_list(
         .collect();
 
     let captions = cat.captions_under(&dir).unwrap_or_default();
-    let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new();
+    let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new(); // name, flag, canonical key, captured, caption
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
@@ -1492,12 +1499,13 @@ fn frame_list(
             }
         }
         let key = pathkey::canon(ps.as_ref());
-        let tags = tag_map.get(&key).map(|t| t.join(", ")).unwrap_or_default();
         let name = p
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        rows.push((name, flag, tags, captured.get(&key).copied(), captions.get(&key).cloned().unwrap_or_default()));
+        let at = captured.get(&key).copied();
+        let caption = captions.get(&key).cloned().unwrap_or_default();
+        rows.push((name, flag, key, at, caption));
     }
     if sort_time {
         // Shoot order: the camera's counter wraps (_T1A9999 then _T1A0001), so the name is not it.
@@ -1521,7 +1529,16 @@ fn frame_list(
         files.len(),
         if with_captions { " | caption" } else { "" }
     );
-    for (name, flag, tags, at, caption) in rows.iter().take(limit) {
+    let tag_map = tags_of_shown(&facts, rows.iter().take(limit).map(|r| r.2.clone()), |p, exif, stats| {
+        let f = frame_tags_for(p, exif, stats, &edits);
+        // Claude can tell a correction from a detection: a hand-added tag reads `bird (yours)`, a removed one is
+        // listed as `removed: bear` (#691).
+        let mut t: Vec<String> = f.all().into_iter().map(|t| if f.added.contains(&t) { format!("{t} (yours)") } else { t }).collect();
+        t.extend(f.removed.iter().map(|r| format!("removed: {r}")));
+        t
+    });
+    for (name, flag, key, at, caption) in rows.iter().take(limit) {
+        let tags = tag_map.get(key).map(|t| t.join(", ")).unwrap_or_default();
         let cap = if with_captions { format!(" | {}", caption.replace('\n', " ")) } else { String::new() };
         out.push_str(&format!("{name} | {} | {} | {tags}{cap}\n", flag_word(*flag), fmt_stamp(*at)));
     }
@@ -5258,5 +5275,32 @@ mod letter_proof {
             n += 1;
         }
         eprintln!("letter: {n} inputs identical");
+    }
+}
+
+#[cfg(test)]
+mod listing_tags_tests {
+    use super::*;
+
+    /// #272: a listing derives tags (a stat and a record read each) for the rows it shows, not for every photo under the
+    /// folder.
+    #[test]
+    fn tags_are_derived_for_the_shown_rows_only() {
+        let mut facts = AnalysisFacts::new();
+        for n in 0..1000 {
+            let p = format!("E:/Photography/2025/sub/{n}.cr3");
+            facts.insert(pathkey::canon(&p), (p, Some("{}".into()), None));
+        }
+        let shown: Vec<String> = facts.keys().take(30).cloned().collect();
+        let mut calls = 0;
+        let tags = tags_of_shown(&facts, shown.clone(), |_, _, _| {
+            calls += 1;
+            vec!["night".to_string()]
+        });
+        assert_eq!(calls, 30, "30 rows shown, 30 derivations");
+        assert_eq!(tags.len(), 30);
+        assert!(shown.iter().all(|k| tags[k] == ["night"]));
+        // a shown row with no stored facts has no tags and costs nothing
+        assert!(tags_of_shown(&facts, ["e:/none.cr3".to_string()], |_, _, _| unreachable!()).is_empty());
     }
 }

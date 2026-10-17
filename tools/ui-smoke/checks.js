@@ -6064,6 +6064,8 @@
       const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
       ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
       ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      const slow = view.querySelector("[data-slow='b']");
+      ok("(#765) the slowest requests say which line each waited in and its place", !!slow && /4th in line/.test(slow.textContent) && /stack\.set/.test(slow.textContent), slow && slow.textContent);
       // #765: "Waiting in line": a row and a graph per queue, in words, the longest first.
       const line = view.querySelector("[data-queue-section]");
       ok("(#765) the Efficiency tab has a Waiting in line section with a row per queue and a graph for each",
