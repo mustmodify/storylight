@@ -21,9 +21,23 @@ fn ramp(x: f64, good: f64, bad: f64) -> Score {
     Score::new((4.0 * (1.0 - t)) as f32)
 }
 
-/// The smallest face judged, as a share of the frame's height (the largest
-/// face was under it in 5% of Witchy frames, none of Gertrude's).
+/// The smallest face judged, as a share of the frame's SHORT side (the largest
+/// face was under it in 5% of Witchy frames, none of Gertrude's). A landscape
+/// frame's short side is its height, so this is the share of the height there;
+/// a portrait frame has the same bar in pixels, not a higher one (#374). Use
+/// [`min_height`] to compare a face's `rect.height()` with it.
 pub const MIN_FACE_HEIGHT: f32 = 0.04;
+
+/// [`MIN_FACE_HEIGHT`] of the short side of `s`'s frame, as the share of its height that `rect.height()` is
+/// measured in: the same number on a landscape frame, less on a portrait one. A record without a frame size
+/// keeps the plain number.
+pub fn min_height(s: &Subjects) -> f32 {
+    let (w, h) = s.preview_px;
+    if w == 0 || h == 0 {
+        return MIN_FACE_HEIGHT;
+    }
+    MIN_FACE_HEIGHT * w.min(h) as f32 / h as f32
+}
 /// The least confident face judged. YuNet's false faces seen (a hand on the
 /// cauldron, 0.67 and 0.72) sat under it; 92% of Witchy's largest faces are
 /// above it.
@@ -335,9 +349,10 @@ pub fn burst_at(frames: &[(Option<i64>, Option<bool>)], i: usize) -> Burst {
 
 /// The face the frame is judged on: the largest with a confidence of at least
 /// [`MIN_FACE_SCORE`], if it is at least [`MIN_FACE_HEIGHT`] of the frame's
-/// height.
+/// short side.
 pub fn judged(s: &Subjects) -> Option<&Face> {
-    s.faces.iter().find(|f| f.score >= MIN_FACE_SCORE).filter(|f| f.rect.height() >= MIN_FACE_HEIGHT)
+    let min = min_height(s);
+    s.faces.iter().find(|f| f.score >= MIN_FACE_SCORE).filter(|f| f.rect.height() >= min)
 }
 
 /// A face counts toward a group's blinks when it is at least this share of the
@@ -356,7 +371,8 @@ pub(crate) const FULL_PENALTY_FACES: f32 = 4.0;
 /// enough ([`MIN_FACE_SCORE`], [`MIN_FACE_HEIGHT`]) and at least
 /// [`COUNT_HEIGHT_SHARE`] of the tallest such face.
 pub(crate) fn counting(s: &Subjects) -> Vec<&Face> {
-    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= MIN_FACE_HEIGHT).collect();
+    let min = min_height(s);
+    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= min).collect();
     let tallest = ok.iter().map(|f| f.rect.height()).fold(0.0f32, f32::max);
     ok.into_iter().filter(|f| f.rect.height() >= tallest * COUNT_HEIGHT_SHARE).collect()
 }
@@ -578,6 +594,26 @@ mod tests {
         f.left_right_ev = Some(0.0);
         f.spread_ev = Some(SPREAD_BAD as f32 + 1.0);
         assert_eq!(score_face(&f).uneven.unwrap().get(), 0.0);
+    }
+
+    /// #374: the bar is a share of the frame's short side, so the same face is judged in landscape and in portrait.
+    #[test]
+    fn the_same_face_is_judged_in_portrait_as_in_landscape() {
+        // A 180 px tall face: 4.5% of a 4000 px high landscape frame, 3% of a 6000 px high portrait one.
+        let at = |px: (u32, u32), height_share: f32| {
+            let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: px, persons: vec![], faces: vec![face()], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
+            s.faces[0].rect = Rect { x1: 0.4, y1: 0.2, x2: 0.45, y2: 0.2 + height_share };
+            s
+        };
+        assert!(judged(&at((6000, 4000), 180.0 / 4000.0)).is_some(), "landscape, 180 px");
+        assert!(judged(&at((4000, 6000), 180.0 / 6000.0)).is_some(), "portrait, the same 180 px");
+        assert!(judged(&at((6000, 4000), 100.0 / 4000.0)).is_none() && judged(&at((4000, 6000), 100.0 / 6000.0)).is_none(), "100 px is too small in both");
+        assert_eq!(min_height(&at((6000, 4000), 0.1)), MIN_FACE_HEIGHT, "a landscape frame keeps the calibrated number");
+        assert_eq!(min_height(&at((0, 0), 0.1)), MIN_FACE_HEIGHT, "a record without a frame size keeps it too");
+        // the group count uses the same bar
+        let mut p = at((4000, 6000), 180.0 / 6000.0);
+        p.faces.push(Face { rect: Rect { x1: 0.1, y1: 0.5, x2: 0.15, y2: 0.5 + 170.0 / 6000.0 }, ..face() });
+        assert_eq!(counting(&p).len(), 2);
     }
 
     #[test]
