@@ -120,6 +120,49 @@ pub struct BusStats {
     pub last_slow: Option<(String, u64)>,
 }
 
+/// How many messages are waiting in one queue (the one being handled counts: it is still ahead of whoever joins), and the most
+/// there were since the peak was last read (#765). Two atomic operations per message.
+#[derive(Default)]
+struct Gauge {
+    depth: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Gauge {
+    /// A message joins the queue: how many were ahead of it.
+    fn join(&self) -> usize {
+        let now = self.depth.fetch_add(1, Relaxed) + 1;
+        self.peak.fetch_max(now, Relaxed);
+        now - 1
+    }
+
+    /// A message is done with the queue.
+    fn leave(&self) {
+        self.depth.fetch_sub(1, Relaxed);
+    }
+
+    /// (depth now, peak since the last reset); `reset` starts the peak again from the depth now.
+    fn read(&self, reset: bool) -> (usize, usize) {
+        let depth = self.depth.load(Relaxed);
+        let peak = self.peak.load(Relaxed).max(depth);
+        if reset {
+            self.peak.store(depth, Relaxed);
+        }
+        (depth, peak)
+    }
+}
+
+/// One queue's depth, for the health tick and the Efficiency tab (#765).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QueueDepth {
+    /// `dispatcher`, or `lane:<topics>` for a request lane.
+    pub name: String,
+    /// Messages waiting now, the one being handled included.
+    pub depth: usize,
+    /// The most there were since the peaks were last reset.
+    pub peak: usize,
+}
+
 /// The counters shared between the bus handle, the dispatcher and receivers.
 #[derive(Default)]
 struct Health {
@@ -250,7 +293,15 @@ impl PendingReply {
 #[must_use = "dropping the Receiver immediately unregisters it"]
 pub struct Receiver {
     topic: String,
-    receivers: Weak<Mutex<HashMap<String, Sender<Message>>>>,
+    receivers: Weak<Mutex<HashMap<String, Lane>>>,
+}
+
+/// A request lane's inbox: its channel, its gauge and its name (#765). The channel carries, with each request, how many were
+/// ahead of it when it joined.
+#[derive(Clone)]
+struct Lane {
+    tx: Sender<(Message, usize)>,
+    gauge: Arc<Gauge>,
 }
 
 impl Drop for Receiver {
@@ -340,7 +391,9 @@ pub struct Bus {
     next_id: AtomicU64,
     health: Arc<Health>,
     /// Request topic → that receiver's inbox. One receiver per topic.
-    receivers: Arc<Mutex<HashMap<String, Sender<Message>>>>,
+    receivers: Arc<Mutex<HashMap<String, Lane>>>,
+    /// Every lane's name and gauge, for [`Bus::queue_depths`].
+    lanes: Arc<Mutex<Vec<(Arc<str>, Arc<Gauge>)>>>,
     /// Request id → where to deliver its reply, for senders that wait.
     pending: Arc<Mutex<HashMap<String, SyncSender<Reply>>>>,
     /// Where each finished request's stamps go, if the app installed a sink.
@@ -373,7 +426,7 @@ impl Bus {
     /// the shared [`bus()`]; this is for tests that want a clean instance.
     pub fn new() -> Bus {
         let (tx, rx) = channel::<Message>();
-        let dispatch = Arc::new(Dispatch { tx, queued: AtomicUsize::new(0) });
+        let dispatch = Arc::new(Dispatch { tx, queued: AtomicUsize::new(0), gauge: Gauge::default() });
         let disp_queue = dispatch.clone();
         let subs: Arc<Mutex<Vec<Arc<Sub>>>> = Arc::new(Mutex::new(Vec::new()));
         // The dispatcher: block on the channel (idle = zero CPU), and for each
@@ -427,6 +480,7 @@ impl Bus {
                             disp_health.note_slow(&disp_health.slow_callbacks, &msg.topic, took);
                         }
                     }
+                    disp_queue.gauge.leave();
                 }
             })
             .expect("spawn storylight-bus dispatcher");
@@ -436,6 +490,7 @@ impl Bus {
             next_id: AtomicU64::new(1),
             health,
             receivers: Arc::new(Mutex::new(HashMap::new())),
+            lanes: Arc::new(Mutex::new(Vec::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             timed: Arc::new(Mutex::new(None)),
             busy: Arc::new(Busy { n: Mutex::new(0), idle: std::sync::Condvar::new() }),
@@ -488,17 +543,21 @@ impl Bus {
         topics: &[&str],
         mut handler: impl FnMut(&Message) -> Reply + Send + 'static,
     ) -> Vec<Receiver> {
-        let (inbox_tx, inbox) = channel::<Message>();
+        let (inbox_tx, inbox) = channel::<(Message, usize)>();
+        let gauge = Arc::new(Gauge::default());
+        let lane_name: Arc<str> = format!("lane:{}", topics.join("+")).into();
+        let lane = Lane { tx: inbox_tx, gauge: gauge.clone() };
         {
             let mut m = self.receivers.lock().unwrap_or_else(|p| p.into_inner());
             for topic in topics {
                 assert!(!m.contains_key(*topic), "two receivers registered for request topic '{topic}'");
             }
             for topic in topics {
-                m.insert((*topic).to_string(), inbox_tx.clone());
+                m.insert((*topic).to_string(), lane.clone());
             }
         }
-        drop(inbox_tx);
+        drop(lane);
+        self.lanes.lock().unwrap_or_else(|p| p.into_inner()).push((lane_name.clone(), gauge.clone()));
         let dispatch = self.dispatch.clone();
         let health = self.health.clone();
         let pending = self.pending.clone();
@@ -508,7 +567,7 @@ impl Bus {
         std::thread::Builder::new()
             .name(format!("storylight-recv:{name}"))
             .spawn(move || {
-                while let Ok(req) = inbox.recv() {
+                while let Ok((req, ahead)) = inbox.recv() {
                     let t = req.topic.clone();
                     let received_at = timing::now();
                     let t0 = std::time::Instant::now();
@@ -554,12 +613,15 @@ impl Bus {
                             id: req.id.clone(),
                             command: t.clone(),
                             origin: req.origin,
+                            lane: lane_name.to_string(),
+                            ahead,
                             ok,
                             initiated_at: req.initiated_at.unwrap_or(received_at),
                             size,
                             log_events: events,
                         });
                     }
+                    gauge.leave();
                     busy.done();
                 }
             })
@@ -578,7 +640,7 @@ impl Bus {
         // and began no earlier.
         let sent_at = *msg.sent_at.get_or_insert_with(timing::now);
         msg.initiated_at.get_or_insert(sent_at);
-        let inbox = self
+        let lane = self
             .receivers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -589,7 +651,9 @@ impl Bus {
         let topic = msg.topic.clone();
         self.publish(msg.clone());
         self.busy.add();
-        if inbox.send(msg).is_err() {
+        let ahead = lane.gauge.join();
+        if lane.tx.send((msg, ahead)).is_err() {
+            lane.gauge.leave();
             self.busy.done();
             return Err(RequestError::NoReceiver(topic));
         }
@@ -648,6 +712,18 @@ impl Bus {
         Subscription { id, subs: Arc::downgrade(&self.subs) }
     }
 
+    /// How many messages are waiting in each queue the bus owns: the dispatcher's, and every request lane's (#765). With `reset`,
+    /// each queue's peak starts again from its depth now, so a caller that reads once a second gets the second's maximum.
+    pub fn queue_depths(&self, reset: bool) -> Vec<QueueDepth> {
+        let (depth, peak) = self.dispatch.gauge.read(reset);
+        let mut out = vec![QueueDepth { name: "dispatcher".into(), depth, peak }];
+        for (name, gauge) in self.lanes.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            let (depth, peak) = gauge.read(reset);
+            out.push(QueueDepth { name: name.to_string(), depth, peak });
+        }
+        out
+    }
+
     /// A snapshot of the bus's own health counters (drops and slow deliveries).
     pub fn stats(&self) -> BusStats {
         BusStats {
@@ -664,6 +740,8 @@ impl Bus {
 struct Dispatch {
     tx: Sender<Message>,
     queued: AtomicUsize,
+    /// Messages waiting for the dispatcher, the one being delivered included (#765).
+    gauge: Gauge,
 }
 
 /// Hand one broadcast to the dispatcher, dropping and counting it when
@@ -674,8 +752,10 @@ fn broadcast(d: &Dispatch, health: &Health, msg: Message) {
         return;
     }
     d.queued.fetch_add(1, Relaxed);
+    d.gauge.join();
     if d.tx.send(msg).is_err() {
         d.queued.fetch_sub(1, Relaxed);
+        d.gauge.leave();
         health.dropped.fetch_add(1, Relaxed);
     }
 }
@@ -685,8 +765,10 @@ fn broadcast(d: &Dispatch, health: &Health, msg: Message) {
 /// flood it).
 fn deliver(d: &Dispatch, msg: Message) {
     d.queued.fetch_add(1, Relaxed);
+    d.gauge.join();
     if d.tx.send(msg).is_err() {
         d.queued.fetch_sub(1, Relaxed);
+        d.gauge.leave();
     }
 }
 
@@ -716,6 +798,89 @@ mod tests {
     /// received message back over a channel and wait a bounded time. A real
     /// delivery arrives in well under this; a timeout means it never came.
     const WAIT: Duration = Duration::from_secs(2);
+
+    /// #765: the dispatcher's line is counted. A subscriber that blocks leaves the facts piling up behind it (the one being delivered
+    /// counts, the 99 behind it wait), and the line drains to nothing when it lets go.
+    #[test]
+    fn the_dispatchers_depth_rises_while_a_subscriber_blocks_and_drains_to_zero() {
+        let bus = Bus::new();
+        let (gate_tx, gate_rx) = channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let (done_tx, done_rx) = channel::<()>();
+        let done_tx = Mutex::new(done_tx);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let _sub = bus.subscribe(Filter::All, move |_| {
+            if first.swap(false, Relaxed) {
+                let _ = gate_rx.lock().unwrap().recv(); // the first message holds the dispatcher until released
+            }
+            let _ = done_tx.lock().unwrap().send(());
+        });
+        for _ in 0..100 {
+            bus.publish(Message::backend("fact/x", Value::Null));
+        }
+        let depth = |bus: &Bus| bus.queue_depths(false).into_iter().find(|q| q.name == "dispatcher").unwrap();
+        assert_eq!(depth(&bus).depth, 100, "100 facts, one held in the subscriber and 99 behind it");
+        assert_eq!(depth(&bus).peak, 100);
+        gate_tx.send(()).unwrap();
+        for _ in 0..100 {
+            done_rx.recv_timeout(WAIT).expect("every fact is delivered");
+        }
+        let mut now = depth(&bus);
+        for _ in 0..200 {
+            if now.depth == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            now = depth(&bus);
+        }
+        assert_eq!(now.depth, 0, "drained");
+        assert_eq!(now.peak, 100, "the peak is remembered until it is reset");
+        assert_eq!(bus.queue_depths(true).iter().find(|q| q.name == "dispatcher").unwrap().peak, 100);
+        assert_eq!(depth(&bus).peak, 0, "reset: the peak starts again from the depth now");
+    }
+
+    /// #765: a request records how many were ahead of it in its lane. Behind three others it is fourth in line (ahead = 3), and the
+    /// lane's depth is back to 0 when they are all answered.
+    #[test]
+    fn a_request_behind_three_others_is_fourth_in_line() {
+        let bus = Bus::new();
+        let (gate_tx, gate_rx) = channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let _r = bus.receive("line/do", move |_| {
+            if first.swap(false, Relaxed) {
+                let _ = gate_rx.lock().unwrap().recv();
+            }
+            Ok(Value::Null)
+        });
+        let (tx, rx) = channel::<Timed>();
+        let tx = Mutex::new(tx);
+        bus.on_timed(move |t| {
+            let _ = tx.lock().unwrap().send(t);
+        });
+        for _ in 0..4 {
+            bus.request(Message::backend("line/do", Value::Null)).unwrap();
+        }
+        let lane = |bus: &Bus| bus.queue_depths(false).into_iter().find(|q| q.name == "lane:line/do").unwrap();
+        assert_eq!(lane(&bus).depth, 4, "one being handled and three waiting");
+        gate_tx.send(()).unwrap();
+        let timed: Vec<Timed> = (0..4).map(|_| rx.recv_timeout(WAIT).expect("answered")).collect();
+        let aheads: Vec<usize> = timed.iter().map(|t| t.ahead).collect();
+        assert_eq!(aheads, vec![0, 1, 2, 3], "the fourth request had three ahead of it");
+        assert!(timed.iter().all(|t| t.lane == "lane:line/do"));
+        assert_eq!(bus.wait_idle(WAIT), 0);
+        assert_eq!(lane(&bus).depth, 0, "idle: the lane's line is empty");
+    }
+
+    /// #765: an idle bus reports every line empty.
+    #[test]
+    fn an_idle_bus_has_every_queue_at_zero() {
+        let bus = Bus::new();
+        let _r = bus.receive("idle/do", |_| Ok(Value::Null));
+        let q = bus.queue_depths(false);
+        assert_eq!(q.len(), 2, "the dispatcher and the one lane: {q:?}");
+        assert!(q.iter().all(|q| q.depth == 0 && q.peak == 0), "{q:?}");
+    }
 
     #[test]
     fn delivers_to_a_subscriber() {

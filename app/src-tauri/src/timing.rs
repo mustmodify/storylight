@@ -313,6 +313,8 @@ mod tests {
             id: id.into(),
             command: "stack.set".into(),
             origin,
+            lane: "lane:stack.set".into(),
+            ahead: 0,
             ok: true,
             initiated_at: 100.0,
             size: Some(2),
