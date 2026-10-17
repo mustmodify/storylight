@@ -472,12 +472,8 @@ function fullViewStep(delta) {
 function fullViewFlag(flag) {
   if (!fullView) return;
   const path = fullView.frames[fullView.index].path;
-  const was = flagSnapshot([path]);
-  if (flag === 0) delete flagMap[pathKey(path)];
-  else flagMap[pathKey(path)] = flag;
-  fullViewPaintFlag();
+  flagSet([path], flag, "flag set in full-view");
   slog(`flag ${flagForRequest(flag) || "clear"} in full-view: ${path.split(/[\\/]/).pop()}`);
-  sendFlag([path], flag, was, fullViewPaintFlag, "flag set in full-view");
 }
 
 /// Leave full-view. `focus` puts the drawer's cursor on the photo that was shown (Back and S);

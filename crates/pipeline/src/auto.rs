@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn auto_reads_the_photo_after_the_lens_correction_and_the_white_balance() {
         let (Some(off), Some(on)) = (reading(false, 0.0), reading(true, 0.0)) else {
-            eprintln!("skipping: no GPU adapter");
+            crate::tests::no_gpu("GPU adapter");
             return;
         };
         assert!(on != off, "the lens correction must change the reading ({on} vs {off})");

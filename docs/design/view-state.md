@@ -97,6 +97,10 @@ data = {                       // mirrors of the catalog, keyed; changed only by
 - **Reconcile**: after every data change, one rule fixes the view.
   - If the open stack no longer exists, open the stack that now holds `view.library.photo`.
   - If the cursor's photo is gone, move it to its neighbour.
+  - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
+    dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the
+    grid if that stack is now empty.
+  - Every lookup is O(1): `data.stackOf[path]` (photo to stack key) is kept up to date by the `fact/*` transformations.
   - If the selection lost members, drop them.
   This one rule replaces today's case-by-case "keep the drawer" code. It's what makes undo, merges, drags and scans
   land correctly.
@@ -229,3 +233,27 @@ handler alone (`paintGridFlags` walks every card), which is most of a frame; a p
 20-36 ms, over one frame. Under load the long frames (50-95 ms) appear. The cost of `dispatch` plus a transformation is measured when
 step 1 exists (aim under 0.2 ms each). Long frames come from a dev-mode `long-animation-frame` observer in the baseline page,
 which #762 will replace.
+
+### 7.1 Re-run after VS2, part 1: the flags live in `data` (Dev-2, 2026-10-11)
+
+Flags moved into `data.photos`; every flag change (a key, Claude, an undo) is a dispatch, the screen is drawn from a renderer once per
+frame, and only the grid cards that hold a changed photo repaint their marks. Same command, same synthetic collection, a quiet machine:
+
+| Case | Baseline | After |
+|---|---|---|
+| P on a grid card: key to handler done | 7.6-12 ms | 0.4 ms |
+| ...to the second frame (the floor is 2 frames, 33 ms) | 33-60 ms | 34 ms (a loaded run: 60-70 ms, as the baseline's) |
+| P in an open stack: handler / second frame | 2.4-3 ms / 33 ms | 0.4 ms / 33 ms |
+| P in preview-view: handler / second frame | 2.6-3.7 ms / 34 ms | 0.5 ms / 42 ms (33 ms in other runs) |
+| Burst of 20 P in 2 s, grid: draws per s / worst gap / last paint | 60 / 33 ms / 2.3 s | 60 / 17-33 ms / 2.2 s |
+| 10 quick undos: handler median / last correct paint after the last fact | 6.6 ms / 49 ms | 0.1 ms / 51-58 ms |
+| Level and stack right after each undo | 10/10 | 10/10 |
+
+The floor, shown and not assumed (Tech Lead, 2026-10-11): a dispatch that changes nothing, measured the same way (the call to the
+second frame), takes **33.3 ms** (three runs: 33.3, 33.3, 33.4). So 33 ms is two frames of the harness, and the flag change (33-41 ms
+in the same runs) is at the floor. The time from the key event to the end of the callback that drew the change is **20 ms median**
+(14-24 ms in eight presses, three runs: 20.5, 22.1, 19.7): about one frame, 16.7 ms, plus a few ms of painting.
+
+The target line, P on a grid card to paint: 33-60 ms against 16 ms. It is at the two-frame floor of the measurement (the key is
+handled, the next frame paints it, the next frame is where the harness looks), and the handler no longer does the painting. The grid's
+own stale check (all cards) still runs in the frame; VS5 removes it with the keyed patch.

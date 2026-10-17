@@ -8,8 +8,14 @@ magenta) is enforced two ways:
 - **Real raws** — `gpu_demosaic_parity_live_tests` (also in `../src/lib.rs`)
   decodes every raw dropped in **this** directory and checks the GPU shader
   matches the CPU path within `0.002 + |v|·0.0015` (value-scaled, since f16
-  steps grow with the value) on genuinely clipped data. It **skips cleanly
-  when this dir is empty**, so fresh clones and CI never need the files.
+  steps grow with the value) on genuinely clipped data. It is **`#[ignore]`d**
+  (a fresh clone or a worktree has no raws here, so a plain run would have
+  printed "ok" for a test that never ran, #349) and **fails when this dir is
+  empty**. Run it deliberately:
+  `cargo test -p storylight-pipeline --lib -- --ignored gpu_demosaic_parity_live_tests`
+  (the other real-raw tests, `gpu_demosaic_matches_cpu_on_real_raw` and
+  `gpu_matches_cpu_through_every_adobe_profile`, are ignored the same way and take
+  `STORYLIGHT_TEST_RAW=<a raw>`).
 
 The raws themselves are **git-ignored** (large + personal) — only this README and
 `.gitignore` are tracked. To populate it, drop a few actually-blown Bayer raws
