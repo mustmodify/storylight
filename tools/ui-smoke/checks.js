@@ -6952,7 +6952,12 @@
         const t3b = tiles()[3].getBoundingClientRect();
         const to2 = [t3b.left + t3b.width / 2, t3b.top + t3b.height / 2];
         await drag(g2, to2);
-        ok("with a stack open, a drag from empty space in the grid closes it", !document.querySelector(".stack-loupe:not(.leaving)") && !document.body.classList.contains("loupe-open"));
+        // (#750) the cards beside an open drawer are the stack column: a press on its empty space does nothing; closing is the
+        // close button, Esc and the collection link. The checks below start from a closed drawer, so it is closed here.
+        ok("with a stack open, a drag from empty space in the stack column leaves it open (#750)", !!document.querySelector(".stack-loupe:not(.leaving)") && document.body.classList.contains("loupe-open") && document.body.classList.contains("stack-col"));
+        end(to2);
+        closeLoupe();
+        await wait(300);
         // The drawer's close finishes after the press (a busy machine takes longer), and the tiles move as it goes. Once
         // the layout has settled the pointer moves again, so the selection is read from the layout the rectangle is
         // judged against, not from one mid-close (#663's neighbour: the same check failed under load).
@@ -7300,7 +7305,7 @@
         await wait(800);
         body.querySelector(".groupings").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 200, button: 0, pointerId: 32 }));
         await wait(100);
-        ok("a press on the collection's empty space still closes the drawer", !drawer(), String(!!drawer()));
+        ok("a press on the stack column's empty space does nothing: the drawer stays open (#750)", !!drawer(), String(!!drawer()));
       } finally {
         document.querySelectorAll("style").forEach((st) => { if (st.textContent.startsWith("*, *::before, *::after { transition: none")) st.remove(); });
         closeLoupe();
@@ -8289,6 +8294,136 @@
       }
     } catch (e) {
       results.push({ name: "merge makes the merged stack active (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #750: the stack column (levels 2 and 3): a press on nothing does nothing, and a drop in it keeps the level, the open
+    // stack and the photo ----------------------------------------------------------------------------------------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: views.library.classList.contains("active"), last: lastStackFact };
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, name: `Stack ${key}`, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/n/${n}.cr3` })) });
+      const R = (el) => el.getBoundingClientRect();
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
+      const keysNow = () => [...body.querySelectorAll(".grouping")].map((c) => c.dataset.key);
+      const sentOf = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+      const reply = (call, groups) => window.__SL_EMIT("bus://message", { topic: "stack.set/done", reply_to: call.args.id, payload: { groupings: groups }, origin: "backend" });
+      const pre = document.getElementById("sl-smoke-out") || document.querySelector("pre");
+      const preWas = pre ? pre.style.display : "";
+      try {
+        if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
+        window.__SL_MOTION = false;
+        views.library.classList.add("active");
+        scanActive = false;
+        openCollection = { path: "E:/n", name: "n" };
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true, "stack.order.set": true };
+        const draw = (gs) => {
+          groupings = gs;
+          groupingsCache.set("E:/n", gs);
+          body.innerHTML = `<div class="groupings">${gs.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          gs.forEach((g) => wireGrouping(g));
+          selectedGroupings.clear();
+        };
+        const fresh = () => [mk("kA", ["a1", "a2"]), mk("kB", ["b1", "b2"]), mk("kC", ["c1", "c2"]), mk("kD", ["d1", "d2"]), mk("kE", ["e1", "e2"])];
+        const drag = async (fromKey, toKey, where) => {
+          // both cards in the column's view: the page is as big as the runner's, so the column may hold only two cards
+          {
+            const ta = R(card(fromKey));
+            const tb = R(card(toKey));
+            body.scrollTop += (Math.min(ta.top, tb.top) + Math.max(ta.bottom, tb.bottom)) / 2 - (R(body).top + R(body).bottom) / 2;
+            await wait(30);
+          }
+          const st = card(fromKey).querySelector(".stack");
+          st.setPointerCapture = () => {};
+          const a = R(st);
+          const t = R(card(toKey));
+          const one = document.body.classList.contains("sc-one-wide");
+          const cx = t.left + t.width / 2;
+          const cy = t.top + t.height / 2;
+          const [x, y] = where === "onto" ? [cx, cy] : one ? [cx, t.top + t.height * 0.08] : [t.left + t.width * 0.08, cy];
+          const ev = (type, px, py) => st.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: px, clientY: py, button: 0, pointerId: 71 }));
+          ev("pointerdown", a.left + 10, a.top + 10);
+          ev("pointermove", a.left + 30, a.top + 30);
+          ev("pointermove", x, y);
+          const under = document.elementFromPoint(x, y);
+          ev("pointerup", x, y);
+          await wait(80);
+          return `${where} ${fromKey}->${toKey} at ${Math.round(x)},${Math.round(y)} over ${under && under.tagName}.${under && under.className} ${one ? "one-wide" : "wide"}; inner ${innerWidth}x${innerHeight}; column ${JSON.stringify(R(body))}`;
+        };
+        const press = (el) => el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: R(el).left + 4, clientY: R(el).top + 4, button: 0, pointerId: 70 }));
+        const inColumn = () => document.body.classList.contains("stack-col");
+
+        draw(fresh());
+        expandStack(groupings[2], card("kC").querySelector(".stack"));
+        await wait(450);
+        document.querySelectorAll(".grouping").forEach((c) => c.getAnimations().forEach((a) => a.finish()));
+        await wait(60);
+        ok("(#750) a stack is open at level 2, the cards in the stack column", !!drawer() && openGrouping === "kC" && inColumn() && !previewViewIsOpen());
+
+        // a press on nothing does nothing
+        press(card("kD").querySelector(".grouping-cap"));
+        await wait(60);
+        ok("a press on a card's caption in the stack column closes nothing", !!drawer() && openGrouping === "kC" && inColumn());
+        press(body);
+        await wait(60);
+        ok("...and neither does a press on the column's empty space", !!drawer() && openGrouping === "kC" && inColumn());
+
+        // a drop between two cards reorders, and the level and the open stack stay
+        await drag("kD", "kC", "before");
+        ok("dragging a card between two in the stack column reorders them", keysNow().join() === "kA,kB,kD,kC,kE", keysNow().join());
+        ok("...and the stack stays open at level 2, its card marked", !!drawer() && openGrouping === "kC" && inColumn() && card("kC").classList.contains("open-stack"), `${openGrouping} ${!!drawer()}`);
+        const order = sentOf("stack.order.set").pop();
+        ok("...and the new order is sent as one stack.order.set", !!order && order.args.payload.order.map((e) => e.stack).join() === "u-kA,u-kB,u-kD,u-kC,u-kE", JSON.stringify(order && order.args.payload.order));
+
+        // a drop onto a card stacks them, and the level and the open stack stay
+        await drag("kB", "kA", "onto");
+        const merge1 = sentOf("stack.set").pop();
+        ok("dragging a card onto another in the stack column asks to merge them, the target surviving", !!merge1 && merge1.args.payload.uuid === "u-kA" && ["a1", "a2", "b1", "b2"].every((f) => merge1.args.payload.images.includes(`${f}.cr3`)), JSON.stringify(merge1 && merge1.args.payload));
+        reply(merge1, [mk("kA", ["a1", "a2", "b1", "b2"]), mk("kD", ["d1", "d2"]), mk("kC", ["c1", "c2"]), mk("kE", ["e1", "e2"])]);
+        await wait(400);
+        ok("...and the stack stays open at level 2, the merged stack in the column", !!drawer() && openGrouping === "kC" && inColumn() && !card("kB") && !!card("kA"), `${openGrouping} ${keysNow().join()}`);
+
+        // the open stack dragged onto another: the survivor opens in its place, on the same level and the same photo (level 3)
+        const gC = groupings.find((g) => g.key === "kC");
+        previewViewOpen(gC.frames[0].path, gC);
+        await wait(PV_DOUBLE_CLICK_MS + 300);
+        const photo = previewView && previewView.path;
+        ok("(#750) preview-view is open on a photo of the open stack", previewViewIsOpen() && photo === "E:/n/c1.cr3", String(photo));
+        const dragInfo = await drag("kC", "kD", "onto");
+        const merge2 = sentOf("stack.set").pop();
+        ok("(#750) the open stack's card dragged onto another asks to merge them", merge2 !== merge1 && !!merge2, dragInfo);
+        reply(merge2, [mk("kA", ["a1", "a2", "b1", "b2"]), mk("kD", ["d1", "d2", "c1", "c2"]), mk("kE", ["e1", "e2"])]);
+        await wait(500);
+        ok("the open stack dragged onto another: the survivor is the open stack, at the same level", openGrouping === "kD" && !!drawer() && inColumn() && previewViewIsOpen(), `${openGrouping} ${!!drawer()} ${previewViewIsOpen()}`);
+        ok("...showing all the survivor's photos, and preview-view still on the same photo", drawer().querySelectorAll(".frame-grid figure").length === 4 && previewView.path === photo && previewView.g.key === "kD", `${drawer().querySelectorAll(".frame-grid figure").length} ${previewView && previewView.path}`);
+
+        // an undo (a stack fact) un-merges in place: the level and a stack stay open
+        window.__SL_CANNED.library_open = [mk("kA", ["a1", "a2", "b1", "b2"]), mk("kD", ["d1", "d2"]), mk("kC", ["c1", "c2"]), mk("kE", ["e1", "e2"])];
+        lastStackFact = { by: null, path: null };
+        await onStackFact({ path: "E:/n", by: "other-750", cause: "undo" });
+        await wait(300);
+        ok("undoing the merge puts the two stacks back in the column and keeps the level and a stack open", keysNow().includes("kC") && keysNow().includes("kD") && !!drawer() && inColumn() && previewViewIsOpen(), `${keysNow().join()} ${!!drawer()} ${previewViewIsOpen()}`);
+      } finally {
+        previewViewClose(true);
+        closeLoupe();
+        await wait(300);
+        if (pre) pre.style.display = preWas;
+        window.__SL_BUS_SILENT = saved.silent;
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+        body.innerHTML = saved.html;
+        groupingsCache.delete("E:/n");
+        stackRequestsInFlight = saved.inflight;
+        lastStackFact = saved.last;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        selectedGroupings.clear();
+        saved.sel.forEach((k) => selectedGroupings.add(k));
+        if (!saved.wasActive) views.library.classList.remove("active");
+      }
+    } catch (e) {
+      results.push({ name: "the stack column's presses and drops (#750) (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #303: late stack replies do not paint into the collection now open ----

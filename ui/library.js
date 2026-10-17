@@ -1290,13 +1290,13 @@ if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
 /// of themselves. Pauses the scan first (the action preempts the chore), then
 /// adopts the new stack-state — reconciled into the streamed view if a scan is
 /// mid-flight — re-renders, and resumes.
-async function stackUpdate({ uuid = null, images = null }) {
+async function stackUpdate({ uuid = null, images = null, keepLoupe = false }) {
   if (!openCollection) return;
   const path = openCollection.path;
   const release = await holdBackground(path);
   try {
     const persisted = await stackRequest({ path, uuid, images });
-    if (adoptStacks(path, persisted)) renderCollection();
+    if (adoptStacks(path, persisted)) renderCollection(keepLoupe);
   } finally {
     release();
   }
@@ -1323,7 +1323,7 @@ async function keepDraftNamed(g, name) {
 /// singletons in the set just fold their frames in. Nothing needs the sources'
 /// ids — the survivor is set to the union and exclusive membership empties the
 /// rest.
-async function mergeStacks(keys, preferKey) {
+async function mergeStacks(keys, preferKey, keepLoupe = false) {
   const involved = keys.map((k) => groupings.find((g) => g.key === k)).filter(Boolean);
   if (involved.length < 2) return;
   const survivor =
@@ -1340,7 +1340,7 @@ async function mergeStacks(keys, preferKey) {
       }
     }
   }
-  await stackUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+  await stackUpdate({ uuid: survivor ? survivor.uuid : null, images: files, keepLoupe });
   return stackHolding(files);
 }
 
@@ -1349,14 +1349,24 @@ async function mergeStacks(keys, preferKey) {
 /// one stack onto another, the frame menu's "Merge N stacks" and the merge bar.
 async function mergeAndActivate(keys, preferKey) {
   const hadDrawer = !!openGrouping && !!document.querySelector(".stack-loupe:not(.leaving)");
-  const merged = await mergeStacks(keys, preferKey);
+  // In the stack column (levels 2 and 3) the drawer stays where it is and takes the merged stack (the survivor, if the
+  // open stack was the one dragged onto another), on the same level and the same photo (#750).
+  const inColumn = hadDrawer && document.body.classList.contains("stack-col");
+  const merged = await mergeStacks(keys, preferKey, inColumn);
   selectedGroupings.clear();
   if (!merged) {
     paintGroupingSelection();
+    if (inColumn) keepColumnOpenStack();
     return null;
   }
   selectedGroupings.add(merged.key);
   paintGroupingSelection();
+  if (inColumn && openLoupeG) {
+    refreshOpenDrawer();
+    if (previewViewIsOpen()) previewView.g = openLoupeG; // level 3 keeps its photo, now in the survivor
+    keepColumnOpenStack();
+    return merged;
+  }
   const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(merged.key)}"]`);
   if (hadDrawer) expandStack(merged, card ? card.querySelector(".stack") : null);
   else if (card) card.scrollIntoView({ block: "nearest" });
@@ -1412,7 +1422,7 @@ function applyHeldOrder(list, held) {
 
 /// Show `next` as the collection's order, and keep it: sent now, or held until
 /// the grouping scan is done.
-async function reorderTo(next) {
+async function reorderTo(next, keepLoupe = false) {
   if (!openCollection) return;
   const path = openCollection.path;
   if (next.length === groupings.length && next.every((g, i) => g.key === groupings[i].key)) return; // dropped where it was
@@ -1420,12 +1430,20 @@ async function reorderTo(next) {
   groupings = next;
   groupingsCache.set(path, groupings);
   sortKeys.collection = "hand"; // the order just made is the one to show
-  renderCollectionLive();
+  renderCollectionLive(keepLoupe);
+  if (keepLoupe) keepColumnOpenStack(); // a drop in the stack column keeps the level and the open stack (#750)
   if (scanActive) {
     heldOrders.set(heldKey(path), next.map((g) => g.frames.map((f) => f.filename)));
     return;
   }
   sendOrder(path, next, prev);
+}
+
+/// After the stack column's cards were drawn again with the drawer kept: the open stack's card is marked and in view.
+function keepColumnOpenStack() {
+  if (!openGrouping) return;
+  markOpenStack(openGrouping);
+  scrollColumnToOpenStack();
 }
 
 /// Send `list`'s order as one `stack.order.set` request, without waiting. The
@@ -2370,6 +2388,11 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     const newPanel = loupe.querySelector(".frame-panel");
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
     loupe.querySelector(".loupe-sub").textContent = loupeSubText(g);
+    // the drawer is the stack that now holds these frames (a merge in the stack column can make it another stack)
+    const title = g.name || timeRange(g.start, g.end);
+    const titleEl = loupe.querySelector(".loupe-title");
+    if (titleEl) titleEl.textContent = title;
+    setWindowTitle(openCollection.name, title);
     wireFrameFigures(gd, newPanel);
     probeDrawerAspects(newPanel);
     layoutDrawer();
@@ -3166,6 +3189,7 @@ function setStackColumnVars(l1) {
   const plan = stackColumnPlan(views.library.offsetWidth, l1);
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
+  document.body.classList.toggle("sc-one-wide", plan.n === 1); // the cards are stacked: a drop beside one is above or below (#750)
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
   st.setProperty("--sc-pad", `${SC_PAD}px`);
@@ -3256,6 +3280,7 @@ function leaveStackColumn() {
   document.body.classList.remove("stack-col");
   const st = document.body.style;
   for (const k of ["--sc-n", "--sc-card", "--sc-w", "--sc-pad", "--sc-gap-x", "--sc-gap-y", "--sc-top"]) st.removeProperty(k);
+  document.body.classList.remove("sc-one-wide");
   views.library.scrollTop = viewScroll;
   flipFrom(first);
 }
@@ -5049,8 +5074,10 @@ window.addEventListener("pointerup", () => {
 /// (the stack under the cursor, as before), `{ card, after }` (insert beside a
 /// grid card: its outer quarter on either side, or the gap next to it), or null.
 function dropZoneAt(x, y, key) {
-  const at = (px) => {
-    const el = document.elementFromPoint(px, y);
+  // The stack column one card wide (levels 2 and 3, #750): the cards are stacked, so "beside" is above and below
+  const oneWide = document.body.classList.contains("stack-col") && document.body.classList.contains("sc-one-wide");
+  const at = (px, py) => {
+    const el = document.elementFromPoint(px, py);
     return el && el.closest ? el.closest(".grouping") : null;
   };
   const under = document.elementFromPoint(x, y);
@@ -5058,17 +5085,17 @@ function dropZoneAt(x, y, key) {
   if (card) {
     if (card.dataset.key === key) return null;
     const r = card.getBoundingClientRect();
-    const fx = (x - r.left) / Math.max(1, r.width);
-    if (fx < 0.25) return { card, after: false };
-    if (fx > 0.75) return { card, after: true };
+    const f = oneWide ? (y - r.top) / Math.max(1, r.height) : (x - r.left) / Math.max(1, r.width);
+    if (f < 0.25) return { card, after: false };
+    if (f > 0.75) return { card, after: true };
     const merge = under.closest(".stack");
     return merge ? { merge } : null;
   }
   // In the gap between two cards: insert beside the nearer one.
   if (!under || !under.closest || !under.closest(".groupings")) return null;
-  const left = at(x - 16);
+  const left = oneWide ? at(x, y - 16) : at(x - 16, y);
   if (left && left.dataset.key !== key) return { card: left, after: true };
-  const right = at(x + 16);
+  const right = oneWide ? at(x, y + 16) : at(x + 16, y);
   if (right && right.dataset.key !== key) return { card: right, after: false };
   return null;
 }
@@ -5202,7 +5229,8 @@ function wireStackDrag(g0, stack) {
         return;
       }
       pendingRegroup = false;
-      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after));
+      // in the stack column (levels 2 and 3) the drop is the column's: the level and the open stack stay (#750)
+      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), document.body.classList.contains("stack-col"));
       selectedGroupings.clear();
       return;
     }
@@ -5838,6 +5866,9 @@ document.addEventListener(
     if (!e.target.closest("#library-body")) return; // only the collection area
     // a press on another stack's picture is that stack's: its click switches the drawer to it (#655)
     if (e.target.closest(".grouping .stack")) return;
+    // levels 2 and 3: the cards are the stack column, not the collection under a drawer. A press on its gaps, padding or
+    // a card's caption does nothing (#750); closing is the close button, Esc and the collection link.
+    if (document.body.classList.contains("stack-col")) return;
     const onSomething = e.target.closest(".grouping, input, textarea, button, a, select");
     if (onSomething) {
       e.stopPropagation();
