@@ -691,6 +691,13 @@
       ok("full-view opens only on a photo of the stack", fullViewOpen("E:/x/none.cr3", g) === false && !fullViewIsOpen());
 
       fullViewOpen("E:/x/b.cr3", g);
+      ok("full-view's place is in the store: the photo's index, zoom level and centre", JSON.stringify(SL.getState().view.library.full) === JSON.stringify({ index: 1, level: 0, cx: 0.5, cy: 0.5 }) && fullView.index === 1, JSON.stringify(SL.getState().view.library.full));
+      fullView.cx = 0.25;
+      fullView.level = 2;
+      ok("...a write to the object's index, level or centre is a write to the store", SL.getState().view.library.full.cx === 0.25 && SL.getState().view.library.full.level === 2 && fullView.cx === 0.25);
+      press("Enter");
+      ok("closing it clears the store's full-view", SL.getState().view.library.full === null, JSON.stringify(SL.getState().view.library.full));
+      fullViewOpen("E:/x/b.cr3", g);
       press("Enter");
       ok("Enter asks for Develop on the photo shown", window.__SL_CALLS.some((c) => c.cmd === "open_preview" && c.args.path === "E:/x/b.cr3") && !fullViewIsOpen());
 
