@@ -408,6 +408,17 @@ CREATE TABLE IF NOT EXISTS queue_samples (
     peak  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS queue_samples_by_time ON queue_samples(at);
+-- Web page long frames (#762): a frame the page took over 50 ms to produce, as the browser's long-animation-frame record says
+-- (or a long task where that is not offered). `scripts` is the browser's own attribution, a JSON list.
+CREATE TABLE IF NOT EXISTS long_frames (
+    at          REAL NOT NULL,
+    duration_ms REAL NOT NULL,
+    blocking_ms REAL NOT NULL,
+    render_ms   REAL NOT NULL,
+    culprit     TEXT NOT NULL,
+    scripts     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS long_frames_by_time ON long_frames(at);
 -- JW's open questions (#569), one row each. AUTOINCREMENT: a number is never
 -- handed out twice, even after a drop.
 CREATE TABLE IF NOT EXISTS questions (
@@ -622,12 +633,42 @@ pub fn write_queue_samples(db: &Path, rows: &[QueueSample]) -> Result<(), String
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Delete requests initiated before `before` (unix seconds) with their events, and the queue samples taken before it.
-/// Returns how many requests went.
+/// One long frame of the web page (#762): when it started (unix seconds), how long it took, how long it blocked input, how
+/// much of it was rendering, the script that took longest, and the browser's list of scripts as JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LongFrame {
+    pub at: f64,
+    pub duration_ms: f64,
+    pub blocking_ms: f64,
+    pub render_ms: f64,
+    pub culprit: String,
+    pub scripts: String,
+}
+
+/// Write long frames into the dev store at `db`, in one transaction.
+pub fn write_long_frames(db: &Path, rows: &[LongFrame]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for r in rows {
+        tx.execute(
+            "INSERT INTO long_frames(at, duration_ms, blocking_ms, render_ms, culprit, scripts) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![r.at, r.duration_ms, r.blocking_ms, r.render_ms, r.culprit, r.scripts],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Delete requests initiated before `before` (unix seconds) with their events, and the queue samples and long frames taken
+/// before it. Returns how many requests went.
 pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
     let mut conn = open(db)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM queue_samples WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM long_frames WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM stamps WHERE id IN (SELECT id FROM commands WHERE initiated_at < ?1)", [before])
         .map_err(|e| e.to_string())?;
     let n = tx.execute("DELETE FROM commands WHERE initiated_at < ?1", [before]).map_err(|e| e.to_string())?;
@@ -4592,6 +4633,29 @@ mod tests {
         assert_eq!(timings::queues(&db, 0.0).unwrap()["queues"][0]["series"].as_array().unwrap().len(), 2, "the oldest sample is purged");
         timings::clear(&db).unwrap();
         assert!(timings::queues(&db, 0.0).unwrap()["queues"].as_array().unwrap().is_empty());
+    }
+
+    /// #762: long frames are written, reported worst first with the script that took longest, windowed, purged and cleared.
+    #[test]
+    fn long_frames_are_written_reported_worst_first_and_purged_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("sl-longframes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        let f = |at: f64, ms: f64, culprit: &str| LongFrame { at, duration_ms: ms, blocking_ms: ms - 10.0, render_ms: 8.0, culprit: culprit.into(), scripts: "[]".into() };
+        write_long_frames(&db, &[f(10.0, 80.0, "paintGridFlags"), f(11.0, 130.0, "renderCollection"), f(12.0, 60.0, "paintGridFlags")]).unwrap();
+        let r = timings::long_frames(&db, 0.0).unwrap();
+        assert_eq!(r["count"], 3);
+        assert_eq!(r["worst_ms"], 130.0);
+        let rows = r["frames"].as_array().unwrap();
+        assert_eq!(rows[0]["culprit"], "renderCollection", "the worst frame first");
+        let by = r["by_culprit"].as_array().unwrap();
+        assert_eq!((by[0]["culprit"].as_str().unwrap(), by[0]["count"].as_i64().unwrap()), ("paintGridFlags", 2), "the script that held up most frames first");
+        assert_eq!(timings::long_frames(&db, 11.5).unwrap()["count"], 1, "only the window asked for");
+        purge_timings(&db, 11.0).unwrap();
+        assert_eq!(timings::long_frames(&db, 0.0).unwrap()["count"], 2, "the oldest frame is purged");
+        timings::clear(&db).unwrap();
+        assert_eq!(timings::long_frames(&db, 0.0).unwrap()["count"], 0);
     }
 
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {

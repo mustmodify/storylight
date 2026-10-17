@@ -6076,6 +6076,13 @@
       ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
       ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
       ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
+      // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
+      const lf = view.querySelector("[data-frames-section]");
+      ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
+        !!lf && lf.querySelectorAll("[data-frame-culprits] tr[data-culprit]").length === 2 && /paintGridFlags/.test(lf.querySelector("[data-frame-culprits] tr[data-culprit]").textContent),
+        lf && lf.innerHTML.slice(0, 300));
+      ok("...the worst frames list how long each took, what it blocked, and its scripts", lf.querySelectorAll("[data-frame-list] tr[data-frame]").length === 3 && /renderCollection 110 ms \(forced layout 12\.0 ms\)/.test(lf.querySelector("[data-frame-list] tr[data-frame]").textContent), lf.querySelector("[data-frame-list] tr[data-frame]")?.textContent);
+      ok("...it asked for the same window", calls("dev_long_frames").length >= 1 && typeof calls("dev_long_frames")[0].args.since === "number", JSON.stringify(calls("dev_long_frames").map((c) => c.args)));
       eff.querySelector("[data-eff-command]").value = "stack.set";
       eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
       await wait(20);
@@ -12196,6 +12203,48 @@
       ok("preview caption: a photo no frame knows falls back to the path's last part", frameNameOf("E:/nowhere/Odd.CR3") === "Odd.CR3");
     } catch (e) {
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- long frames (#762): the browser's long-animation-frame entries become rows naming the function ---
+    // The run's clock is virtual, so a real busy loop cannot be timed here: the browser's observer is replaced by one this check
+    // feeds (tools/ui-smoke/longframe-real.js shows Chrome itself produces the entries).
+    const RealObserver = window.PerformanceObserver;
+    try {
+      const sent = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "long_frames_report").flatMap((c) => c.args.frames);
+      const watchers = [];
+      window.PerformanceObserver = class {
+        constructor(cb) { this.cb = cb; }
+        observe(o) { if (o.type !== "long-animation-frame") throw new Error("unsupported"); watchers.push(this); }
+        disconnect() { const i = watchers.indexOf(this); if (i >= 0) watchers.splice(i, 1); }
+      };
+      const entry = (ms, fn) => ({
+        entryType: "long-animation-frame", startTime: performance.now(), duration: ms, blockingDuration: ms - 20, renderStart: performance.now() + ms - 9,
+        scripts: [
+          { duration: 2, invoker: "keydown", sourceFunctionName: "small", sourceURL: "file:///app/ui/library.js", sourceCharPosition: 10, forcedStyleAndLayoutDuration: 0 },
+          { duration: ms - 12, invoker: "TimerHandler:setTimeout", sourceFunctionName: fn, sourceURL: "file:///app/ui/library.js?v=3", sourceCharPosition: 5120, forcedStyleAndLayoutDuration: 12 },
+        ],
+      });
+      const before = sent().length;
+      window.Bus.timing.on = true; // dev mode on: the observer starts
+      ok("dev mode on starts the observer", watchers.length === 1, String(watchers.length));
+      watchers[0].cb({ getEntries: () => [entry(120, "busyForTheLongFrameCheck")] });
+      await wait(1300); // the report goes out about a second after the frame
+      const got = sent().slice(before);
+      ok("a 120 ms frame leaves one long-frame row", got.length === 1 && got[0].duration_ms === 120, JSON.stringify(got));
+      ok("...that names the function that was busy and where", !!got[0] && got[0].culprit === "busyForTheLongFrameCheck (library.js:5120)", got[0] && got[0].culprit);
+      ok("...the scripts longest first, with the forced layout and how long input was blocked",
+        !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.01,
+        JSON.stringify(got[0]));
+      watchers[0].cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
+      await wait(1300);
+      ok("frames that come together go in one report, not one message each", sent().length - before === 4 && (window.__SL_CALLS || []).filter((c) => c.cmd === "long_frames_report").length >= 2, String(sent().length - before));
+      window.Bus.timing.on = false;
+      ok("dev mode off stops the observer", watchers.length === 0, String(watchers.length));
+      window.PerformanceObserver = RealObserver;
+    } catch (e) {
+      window.Bus.timing.on = false;
+      window.PerformanceObserver = RealObserver;
+      results.push({ name: "long frames (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a library walk's notice (#324) ---

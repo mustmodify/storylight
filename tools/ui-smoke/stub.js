@@ -204,6 +204,21 @@ CANNED.dev_queues = {
   ],
 };
 
+// The Efficiency tab's "Long frames" read (devtools timings::long_frames, #762).
+CANNED.dev_long_frames = {
+  count: 3,
+  worst_ms: 130.0,
+  frames: [
+    { at: 1001.0, duration_ms: 130.0, blocking_ms: 118.0, render_ms: 9.0, culprit: "renderCollection (library.js:5120)", scripts: [{ invoker: "TimerHandler:setTimeout", fn: "renderCollection", source: "library.js", pos: 5120, ms: 110.0, forced_ms: 12.0 }] },
+    { at: 1000.0, duration_ms: 80.0, blocking_ms: 66.0, render_ms: 8.0, culprit: "paintGridFlags (library.js:900)", scripts: [{ invoker: "keydown", fn: "paintGridFlags", source: "library.js", pos: 900, ms: 60.0, forced_ms: 0 }] },
+    { at: 1002.0, duration_ms: 60.0, blocking_ms: 50.0, render_ms: 8.0, culprit: "paintGridFlags (library.js:900)", scripts: [] },
+  ],
+  by_culprit: [
+    { culprit: "paintGridFlags (library.js:900)", count: 2, total_ms: 140.0, worst_ms: 80.0 },
+    { culprit: "renderCollection (library.js:5120)", count: 1, total_ms: 130.0, worst_ms: 130.0 },
+  ],
+};
+
 // The dev tab's read (devtools.rs `overview`). A check can set
 // window.__SL_DEV_OVERVIEW = (args) => value | Promise to script the replies.
 CANNED.dev_overview = {
