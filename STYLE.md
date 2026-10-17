@@ -123,6 +123,15 @@ pagination
 | Full-view | the bare photo, an overlay bar | exception (comment in `fullview.js`) |
 | Settings | name row, sections, open section | a tab (#674), in order |
 
+## The change dot (JW, 2026-10-11, #747)
+
+A photo an operation is about to change shows a small accent dot (8 px, with a dark ring so it reads on light and dark photos) in the
+**top-left** corner of its tile until the change lands: "marked for change". The top-right is the flag line, Winnow's number and a
+stack card's count. It slowly pulses, and does not under `prefers-reduced-motion`. A stack's card shows one dot while any of its
+photos is marked. The dot is on the photo's tile wherever it is drawn (the drawer, the frame column, the preview picture). Reuse it:
+`markForChange(paths, by)` before the request, `unmarkForChange(paths)` as each change lands and on any ending (ui/marks.js). Auto fix
+is the first user; a preset applied to a stack or a paste to the selection call the same two functions.
+
 ## Photo borders (JW, 2026-10-04, #719)
 
 One rule for every photo tile (the stack drawer, Winnow, preview-view, the grid's stack cards): the only colours are red

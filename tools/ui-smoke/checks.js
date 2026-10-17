@@ -9995,6 +9995,133 @@
       restoreOpen();
     }
 
+      // --- the "marked for change" dot (#747) -------------------------------------------------------------------
+      // JW, 2026-10-11: "when I select "auto fix" from a stack, the images that are to be fixed should show a dot in corner, call it the
+      // "marked for change" dot (presumably will be used again) that disappears when the operation is done."
+      {
+        const body = document.getElementById("library-body");
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active"), silent: { ...(window.__SL_BUS_SILENT || {}) }, fail: { ...(window.__SL_BUS_FAIL || {}) }, reply: { ...(window.__SL_BUS_REPLY || {}) } };
+        const mark = window.__SL_CALLS.length;
+        const names = "abcdefghij".split("");
+        const paths = names.map((n) => `E:/x/${n}.cr3`);
+        const dots = () => [...document.querySelectorAll(".stack-loupe figure[data-path] > .change-dot")].map((d) => d.parentElement.dataset.path);
+        const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+        const emit = (topic, payload, reply_to) => window.__SL_EMIT("bus://message", { topic, payload, reply_to, origin: "backend" });
+        const reopen = () => {
+          removeLoupe();
+          expandStack(groupings[0], null);
+          const l = document.querySelector(".stack-loupe");
+          l.classList.remove("entering");
+          l.getAnimations().forEach((a) => a.finish());
+          layoutDrawer();
+        };
+        try {
+          views.library.classList.add("active");
+          openCollection = { path: "E:/x", name: "x" };
+          flagMap = {};
+          qualityScores = {};
+          groupings = [{ key: "k1", uuid: "u-k1", count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) }];
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+          window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.auto.run": true }; // the reply is held until the check sends it
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
+          delete window.__SL_BUS_FAIL["develop.auto.run"];
+          reopen();
+          ok("no dot before anything is asked", dots().length === 0 && !document.querySelector(".change-dot"));
+    
+          // Auto fix on a stack: every frame is marked as the request goes out
+          const a0 = autoCalls().length;
+          const run = autoRun(paths, true);
+          ok("Auto fix on a stack marks every frame of it, with the request still pending", autoCalls().length === a0 + 1 && dots().length === names.length, `${dots().length} dots, ${autoCalls().length - a0} requests`);
+          ok("...and a stack card in the column shows a dot while any of its photos is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
+          const dot = document.querySelector(".stack-loupe figure[data-path] > .change-dot");
+          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto fix" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
+          ok("...and it pulses, slowly", getComputedStyle(dot).animationName === "change-pulse" && parseFloat(getComputedStyle(dot).animationDuration) >= 1);
+          ok("...and a rule turns the animation off under prefers-reduced-motion", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.conditionText || r.media.mediaText) && [...r.cssRules].some((x) => /\.change-dot/.test(x.selectorText) && x.style.animationName === "none")); } catch (e) { return false; } }));
+    
+          // sizes and levels while it is pending
+          loupeSize = "l";
+          layoutDrawer();
+          ok("an S to L change while it is pending keeps every dot", dots().length === names.length, String(dots().length));
+          loupeSize = "s";
+          layoutDrawer();
+          previewViewOpen(paths[3], groupings[0]);
+          layoutDrawer();
+          ok("the move to level 3 keeps them, on the frame column and on the picture", dots().length === names.length && !!document.querySelector("#preview-view .pv-photo > .change-dot"), `${dots().length}; picture ${!!document.querySelector("#preview-view .pv-photo > .change-dot")}`);
+          previewViewClose();
+          layoutDrawer();
+    
+          // each photo's change lands: its dot goes
+          emit("develop.changed", { path: paths[0] });
+          emit("develop.changed", { path: paths[4] });
+          emit("develop.changed", { path: paths[9] });
+          await wait(20);
+          ok("each photo's dot goes when its edit lands, and the others stay", dots().length === 7 && !dots().includes(paths[0]) && !dots().includes(paths[4]) && !dots().includes(paths[9]), `${dots().length}`);
+          ok("...the stack card keeps its dot while any frame is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
+          // the reply: all done, none stays
+          const id = autoCalls()[a0].args.id;
+          emit("develop.auto.run/done", { auto: true }, id);
+          await run;
+          ok("the reply ends the rest: no dot remains, on the frames or the card", dots().length === 0 && !document.querySelector(".change-dot"), `${dots().length}`);
+    
+          // selected photos: only those
+          const a1 = autoCalls().length;
+          const run2 = autoRun([paths[1], paths[3]], false);
+          ok("Auto fix on selected photos marks only those", autoCalls().length === a1 + 1 && JSON.stringify(dots().sort()) === JSON.stringify([paths[1], paths[3]].sort()), dots().join(","));
+          emit("develop.auto.run/done", { auto: true }, autoCalls()[a1].args.id);
+          await run2;
+          ok("...and they are gone after the reply", dots().length === 0);
+    
+          // a failed run: no dots left
+          window.__SL_BUS_SILENT["develop.auto.run"] = false;
+          window.__SL_BUS_FAIL["develop.auto.run"] = "Not applied: no";
+          const failed = await autoRun(paths, true);
+          await wait(20);
+          ok("a failed run leaves no dots", failed === false && dots().length === 0 && !document.querySelector(".change-dot"), `${failed} ${dots().length}`);
+          delete window.__SL_BUS_FAIL["develop.auto.run"];
+    
+          // a run that becomes a task: the dots stay until the task ends
+          window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "develop.auto.run": { task: 4242, photos: names.length } };
+          await autoRun(paths, true);
+          await wait(20);
+          ok("a run that becomes a task keeps the dots while it runs", dots().length === names.length, String(dots().length));
+          emit("task/done", { id: 4242, detail: "Auto applied to 10 photos" });
+          await wait(20);
+          ok("...and drops them all when the task is done", dots().length === 0, String(dots().length));
+          await autoRun(paths, true);
+          await wait(20);
+          emit("task/error", { id: 4242, detail: "cancelled" });
+          await wait(20);
+          ok("...or when it is cancelled", dots().length === 0, String(dots().length));
+    
+          // the helper is the shared one: another operation uses it with no change
+          markForChange([paths[2]], "Preset Moody");
+          ok("another operation marks through the same two functions, under its own name", dots().length === 1 && document.querySelector(".stack-loupe figure[data-path] > .change-dot").title === "Marked for change: Preset Moody");
+          unmarkForChange([paths[2]]);
+          ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
+          reopen();
+          markForChange([paths[5]], "Auto fix");
+          removeLoupe();
+          reopen();
+          ok("a stack opened again, or switched back to, shows the dots of a run still pending", dots().length === 1 && dots()[0] === paths[5], dots().join(","));
+          unmarkForChange([paths[5]]);
+        } catch (e) {
+          results.push({ name: "marked for change (threw)", pass: false, detail: String((e && e.stack) || e) });
+        } finally {
+          changeMarks.clear();
+          window.__SL_CALLS.splice(mark);
+          window.__SL_BUS_SILENT = saved.silent;
+          window.__SL_BUS_FAIL = saved.fail;
+          window.__SL_BUS_REPLY = saved.reply;
+          if (previewViewIsOpen()) previewViewClose();
+          removeLoupe();
+          loupeSize = saved.size;
+          body.innerHTML = saved.html;
+          openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; qualityScores = saved.qualityScores;
+          views.library.classList.toggle("active", saved.wasActive);
+        }
+      }
+    
     // A slider drag that starts in the gap and ends after the reply: the undo
     // entry's "before" must be the stored edit, not the defaults.
     try {

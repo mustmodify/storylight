@@ -447,6 +447,7 @@ function previewViewShow(path) {
   pic.src = renderedSrc(path);
   el.querySelector(".pv-name").textContent = frameNameOf(path);
   pvThumbAspect = 0;
+  paintChangeDots(); // the picture carries the "marked for change" dot of the photo it shows (#747)
   pvFlagMenuClose();
   pvCaptionShow(path);
   pvDetailsShow(path);

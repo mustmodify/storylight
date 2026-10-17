@@ -809,6 +809,17 @@
     .grouping { }
     /* A selected stack card is gold, 1px with a 1px gap (#719); the open one, the active card, 2px. */
     .grouping.selected .stack { outline: 1px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+    /* "Marked for change" (#747): the top-left corner of the photo; the top-right is the flag line, Winnow's number and a stack's count.
+       A dark ring so it reads on light and dark photos; a slow pulse, none when the user asks for less motion. */
+    .change-dot {
+      position: absolute; left: calc(6px + var(--pb-x, 0px)); top: calc(6px + var(--pb-y, 0px)); width: 8px; height: 8px; border-radius: 50%;
+      background: var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.75); pointer-events: none; z-index: 6;
+      animation: change-pulse 1.8s ease-in-out infinite;
+    }
+    .stack > .change-dot { left: 6px; top: 6px; z-index: 12; }
+    .preview-view .pv-photo > .change-dot { left: 10px; top: 10px; }
+    @keyframes change-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .change-dot { animation: none; } }
     .stack {
       position: relative; width: 100%; aspect-ratio: 1; cursor: grab; touch-action: none;
       perspective: 700px;
@@ -2148,6 +2159,7 @@
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>
+  <script src="./marks.js"></script>
   <script src="./hdr.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>

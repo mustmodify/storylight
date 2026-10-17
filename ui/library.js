@@ -3642,6 +3642,7 @@ function layoutDrawer() {
 function fitDrawerTiles(grid) {
   paintStandins(grid.closest(".stack-loupe") || document);
   paintStale(grid.closest(".stack-loupe") || document);
+  paintChangeDots(); // after every layout: a size change, a switch and level 3 keep the "marked for change" dots (#747)
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
@@ -4301,6 +4302,7 @@ function paintGridFlags() {
   paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
   paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
+  paintChangeDots(); // and a stack's card shows the "marked for change" dot while any of its photos is marked (#747)
   // What the grid shows is derived from the flags: when a flag (or the filter) changed
   // which frames a tile shows, or which stacks there are, draw the grid again (#591).
   const shown = visibleStacks(groupings, flagFilter);
