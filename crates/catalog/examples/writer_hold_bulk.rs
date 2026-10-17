@@ -107,7 +107,10 @@ fn main() {
     for round in 1..=2 {
         let cat = fresh(round);
         let imgs: Vec<LoadedImage> = (0..n).map(|i| LoadedImage { path: path(i), captured_at: Some(1_700_000_000 + (round * 7 + i) as i64) }).collect();
+        let again = imgs.clone();
         row("load_images (all)", measure(&cat, move |c| c.load_images(&imgs).unwrap()));
+        // A reopen: the same images, nothing changed (#384). The rows are written only when something in them changed.
+        row("load_images again, nothing changed", measure(&cat, move |c| c.load_images(&again).unwrap()));
         let mt: Vec<(String, i64)> = (0..n).map(|i| (path(i), 1_700_000_000 + (round * 5 + i) as i64)).collect();
         row("set_mtimes (all)", measure(&cat, move |c| c.set_mtimes(&mt).unwrap()));
         let ex = exif(round);
@@ -125,6 +128,8 @@ fn main() {
         row(&format!("place_loose ({} files)", loose.len()), measure(&cat, move |c| c.place_loose(DIR, &loose).unwrap()));
         let p = stacks(5);
         row(&format!("replace_draft_stacks ({} stacks of 5)", n / 5), measure(&cat, move |c| c.replace_draft_stacks(DIR, &p).unwrap()));
+        let p = stacks(5);
+        row("replace_draft_stacks again, same stacks", measure(&cat, move |c| c.replace_draft_stacks(DIR, &p).unwrap()));
         cat.replace_draft_stacks(DIR, &[]).unwrap();
         let p = stacks(5);
         row(&format!("add_draft_stacks ({} stacks of 5)", n / 5), measure(&cat, move |c| c.add_draft_stacks(DIR, &p).unwrap()));
