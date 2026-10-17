@@ -1,6 +1,6 @@
 # View state: one JSON of what the screen shows, changed only by named transformations
 
-Status: plan, 2026-10-11 (Tech Lead), for JW's call. JW: "investigate a redux-like reset. I would rather rip off the
+Status: agreed with JW 2026-10-11 ("ok", plus one central, tested home for transformations); lit-html for drawing. JW: "investigate a redux-like reset. I would rather rip off the
 bandaid as early as possible ... I don't need redux. I need 'a json with view state' and 'known transformations'."
 The inventory below was made read-only on main the same day.
 
@@ -103,6 +103,37 @@ data = {                       // mirrors of the catalog, keyed; changed only by
 - Every dispatch goes into an action log in dev mode, with the time the transformation took and the time of the frame it
   was drawn in. It's the same store as the command timings, so it's another row in Efficiency.
 
+### 3.2a One home for every transformation, and every one tested (JW, 2026-10-11)
+
+JW: "I want to make sure there's a central spot for object transformations and we have tests for those."
+
+- Every transformation lives in one folder, `ui/state/`.
+  - `transforms.js` holds the table: one entry per type, the name, and the function.
+  - Long ones go in their own file next to it (`library.js`, `develop.js`, `facts.js`) and are registered in the table.
+  - Nothing else in the UI changes `view` or `data`.
+  - The UI loads `ui/state/` as plain scripts, the same files Node loads in tests. They have no DOM, no bus and no
+    timers, so they run anywhere.
+- Each transformation is pure. It takes (view, data, args) and returns a new { view, data }, copying only what it
+  changes, so an unchanged slice keeps its identity.
+- **Tests:** `node tools/state-test/run.js`, no dependencies, the same style as `tools/ui-smoke/contract.test.js`. It
+  runs in well under a second and is part of the suite that gates landing. It checks four things:
+  - For every registered type: at least one case with given state and args and the expected result. The run fails if a
+    type in the table has no case.
+  - Inputs are deep-frozen in every case, so a transformation that mutates its input fails.
+  - Unchanged slices are the very same object afterwards (identity, not just equal). That's what lets the renderers skip
+    work.
+  - Reconcile's rules each have their own cases: the open stack removed, the cursor's photo removed, selection members
+    removed, an undo that brings a stack back.
+  - Sequences: a case can be a list of actions, such as 20 picks then 10 undo facts, checked against the final state, so
+    "a stack of changes" is tested as a stack.
+- ui-smoke keeps checking the screen. It tests drawing; Node tests the transformations.
+
+### 3.2b Drawing tool: lit-html (JW's ok, 2026-10-11)
+
+The renderers use lit-html, vendored as one file in `ui/vendor/`, with no build step and nothing fetched. It suits our
+text templates: written once, only the parts whose values changed are updated, and keyed lists come from its `repeat`.
+The skip-if-unchanged check per renderer (3.3) is ours either way.
+
 ### 3.3 Drawing: once per frame, from the objects
 
 - `dispatch` marks the frame dirty. One `requestAnimationFrame` runs every renderer with (new, previous).
@@ -165,6 +196,6 @@ Undo lands with the right level and stack every time.
 ## 6. What this does not change
 
 - The core, the bus, the commands, the catalog and history are unchanged; this is the UI's own state.
-- No framework and no library: plain JS, as now.
+- No framework: plain JS plus lit-html (one vendored file) for drawing.
 - The look and behaviour of every screen stays the same; this is plumbing. Any visible change is a bug, caught by the
   existing ui-smoke checks that already pass.
