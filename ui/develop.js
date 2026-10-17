@@ -188,7 +188,7 @@ function isRawPath(path) {
 let lensProfile = null;
 let lensOn = false;
 
-const developState = {};
+const developState = SL.editProxy; // data.edit in the store; this is the old object as a view over it (until VS8)
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
 // The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only

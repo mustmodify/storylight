@@ -7721,7 +7721,7 @@
           const figOf = (n) => drawer().querySelector(`figure[data-file="c0-${n}.cr3"]`);
           const fracOf = (fig) => (R(fig).top - R(scrollEl()).top) / R(scrollEl()).height;
           window.__SL_MOTION = true;
-          const finish = () => document.getAnimations().forEach((a) => a.finish());
+          const finish = () => document.getAnimations().forEach((a) => { if (a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.finish(); }); // a looping animation (a spinner) has no end to finish; real frames start them
           press("Escape"); // level 3 to 2 with c0-30 shown
           await wait(PV_DOUBLE_CLICK_MS + 400);
           await settle();
