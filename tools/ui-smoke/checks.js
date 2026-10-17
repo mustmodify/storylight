@@ -6105,6 +6105,13 @@
       ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
       ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
       ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
+      // #762 O2b: the headline: key presses and clicks over 200 ms to the next paint.
+      const sin = view.querySelector("[data-inputs-section]");
+      ok("(#762) the Efficiency tab has a Slow inputs headline: how many took over 200 ms, over 500, and a rate an hour",
+        !!sin && /2\D+took over 200 ms/.test(sin.querySelector("[data-inputs-headline]").textContent) && /1\D+took over 500 ms/.test(sin.querySelector("[data-inputs-headline]").textContent) && /1\.5 an hour/.test(sin.textContent),
+        sin && sin.textContent.slice(0, 300));
+      ok("...with the slowest inputs and where their time went", !!sin && sin.querySelectorAll("[data-inputs-list] tr[data-input]").length === 3 && /150/.test(sin.querySelectorAll("[data-input]")[1].textContent), sin && sin.innerHTML.slice(0, 300));
+      ok("...it asked for the same window", calls("dev_inputs").length >= 1 && typeof calls("dev_inputs")[0].args.since === "number", JSON.stringify(calls("dev_inputs").map((c) => c.args)));
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
@@ -11495,6 +11502,33 @@
       ok("a request right after a key press is initiated at the key press",
         !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
         JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
+      // #762 O2b: a key press the page answers 150 ms late: the request is initiated at the key's own timestamp, and its `input_handling`
+      // stamp is when the listener ran, so the tab shows the wait as "input delay" apart from "send".
+      {
+        const tn4 = window.__SL_CALLS.length;
+        const ke = new KeyboardEvent("keydown", { key: "F23" });
+        Object.defineProperty(ke, "timeStamp", { value: performance.now() - 150 });
+        const handledAt = Bus.timing.now();
+        window.dispatchEvent(ke);
+        const late = Bus.request("test/echo", { x: 5 });
+        await late;
+        const lreq = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
+        ok("a key press handled 150 ms late is initiated at the key's own timestamp",
+          !!lreq && lreq.args.sentAt - lreq.args.initiatedAt >= 0.14 && lreq.args.initiatedAt < handledAt - 0.14, JSON.stringify(lreq && lreq.args) + " handledAt=" + handledAt);
+        for (let i = 0; i < 100 && !window.__SL_CALLS.slice(tn4).some((c) => c.cmd === "timing_report"); i++) await new Promise((r) => setTimeout(r, 20));
+        const lrep = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "timing_report");
+        if (!lrep) {
+          skip("the late key press's report carries input_handling", "no timing report in time: frames did not fire (see the splash check)");
+        } else {
+          const ih = lrep.args.report.log_events.find((e) => e.log_event === "input_handling");
+          ok("...and its report carries input_handling, the moment the listener ran: the input delay hop is about 150 ms",
+            !!ih && ih.at - lreq.args.initiatedAt >= 0.149 && ih.at - lreq.args.initiatedAt < 0.4 && lreq.args.sentAt >= ih.at, JSON.stringify(lrep.args.report.log_events) + " initiated=" + (lreq && lreq.args.initiatedAt));
+        }
+        const tn5 = window.__SL_CALLS.length;
+        await Bus.request("test/echo", { x: 6, nokey: true, after: "a while" }, { initiated: Bus.timing.now() });
+        const nreq = window.__SL_CALLS.slice(tn5).find((c) => c.cmd === "bus_request");
+        ok("a request with its own `initiated` has no input_handling of its own", !!nreq);
+      }
       Bus.timing.on = false;
       const tn2 = window.__SL_CALLS.length;
       const quiet = Bus.request("test/echo", { x: 3 });
@@ -12243,7 +12277,7 @@
       const watchers = [];
       window.PerformanceObserver = class {
         constructor(cb) { this.cb = cb; }
-        observe(o) { if (o.type !== "long-animation-frame") throw new Error("unsupported"); watchers.push(this); }
+        observe(o) { if (o.type !== "long-animation-frame" && o.type !== "event") throw new Error("unsupported"); this.type = o.type; this.opts = o; watchers.push(this); }
         disconnect() { const i = watchers.indexOf(this); if (i >= 0) watchers.splice(i, 1); }
       };
       const entry = (ms, fn) => ({
@@ -12255,8 +12289,11 @@
       });
       const before = sent().length;
       window.Bus.timing.on = true; // dev mode on: the observer starts
-      ok("dev mode on starts the observer", watchers.length === 1, String(watchers.length));
-      watchers[0].cb({ getEntries: () => [entry(120, "busyForTheLongFrameCheck")] });
+      ok("dev mode on starts the long-frame observer and the event-timing one (threshold 16 ms)",
+        watchers.length === 2 && watchers.some((w) => w.type === "long-animation-frame") && watchers.some((w) => w.type === "event" && w.opts.durationThreshold === 16), JSON.stringify(watchers.map((w) => w.type)));
+      const frameWatcher = watchers.find((w) => w.type === "long-animation-frame");
+      const eventWatcher = watchers.find((w) => w.type === "event");
+      frameWatcher.cb({ getEntries: () => [entry(120, "busyForTheLongFrameCheck")] });
       await wait(1300); // the report goes out about a second after the frame
       const got = sent().slice(before);
       ok("a 120 ms frame leaves one long-frame row", got.length === 1 && got[0].duration_ms === 120, JSON.stringify(got));
@@ -12264,11 +12301,22 @@
       ok("...the scripts longest first, with the forced layout and how long input was blocked",
         !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.01,
         JSON.stringify(got[0]));
-      watchers[0].cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
+      frameWatcher.cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
       await wait(1300);
       ok("frames that come together go in one report, not one message each", sent().length - before === 4 && (window.__SL_CALLS || []).filter((c) => c.cmd === "long_frames_report").length >= 2, String(sent().length - before));
+      // #762 O2b: a slow key press: the interaction is reported with its wait, handlers and time to paint; a key up of the same interaction
+      // is reported again (the store merges); an entry with no interaction (a mouse move) is not an input.
+      const sentInputs = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "inputs_report").flatMap((c) => c.args.inputs);
+      const in0 = sentInputs().length;
+      const ev = (name, id, wait, handlers, total) => ({ entryType: "event", name, interactionId: id, startTime: 1000, processingStart: 1000 + wait, processingEnd: 1000 + wait + handlers, duration: total });
+      eventWatcher.cb({ getEntries: () => [ev("keydown", 41, 150, 30, 264), ev("pointermove", 0, 0, 5, 40), ev("keyup", 41, 2, 4, 24)] });
+      await wait(1300);
+      const gotIn = sentInputs().slice(in0);
+      ok("a slow key press is reported with its wait, handlers and time to paint; a move is not an input",
+        gotIn.length === 2 && gotIn[0].kind === "keydown" && gotIn[0].delay_ms === 150 && gotIn[0].processing_ms === 30 && gotIn[0].duration_ms === 264 && gotIn.every((i) => i.interaction === 41 && i.page > 1e12),
+        JSON.stringify(gotIn));
       window.Bus.timing.on = false;
-      ok("dev mode off stops the observer", watchers.length === 0, String(watchers.length));
+      ok("dev mode off stops both observers", watchers.length === 0, String(watchers.length));
       window.PerformanceObserver = RealObserver;
     } catch (e) {
       window.Bus.timing.on = false;

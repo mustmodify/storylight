@@ -273,6 +273,11 @@ async function devEffRefresh() {
     } catch (e) {
       devEff.frames = null;
     }
+    try {
+      devEff.inputs = await invoke("dev_inputs", { since: devEffSince() });
+    } catch (e) {
+      devEff.inputs = null;
+    }
     if (mine !== devEff.gen) return;
   } catch (e) {
     if (mine !== devEff.gen) return;
@@ -280,6 +285,23 @@ async function devEffRefresh() {
     return;
   }
   renderDevEff();
+}
+
+/// "Slow inputs" (#762 O2b): the headline is how many key presses and clicks took over 200 ms to reach the next paint (web.dev's
+/// INP: good up to 200, poor over 500), then the slowest few with where the time went. The browser reports interactions over 16 ms.
+function renderDevInputs() {
+  const n = devEff.inputs;
+  if (!n) return "";
+  const perHour = n.per_hour_over_200 == null ? "" : `, ${devMs(n.per_hour_over_200)} an hour`;
+  const head = `<p data-inputs-headline><strong>${Number(n.over_200_ms)}</strong> key presses or clicks took over 200 ms to reach the next paint${perHour}; <strong>${Number(n.over_500_ms)}</strong> took over 500 ms (poor). Worst ${devMs(n.worst_ms)} ms.</p>`;
+  const when = (at) => new Date(at * 1000).toLocaleTimeString();
+  const list = n.count
+    ? `<table data-inputs-list><tr><th>Slowest inputs</th><th>Input</th><th>Waited before the handler (ms)</th><th>Handlers (ms)</th><th>To the next paint (ms)</th></tr>${(n.rows || [])
+        .slice(0, 5)
+        .map((x) => `<tr data-input><td>${esc(when(x.at))}</td><td>${esc(x.kind)}</td><td>${devMs(x.delay_ms)}</td><td>${devMs(x.processing_ms)}</td><td>${devMs(x.duration_ms)}</td></tr>`)
+        .join("")}</table>`
+    : `<p class="dev-empty" data-inputs-empty>No input was slow to answer in this window.</p>`;
+  return `<section class="dev-section" data-inputs-section><h3>Slow inputs <small>how long a key press or click took to show</small></h3>${head}${list}</section>`;
 }
 
 /// "Long frames" (#762): the frames the page took over 50 ms to produce, by the script that held them up, then the worst few with
@@ -382,7 +404,7 @@ function renderDevEff() {
         <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
     )
     .join("");
-  host.innerHTML = `${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+  host.innerHTML = `${renderDevInputs()}${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
     <div class="dev-toolbar">
       <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
       <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>

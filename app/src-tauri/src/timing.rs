@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use storylight_bus::{LogEvent, Origin, Timed};
-use storylight_devtools::{CommandRow, LongFrame, QueueSample, StampRow};
+use storylight_devtools::{CommandRow, InputRow, LongFrame, QueueSample, StampRow};
 
 /// A request waits this long for its UI half before it is written without it.
 const UI_HALF_WAIT: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ const KEEP_DAYS: f64 = 30.0;
 /// The log events the UI may report (docs/design/command-timing.md section 3.2); a
 /// name outside this list is ignored, so a typo in the front end cannot grow
 /// the store.
-const UI_LOG_EVENTS: [&str; 4] = ["ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
+const UI_LOG_EVENTS: [&str; 5] = ["input_handling", "ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
 
 /// The UI's half of a request: the front end's log events for it.
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +55,18 @@ pub struct UiLongFrame {
     pub scripts: serde_json::Value,
 }
 
+/// A slow interaction the page reports (#762 O2b), from the browser's Event Timing.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UiInput {
+    pub page: i64,
+    pub interaction: i64,
+    pub at: f64,
+    pub kind: String,
+    pub delay_ms: f64,
+    pub processing_ms: f64,
+    pub duration_ms: f64,
+}
+
 /// The most frames one report may carry and the longest text kept of a frame, so a page gone wrong cannot grow the store.
 const LONG_FRAMES_PER_REPORT: usize = 100;
 const LONG_FRAME_TEXT: usize = 4000;
@@ -64,6 +76,7 @@ enum Msg {
     Ui(UiReport),
     Queues(Vec<QueueSample>),
     LongFrames(Vec<LongFrame>),
+    Inputs(Vec<InputRow>),
 }
 
 /// The sending side. Dev mode off: [`Collector::report`] and [`Collector::ui`]
@@ -115,6 +128,30 @@ impl Collector {
             .collect();
         if !rows.is_empty() {
             let _ = self.tx.lock().map(|tx| tx.send(Msg::LongFrames(rows)));
+        }
+    }
+
+    /// The page's slow interactions (#762 O2b), as they come from the page, at most a report's worth.
+    pub fn inputs(&self, inputs: Vec<UiInput>) {
+        if !self.on.load(Relaxed) {
+            return;
+        }
+        let rows: Vec<InputRow> = inputs
+            .into_iter()
+            .take(LONG_FRAMES_PER_REPORT)
+            .filter(|i| i.at.is_finite() && i.duration_ms.is_finite() && i.duration_ms > 0.0)
+            .map(|i| InputRow {
+                page: i.page,
+                interaction: i.interaction,
+                at: i.at,
+                kind: i.kind.chars().take(40).collect(),
+                delay_ms: i.delay_ms.max(0.0),
+                processing_ms: i.processing_ms.max(0.0),
+                duration_ms: i.duration_ms,
+            })
+            .collect();
+        if !rows.is_empty() {
+            let _ = self.tx.lock().map(|tx| tx.send(Msg::Inputs(rows)));
         }
     }
 
@@ -229,6 +266,7 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
     let mut ready: Vec<CommandRow> = Vec::new();
     let mut queues: Vec<QueueSample> = Vec::new();
     let mut frames: Vec<LongFrame> = Vec::new();
+    let mut inputs: Vec<InputRow> = Vec::new();
     let mut last_flush = Instant::now();
     loop {
         let got = rx.recv_timeout(FLUSH_EVERY);
@@ -238,6 +276,7 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
             Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now)),
             Ok(Msg::Queues(q)) => queues.extend(q),
             Ok(Msg::LongFrames(f)) => frames.extend(f),
+            Ok(Msg::Inputs(i)) => inputs.extend(i),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -246,12 +285,26 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
             flush(&mut ready, &db);
             flush_queues(&mut queues, &db);
             flush_long_frames(&mut frames, &db);
+            flush_inputs(&mut inputs, &db);
             last_flush = now;
         }
     }
     flush(&mut ready, &db);
     flush_queues(&mut queues, &db);
     flush_long_frames(&mut frames, &db);
+    flush_inputs(&mut inputs, &db);
+}
+
+fn flush_inputs(inputs: &mut Vec<InputRow>, db: &impl Fn() -> Option<PathBuf>) {
+    if inputs.is_empty() {
+        return;
+    }
+    if let Some(db) = db() {
+        if let Err(e) = storylight_devtools::write_inputs(&db, inputs) {
+            crate::applog::warn("proc", &format!("slow inputs not written: {e}"));
+        }
+    }
+    inputs.clear();
 }
 
 fn flush_long_frames(frames: &mut Vec<LongFrame>, db: &impl Fn() -> Option<PathBuf>) {
@@ -354,6 +407,14 @@ pub fn long_frames_report(frames: Vec<UiLongFrame>) {
     }
 }
 
+/// The page's slow interactions (#762 O2b), sent by `Bus.timing` with the long frames.
+#[tauri::command(async)]
+pub fn inputs_report(inputs: Vec<UiInput>) {
+    if let Some(c) = COLLECTOR.get() {
+        c.inputs(inputs);
+    }
+}
+
 /// The dev store's file, if dev mode is on.
 fn store_of(cat: &storylight_catalog::Catalog) -> Result<PathBuf, String> {
     let s = crate::devtools::settings(cat);
@@ -394,6 +455,17 @@ pub async fn dev_long_frames(cat: tauri::State<'_, crate::CatalogState>, since: 
     crate::tasks::run_job(timing_job("dev-long-frames", "Reading long frames"), move || {
         let db = store_of(&cat).map_err(anyhow::Error::msg)?;
         storylight_devtools::timings::long_frames(&db, since).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// The page's slow inputs since `since` and the share over 200 ms, for the Efficiency tab's headline; see `storylight_devtools::timings::inputs`.
+#[tauri::command(async)]
+pub async fn dev_inputs(cat: tauri::State<'_, crate::CatalogState>, since: f64) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-inputs", "Reading slow inputs"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::inputs(&db, since).map_err(anyhow::Error::msg)
     })
     .await
 }
@@ -553,6 +625,27 @@ mod tests {
             }
             _ => panic!("expected the long frames"),
         }
+    }
+
+    /// #762 O2b: slow inputs are kept only in dev mode, and the UI may report `input_handling` for a request.
+    #[test]
+    fn slow_inputs_are_sent_only_in_dev_mode_and_the_input_handling_stamp_is_kept() {
+        let (c, rx) = Collector::new();
+        let i = |ms: f64| UiInput { page: 1, interaction: 7, at: 5.0, kind: "keydown".into(), delay_ms: -2.0, processing_ms: 3.0, duration_ms: ms };
+        c.inputs(vec![i(300.0)]);
+        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+        c.set_on(true);
+        c.inputs(vec![i(0.0)]);
+        assert!(rx.try_recv().is_err(), "an input with no length is not an input");
+        c.inputs(vec![i(300.0)]);
+        match rx.try_recv() {
+            Ok(Msg::Inputs(rows)) => assert_eq!((rows.len(), rows[0].delay_ms, rows[0].duration_ms), (1, 0.0, 300.0), "a negative wait is clamped"),
+            _ => panic!("expected the inputs"),
+        }
+        let mut u = ui("a");
+        u.log_events.push(UiLogEvent { log_event: "input_handling".into(), at: 100.15 });
+        let r = row(&timed("a", Origin::Frontend), Some(&u));
+        assert!(r.stamps.iter().any(|s| s.log_event == "input_handling" && s.at == 100.15), "the page's input_handling stamp is stored");
     }
 
     #[test]

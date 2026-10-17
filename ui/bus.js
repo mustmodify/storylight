@@ -73,11 +73,26 @@
   const logEvents = new Map(); // request id -> [{ log_event, at }]
   // The last key press or drop, so a request it caused is stamped from the
   // input and not from the moment the handler got round to sending it.
+  //
+  // The clock starts when the browser made the event (its own timeStamp), not when this listener ran: a page that is
+  // busy answers late, and that wait is the first thing a user feels (#762 O2b). `lastHandledAt` is when this listener
+  // got it, the same moment Event Timing calls processingStart; it becomes the request's `input_handling` stamp, so the
+  // tab shows "input delay" (initiated -> input_handling) apart from "send".
   const INPUT_WINDOW_S = 0.25;
   let lastInputAt = 0;
-  const recentInput = () => (stampNow() - lastInputAt <= INPUT_WINDOW_S ? lastInputAt : 0);
+  let lastHandledAt = 0;
+  const recentInput = () => (stampNow() - lastHandledAt <= INPUT_WINDOW_S ? lastInputAt : 0);
   for (const type of ["keydown", "drop"]) {
-    window.addEventListener(type, () => (lastInputAt = stampNow()), true);
+    window.addEventListener(
+      type,
+      (e) => {
+        const now = stampNow();
+        const born = e && typeof e.timeStamp === "number" && e.timeStamp > 0 ? (performance.timeOrigin + e.timeStamp) / 1000 : now;
+        lastInputAt = Math.min(born, now);
+        lastHandledAt = now;
+      },
+      true
+    );
   }
   const LOG_EVENTS_KEEP_MS = 10000; // a request nobody paints for is forgotten
   let timingOn = false;
@@ -186,9 +201,10 @@
       recordOutgoing(t, payload, id);
       // `opts.initiated`: when the command was decided, if the caller knows. Else
       // the key press or drop that just happened (never a drag's start), else now.
-      const initiatedAt = timingOn ? (opts && opts.initiated) || recentInput() || stampNow() : undefined;
+      const fromInput = timingOn && !(opts && opts.initiated) ? recentInput() : 0;
+      const initiatedAt = timingOn ? (opts && opts.initiated) || fromInput || stampNow() : undefined;
       if (timingOn) {
-        logEvents.set(id, []);
+        logEvents.set(id, fromInput ? [{ log_event: "input_handling", at: lastHandledAt }] : []);
         setTimeout(() => logEvents.delete(id), LOG_EVENTS_KEEP_MS);
       }
       // Listening before the request exists, so even an instant reply is heard.
@@ -254,6 +270,8 @@
   let longObserver = null;
   let longFrames = [];
   let longFlush = 0;
+  let inputObserver = null;
+  let slowInputs = [];
   const fileOf = (u) => String(u || "").split("?")[0].split(/[\\/]/).pop();
   function scriptLabel(s) {
     const fn = s.fn || s.invoker || "(anonymous)";
@@ -289,6 +307,38 @@
     const frames = longFrames;
     longFrames = [];
     if (frames.length) invoke("long_frames_report", { frames }).catch(() => {});
+    const inputs = slowInputs;
+    slowInputs = [];
+    if (inputs.length) invoke("inputs_report", { inputs }).catch(() => {});
+  }
+  // The interactions the browser says were slow to answer (Event Timing, over 16 ms): the wait before the page's handler began,
+  // the handlers, and the whole time to the next paint. A key's down and up share an interactionId; the store keeps the larger
+  // of each number, so reporting both is fine.
+  function inputOf(e) {
+    return {
+      page: Math.round(performance.timeOrigin),
+      interaction: e.interactionId,
+      at: (performance.timeOrigin + e.startTime) / 1000,
+      kind: e.name,
+      delay_ms: e.processingStart - e.startTime,
+      processing_ms: e.processingEnd - e.processingStart,
+      duration_ms: e.duration,
+    };
+  }
+  function startInputs() {
+    if (inputObserver || typeof PerformanceObserver === "undefined") return;
+    try {
+      const o = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          if (e.interactionId > 0 && slowInputs.length < LONG_FRAME_KEEP) slowInputs.push(inputOf(e));
+        }
+        if (slowInputs.length && !longFlush) longFlush = setTimeout(flushLongFrames, LONG_FRAME_FLUSH_MS);
+      });
+      o.observe({ type: "event", durationThreshold: 16, buffered: true });
+      inputObserver = o;
+    } catch (e) {
+      // this browser has no Event Timing
+    }
   }
   function startLongFrames() {
     if (longObserver || typeof PerformanceObserver === "undefined") return;
@@ -312,7 +362,10 @@
   function stopLongFrames() {
     if (longObserver) longObserver.disconnect();
     longObserver = null;
+    if (inputObserver) inputObserver.disconnect();
+    inputObserver = null;
     longFrames = [];
+    slowInputs = [];
     clearTimeout(longFlush);
     longFlush = 0;
   }
@@ -321,8 +374,10 @@
     now: stampNow,
     set on(v) {
       timingOn = !!v;
-      if (timingOn) startLongFrames();
-      else stopLongFrames();
+      if (timingOn) {
+        startLongFrames();
+        startInputs();
+      } else stopLongFrames();
     },
   };
 

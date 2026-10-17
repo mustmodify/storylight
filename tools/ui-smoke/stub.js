@@ -219,6 +219,20 @@ CANNED.dev_long_frames = {
   ],
 };
 
+// The Efficiency tab's "Slow inputs" read (devtools timings::inputs, #762 O2b).
+CANNED.dev_inputs = {
+  count: 3,
+  over_200_ms: 2,
+  over_500_ms: 1,
+  worst_ms: 640.0,
+  per_hour_over_200: 1.5,
+  rows: [
+    { at: 7200.0, kind: "keydown", delay_ms: 20.0, processing_ms: 5.0, duration_ms: 640.0 },
+    { at: 3600.0, kind: "keydown", delay_ms: 150.0, processing_ms: 5.0, duration_ms: 260.0 },
+    { at: 7200.5, kind: "pointerdown", delay_ms: 0.0, processing_ms: 5.0, duration_ms: 80.0 },
+  ],
+};
+
 // The dev tab's read (devtools.rs `overview`). A check can set
 // window.__SL_DEV_OVERVIEW = (args) => value | Promise to script the replies.
 CANNED.dev_overview = {
