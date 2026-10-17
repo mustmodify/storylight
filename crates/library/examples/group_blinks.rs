@@ -26,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
-use storylight_library::rubric::face::{self, EyesCall, MIN_FACE_HEIGHT, MIN_FACE_SCORE};
+use storylight_library::rubric::face::{self, EyesCall, MIN_FACE_SCORE};
 use storylight_library::rubric::{sharpness::SharpnessRamp, Rubric};
 use storylight_library::subjects::{Face, Subjects};
 use storylight_library::{rank_stack, stack_stats_probe, stored_record_probe};
@@ -39,7 +39,8 @@ const W_COLOR: f32 = 0.08;
 /// The faces that count in a frame, and the ones that would count without the
 /// "at least half the largest" rule.
 fn counting(s: &Subjects) -> (Vec<&Face>, usize) {
-    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= MIN_FACE_HEIGHT).collect();
+    let min = face::min_height(s);
+    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= min).collect();
     let tallest = ok.iter().map(|f| f.rect.height()).fold(0.0f32, f32::max);
     let without = ok.len();
     (ok.into_iter().filter(|f| f.rect.height() >= tallest * 0.5).collect(), without)

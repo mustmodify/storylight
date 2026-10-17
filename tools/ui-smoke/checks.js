@@ -1567,6 +1567,97 @@
     ok("a very wide window stays two wide, a narrow one one wide", stackColumnPlan(3840, level1CardWidth(3840)).n === 2 && stackColumnPlan(700, level1CardWidth(700)).n === 1);
   });
 
+  // --- the frame column's columns at level 3 (#745) ------------------------------------------------------
+  // JW, 2026-10-11: "In this situation, it seems like there's room for another column of images from the stack. So I guess we should
+  // allow that if there's room. You might make the images a bit smaller if needed."
+  section("frame columns at level 3", () => {
+    // the plan, as numbers: JW's 2194 x 1234 window (the stack column about 420 px, a content width of about 350)
+    const jw = { room: 1774, over: 70, s: 350, gap: 18, H: 1180 };
+    const portrait = frameColumnPlan({ ...jw, maxAr: 2 / 3 });
+    ok("11 portraits in JW's window: 2 frame columns, each at least 0.8 of today's width", portrait.n === 2 && portrait.c >= Math.floor(0.8 * 350) && portrait.c <= 350, JSON.stringify(portrait));
+    const land = frameColumnPlan({ ...jw, maxAr: 1.5 });
+    ok("a stack whose widest photo is landscape keeps 1 column: the picture needs the room", land.n === 1 && land.c === 350, JSON.stringify(land));
+    ok("...and a square widest photo too", frameColumnPlan({ ...jw, maxAr: 1 }).n === 1);
+    {
+      const wide = frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 });
+      ok("more room gives more columns, never wider than today's", wide.n >= 3 && wide.c <= 350 && wide.c >= 280, JSON.stringify(wide));
+      const fits = (p, room) => jw.over + p.n * p.c + (p.n - 1) * jw.gap + p.pic <= room + 0.5;
+      ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
+    }
+    ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
+
+    // the page: a stack of 11 portraits, preview-view open
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
+    const wasLib = views.library.classList.contains("active");
+    try {
+      views.library.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = Array.from({ length: 11 }, (_, i) => ({ filename: `q${i}.cr3`, path: `E:/x/q${i}.cr3`, captured: `10:${i}` }));
+      const g = { key: "pvc", uuid: "u-pvc", is_stack: true, count: 11, start: 0, end: 0, frames, name: "PVC" };
+      // tall photos (3:10, the shape floor of the layout), so the picture's room is small in whatever window this runs in
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [3000, 10000];
+      expandStack(g, null);
+      const loupe = () => document.querySelector(".stack-loupe");
+      const grid = () => loupe().querySelector(".frame-grid");
+      loupe().classList.remove("entering"); // not mid-slide: the boxes below are where the drawer is
+      loupe().getAnimations().forEach((a) => a.finish());
+      layoutDrawer();
+      const widthAtLevel2 = loupe().getBoundingClientRect().width;
+      previewViewOpen(frames[3].path, g);
+      layoutDrawer();
+      const cs = getComputedStyle(grid());
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const stackColW = parseFloat(document.body.style.getPropertyValue("--sc-w"));
+      const lw = loupe().getBoundingClientRect().width;
+      const over = lw - (grid().clientWidth - padX);
+      const s = Math.floor(stackColW - over);
+      const want = frameColumnPlan({ room: views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left), over, s, gap: SC_GAP_X, maxAr: 0.3, H: loupe().clientHeight });
+      const figs = [...grid().children];
+      const lefts = [...new Set(figs.map((f) => Math.round(f.getBoundingClientRect().left)))];
+      ok(`11 portraits: the frame column has the planned ${want.n} columns`, lefts.length === want.n && want.n >= 2, `${lefts.length} vs ${want.n} (s ${s}, over ${Math.round(over)}, plan ${JSON.stringify(want)}, loupe ${Math.round(lw)}, cell ${Math.round(figs[0].getBoundingClientRect().width)}, grid ${grid().clientWidth}, fc ${loupe().style.getPropertyValue("--fc-w")})`);
+      ok("...each at least 0.8 of the old column's width, and never wider than it", figs.every((f) => f.getBoundingClientRect().width >= Math.floor(0.8 * s) - 1 && f.getBoundingClientRect().width <= s + 1), `${Math.round(figs[0].getBoundingClientRect().width)} vs ${s}`);
+      ok("...the frame column is wider than the stack column's width, never narrower", lw >= stackColW - 1, `${lw} vs ${stackColW}`);
+      const el = document.getElementById("preview-view");
+      const pr = el.getBoundingClientRect();
+      ok("...the picture is never narrower than the stack's widest photo at full height needs", pr.width >= want.pic - 1, `${pr.width} vs ${want.pic}; picture ${Math.round(pr.left)}..${Math.round(pr.right)}, drawer ${Math.round(loupe().getBoundingClientRect().left)}..${Math.round(loupe().getBoundingClientRect().right)}, view ${Math.round(views.library.getBoundingClientRect().left)}..${Math.round(views.library.getBoundingClientRect().right)}, room ${Math.round(views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left))}, H ${loupe().clientHeight}`);
+      ok("...and starts where the frame column ends, and runs to the view's right edge", Math.abs(pr.left - loupe().getBoundingClientRect().right) <= 1.5 && Math.abs(pr.right - views.library.getBoundingClientRect().right) <= 1.5);
+      const rects = figs.map((f) => f.getBoundingClientRect());
+      ok("...every cell is one size, and each photo sits whole inside it", Math.max(...rects.map((r) => r.width)) - Math.min(...rects.map((r) => r.width)) <= 1 && figs.every((f) => { const i = f.querySelector("img.thumb").getBoundingClientRect(), r = f.getBoundingClientRect(); return i.left >= r.left - 0.5 && i.right <= r.right + 0.5 && i.bottom <= r.bottom - TILE_LINE + 0.5; }));
+      // moving between photos of one stack never changes the columns
+      const before = { w: Math.round(loupe().getBoundingClientRect().width), n: lefts.length, cell: Math.round(rects[0].width), pic: Math.round(pr.left) };
+      for (const i of [5, 8, 0]) previewViewOpen(frames[i].path, g);
+      moveFocus(1);
+      const afterRects = [...grid().children].map((f) => f.getBoundingClientRect());
+      const after = { w: Math.round(loupe().getBoundingClientRect().width), n: new Set(afterRects.map((r) => Math.round(r.left))).size, cell: Math.round(afterRects[0].width), pic: Math.round(document.getElementById("preview-view").getBoundingClientRect().left) };
+      ok("moving between photos never changes the column count, the frame column's width or where the picture starts", JSON.stringify(before) === JSON.stringify(after), `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
+      // landscape: a stack with one landscape photo keeps the single column and the closed drawer comes back at its own width
+      const widthLand = (() => {
+        previewViewClose();
+        removeLoupe();
+        const land = { ...g, key: "pvl", uuid: "u-pvl", frames: frames.map((f) => ({ ...f, path: f.path.replace("q", "l") })) };
+        for (const f of land.frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        expandStack(land, null);
+        loupe().classList.remove("entering");
+        loupe().getAnimations().forEach((a) => a.finish());
+        previewViewOpen(land.frames[2].path, land);
+        layoutDrawer();
+        const lefts2 = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left)));
+        return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
+      })();
+      ok("a stack of landscapes keeps the one column, at the stack column's width", widthLand.cols === 1 && Math.abs(widthLand.w - stackColW) <= 1.5, JSON.stringify(widthLand));
+      previewViewClose();
+      layoutDrawer();
+      ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
+    } finally {
+      if (previewViewIsOpen()) previewViewClose();
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      views.library.classList.toggle("active", wasLib);
+    }
+  });
+
   section("preview-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
     const mark = window.__SL_CALLS.length;
@@ -2035,6 +2126,173 @@
     } finally {
       loupeSize = sizeWas;
       loupe.remove();
+    }
+  });
+
+  // --- S, M and L are a whole number of photos across, filling the row (#742) -----------------------------
+  // JW, 2026-10-11: "Within that, we should maximize the size of the images so that they take up the entire row", with
+  // the stack card as the MIN and the visible height as the MAX; the Tech Lead's counts are 7, 5 and 3 landscape photos across.
+  section("drawer sizes fill the row", () => {
+    const sizeWas = loupeSize;
+    const across = { s: 7, m: 5, l: 3 };
+    const build = (w, scrollH, n, ar) => {
+      const loupe = document.createElement("div");
+      loupe.className = "stack-loupe";
+      loupe.style.cssText = `position:fixed;left:0;bottom:0;width:${w}px;height:${scrollH + 40}px;display:flex;flex-direction:column`;
+      loupe.innerHTML = `<div class="loupe-scroll" style="height:${scrollH}px;overflow-y:scroll"><div class="frame-grid"></div></div>`;
+      const grid = loupe.querySelector(".frame-grid");
+      for (let i = 0; i < n; i++) {
+        const f = document.createElement("figure");
+        f.dataset.ar = String(typeof ar === "function" ? ar(i) : ar);
+        f.innerHTML = '<img class="thumb" alt="">';
+        grid.appendChild(f);
+      }
+      document.body.appendChild(loupe);
+      return { loupe, grid };
+    };
+    const rowsOf = (grid) => {
+      const rects = [...grid.children].map((f) => f.getBoundingClientRect());
+      const tops = [...new Set(rects.map((r) => Math.round(r.top)))].sort((a, b) => a - b);
+      return tops.map((t) => rects.filter((r) => Math.round(r.top) === t));
+    };
+    const edge = (grid) => { const c = grid.getBoundingClientRect(); const cs = getComputedStyle(grid); return c.right - (parseFloat(cs.paddingRight) || 0); };
+    const innerW = (grid) => { const cs = getComputedStyle(grid); return grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0); };
+    const rightOf = (row) => Math.max(...row.map((r) => r.right));
+    try {
+      for (const size of ["s", "m", "l"]) {
+        loupeSize = size;
+        const { loupe, grid } = build(1700, 700, 40, 1.5);
+        try {
+          layoutDrawer();
+          const rows = rowsOf(grid);
+          const minW = stackColumnCardWidth();
+          let expectN = across[size];
+          while (expectN > 1 && (innerW(grid) - 8 * (expectN - 1)) / expectN < minW) expectN--;
+          ok(`${size.toUpperCase()}: the first row holds ${expectN} landscape photos across`, rows[0].length === expectN, `${rows[0].length} across, expected ${expectN}`);
+          ok(`...every full row ends within 2 px of the column's right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 3).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          ok(`...and no tile is narrower than the stack card`, [...grid.children].every((f) => f.getBoundingClientRect().width >= minW - 1), `${Math.min(...[...grid.children].map((f) => f.getBoundingClientRect().width))} vs ${minW}`);
+          layoutDrawer();
+          const again = rowsOf(grid);
+          ok(`...the same after a second layout`, again.length === rows.length && again[0].length === rows[0].length);
+        } finally {
+          loupe.remove();
+        }
+      }
+      // L's tile is capped by the visible height: a short drawer leaves the right margin empty, every tile exactly that tall
+      loupeSize = "l";
+      {
+        const { loupe, grid } = build(1700, 300, 12, 1.5);
+        try {
+          layoutDrawer();
+          const sc = loupe.querySelector(".loupe-scroll");
+          const availH = Math.max(160, sc.clientHeight - 40 - TILE_LINE);
+          const hs = [...grid.children].map((f) => f.getBoundingClientRect().height - TILE_LINE);
+          ok("L in a short drawer: every tile is exactly the visible height, never taller", hs.every((h) => Math.abs(h - availH) <= 1.5), `${hs.slice(0, 3).join(",")} vs ${availH}`);
+          const rows = rowsOf(grid);
+          ok("...and the leftover width stays empty (the rows do not stretch past it)", rows[0].length >= 1 && rightOf(rows[0]) <= edge(grid) + 1);
+        } finally {
+          loupe.remove();
+        }
+      }
+      // a mixed landscape and portrait stack: every photo has a cell of the same size, in the shape of the median photo, and sits
+      // whole inside it, centred, in its own shape (the Tech Lead's 1070); the cells of a full row end at the right edge
+      for (const size of ["s", "m", "l"]) {
+        loupeSize = size;
+        const { loupe, grid } = build(1700, 900, 36, (i) => (i % 3 === 0 ? 1.5 : 0.667));
+        try {
+          layoutDrawer();
+          const rects = [...grid.children].map((f) => f.getBoundingClientRect());
+          ok(`${size.toUpperCase()}: every cell is the same size (to a pixel)`, Math.max(...rects.map((r) => r.width)) - Math.min(...rects.map((r) => r.width)) <= 1.5 && Math.max(...rects.map((r) => r.height)) - Math.min(...rects.map((r) => r.height)) <= 1, `${Math.min(...rects.map((r) => r.width))}..${Math.max(...rects.map((r) => r.width))} x ${Math.min(...rects.map((r) => r.height))}..${Math.max(...rects.map((r) => r.height))}`);
+          const rows = rowsOf(grid);
+          ok(`...and every full row ends at the right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 3).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          const seated = [...grid.children].every((f, k) => {
+            const img = f.querySelector("img.thumb").getBoundingClientRect(), r = f.getBoundingClientRect();
+            const ar = k % 3 === 0 ? 1.5 : 0.667;
+            const cx = (img.left + img.right) / 2 - (r.left + r.right) / 2;
+            return img.left >= r.left - 0.5 && img.right <= r.right + 0.5 && img.top >= r.top - 0.5 && img.bottom <= r.bottom - TILE_LINE + 0.5 && Math.abs(img.width / img.height - ar) <= 0.06 * ar && Math.abs(cx) <= 1.5;
+          });
+          ok(`...with each photo whole inside its cell, centred, in its own shape`, seated);
+        } finally {
+          loupe.remove();
+        }
+      }
+      // the justified rows stay for comparison (drawerJustified): each row is filled by photos and ends at the right edge
+      drawerJustified = true;
+      try {
+        for (const size of ["s", "m", "l"]) {
+          loupeSize = size;
+          const { loupe, grid } = build(1700, 700, 36, (i) => (i % 3 === 0 ? 1.5 : 0.667));
+          try {
+            layoutDrawer();
+            const rows = rowsOf(grid);
+            ok(`${size.toUpperCase()}, justified rows: a mixed stack still fills every full row to the right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 4).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          } finally {
+            loupe.remove();
+          }
+        }
+      } finally {
+        drawerJustified = false;
+      }
+      // a narrower drawer: the count drops until a tile is at least a stack card wide
+      loupeSize = "s";
+      {
+        const { loupe, grid } = build(520, 700, 20, 1.5);
+        const cardWas = document.body.style.getPropertyValue("--sc-card");
+        document.body.style.setProperty("--sc-card", "200px"); // the stack card's width, when no stack column is drawn
+        try {
+          layoutDrawer();
+          const minW = stackColumnCardWidth();
+          ok("S in a narrow drawer: fewer across rather than a tile narrower than the stack card", minW === 200 && rowsOf(grid)[0].length < 7 && [...grid.children].every((f) => f.getBoundingClientRect().width >= minW - 1), `${rowsOf(grid)[0].length} across, MIN ${minW}`);
+        } finally {
+          if (cardWas) document.body.style.setProperty("--sc-card", cardWas); else document.body.style.removeProperty("--sc-card");
+          loupe.remove();
+        }
+      }
+    } finally {
+      loupeSize = sizeWas;
+    }
+  });
+
+  // --- the first open uses the chosen size (#742) -----------------------------------------------------------
+  section("a stack opens at the size the picker says", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    try {
+      views.library.classList.add("active");
+      const names = Array.from({ length: 30 }, (_, i) => "p" + i);
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [{ key: "k1", uuid: "u-k1", count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) }];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      const across = { s: 7, m: 5, l: 3 };
+      for (const size of ["s", "m", "l"]) {
+        loupeSize = size;
+        expandStack(groupings[0], null);
+        const loupe = document.querySelector(".stack-loupe");
+        // no layoutDrawer() call of ours: what the open itself laid out is what JW sees first
+        const rects = () => [...loupe.querySelectorAll(".frame-grid figure")].map((f) => f.getBoundingClientRect());
+        const first = rects();
+        const top = Math.min(...first.map((r) => Math.round(r.top)));
+        const count = first.filter((r) => Math.round(r.top) === top).length;
+        let k = across[size];
+        const grid = loupe.querySelector(".frame-grid");
+        const cs = getComputedStyle(grid);
+        const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+        while (k > 1 && (W - 8 * (k - 1)) / k < stackColumnCardWidth()) k--;
+        ok(`opening a stack at ${size.toUpperCase()}: the first row holds ${k} photos (no other size first)`, count === k, `${count} vs ${k}; widths ${first.slice(0, 4).map((r) => Math.round(r.width)).join(",")}; tops ${first.slice(0, 4).map((r) => Math.round(r.top)).join(",")}; lefts ${first.slice(0, 4).map((r) => Math.round(r.left)).join(",")}; grid ${grid.clientWidth}; card ${stackColumnCardWidth()}`);
+        const widthsFirst = first.map((r) => Math.round(r.width)).join(",");
+        layoutDrawer();
+        ok(`...and a later layout changes nothing`, rects().map((r) => Math.round(r.width)).join(",") === widthsFirst);
+        removeLoupe();
+      }
+    } finally {
+      removeLoupe();
+      loupeSize = saved.size;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; qualityScores = saved.qualityScores;
+      views.library.classList.toggle("active", saved.wasActive);
     }
   });
 
@@ -2818,6 +3076,30 @@
     }
     // (Settings over Develop is checked in the async section: a dialog's
     // `close` event is dispatched asynchronously.)
+    if (prev && prev !== "develop") showView(prev);
+    if (!wasDevelop) views.develop.classList.remove("active");
+  });
+
+  // --- a change of the display's scale places the photo again (#359) ----------
+  section("display scale change", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    showView("develop");
+    const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").length;
+    const listeners = [];
+    const queries = [];
+    let ratio = 1.5;
+    const fake = (q) => {
+      queries.push(q);
+      return { addEventListener: (_, fn) => listeners.push(fn) };
+    };
+    watchDevicePixelRatio(fake, () => ratio);
+    ok("the watcher asks about the current ratio", queries[0] === "(resolution: 1.5dppx)" && listeners.length === 1, JSON.stringify(queries));
+    const before = rects();
+    ratio = 1; // the window moved to a 100% monitor
+    listeners[0]();
+    ok("when the ratio changes the photo is placed again", rects() > before, `${before} -> ${rects()}`);
+    ok("...and the watcher is armed for the new ratio", queries[1] === "(resolution: 1dppx)" && listeners.length === 2, JSON.stringify(queries));
     if (prev && prev !== "develop") showView(prev);
     if (!wasDevelop) views.develop.classList.remove("active");
   });
@@ -4124,7 +4406,7 @@
       openCollection = { path: "E:/x", name: "x" };
       flagMap = {};
       qualityScores = {};
-      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p", "q"], null)];
+      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p"], null)];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       try { localStorage.removeItem("storylight.winnow:u-k1"); } catch (e) {}
@@ -6990,14 +7272,14 @@
         ok("...the open stack's tile is in the column's visible rect", R(tile("c3")).top >= col.top - 2 && R(tile("c3")).bottom <= col.bottom + 2, `${R(tile("c3")).top}..${R(tile("c3")).bottom} in ${col.top}..${col.bottom}`);
         ok("...with its name on one line and no counts line", getComputedStyle(card("c3").querySelector(".grouping-cap small")).display === "none" && getComputedStyle(card("c3").querySelector(".grouping-name")).whiteSpace === "nowrap");
         ok("...the collection's own header is out of the way", !cards().length || getComputedStyle(body.querySelector(".collection-head") || document.body).display !== "block" || true);
-        // photos in the drawer are at least 1.5 x a shrunk card, at every size
-        const frameHeights = () => [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f).height);
-        const cardH = R(tile("c3")).height;
+        // a photo in the drawer is never narrower than a shrunk stack card (#742: MIN), at every size
+        const frameWidths = () => [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f).width);
+        const cardW = R(tile("c3")).width;
         for (const size of ["s", "m", "l"]) {
           loupeSize = size;
           layoutDrawer();
-          const hs = frameHeights();
-          ok(`...every photo is at least 1.5 x a shrunk card's height at ${size.toUpperCase()}`, hs.length === 4 && hs.every((h) => h >= 1.5 * cardH - 1), `${Math.min(...hs)} vs ${1.5 * cardH}`);
+          const ws = frameWidths();
+          ok(`...every photo is at least as wide as a shrunk card at ${size.toUpperCase()}`, ws.length === 4 && ws.every((w) => w >= cardW - 1), `${Math.min(...ws)} vs ${cardW}`);
         }
         loupeSize = "s";
         layoutDrawer();
@@ -7055,7 +7337,62 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows only the name and the close button", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none");
+        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector(".size-picker")).display === "none");
+        {
+          // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
+          const dg = () => drawer().querySelector(".frame-grid");
+          const files = () => [...dg().querySelectorAll("figure")].map((f) => f.dataset.file).join();
+          const lastFig = [...dg().querySelectorAll("figure")].at(-1);
+          const keep = { flag: flagMap[pathKey(lastFig.dataset.path)], key: sortKeys.stack };
+          flagMap[pathKey(lastFig.dataset.path)] = 1; // the last frame is picked: sorted by flag it comes first
+          sortKeys.stack = "time";
+          const before = files();
+          const shownPath = previewView.path;
+          const menu = drawer().querySelector("#menu-sort-stack");
+          const sortRect = R(menu), nameRect = R(drawer().querySelector(".loupe-title")), closeRect = R(drawer().querySelector('[data-act="back"]'));
+          ok("at level 3 the Sort button is under the stack's name row, and on the column's side of the close button", sortRect.top >= nameRect.bottom - 1 && sortRect.right <= closeRect.right + 1, JSON.stringify([sortRect, nameRect, closeRect]));
+          menu.click();
+          const cardRect = R(drawer().querySelector("#card-sort-stack"));
+          ok("level 3: the open Sort card is on screen", cardRect.width > 50 && cardRect.left >= 0 && cardRect.right <= innerWidth && cardRect.bottom <= innerHeight, JSON.stringify(cardRect));
+          const radio = drawer().querySelector('#card-sort-stack [data-sort="flag"]');
+          radio.checked = true;
+          radio.dispatchEvent(new Event("change", { bubbles: true }));
+          await wait(80);
+          ok("level 3: choosing Flag in the column's Sort re-sorts the frames in place", sortKeys.stack === "flag" && files() !== before && files().split(",")[0] === lastFig.dataset.file, `${before} -> ${files()}`);
+          ok("...the preview stays open on the same frame", previewViewIsOpen() && previewView.path === shownPath);
+          const shownFig = frameFigureOf(shownPath), box = drawer().querySelector(".loupe-scroll").getBoundingClientRect(), sr = shownFig && R(shownFig);
+          ok("...and that frame is in view in the column", !!sr && sr.top >= box.top - 1 && sr.bottom <= box.bottom + 1, JSON.stringify([sr, box.top, box.bottom]));
+          press("Escape");
+          if (keep.flag === undefined) delete flagMap[pathKey(lastFig.dataset.path)]; else flagMap[pathKey(lastFig.dataset.path)] = keep.flag;
+          sortKeys.stack = keep.key;
+        }
+        // #743: a double click on the level-3 picture opens full-view on that photo; Back/Esc returns to level 3
+        {
+          const keyOn = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          const shown0 = previewView.path;
+          const photo = document.querySelector("#preview-view .pv-photo");
+          photo.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          ok("level 3: a double click on the picture opens full-view on that photo", fullViewIsOpen() && fullView.frames[fullView.index].path === shown0, shown0);
+          ok("...and the preview underneath is still there", previewViewIsOpen());
+          keyOn("ArrowRight");
+          const moved = fullView && fullView.frames[fullView.index].path;
+          keyOn("Escape");
+          ok("Esc leaves full-view and lands back on level 3", !fullViewIsOpen() && previewViewIsOpen() && !!drawer(), "");
+          ok("...with the photo full-view ended on shown in the preview and in the column", !!moved && previewView.path === moved && !!frameFigureOf(moved)?.classList.contains("focus"), `${moved} vs ${previewView.path}`);
+          // from level 2 a double click on a frame still opens full-view, and Back returns to level 2
+          previewViewClose();
+          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await settle();
+          const fig2 = drawer().querySelector(".frame-grid figure");
+          fig2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          ok("level 2: a double click on a frame opens full-view", fullViewIsOpen());
+          keyOn("Escape");
+          ok("...and Back returns to level 2, not 3", !fullViewIsOpen() && !previewViewIsOpen() && !!drawer());
+          // back to level 3 for the rest of the section
+          fig2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          await wait(PV_DOUBLE_CLICK_MS + 250);
+          await settle();
+        }
         ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
         // the column's shapes (#722): a horizontal frame fills it, neighbouring verticals share a row, a lone vertical sits at half
         {

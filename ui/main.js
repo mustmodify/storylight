@@ -1856,6 +1856,23 @@ function syncViewportRect() {
 }
 new ResizeObserver(syncViewportRect).observe(viewportEl);
 
+// Moving the window to a monitor of another scale changes `devicePixelRatio` but not #viewport's size in CSS pixels, so
+// the observer above stays quiet and the native photo window would keep its old pixel size and place (#359). The
+// ratio's media query changes when the ratio does; the photo is placed again, and the query armed for the new ratio.
+// `media` is `matchMedia`, passed so a check can stand in for the display.
+function watchDevicePixelRatio(media = matchMedia, ratio = () => devicePixelRatio) {
+  const query = media(`(resolution: ${ratio()}dppx)`);
+  query.addEventListener(
+    "change",
+    () => {
+      syncViewportRect();
+      watchDevicePixelRatio(media, ratio);
+    },
+    { once: true }
+  );
+}
+watchDevicePixelRatio();
+
 // The Develop photo is a native Win32 window composited ABOVE the webview, so no
 // DOM overlay's z-index can sit on top of it (docs/app.md "traps"). A top-bar
 // dropdown (the Tasks panel) that extends over the viewport rectangle is clipped

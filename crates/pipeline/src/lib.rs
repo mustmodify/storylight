@@ -582,6 +582,33 @@ fn is_bayer_2x2(cfa: &rawler::CFA) -> bool {
     count == [1, 2, 1] && (0..48).all(|r| (0..48).all(|c| cfa.color_at(r, c) == cfa.color_at(r % 2, c % 2)))
 }
 
+/// Refuse a raw this build cannot demosaic correctly, with a message that says why (#426). The working image
+/// collapses 2x2 quads that hold one red, two green and one blue; on an X-Trans (6x6), four-colour or monochrome
+/// sensor that is a wrong picture at every zoom, so none is made. (The camera's embedded preview still shows in the
+/// Library; only the Develop decode is refused.)
+fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA) -> Result<()> {
+    if cpp != 1 {
+        return Err(anyhow!("unsupported raw layout: {cpp} components per pixel (expected a Bayer mosaic)"));
+    }
+    if !is_bayer_2x2(cfa) {
+        let what = if cfa.width == 0 {
+            "a monochrome or colour-filter-less"
+        } else if !cfa.is_rgb() {
+            "a four-colour"
+        } else if cfa.width == 6 && cfa.height == 6 {
+            "an X-Trans"
+        } else {
+            "a non-Bayer"
+        };
+        return Err(anyhow!(
+            "this camera's sensor isn't supported yet: this is {what} raw ({}x{} colour pattern), and Storylight can only develop plain Bayer sensors for now",
+            cfa.width,
+            cfa.height
+        ));
+    }
+    Ok(())
+}
+
 fn contains(outer: [u32; 4], inner: [u32; 4]) -> bool {
     outer[0] <= inner[0]
         && outer[1] <= inner[1]
@@ -3029,18 +3056,10 @@ impl Viewport {
         let t = Instant::now();
         // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
         // a multi-GB allocation that ABORTS the process (uncatchable) — refuse any
-        // file that isn't a recognizable raw container up front. A real raw starts
-        // with a TIFF byte-order mark ("II"/"MM": CR2 etc.) or an ISO-BMFF "ftyp"
-        // box (CR3). (#127 poison file: a zeroed-header .CR2 tried a 48 GiB alloc.)
-        {
-            let mut hdr = [0u8; 16];
-            let ok = std::fs::File::open(path)
-                .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
-                .map(|n| n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
-                .unwrap_or(false);
-            if !ok {
-                anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
-            }
+        // file that isn't a recognizable raw container up front (#127 poison file: a
+        // zeroed-header .CR2 tried a 48 GiB alloc). The check is ingest's, one for all.
+        if !storylight_ingest::looks_like_raw(path) {
+            anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
         }
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
         // real EXIF orientation lives in the decoder's metadata, so read it the
@@ -3072,13 +3091,9 @@ impl Viewport {
         cancel.check()?;
 
         // The compute pass reads a single-component Bayer mosaic; a linear-DNG
-        // style RGB raw (cpp > 1) would demosaic to garbage.
-        if raw.cpp != 1 {
-            return Err(anyhow!(
-                "unsupported raw layout: {} components per pixel (expected a Bayer mosaic)",
-                raw.cpp
-            ));
-        }
+        // style RGB raw (cpp > 1) would demosaic to garbage, and so would a sensor
+        // whose pattern is not a plain 2x2 Bayer one.
+        check_supported_sensor(raw.cpp, &raw.camera.cfa)?;
 
         // The picture, not the whole sensor: its masked optical-black border (about
         // 160 columns and 122 rows on an R5) is cropped away before anything reads
@@ -8154,6 +8169,22 @@ mod tests {
         assert!(!is_bayer_2x2(&rawler::CFA::new("")), "monochrome / no CFA");
     }
 
+    /// #426: a raw with a sensor this build cannot demosaic is refused with a message that names why, not
+    /// developed into a wrong picture; every Bayer order is still accepted.
+    #[test]
+    fn a_sensor_that_is_not_plain_bayer_is_refused_with_its_reason() {
+        for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+            assert!(check_supported_sensor(1, &rawler::CFA::new(pat)).is_ok(), "{pat}");
+        }
+        let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
+        let why = |cpp: usize, pat: &str| check_supported_sensor(cpp, &rawler::CFA::new(pat)).unwrap_err().to_string();
+        let x = why(1, xtrans);
+        assert!(x.contains("isn't supported yet") && x.contains("X-Trans") && x.contains("6x6"), "{x}");
+        assert!(why(1, "RGBE").contains("four-colour"));
+        assert!(why(1, "").contains("monochrome"));
+        assert!(why(3, "RGGB").contains("3 components"), "a linear-RGB raw is still refused");
+    }
+
     /// The GPU shader must reconstruct blown highlights exactly like the CPU: a
     /// fully-clipped quad (a blown neutral) comes back grey — never the magenta a
     /// per-channel WB would leave — and matches `reconstruct_highlights` to f16.
@@ -8325,16 +8356,17 @@ mod tests {
         }
     }
 
-    /// The same parity check, but through an Adobe profile — matrix, hue/sat
+    /// The same parity check, but through every Adobe profile installed for the test raw's camera: matrix, hue/sat
     /// map, tone curve and look table, all reimplemented in WGSL.
     ///
     /// This is the one that matters. The shader duplicates several hundred
     /// lines of colour maths (HSV round trip, trilinear over a 3D grid, a
     /// binary search along the tone curve), and every one of those is a place
     /// the two paths can quietly disagree. A mismatch here means slcli and the
-    /// viewport render the same photo differently.
+    /// viewport render the same photo differently. Adobe Standard has no tone curve, so the Camera Matching
+    /// profiles are the ones that cover `curve_at` (#363): the test fails if none of the profiles checked has one.
     #[test]
-    fn gpu_matches_cpu_through_an_adobe_profile() {
+    fn gpu_matches_cpu_through_every_adobe_profile() {
         let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
             eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
             return;
@@ -8347,42 +8379,47 @@ mod tests {
         crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let profiles = dcp::for_camera(&model);
-        let Some(p) = profiles.get("Adobe Standard").or_else(|| profiles.values().next()) else {
+        if profiles.is_empty() {
             eprintln!("skipping: no Adobe profile installed for {model}");
             return;
-        };
-        let d = dcp::read(p).expect("parse profile");
-        let Some(profile) = color::ColorProfile::from_dcp(&d, 0) else {
-            eprintln!("skipping: profile has no forward matrix");
-            return;
-        };
-        assert!(profile.look.is_some(), "an Adobe profile must carry its look");
-
-        let (cpu_rgb, w, h) = demosaic_half_with(&raw, &profile).expect("cpu demosaic");
-        let data: &[u16] = match &raw.data {
-            rawler::RawImageData::Integer(d) => &d[..],
-            rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
-        };
-        let (look, _) = pack_look(&profile);
-        let uniform = demosaic_uniform(&raw, w, h, &profile);
-        let gpu =
-            run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
-
-        let mut worst = 0.0f32;
-        for i in 0..(w * h) as usize {
-            for c in 0..3 {
-                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
-                worst = worst.max(diff);
-                assert!(
-                    diff <= 0.004,
-                    "pixel {i} ch{c}: gpu {} vs cpu {} (profile {})",
-                    gpu[i * 4 + c],
-                    cpu_rgb[i * 3 + c],
-                    profile.name
-                );
-            }
         }
-        eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
+        // In name order, so a failure names the same profile every run.
+        let mut names: Vec<&String> = profiles.keys().collect();
+        names.sort();
+        let mut with_curve = 0;
+        for name in names {
+            let d = dcp::read(&profiles[name]).expect("parse profile");
+            let Some(profile) = color::ColorProfile::from_dcp(&d, 0) else {
+                eprintln!("skipping {name}: profile has no forward matrix");
+                continue;
+            };
+            with_curve += d.tone_curve.is_some() as usize;
+            let (cpu_rgb, w, h) = demosaic_half_with(&raw, &profile).expect("cpu demosaic");
+            let data: &[u16] = match &raw.data {
+                rawler::RawImageData::Integer(d) => &d[..],
+                rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
+            };
+            let (look, _) = pack_look(&profile);
+            let uniform = demosaic_uniform(&raw, w, h, &profile);
+            let gpu = run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
+
+            let mut worst = 0.0f32;
+            for i in 0..(w * h) as usize {
+                for c in 0..3 {
+                    let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                    worst = worst.max(diff);
+                    assert!(
+                        diff <= 0.004,
+                        "pixel {i} ch{c}: gpu {} vs cpu {} (profile {})",
+                        gpu[i * 4 + c],
+                        cpu_rgb[i * 3 + c],
+                        profile.name
+                    );
+                }
+            }
+            eprintln!("adobe-profile parity ({}, tone curve: {}): worst channel diff {worst}", profile.name, d.tone_curve.is_some());
+        }
+        assert!(with_curve > 0, "none of the {} profiles for {model} has a tone curve, so the shader's curve lookup was not checked", profiles.len());
     }
 
     /// A thread is lowered to below normal and put back to normal: what the wanted

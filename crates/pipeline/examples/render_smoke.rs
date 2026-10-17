@@ -58,7 +58,16 @@ fn main() -> anyhow::Result<()> {
     let mut vp = storylight_pipeline::Viewport::new(hwnd.0 as isize, 960, 640)?;
     println!("adapter: {} (software: {})", vp.adapter_info, vp.is_software);
 
+    // A shader or validation error does not panic or fail a call: the viewport records it (and a lost device) in
+    // `lost()`, and the pictures just come out wrong. Look after every step (#403).
+    let alive = |vp: &storylight_pipeline::Viewport, step: &str| -> anyhow::Result<()> {
+        match vp.lost() {
+            Some(why) => anyhow::bail!("the GPU reported an error after {step}: {why}"),
+            None => Ok(()),
+        }
+    };
     let stats = vp.load_image(std::path::Path::new(&path))?;
+    alive(&vp, "load_image")?;
     println!(
         "load_image: {}x{} decode={:.1}ms demosaic={:.1}ms mipgen={:.1}ms",
         stats.width, stats.height, stats.decode_ms, stats.demosaic_ms, stats.mipgen_ms
@@ -75,6 +84,7 @@ fn main() -> anyhow::Result<()> {
     vp.params.vibrance = 0.3;
     for i in 0..5 {
         let r = vp.render()?;
+        alive(&vp, &format!("render {i}"))?;
         println!("render[{i}]: cpu_encode={:.2}ms", r.cpu_encode_ms);
     }
 
@@ -92,6 +102,7 @@ fn main() -> anyhow::Result<()> {
     vp.params.dehaze = 0.0;
     vp.params.dehaze_adaptive = 0.0;
     vp.render()?;
+    alive(&vp, "the edge-case renders")?;
 
     let h = loop {
         match vp.histogram() {
@@ -105,6 +116,13 @@ fn main() -> anyhow::Result<()> {
         "histogram: r_sum={rs} g_sum={gs} b_sum={bs} luma_sum={ls} (expect {} each)",
         stats.width * stats.height
     );
+    alive(&vp, "the histogram")?;
+    // Every pixel of the frame lands in one bucket of each channel, so each sums to width x height (the histogram
+    // is of the picture before the crop, which the smoke test never sets).
+    let want = stats.width * stats.height;
+    for (name, sum) in [("r", rs), ("g", gs), ("b", bs), ("luma", ls)] {
+        anyhow::ensure!(sum == want, "the {name} histogram sums to {sum}, not {want}: the shader did not count every pixel");
+    }
     fn peak(buckets: &[u32; 256]) -> (usize, u32) {
         let (i, v) = buckets.iter().enumerate().max_by_key(|(_, v)| **v).unwrap();
         (i, *v)

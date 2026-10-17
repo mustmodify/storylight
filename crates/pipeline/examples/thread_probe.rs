@@ -102,6 +102,15 @@ fn stats(name: &str, mut ms: Vec<f64>) {
     );
 }
 
+/// Bail if the GPU reported an error or the device was lost: the viewport records it in `lost()` and carries on, and
+/// every timing after it is the timing of a dead device (#403).
+fn alive(v: &Viewport, step: &str) -> anyhow::Result<()> {
+    match v.lost() {
+        Some(why) => anyhow::bail!("the GPU reported an error after {step}: {why}"),
+        None => Ok(()),
+    }
+}
+
 /// `Viewport::histogram`, asked again until the shader the viewport compiles in the background is ready.
 fn histogram_when_ready(v: &mut Viewport) -> anyhow::Result<storylight_pipeline::HistogramData> {
     let t = Instant::now();
@@ -173,6 +182,7 @@ fn main() -> anyhow::Result<()> {
             load.push(ms(t));
             pump();
         }
+        alive(&v, "the loads")?;
         stats("open, GPU half (upload..render)", load);
         let mut r = Vec::new();
         for i in 0..300 {
@@ -182,6 +192,7 @@ fn main() -> anyhow::Result<()> {
             r.push(ms(t));
             pump();
         }
+        alive(&v, "the drag-frame renders")?;
         stats("render (drag frame)", r);
         let mut h = Vec::new();
         histogram_when_ready(&mut v)?;
@@ -192,6 +203,7 @@ fn main() -> anyhow::Result<()> {
             h.push(ms(t));
             pump();
         }
+        alive(&v, "the histograms")?;
         stats("histogram", h);
         // The exact buckets, for comparing one build of the histogram shader with
         // another on the same photo and params: THREAD_PROBE_HISTOGRAM_DUMP=<file>
@@ -304,6 +316,7 @@ fn main() -> anyhow::Result<()> {
             }
             let _ = done_tx.send(ms(t));
         }
+        alive(&v, "the render thread's commands")?;
         Ok(())
     });
     // Wait for the render thread to set up, pumping meanwhile.

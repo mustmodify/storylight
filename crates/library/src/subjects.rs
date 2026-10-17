@@ -329,35 +329,11 @@ fn yes() -> bool {
 
 // ------------------------------------------------------------------ the models
 
-/// Where the model files are: `STORYLIGHT_MODELS` if set (and nothing else),
-/// else a `models` folder next to the exe or in any folder above it, the first
-/// that holds the face model ([`YUNET_FILE`], which every face feature needs).
-/// A development build in `<repo>\target\debug` finds `<repo>\models`, which
-/// `crates/vision/fetch-models.ps1` fills.
+/// Where the model files are: the first folder of [`model_dirs`] that holds the face model ([`YUNET_FILE`], which
+/// every face feature needs) and whose copy has the sha256 it must have. A development build in `<repo>\target\debug`
+/// finds `<repo>\models`, which `crates/vision/fetch-models.ps1` fills.
 pub fn models_dir() -> Result<PathBuf, String> {
-    let has_face = |d: &Path| d.join(YUNET_FILE).is_file();
-    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
-        let d = PathBuf::from(v);
-        return if has_face(&d) { Ok(d) } else { Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {YUNET_FILE}", d.display())) };
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("can't find the program's own folder: {e}"))?;
-    let mut looked = Vec::new();
-    for dir in exe.ancestors().skip(1) {
-        let d = dir.join("models");
-        if has_face(&d) {
-            return Ok(d);
-        }
-        looked.push(d.display().to_string());
-    }
-    // Last, the folder the app's own model download fills ([`user_models_dir`]).
-    let own = user_models_dir();
-    if has_face(&own) {
-        return Ok(own);
-    }
-    Err(format!(
-        "the face model ({YUNET_FILE}) was not found in a models folder next to the program or above it (looked in {}); crates/vision/fetch-models.ps1 downloads it",
-        looked.first().cloned().unwrap_or_default()
-    ))
+    models_dir_for(YUNET_FILE)
 }
 
 /// The folder the app downloads models into: next to the catalog, where the user's own data lives and the
@@ -366,39 +342,103 @@ pub fn user_models_dir() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Storylight").join("models")
 }
 
-/// Every folder the model lookups search, in order: `STORYLIGHT_MODELS` alone if it is set, else a `models`
-/// folder next to the program or above it, then [`user_models_dir`]. Folders that do not exist are included
-/// (the caller asks what each holds).
+/// Every folder the model lookups search, in order (#371): `STORYLIGHT_MODELS` alone if it is set; else the `models`
+/// folder next to the program, [`user_models_dir`], and, when the program runs from a cargo `target` folder, the
+/// `models` folder beside that `target` (the repo root, which a development build and its test binaries need).
+/// Nothing else: a folder further up, which another account on the machine may have made, is never searched.
+/// Folders that do not exist are included (the caller asks what each holds).
 pub fn model_dirs() -> Vec<PathBuf> {
-    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
+    search_list(std::env::var("STORYLIGHT_MODELS").ok().as_deref(), std::env::current_exe().ok().as_deref(), user_models_dir())
+}
+
+fn search_list(env: Option<&str>, exe: Option<&Path>, user: PathBuf) -> Vec<PathBuf> {
+    if let Some(v) = env {
         return vec![PathBuf::from(v)];
     }
-    let mut dirs: Vec<PathBuf> = std::env::current_exe().map(|exe| exe.ancestors().skip(1).map(|d| d.join("models")).collect()).unwrap_or_default();
-    dirs.push(user_models_dir());
+    let mut dirs = Vec::new();
+    if let Some(d) = exe.and_then(Path::parent) {
+        dirs.push(d.join("models"));
+    }
+    dirs.push(user);
+    let target = exe.and_then(|e| e.ancestors().skip(1).find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target"))));
+    if let Some(root) = target.and_then(Path::parent) {
+        let repo = root.join("models");
+        if !dirs.contains(&repo) {
+            dirs.push(repo);
+        }
+    }
     dirs
 }
 
 /// The folder that holds model file `file`, for a feature that needs only that one model (the AI masks do
-/// not need the face model): `STORYLIGHT_MODELS` if set (and nothing else), else a `models` folder next to the
-/// program or above it, else the app's own download folder.
+/// not need the face model): the first folder of [`model_dirs`] with a copy that has the sha256 it must have.
 pub fn models_dir_for(file: &str) -> Result<PathBuf, String> {
-    let has = |d: &Path| d.join(file).is_file();
-    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
-        let d = PathBuf::from(v);
-        return if has(&d) { Ok(d) } else { Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {file}", d.display())) };
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("can't find the program's own folder: {e}"))?;
-    for dir in exe.ancestors().skip(1) {
-        let d = dir.join("models");
-        if has(&d) {
-            return Ok(d);
+    let dirs = model_dirs();
+    find_in(&dirs, file, &check_known).ok_or_else(|| {
+        if std::env::var("STORYLIGHT_MODELS").is_ok() {
+            format!("STORYLIGHT_MODELS is {} but it doesn't hold {file}{}", dirs[0].display(), differs_note(&dirs, file))
+        } else if file == YUNET_FILE {
+            format!(
+                "the face model ({YUNET_FILE}) was not found in {}{}; crates/vision/fetch-models.ps1 downloads it",
+                folders(&dirs),
+                differs_note(&dirs, file)
+            )
+        } else {
+            format!(
+                "the model {file} is not installed in {}{} (models_list says which are; models_download_run fetches one that can be; or put the file in {})",
+                folders(&dirs),
+                differs_note(&dirs, file),
+                user_models_dir().display()
+            )
         }
+    })
+}
+
+fn folders(dirs: &[PathBuf]) -> String {
+    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// " (the copy in <folder> was skipped: hash differs)" for the folders that hold `file` with the wrong content.
+fn differs_note(dirs: &[PathBuf], file: &str) -> String {
+    let bad: Vec<String> = dirs.iter().filter(|d| d.join(file).is_file() && check_known(d, file).is_err()).map(|d| d.display().to_string()).collect();
+    if bad.is_empty() {
+        String::new()
+    } else {
+        format!(" (the copy in {} was skipped: hash differs)", bad.join(", "))
     }
-    let own = user_models_dir();
-    if has(&own) {
-        return Ok(own);
+}
+
+/// The first of `dirs` holding `file` that `usable` accepts; a copy it refuses is skipped.
+fn find_in(dirs: &[PathBuf], file: &str, usable: &dyn Fn(&Path, &str) -> Result<(), String>) -> Option<PathBuf> {
+    dirs.iter().find(|d| d.join(file).is_file() && usable(d, file).is_ok()).cloned()
+}
+
+/// Does the copy of `file` in `dir` have the sha256 it must have? A file the app has no known hash for passes
+/// (it is not a model the app loads). Each copy is hashed once per process (until its size or time changes) and a
+/// refusal is logged once, naming the file, its folder and "hash differs".
+fn check_known(dir: &Path, file: &str) -> Result<(), String> {
+    let Some(want) = storylight_vision::models::known_sha256(file) else { return Ok(()) };
+    static SEEN: Mutex<Option<HashMap<PathBuf, (u64, Option<std::time::SystemTime>, bool)>>> = Mutex::new(None);
+    let path = dir.join(file);
+    let stamp = std::fs::metadata(&path).map(|m| (m.len(), m.modified().ok())).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    let ok = match map.get(&path) {
+        Some((len, time, ok)) if (*len, *time) == stamp => *ok,
+        _ => {
+            let ok = sha256_hex(&path).is_ok_and(|h| h == want);
+            if !ok {
+                eprintln!("model {file} in {}: hash differs from the known one; the copy is skipped", dir.display());
+            }
+            map.insert(path, (stamp.0, stamp.1, ok));
+            ok
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{file} in {}: hash differs", dir.display()))
     }
-    Err(format!("the model {file} is not installed (models_list says which are; models_download_run fetches one that can be; or put the file in {})", own.display()))
 }
 
 /// The models one folder holds, and so what a detection run does. The face
@@ -417,12 +457,15 @@ impl ModelSet {
     /// model out even when its file is there (to run, or measure, the
     /// configuration without it).
     pub fn in_dir(dir: &Path) -> ModelSet {
+        Self::in_dir_with(dir, &check_known)
+    }
+
+    /// [`ModelSet::in_dir`], with `usable` deciding whether a file that is there counts (#371: a copy whose
+    /// sha256 differs from the known one is left out, and so is not loaded).
+    fn in_dir_with(dir: &Path, usable: &dyn Fn(&Path, &str) -> Result<(), String>) -> ModelSet {
         let off = std::env::var("STORYLIGHT_PERSON_DETECTOR").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
-        ModelSet {
-            dir: dir.to_path_buf(),
-            person: !off && dir.join(RTDETR_FILE).is_file(),
-            eyes: dir.join(FACEMESH_FILE).is_file() && dir.join(BLENDSHAPES_FILE).is_file(),
-        }
+        let has = |f: &str| dir.join(f).is_file() && usable(dir, f).is_ok();
+        ModelSet { dir: dir.to_path_buf(), person: !off && has(RTDETR_FILE), eyes: has(FACEMESH_FILE) && has(BLENDSHAPES_FILE) }
     }
 
     /// When the tiled face pass runs with this set.
@@ -478,6 +521,44 @@ fn pool_shape() -> (usize, usize) {
 const SESSIONS: usize = 1;
 const THREADS: usize = 4;
 
+/// What lending a session pair to a run came to ([`Detectors::with`]).
+pub(crate) enum Lent<T> {
+    Done(T),
+    /// No pair could be opened (a reopen after a panic failed, memory is short, the provider is lost): about the
+    /// pool, not about the frame, so another pass may work.
+    NoPair,
+    /// The run panicked on this input.
+    Panicked,
+}
+
+impl<T> Lent<T> {
+    fn done(self) -> Option<T> {
+        match self {
+            Lent::Done(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// How one frame's detection came out (#370).
+pub(crate) enum Outcome {
+    Measured(Subjects),
+    /// The detectors could not be used right now (none available, or no session could be opened): nothing is said
+    /// about this frame, and a later pass tries again.
+    Unavailable,
+    /// The models ran on this frame and failed (an error or a panic): the same models will fail on it again.
+    Failed,
+}
+
+/// The outcome of a model run that was lent a pair: a pool that could not lend one is not the frame's failure.
+fn run_outcome<T>(lent: Lent<anyhow::Result<T>>) -> Result<T, Outcome> {
+    match lent {
+        Lent::Done(Ok(v)) => Ok(v),
+        Lent::Done(Err(_)) | Lent::Panicked => Err(Outcome::Failed),
+        Lent::NoPair => Err(Outcome::Unavailable),
+    }
+}
+
 /// One session of each installed model.
 struct Pair {
     face: YuNet,
@@ -503,6 +584,10 @@ pub(crate) struct Detectors {
 }
 
 fn sha256_prefix(p: &Path) -> Result<String, String> {
+    Ok(sha256_hex(p)?[..12].to_string())
+}
+
+fn sha256_hex(p: &Path) -> Result<String, String> {
     use sha2::Digest;
     use std::io::Read;
     let mut f = std::fs::File::open(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
@@ -515,8 +600,7 @@ fn sha256_prefix(p: &Path) -> Result<String, String> {
         }
         h.update(&buf[..n]);
     }
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok(hex[..12].to_string())
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Detectors {
@@ -569,7 +653,7 @@ impl Detectors {
     /// None when no pair can be opened, or when `f` panics: that pair is
     /// dropped rather than lent out again, and its slot freed, so a later
     /// caller opens a fresh one instead of waiting for it forever.
-    fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Option<T> {
+    fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Lent<T> {
         let mut pair = {
             let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
             loop {
@@ -587,7 +671,7 @@ impl Detectors {
                             g = g2;
                             // Fall through to waiting for one of the open pairs.
                             if g.1 == 0 {
-                                return None;
+                                return Lent::NoPair;
                             }
                             g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
                             continue;
@@ -607,7 +691,10 @@ impl Detectors {
             }
         }
         self.returned.notify_one();
-        out.ok()
+        match out {
+            Ok(v) => Lent::Done(v),
+            Err(_) => Lent::Panicked,
+        }
     }
 
     /// How many session pairs are open (for the probe).
@@ -779,8 +866,14 @@ pub(crate) fn measure(path: &str, rgb: &RgbImage) -> Option<Subjects> {
 }
 
 pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, StageMs) {
+    let (outcome, ms) = measure_outcome(path, rgb);
+    (if let Outcome::Measured(s) = outcome { Some(s) } else { None }, ms)
+}
+
+/// [`measure`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
+pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) {
     let mut t_ms = StageMs::default();
-    let Ok(det) = detectors() else { return (None, t_ms) };
+    let Ok(det) = detectors() else { return (Outcome::Unavailable, t_ms) };
     let o = storylight_ingest::orientation_of(Path::new(path));
 
     let t = Instant::now();
@@ -823,7 +916,10 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         };
         Ok((persons, objects, f.dets, tiles, tiled, st))
     });
-    let Some(Ok((persons, objects, faces, tiled_faces, tiled, st))) = found else { return (None, t_ms) };
+    let (persons, objects, faces, tiled_faces, tiled, st) = match run_outcome(found) {
+        Ok(v) => v,
+        Err(o) => return (o, t_ms),
+    };
     t_ms.wait = (ms(t_wait) - st.person - st.face - st.tiles).max(0.0);
     t_ms.person = st.person;
     t_ms.face = st.face;
@@ -896,7 +992,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
                 let Some((mesh, shapes)) = pair.eyes.as_mut() else { return Vec::new() };
                 crops.iter().filter_map(|(i, c)| read_eyes(mesh, shapes, c).map(|e| (*i, e))).collect()
             });
-            for (i, e) in read.unwrap_or_default() {
+            for (i, e) in read.done().unwrap_or_default() {
                 out_faces[i].eyes = Some(e);
             }
         }
@@ -914,7 +1010,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         objects,
         eye_cap: eye_faces_cap(),
     };
-    (Some(subjects), t_ms)
+    (Outcome::Measured(subjects), t_ms)
 }
 
 /// The face's Face Mesh input: centred on the box, a square of
@@ -1302,14 +1398,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(YUNET_FILE), b"x").unwrap();
-        let alone = ModelSet::in_dir(&dir);
+        let any = |_: &Path, _: &str| Ok(());
+        let alone = ModelSet::in_dir_with(&dir, &any);
         assert_eq!((alone.person, alone.eyes), (false, false));
         assert_eq!(alone.tile_trigger(), TileTrigger::NoFace);
         std::fs::write(dir.join(FACEMESH_FILE), b"x").unwrap();
-        assert!(!ModelSet::in_dir(&dir).eyes, "both eye models are needed");
+        assert!(!ModelSet::in_dir_with(&dir, &any).eyes, "both eye models are needed");
         std::fs::write(dir.join(BLENDSHAPES_FILE), b"x").unwrap();
         std::fs::write(dir.join(RTDETR_FILE), b"x").unwrap();
-        let all = ModelSet::in_dir(&dir);
+        let all = ModelSet::in_dir_with(&dir, &any);
         assert_eq!((all.person, all.eyes), (true, true));
         assert_eq!(all.tile_trigger(), TileTrigger::PersonWithoutFace);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1318,6 +1415,95 @@ mod tests {
         assert!(!TileTrigger::NoFace.wants_tiles(0, 1));
         assert!(!TileTrigger::PersonWithoutFace.wants_tiles(0, 0));
         assert!(TileTrigger::PersonWithoutFace.wants_tiles(1, 0));
+    }
+
+    /// #370: a pool that could not lend a session is not the frame's failure; a run that failed or panicked is.
+    #[test]
+    fn only_a_run_that_failed_on_the_frame_is_the_frames_failure() {
+        let kind = |l: Lent<anyhow::Result<u8>>| match run_outcome(l) {
+            Ok(_) => "ok",
+            Err(Outcome::Failed) => "failed",
+            Err(Outcome::Unavailable) => "unavailable",
+            Err(Outcome::Measured(_)) => unreachable!(),
+        };
+        assert_eq!(kind(Lent::Done(Ok(1))), "ok");
+        assert_eq!(kind(Lent::Done(Err(anyhow::anyhow!("model error")))), "failed");
+        assert_eq!(kind(Lent::Panicked), "failed");
+        assert_eq!(kind(Lent::NoPair), "unavailable");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-models371-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// #371: the search list is the program's folder, the user's, and (from a cargo `target`) the repo root: never a folder
+    /// further up, which another account on the machine may have made.
+    #[test]
+    fn the_models_search_list_stops_short_of_the_drive_root() {
+        let user = PathBuf::from(r"C:\Users\jw\AppData\Roaming\Storylight\models");
+        let installed = Path::new(r"C:\Program Files\Storylight\storylight.exe");
+        assert_eq!(search_list(None, Some(installed), user.clone()), [PathBuf::from(r"C:\Program Files\Storylight\models"), user.clone()]);
+        let dev = Path::new(r"C:\code\storylight\target\debug\deps\storylight_library-abc.exe");
+        assert_eq!(
+            search_list(None, Some(dev), user.clone()),
+            [PathBuf::from(r"C:\code\storylight\target\debug\deps\models"), user.clone(), PathBuf::from(r"C:\code\storylight\models")]
+        );
+        // an environment folder is searched alone
+        assert_eq!(search_list(Some(r"D:\m"), Some(dev), user), [PathBuf::from(r"D:\m")]);
+    }
+
+    /// #371: a models folder planted above the program is not found.
+    #[test]
+    fn a_models_folder_above_the_program_is_not_searched() {
+        let root = scratch("planted");
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join("models").join(YUNET_FILE), b"planted").unwrap();
+        let exe = root.join("a").join("b").join("app.exe");
+        let dirs = search_list(None, Some(&exe), root.join("user"));
+        assert!(find_in(&dirs, YUNET_FILE, &|_, _| Ok(())).is_none(), "{dirs:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #371: a copy with the wrong hash is skipped, in whatever folder it is, and the next folder's right copy is used.
+    #[test]
+    fn a_model_whose_hash_differs_is_skipped() {
+        use sha2::Digest;
+        let root = scratch("hash");
+        let (bad, good) = (root.join("bad"), root.join("good"));
+        for (d, bytes) in [(&bad, &b"tampered"[..]), (&good, &b"hello"[..])] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("m.onnx"), bytes).unwrap();
+        }
+        let want: String = sha2::Sha256::digest(b"hello").iter().map(|b| format!("{b:02x}")).collect();
+        let usable = |d: &Path, f: &str| {
+            if sha256_hex(&d.join(f))? == want {
+                Ok(())
+            } else {
+                Err(format!("{f} in {}: hash differs", d.display()))
+            }
+        };
+        assert_eq!(find_in(&[bad.clone(), good.clone()], "m.onnx", &usable), Some(good.clone()));
+        assert_eq!(find_in(&[bad.clone()], "m.onnx", &usable), None, "only the wrong copy: nothing is found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #371: the real check refuses a face model with the wrong content, names file and folder, and says "hash differs"; a model's
+    /// known hashes are the ones in MODELS.md.
+    #[test]
+    fn the_real_check_refuses_a_planted_face_model() {
+        let root = scratch("real");
+        std::fs::write(root.join(YUNET_FILE), b"planted").unwrap();
+        let err = check_known(&root, YUNET_FILE).unwrap_err();
+        assert!(err.contains(YUNET_FILE) && err.contains(&root.display().to_string()) && err.contains("hash differs"), "{err}");
+        assert!(!ModelSet::in_dir(&root).eyes && check_known(&root, "not-a-model.bin").is_ok());
+        for f in [YUNET_FILE, RTDETR_FILE, FACEMESH_FILE, BLENDSHAPES_FILE] {
+            assert!(storylight_vision::models::known_sha256(f).is_some_and(|h| h.len() == 64), "{f}");
+        }
+        assert_eq!(storylight_vision::models::known_sha256(YUNET_FILE), Some("8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

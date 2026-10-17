@@ -119,14 +119,17 @@ fn assert_each_is_an_error_and_none_a_panic<N: AsRef<str>>(dir: &Path, ext: &str
     }
 }
 
-/// A 4x4 raw plane with a camera that has no colour data, enough for the half of
+/// A 4x4 raw plane with a camera that has a Bayer pattern and no other colour data, enough for the half of
 /// `decode_raw` that comes after rawler.
 fn small_raw() -> rawler::RawImage {
     use rawler::decoders::Camera;
     use rawler::pixarray::PixU16;
     use rawler::rawimage::{RawPhotometricInterpretation, WhiteLevel};
+    // A plain Bayer pattern: a raw with no colour pattern at all is refused before the stages this test reaches (#426).
+    let mut camera = Camera::default();
+    camera.cfa = rawler::CFA::new("RGGB");
     rawler::RawImage::new(
-        Camera::default(),
+        camera,
         PixU16::new_with(vec![100; 16], 4, 4),
         1,
         [2.0, 1.0, 1.5, f32::NAN],

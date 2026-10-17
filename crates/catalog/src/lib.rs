@@ -4256,9 +4256,15 @@ impl Catalog {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        // Only the folders below the library root count: the scan skips an excluded folder it finds below the root,
+        // and a root that itself sits under `_Archive` or `.photos` is the user's choice, not junk (#301). With no
+        // root set, the whole path is tested as before.
+        let root = pathkey::canon(&self.settings().library_root);
         let mut removed = Vec::new();
         for (id, path, name) in rows {
-            let excluded = Path::new(&path)
+            let canon = pathkey::canon(&path);
+            let below = Self::below_root(&canon, &root);
+            let excluded = Path::new(below)
                 .components()
                 .any(|c| Self::is_excluded_dir(&c.as_os_str().to_string_lossy()));
             if !excluded {
@@ -4278,6 +4284,19 @@ impl Catalog {
             removed.push(name);
         }
         Ok(removed)
+    }
+
+    /// `path` (canonical) without the library `root` (canonical) at its front, when it lies under it; else `path` whole.
+    fn below_root<'a>(path: &'a str, root: &str) -> &'a str {
+        let root = root.trim_end_matches('/');
+        if root.is_empty() {
+            return path;
+        }
+        match path.strip_prefix(root) {
+            Some("") => "", // the root itself: nothing below it to test
+            Some(rest) if rest.starts_with('/') => rest.trim_start_matches('/'),
+            _ => path,
+        }
     }
 
     /// Best-effort re-registration of collections by walking the library root

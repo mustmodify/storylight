@@ -12,11 +12,12 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use storylight_library::rubric::face::{self, MIN_FACE_HEIGHT, MIN_FACE_SCORE};
+use storylight_library::rubric::face::{self, MIN_FACE_SCORE};
 use storylight_library::subjects::{subjects_probe, Face, Subjects, EYE_FACES_PROBE};
 
 fn counting(s: &Subjects) -> usize {
-    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= MIN_FACE_HEIGHT).collect();
+    let min = face::min_height(s);
+    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= min).collect();
     let tallest = ok.iter().map(|f| f.rect.height()).fold(0.0f32, f32::max);
     ok.into_iter().filter(|f| f.rect.height() >= tallest * 0.5).count()
 }

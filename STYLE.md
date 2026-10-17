@@ -177,8 +177,12 @@ unflagged (this replaces the gold of "Photo borders" for this one photo). Edit s
   and a live drop target: dragging a frame out onto a stack is the point) and the drawer
   takes the rest, full height (#705). It slides in from, and out to, the right via an
   `.entering`/`.leaving` opacity+translate class. With preview-view open it narrows to the
-  **frame column**, one shrunk stack card wide. There is no bottom or side dock, grab bar
-  or remembered height.
+  **frame column**, one shrunk stack card wide, or more columns of it when the picture
+  leaves room (JW, 2026-10-11, #745): the picture is given the room its widest photo needs at
+  the full height of the pane (plus the info column and margins), worked out once per stack, so
+  moving between photos never moves a column; the frame column takes the rest in whole columns
+  of at least 0.8 of that width, laid out as the same-size cells of the stack drawer.
+  There is no bottom or side dock, grab bar or remembered height.
 
 ---
 
@@ -216,16 +220,24 @@ many fillers** to add so the block ends in a flush rectangle:
   their thumbnail is validated (`fillerStatus`/`homeFrames`), so a broken
   thumbnail is never a hole.
 
-### The stack drawer — justified rows (`layoutDrawer`, library.js)
+### The stack drawer — same-size cells (`layoutDrawer`, library.js)
 
-Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
-frame reads portrait, not a cropped box) while every row fills the width:
+Each frame keeps its **true aspect** (a portrait frame reads portrait, not a
+cropped box) while every row fills the width:
 
-- Target tile height `≈ sqrt((W·availH)/(N·avgAr))`, clamped, so the frames
-  roughly fill the visible drawer area (a small stack shows big frames).
-- Grow each row (`figs[i..=j]`) adding aspect ratios until the fill-width height
-  (`(W − gaps)/Σar`) drops to the target, then set every tile in the row to that
-  height and `height·ar` width. Last partial row is left at target height.
+- Stack sizes: S/M/L = 7/5/3 photos across, between the stack card width (MIN)
+  and the visible height (MAX) (JW, 2026-10-11, #742; counts and the cell rule
+  from the Tech Lead). Every photo has a cell of the same size, n across filling
+  the row exactly, in the shape of the stack's median photo (an all-portrait
+  stack gets portrait cells); each photo sits whole inside its cell, centred, in
+  its own shape, and its border is on the photo, not the cell. A cell is never
+  narrower than the stack card (fewer across if it would be) and never taller
+  than the visible drawer (then narrower, and the rest of the row stays empty).
+  The last row is left-aligned.
+- The justified rows of before (each photo its own height, a row filled by photos
+  while its height stays at the cell height) stay in the code behind
+  `drawerJustified` (localStorage "drawerJustified" = "1"), so the two can be
+  compared; the cells are the default.
 - `data-ar` per figure carries the true aspect; re-run on resize
   (`scheduleDrawerLayout`). DOM order is never touched — that's the whole reason
   it's flex-wrap justified rows and not transform-positioned.

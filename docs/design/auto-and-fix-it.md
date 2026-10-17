@@ -263,6 +263,44 @@ and does not move 1081 at all (it refuses, as it does on 6160). On the frames JW
 7407 (-7.6 against -12.2) and grey cools 3445 (-3.0), but neither does both. Stop, as the todo says; nothing is built into Auto fix. The gate's
 threshold was fitted on these same 31 frames, so a gate that passed here would still be only JW's eye to confirm.
 
+#### A fixed prior instead of an estimate (2026-10-11, #739)
+
+The Tech Lead's last try: no image estimate, but on a gated frame pull Temp from the as-shot value toward 3200 K (Lightroom's own targets on these frames
+cluster at 2850 to 3250 K) by 25, 50 or 75% in mired, Tint unchanged. Two examples (`as_shot_k.rs`, `auto_wb_prior.rs`, committed in 4ab064a and removed
+in the next commit) measured it on the same 31 raws.
+
+**As-shot Kelvin at run time.** `color::daylight_weight` (where the as-shot multipliers put the light between the camera's tungsten and daylight
+matrices, mired-linear, 2856 K to 6504 K) is within 200 K of Lightroom's as-shot Temp on 30 of 31 frames, median error 58 K. The miss is _T1A6160
+(Lightroom 7300 K; ours stops at 6504 K, the top of the range).
+
+**The prior.** The Temp that moves the light from the as-shot Kelvin to the target one is found through the blackbody colour of each (the patch that should
+become neutral is rgb(target) / rgb(as shot); with Tint 0 its Temp is (b - r) / (r + b) / 0.3). Scored as before (middle 60%, dE76 to Lightroom's Auto WB
+export, the Auto WB export's sliders on every render), on the 10 gated frames:
+
+| frame (gated) | as-shot K | LR b* move | dE as shot | prior 25 / 50 / 75 | b* move 25 / 50 / 75 |
+|---|---|---|---|---|---|
+| _T1A6160-3 | 6504 (LR 7300) | -39.0 | 37.26 | 31.04 / 29.33 / 29.33 | -9.9 / -15.5 / -15.5 |
+| _T1A7405-5 | 4011 | -13.7 | 18.14 | 15.52 / 13.35 / 12.21 | -3.1 / -6.2 / -9.1 |
+| _T1A7407 | 4003 | -12.2 | 13.07 | 10.65 / 8.57 / 7.35 | -2.6 / -5.1 / -7.6 |
+| _T1A6246-4 | 6257 | -8.5 | 20.70 | 16.64 / 16.20 / 16.20 | -7.5 / -11.8 / -11.8 |
+| _T1A7420 | 4299 | -8.0 | 12.97 | 10.60 / 9.55 / 10.52 | -3.6 / -7.1 / -10.4 |
+| _T1A3445 | 6504 | -7.8 | 11.96 | 8.49 / 11.05 / 11.05 | -6.7 / -10.6 / -10.6 |
+| _T1A6115-4 (LR warmed it) | 5298 | +13.1 | 10.99 | 14.64 / 18.44 / 18.44 | -5.8 / -10.2 / -10.2 |
+| _T1A1081-2 (wrongly gated) | 3345 | -8.1 | 15.19 | 14.49 / 13.84 / 13.23 | -0.9 / -1.7 / -2.6 |
+| _T1A7295 (wrongly gated) | 3962 | -1.6 | 13.78 | 14.32 / 15.30 / 16.54 | -2.2 / -4.4 / -6.5 |
+| _T1A7251-3 (wrongly gated) | 4324 | +2.8 | 10.18 | 12.88 / 16.08 / 18.99 | -4.2 / -8.1 / -11.3 |
+
+Mean dE over the 10: 16.42 as shot; 14.93 / 15.17 / 15.39 for the prior at 25 / 50 / 75%. It improves 7 of the 10 at every fraction and has Lightroom's b* sign on 8.
+(Past 6504 K the frames at the top of the range, 3445 and 6160, hit the end of the Temp slider at 50%, so 50 and 75% are the same render.)
+On JW's frames the prior does what he asked at every fraction: cooler than as shot on 3445, 6160, 7420 and 7405, and warmer than Lightroom on 7407 (b* -2.6 to -7.6
+against Lightroom's -12.2). It also cools 6115, which Lightroom warmed (JW: fine either way), and makes it worse.
+
+**The Tech Lead's rule for the three wrongly gated frames** (each no further from Lightroom's Auto WB export than as shot, and never the opposite way to Lightroom's
+own small move): **no fraction passes**. _T1A1081 improves (dE -0.7 / -1.4 / -2.0) and moves the right way; _T1A7295 gets worse (+0.5 / +1.5 / +2.8) though in
+Lightroom's direction; _T1A7251 gets worse (+2.7 / +5.9 / +8.8) and moves opposite to Lightroom (Lightroom warmed it by 150 K). _T1A7251 is not separable by the
+gate: its ISO (12800) and mean stops (-2.24) equal those of _T1A6246, which Lightroom cooled by 1050 K. By the todo's own condition #739 is dropped here; the
+prior itself beats as shot on the gated frames on average, which the Tech Lead may weigh against the two worse false gates.
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across

@@ -147,7 +147,7 @@ not because `satScale` is one.
 
 ## Verification
 
-`gpu_matches_cpu_through_an_adobe_profile` runs a real raw through an installed
+`gpu_matches_cpu_through_every_adobe_profile` runs a real raw through an installed
 Adobe profile on both paths and compares every pixel: worst channel difference
 0.0019, which is f16 storage rounding on the working texture, not disagreement.
 That test earns its keep — the shader reimplements an HSV round trip, trilinear
