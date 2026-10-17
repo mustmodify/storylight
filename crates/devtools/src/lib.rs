@@ -419,6 +419,20 @@ CREATE TABLE IF NOT EXISTS long_frames (
     scripts     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS long_frames_by_time ON long_frames(at);
+-- Key presses and clicks the page was slow to answer (#762 O2b), from the browser's Event Timing: one row per interaction (a key's
+-- down and up are one). `delay_ms` is the wait before the page's handler began, `processing_ms` the handlers, `duration_ms` the
+-- whole time to the next paint. Only interactions over 16 ms are reported by the browser. `page` and `interaction` are the key.
+CREATE TABLE IF NOT EXISTS inputs (
+    page          INTEGER NOT NULL,
+    interaction   INTEGER NOT NULL,
+    at            REAL NOT NULL,
+    kind          TEXT NOT NULL,
+    delay_ms      REAL NOT NULL,
+    processing_ms REAL NOT NULL,
+    duration_ms   REAL NOT NULL,
+    PRIMARY KEY (page, interaction)
+);
+CREATE INDEX IF NOT EXISTS inputs_by_time ON inputs(at);
 -- JW's open questions (#569), one row each. AUTOINCREMENT: a number is never
 -- handed out twice, even after a drop.
 CREATE TABLE IF NOT EXISTS questions (
@@ -662,13 +676,46 @@ pub fn write_long_frames(db: &Path, rows: &[LongFrame]) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Delete requests initiated before `before` (unix seconds) with their events, and the queue samples and long frames taken
-/// before it. Returns how many requests went.
+/// One slow interaction of the page (#762 O2b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputRow {
+    pub page: i64,
+    pub interaction: i64,
+    pub at: f64,
+    pub kind: String,
+    pub delay_ms: f64,
+    pub processing_ms: f64,
+    pub duration_ms: f64,
+}
+
+/// Write inputs into the dev store at `db`, in one transaction. An interaction seen again (its key up after its key down) keeps the
+/// larger of each number.
+pub fn write_inputs(db: &Path, rows: &[InputRow]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for r in rows {
+        tx.execute(
+            "INSERT INTO inputs(page, interaction, at, kind, delay_ms, processing_ms, duration_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(page, interaction) DO UPDATE SET delay_ms = max(delay_ms, excluded.delay_ms),
+               processing_ms = max(processing_ms, excluded.processing_ms), duration_ms = max(duration_ms, excluded.duration_ms)",
+            rusqlite::params![r.page, r.interaction, r.at, r.kind, r.delay_ms, r.processing_ms, r.duration_ms],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Delete requests initiated before `before` (unix seconds) with their events, and the queue samples, long frames and inputs
+/// taken before it. Returns how many requests went.
 pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
     let mut conn = open(db)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM queue_samples WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM long_frames WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM inputs WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM stamps WHERE id IN (SELECT id FROM commands WHERE initiated_at < ?1)", [before])
         .map_err(|e| e.to_string())?;
     let n = tx.execute("DELETE FROM commands WHERE initiated_at < ?1", [before]).map_err(|e| e.to_string())?;
@@ -4656,6 +4703,33 @@ mod tests {
         assert_eq!(timings::long_frames(&db, 0.0).unwrap()["count"], 2, "the oldest frame is purged");
         timings::clear(&db).unwrap();
         assert_eq!(timings::long_frames(&db, 0.0).unwrap()["count"], 0);
+    }
+
+    /// #762 O2b: slow inputs are written (a key's up merges into its down), reported with the count over 200 and 500 ms and a rate per
+    /// hour, windowed, purged and cleared.
+    #[test]
+    fn inputs_are_written_merged_by_interaction_reported_with_the_inp_headline_and_purged_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("sl-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        let i = |n: i64, at: f64, delay: f64, total: f64| InputRow { page: 1, interaction: n, at, kind: "keydown".into(), delay_ms: delay, processing_ms: 5.0, duration_ms: total };
+        // two hours of use: one slow key press (its up is the same interaction), one very slow, one only a little slow
+        write_inputs(&db, &[i(1, 3600.0, 150.0, 260.0), i(2, 7200.0, 20.0, 640.0), i(3, 7200.5, 0.0, 80.0)]).unwrap();
+        write_inputs(&db, &[i(1, 3600.1, 10.0, 30.0)]).unwrap();
+        let r = timings::inputs(&db, 0.0).unwrap();
+        assert_eq!(r["count"], 3, "the key up is the same interaction as its down");
+        assert_eq!((r["over_200_ms"].as_i64(), r["over_500_ms"].as_i64()), (Some(2), Some(1)));
+        assert_eq!(r["worst_ms"], 640.0);
+        assert_eq!(r["rows"][0]["duration_ms"], 640.0, "the slowest first");
+        let slow = r["rows"].as_array().unwrap().iter().find(|x| x["delay_ms"] == 150.0).expect("the 150 ms wait is kept, not overwritten by the smaller up");
+        assert_eq!(slow["duration_ms"], 260.0);
+        assert!((r["per_hour_over_200"].as_f64().unwrap() - 2.0).abs() < 0.01, "two in the hour of use between the first and last input: {}", r["per_hour_over_200"]);
+        assert_eq!(timings::inputs(&db, 5000.0).unwrap()["count"], 2, "only the window asked for");
+        purge_timings(&db, 5000.0).unwrap();
+        assert_eq!(timings::inputs(&db, 0.0).unwrap()["count"], 2, "the oldest is purged");
+        timings::clear(&db).unwrap();
+        assert_eq!(timings::inputs(&db, 0.0).unwrap()["count"], 0);
     }
 
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {

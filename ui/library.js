@@ -894,6 +894,22 @@ const groupingsCache = SL.stackCache; // data.cache in the store, with the Map c
 // competing scan (which starved the first and left the grid stuck at 0).
 const inflightScans = new PathMap();
 
+/// The Similarity value (and the time gap) this collection was last grouped with, kept by the core per collection (#304); the default
+/// when none was chosen. It becomes the params every scan and the slider use, and the slider shows it.
+async function loadGroupingParams(path, here) {
+  const gp = await invoke("library_grouping_params", { path }).catch(() => null);
+  if (!gp || (here && !here())) return;
+  groupingParams = { gap_secs: gp.gap_secs, max_distance: gp.max_distance };
+  paintSimilarity();
+}
+/// The Stack card's slider and its word, from groupingParams.
+function paintSimilarity() {
+  const sim = document.getElementById("similarity");
+  if (sim) sim.value = groupingParams.max_distance;
+  const label = document.getElementById("similarity-label");
+  if (label) label.textContent = similarityWord(groupingParams.max_distance);
+}
+
 function libraryCrumbs(c) {
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
@@ -1470,7 +1486,7 @@ async function enterCollection(c, focusFrame) {
   openGrouping = null;
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
-  qualityScores = {};
+  SL.dispatch({ type: "fact/quality.loaded", scores: {} });
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
@@ -1547,6 +1563,7 @@ async function enterCollection(c, focusFrame) {
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
+    loadGroupingParams(c.path, here);
     loadBrackets(c.path, here);
     return;
   }
@@ -1616,6 +1633,7 @@ async function enterCollection(c, focusFrame) {
     refreshUndecodable(c.path, gen);
     refreshVerifyFailed(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
+    await loadGroupingParams(c.path, here); // the Similarity value this collection was last grouped with (#304), before the scan asks
     const scanP = invoke("library_scan_progress", {
       path: c.path,
       params: groupingParams,
@@ -2506,11 +2524,28 @@ function renderCollection(keepLoupe = false) {
   sim.oninput = () => {
     $("similarity-label").textContent = similarityWord(Number(sim.value));
   };
-  sim.onchange = () => {
-    groupingParams = { ...groupingParams, max_distance: Number(sim.value) };
-    // Re-enter the collection: the rescan gets a fresh generation, streams
-    // partials, and its stale predecessors are ignored.
-    enterCollection(c);
+  sim.onchange = async () => {
+    // A request, like Reset to drafts: only the draft photos are grouped again with the new value, every kept stack stays as it was,
+    // and one Ctrl+Z brings the old drafts back (#304). The reply is the full list of stacks.
+    const sent = { ...groupingParams, max_distance: Number(sim.value) };
+    stackRequestsInFlight++;
+    try {
+      const r = await Bus.request("stack.reset", { path: c.path, params: sent, keep_kept: true, actor: "user" });
+      groupingParams = sent;
+      if (!openCollection || !samePath(openCollection.path, c.path)) {
+        groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
+        return;
+      }
+      SL.dispatch({ type: "fact/stacks.loaded", collection: c.path, stacks: r.groupings }, { silent: true });
+    } catch (e) {
+      slog(`similarity change failed: ${e}`, "error");
+      paintSimilarity(); // the slider goes back to the value in use
+      return;
+    } finally {
+      stackRequestsInFlight--;
+    }
+    selectedGroupings.clear();
+    renderCollection();
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
   // The header's cards (#593): the flag filter (#82), the sort and the rest.
@@ -2581,7 +2616,7 @@ function gridClickSelect(key, e) {
 }
 
 // Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
-let qualityScores = {};
+const qualityScores = SL.qualityProxy; // data.quality in the store; this is the old object as a view over it
 // Collections whose sharpness pass is in flight. Per collection, not one global
 // flag: with a single flag, opening collection B while A's pass ran started
 // nothing for B (#165).
@@ -2650,7 +2685,7 @@ function qualityPartial(path, frames) {
   // Stale guard: scores for a collection the user has left are not painted onto
   // the one now open. The pass still runs and caches its results.
   if (!openCollection || openCollection.path !== path) return;
-  Object.assign(qualityScores, frames);
+  SL.dispatch({ type: "fact/quality.loaded", scores: frames, replace: false });
   updateCoversFor(frames);
   if (openLoupeG && openLoupeG.frames.some((f) => frames[f.filename])) reorderOpenDrawer();
   paintQualityBadges();

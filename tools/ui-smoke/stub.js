@@ -133,6 +133,7 @@ const CANNED = {
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   library_flags: {},
+  library_grouping_params: { gap_secs: 120, max_distance: 12 }, // the Similarity value chosen for a collection (#304); the default when none was
   library_labels: {},
   library_scores: {},
   library_dims: {},
@@ -216,6 +217,20 @@ CANNED.dev_long_frames = {
   by_culprit: [
     { culprit: "paintGridFlags (library.js:900)", count: 2, total_ms: 140.0, worst_ms: 80.0 },
     { culprit: "renderCollection (library.js:5120)", count: 1, total_ms: 130.0, worst_ms: 130.0 },
+  ],
+};
+
+// The Efficiency tab's "Slow inputs" read (devtools timings::inputs, #762 O2b).
+CANNED.dev_inputs = {
+  count: 3,
+  over_200_ms: 2,
+  over_500_ms: 1,
+  worst_ms: 640.0,
+  per_hour_over_200: 1.5,
+  rows: [
+    { at: 7200.0, kind: "keydown", delay_ms: 20.0, processing_ms: 5.0, duration_ms: 640.0 },
+    { at: 3600.0, kind: "keydown", delay_ms: 150.0, processing_ms: 5.0, duration_ms: 260.0 },
+    { at: 7200.5, kind: "pointerdown", delay_ms: 0.0, processing_ms: 5.0, duration_ms: 80.0 },
   ],
 };
 

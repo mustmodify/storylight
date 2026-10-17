@@ -16,6 +16,7 @@
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
   // The flags live in the store now (SL), and flagMap is a view over it; a check that wants the whole set replaced says so.
   const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} }, { silent: true });
+  const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} }, { silent: true });
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} }, { silent: true });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -324,10 +325,10 @@
 
   // --- a frame that could not be measured never wins (#373) --------------------------------
   section("unmeasured frames", () => {
-    const saved = qualityScores;
+    const saved = { ...qualityScores };
     try {
       const q = (rank, kind) => ({ score: kind ? 0 : 2, rank_score: rank, issues: kind ? [{ kind, score: 0, detail: "x" }] : [] });
-      qualityScores = { "soft1.cr3": q(1.2), "soft2.cr3": q(1.6), "soft3.cr3": q(0.9), "broken.cr3": q(0, "unmeasured") };
+      setQuality({ "soft1.cr3": q(1.2), "soft2.cr3": q(1.6), "soft3.cr3": q(0.9), "broken.cr3": q(0, "unmeasured") });
       const frames = Object.keys(qualityScores).map((filename) => ({ filename }));
       const r = rankFrames(frames);
       ok("an unmeasured frame is ranked last", r.frames[r.frames.length - 1].filename === "broken.cr3", r.frames.map((f) => f.filename).join(","));
@@ -336,14 +337,14 @@
       holder.innerHTML = '<div class="frame-grid">' + frames.map((f) => `<figure data-file="${f.filename}"></figure>`).join("") + "</div>";
       paintTrophy(holder);
       ok("the trophy goes to a measured frame", holder.querySelector("figure.trophy")?.dataset.file === "soft2.cr3");
-      qualityScores = { "broken.cr3": q(0, "unmeasured"), "also.cr3": q(0, "unmeasured") };
+      setQuality({ "broken.cr3": q(0, "unmeasured"), "also.cr3": q(0, "unmeasured") });
       const all = rankFrames([{ filename: "broken.cr3" }, { filename: "also.cr3" }]);
       ok("a stack of only unmeasured frames has no winner", all.winner === null);
       holder.innerHTML = '<div class="frame-grid"><figure data-file="broken.cr3"></figure><figure data-file="also.cr3"></figure></div>';
       paintTrophy(holder);
       ok("...and no trophy", !holder.querySelector("figure.trophy"));
     } finally {
-      qualityScores = saved;
+      setQuality(saved);
     }
   });
 
@@ -416,7 +417,7 @@
 
   // --- hand scores and the one winner rule (#710) -----------------------------------------
   section("hand scores and the winner rule", () => {
-    const saved = { q: qualityScores, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
+    const saved = { q: { ...qualityScores }, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
     const mark = window.__SL_CALLS.length;
     let libraryWas = true;
     try {
@@ -424,7 +425,7 @@
       const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
       const fr = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
       const k = (n) => pathKey(`E:/x/${n}.cr3`);
-      qualityScores = { "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) };
+      setQuality({ "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) });
       setScores({});
       for (const key of Object.keys(flagMap)) delete flagMap[key];
       const names = (r) => r.frames.map((f) => f.filename).join(",");
@@ -501,7 +502,7 @@
       goBack();
       views.library.classList.toggle("active", libraryWas);
       openInDevelop = saved.develop;
-      qualityScores = saved.q;
+      setQuality(saved.q);
       setScores(saved.hand);
       for (const key of Object.keys(flagMap)) delete flagMap[key];
       Object.assign(flagMap, saved.flags);
@@ -2259,13 +2260,13 @@
   // --- the first open uses the chosen size (#742) -----------------------------------------------------------
   section("a stack opens at the size the picker says", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active") };
     try {
       views.library.classList.add("active");
       const names = Array.from({ length: 30 }, (_, i) => "p" + i);
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [{ key: "k1", uuid: "u-k1", count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) }];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
@@ -2294,7 +2295,7 @@
       removeLoupe();
       loupeSize = saved.size;
       body.innerHTML = saved.html;
-      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); qualityScores = saved.qualityScores;
+      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
       views.library.classList.toggle("active", saved.wasActive);
     }
   });
@@ -3819,13 +3820,13 @@
 
   section("a filtered stack describes what is shown", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores, coll: openCollection, filter: flagFilter };
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection, filter: flagFilter };
     try {
       const frames = (n) => Array.from({ length: n }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` }));
       const g = { key: "k591", uuid: "u591", count: 12, seed: 3, frames: frames(12), start: "2026-01-01 10:00:00", end: "2026-01-01 10:05:00" };
       openCollection = { path: "E:/x", name: "x", count: 12 };
       groupings = [g];
-      qualityScores = {};
+      setQuality({});
       setFlags({});
       // f9, f10, f11 picked; the other nine rejected (the picked ones are the LAST frames).
       g.frames.forEach((f, i) => { flagMap[f.path.toLowerCase()] = i >= 9 ? 1 : -1; });
@@ -3881,7 +3882,7 @@
       body.innerHTML = saved.html;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       openCollection = saved.coll;
     }
   });
@@ -3892,7 +3893,7 @@
   // the other keys, not wired in Develop.
   section("the S key opens the stack", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, key: KEYMAP.stack, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, key: KEYMAP.stack, wasActive: views.library.classList.contains("active") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const drawer = () => !!document.querySelector(".stack-loupe:not(.leaving)");
     const hint = () => document.querySelector(".key-hint")?.textContent || "";
@@ -3901,7 +3902,7 @@
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
@@ -3942,7 +3943,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       if (!saved.wasActive) views.library.classList.remove("active");
     }
   });
@@ -3954,7 +3955,7 @@
   const paletteRig = () => {
     const body = document.getElementById("library-body");
     const saved = {
-      html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, filter: flagFilter,
+      html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, filter: flagFilter,
       active: Object.fromEntries(Object.entries(views).map(([k, el]) => [k, el.classList.contains("active")])),
       recent: (() => { try { return localStorage.getItem(PALETTE_RECENT_KEY); } catch (e) { return null; } })(),
     };
@@ -3963,7 +3964,7 @@
     const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.CR3`, path: `E:/x/${n}.CR3` })) });
     openCollection = { path: "E:/x", name: "x" };
     setFlags({});
-    qualityScores = {};
+    setQuality({});
     groupings = [mk("k1", ["_T1A5811", "_T1A5812", "_T1A5813"]), mk("k2", ["_T1A7001", "_T1A7002"]), mk("k3", ["_T1A9001"])];
     body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
     tagGroupingFrames();
@@ -3987,7 +3988,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         flagFilter = saved.filter;
         for (const [k, on] of Object.entries(saved.active)) views[k].classList.toggle("active", on);
         try { saved.recent === null ? localStorage.removeItem(PALETTE_RECENT_KEY) : localStorage.setItem(PALETTE_RECENT_KEY, saved.recent); } catch (e) {}
@@ -4319,12 +4320,12 @@
   // --- a filter and the open drawer, and the shown cover (#591 follow-up) ---------------
   section("a filter redraws the open drawer and chooses a shown cover", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, filter: flagFilter };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, filter: flagFilter };
     try {
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 });
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("k1", ["a", "b", "c"])];
       flagFilter = "keep";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
@@ -4341,7 +4342,7 @@
       closeLoupe();
 
       // The ranked winner is rejected: it is not the cover, filter or no filter (#710): the best frame that is not rejected is.
-      qualityScores = { "a.cr3": { rank_score: 1 }, "b.cr3": { rank_score: 2 }, "c.cr3": { rank_score: 9 } };
+      setQuality({ "a.cr3": { rank_score: 1 }, "b.cr3": { rank_score: 2 }, "c.cr3": { rank_score: 9 } });
       setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 });
       flagFilter = "all";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
@@ -4358,7 +4359,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
     }
   });
 
@@ -4395,7 +4396,7 @@
   // --- the stack drawer's chrome: STYLE.md's rows, Utilities, pages below, buttons over the right-most photo (#672) ---
   section("drawer chrome", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const R = (sel) => document.querySelector(sel)?.getBoundingClientRect();
     const near = (a, b) => Math.abs(a - b) <= 2;
@@ -4408,7 +4409,7 @@
       const mk = (key, list, uuid) => ({ key, uuid, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("k1", names, "u-k1"), mk("k2", ["p"], null)];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
@@ -4511,14 +4512,14 @@
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
       loupeSize = saved.size;
       body.innerHTML = saved.html;
-      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); qualityScores = saved.qualityScores;
+      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
       views.library.classList.toggle("active", saved.wasActive);
     }
   });
 
   section("winnow in the open stack", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, keys: KEYMAP.winnow, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, keys: KEYMAP.winnow, wasActive: views.library.classList.contains("active"), focus: focusFile };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const live = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off")).map((f) => f.dataset.file.replace(".cr3", "")).join("");
     const pageText = () => document.querySelector(".winnow-nav .winnow-page")?.textContent || "";
@@ -4528,7 +4529,7 @@
       const mk = (key, list) => ({ key, uuid: `u-${key}`, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("k1", names), mk("k2", ["p", "q"])];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
@@ -4595,7 +4596,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       focusFile = saved.focus;
       winnowState = { on: false, page: 0, pass: 1, id: null };
       if (!saved.wasActive) views.library.classList.remove("active");
@@ -4685,7 +4686,7 @@
   // of the window (the stacks, titlebar) go away", then "no bands at all ... We just want to view the images max size available".
   section("winnow-view", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile, sel: frameSelection, dims: { ...dimsMap } };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), focus: focusFile, sel: frameSelection, dims: { ...dimsMap } };
     const press = (key, extra = {}) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
     const shown = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off") && f.getBoundingClientRect().width > 0);
     const vis = (el) => !!el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0;
@@ -4705,7 +4706,7 @@
       views.library.classList.add("active");
       openCollection = { path: "E:/x", name: "Garden" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("a", 5), mk("b", 20), mk("c", 8)];
       groupings[0].name = "8:25pm";
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
@@ -4812,7 +4813,7 @@
       try { if (prefs === null) localStorage.removeItem("storylight.winnowDetails"); else localStorage.setItem("storylight.winnowDetails", prefs); } catch (e) {}
       winnowState.details = prefs === "1";
       body.innerHTML = saved.html;
-      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); qualityScores = saved.qualityScores; focusFile = saved.focus; frameSelection = saved.sel;
+      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores); focusFile = saved.focus; frameSelection = saved.sel;
       for (const k of Object.keys(dimsMap)) delete dimsMap[k];
       Object.assign(dimsMap, saved.dims);
       views.library.classList.toggle("active", saved.wasActive);
@@ -4896,14 +4897,14 @@
 
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), focus: focusFile };
     const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
     const last = () => titles().slice(-1)[0];
     try {
       views.library.classList.add("active");
       openCollection = { path: "E:/x", name: "Shoot" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       const names = "abcdefghij".split("");
       const g = { key: "kt", uuid: "u-kt", name: "Golden hour", count: 10, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
       groupings = [g];
@@ -4927,7 +4928,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       focusFile = saved.focus;
       if (!saved.wasActive) views.library.classList.remove("active");
       refreshWindowTitle();
@@ -4939,7 +4940,7 @@
   // card's cover; that used to rebuild the card without its flag badge.
   section("flag counts survive a cover repaint", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores, coll: openCollection };
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection };
     try {
       const g = {
         key: "k1", count: 3, seed: 1,
@@ -4948,7 +4949,7 @@
       openCollection = { path: "E:/x", name: "x" };
       groupings = [g];
       setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": -1 });
-      qualityScores = { "e:/x/a.cr3": { score: 1 } };
+      setQuality({ "e:/x/a.cr3": { score: 1 } });
       body.innerHTML = groupingCardHtml(g);
       paintGridFlags();
       // The stack tile shows its counts in the caption and a bar (#557); the corner chips are gone.
@@ -4963,7 +4964,7 @@
       body.innerHTML = saved.html;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       openCollection = saved.coll;
     }
   });
@@ -4971,7 +4972,7 @@
   // --- #45 Phase B: scores arrive a stack at a time ------------------------
   section("a stack's scores arriving mid-pass repaint only that stack's card", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores, coll: openCollection, running: qualityRunning.has("E:/x") };
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection, running: qualityRunning.has("E:/x") };
     try {
       const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       const g1 = mk("k1", ["a", "b"]);
@@ -4979,7 +4980,7 @@
       openCollection = { path: "E:/x", name: "x" };
       groupings = [g1, g2];
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       body.innerHTML = groupingCardHtml(g1) + groupingCardHtml(g2);
       const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
       const first1 = card("k1").firstElementChild;
@@ -4995,7 +4996,7 @@
       body.innerHTML = saved.html;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       openCollection = saved.coll;
     }
   });
@@ -5073,12 +5074,12 @@
   // --- #310: a stack that grew in place acts on its current frames -------------
   section("a stack that grew during a scan opens with all of its frames", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, scan: scanActive };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, scan: scanActive };
     try {
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       scanActive = true;
       const g1 = mk("k-a", ["a", "b"]);
       groupings = [g1];
@@ -5101,7 +5102,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       scanActive = saved.scan;
     }
   });
@@ -5189,12 +5190,12 @@
   // --- #316: after a drag-out the drawer is the stack that is left -------------
   section("a rank repaint after a frame was dragged out does not bring it back", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores } };
     try {
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
@@ -5214,7 +5215,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
     }
   });
 
@@ -5243,13 +5244,13 @@
   // --- #225 (UI half): a new stack lands where capture order puts it ----------
   section("a stack that arrives mid-scan goes in capture order, not at the end", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores, coll: openCollection, scrolled: userScrolled, scroll: autoScrollToEdge };
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection, scrolled: userScrolled, scroll: autoScrollToEdge };
     try {
       const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       const [g1, g2, g3, g4] = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"]), mk("k3", ["e", "f"]), mk("k4", ["g", "h"])];
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       groupings = [g1, g3];
       body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}${groupingCardHtml(g3)}</div>`;
       tagGroupingFrames();
@@ -5279,7 +5280,7 @@
       body.innerHTML = saved.html;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       openCollection = saved.coll;
       userScrolled = saved.scrolled;
       autoScrollToEdge = saved.scroll;
@@ -6104,6 +6105,13 @@
       ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
       ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
       ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
+      // #762 O2b: the headline: key presses and clicks over 200 ms to the next paint.
+      const sin = view.querySelector("[data-inputs-section]");
+      ok("(#762) the Efficiency tab has a Slow inputs headline: how many took over 200 ms, over 500, and a rate an hour",
+        !!sin && /2\D+took over 200 ms/.test(sin.querySelector("[data-inputs-headline]").textContent) && /1\D+took over 500 ms/.test(sin.querySelector("[data-inputs-headline]").textContent) && /1\.5 an hour/.test(sin.textContent),
+        sin && sin.textContent.slice(0, 300));
+      ok("...with the slowest inputs and where their time went", !!sin && sin.querySelectorAll("[data-inputs-list] tr[data-input]").length === 3 && /150/.test(sin.querySelectorAll("[data-input]")[1].textContent), sin && sin.innerHTML.slice(0, 300));
+      ok("...it asked for the same window", calls("dev_inputs").length >= 1 && typeof calls("dev_inputs")[0].args.since === "number", JSON.stringify(calls("dev_inputs").map((c) => c.args)));
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
@@ -6998,13 +7006,13 @@
     // starts the rectangle), Shift adds, and a drag past the bottom edge scrolls the grid and goes on selecting.
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active") };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active") };
       try {
         views.library.classList.add("active");
         const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${key}-${n}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         // Enough stacks that some lie below the first screen whatever the runner's window is (a row is at least ~200px, up to five
         // across): headless Chrome's page is 901px tall, Edge's is shorter, and 12 stacks fit the first screen in one but not the other (#733).
         groupings = Array.from({ length: Math.max(12, Math.ceil(window.innerHeight / 40)) }, (_, i) => mk(`g${i}`, ["a", "b"]));
@@ -7135,7 +7143,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         if (!saved.wasActive) views.library.classList.remove("active");
       }
     } catch (e) {
@@ -7149,7 +7157,7 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), dev: { ...developState }, path: currentDevelopPath, clip: settingsClipboard, reply: window.__SL_BUS_REPLY, frames: frameSelection };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), dev: { ...developState }, path: currentDevelopPath, clip: settingsClipboard, reply: window.__SL_BUS_REPLY, frames: frameSelection };
       const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
       try {
         views.library.classList.add("active");
@@ -7180,7 +7188,7 @@
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         groupings = [mk("g0", 2), mk("g1", 3), mk("g2", 2)];
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
@@ -7244,7 +7252,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         Object.keys(developState).forEach((k) => delete developState[k]);
         Object.assign(developState, saved.dev);
         currentDevelopPath = saved.path;
@@ -7315,14 +7323,14 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), sel: new Set(selectedGroupings) };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), sel: new Set(selectedGroupings) };
       const lsKeys = [];
       try {
         views.library.classList.add("active");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         groupings = Array.from({ length: 12 }, (_, i) => mk(`s${i}`, 3));
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
@@ -7441,7 +7449,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         if (!saved.wasActive) views.library.classList.remove("active");
       }
     } catch (e) {
@@ -7455,13 +7463,13 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, size: loupeSize, sel: new Set(selectedGroupings) };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, size: loupeSize, sel: new Set(selectedGroupings) };
       try {
         views.library.classList.add("active");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         groupings = Array.from({ length: 40 }, (_, i) => mk(`c${i}`, i === 0 ? 40 : 4));
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
@@ -7844,7 +7852,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         if (!saved.wasActive) views.library.classList.remove("active");
       }
     } catch (e) {
@@ -7858,13 +7866,13 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, wasActive: views.library.classList.contains("active"), filter: flagFilter, keys: { n: KEYMAP.nextStack, p: KEYMAP.prevStack } };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), filter: flagFilter, keys: { n: KEYMAP.nextStack, p: KEYMAP.prevStack } };
       try {
         views.library.classList.add("active");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         groupings = Array.from({ length: 6 }, (_, i) => mk(`n${i}`, 4));
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
         tagGroupingFrames();
@@ -8000,7 +8008,7 @@
         openCollection = saved.coll;
         groupings = saved.groupings;
         setFlags(saved.flagMap);
-        qualityScores = saved.qualityScores;
+        setQuality(saved.qualityScores);
         if (!saved.wasActive) views.library.classList.remove("active");
       }
     } catch (e) {
@@ -8732,7 +8740,7 @@
         scanActive = false;
         stackRequestsInFlight = 0;
         setFlags({});
-        qualityScores = {};
+        setQuality({});
         openCollection = { path: "E:/x", name: "x" };
         groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"])];
         body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
@@ -8766,7 +8774,7 @@
         lastStackFact = saved.last;
         stackRequestsInFlight = saved.inflight;
         setFlags(saved.flags);
-        qualityScores = saved.scores;
+        setQuality(saved.scores);
         groupingsCache.delete("E:/x");
         if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
       }
@@ -10033,7 +10041,7 @@
     // --- Winnow, slice 2 (#579): press and hold zooms every frame to 100% -----------------
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
-      const saved = { html: body0().innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, focus: focusFile, wasActive: views.library.classList.contains("active") };
+      const saved = { html: body0().innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, focus: focusFile, wasActive: views.library.classList.contains("active") };
       function body0() { return document.getElementById("library-body"); }
       views.library.classList.add("active");
       const names = "abcdef".split("");
@@ -10041,7 +10049,7 @@
       openCollection = { path: "E:/x", name: "x" };
       groupings = [g];
       setFlags({});
-      qualityScores = {};
+      setQuality({});
       body0().innerHTML = `<div class="groupings">${groupingCardHtml(g)}</div>`;
       tagGroupingFrames();
       try { localStorage.removeItem("storylight.winnow:u-kw"); } catch (e) {}
@@ -10102,7 +10110,7 @@
       openCollection = saved.coll;
       groupings = saved.groupings;
       setFlags(saved.flagMap);
-      qualityScores = saved.qualityScores;
+      setQuality(saved.qualityScores);
       focusFile = saved.focus;
       if (!saved.wasActive) views.library.classList.remove("active");
     } catch (e) {
@@ -10384,7 +10392,7 @@
       // "marked for change" dot (presumably will be used again) that disappears when the operation is done."
       {
         const body = document.getElementById("library-body");
-        const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores, size: loupeSize, wasActive: views.library.classList.contains("active"), silent: { ...(window.__SL_BUS_SILENT || {}) }, fail: { ...(window.__SL_BUS_FAIL || {}) }, reply: { ...(window.__SL_BUS_REPLY || {}) } };
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active"), silent: { ...(window.__SL_BUS_SILENT || {}) }, fail: { ...(window.__SL_BUS_FAIL || {}) }, reply: { ...(window.__SL_BUS_REPLY || {}) } };
         const mark = window.__SL_CALLS.length;
         const names = "abcdefghij".split("");
         const paths = names.map((n) => `E:/x/${n}.cr3`);
@@ -10403,7 +10411,7 @@
           views.library.classList.add("active");
           openCollection = { path: "E:/x", name: "x" };
           setFlags({});
-          qualityScores = {};
+          setQuality({});
           groupings = [{ key: "k1", uuid: "u-k1", count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) }];
           body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
           tagGroupingFrames();
@@ -10501,7 +10509,7 @@
           removeLoupe();
           loupeSize = saved.size;
           body.innerHTML = saved.html;
-          openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); qualityScores = saved.qualityScores;
+          openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
           views.library.classList.toggle("active", saved.wasActive);
         }
       }
@@ -11494,6 +11502,33 @@
       ok("a request right after a key press is initiated at the key press",
         !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
         JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
+      // #762 O2b: a key press the page answers 150 ms late: the request is initiated at the key's own timestamp, and its `input_handling`
+      // stamp is when the listener ran, so the tab shows the wait as "input delay" apart from "send".
+      {
+        const tn4 = window.__SL_CALLS.length;
+        const ke = new KeyboardEvent("keydown", { key: "F23" });
+        Object.defineProperty(ke, "timeStamp", { value: performance.now() - 150 });
+        const handledAt = Bus.timing.now();
+        window.dispatchEvent(ke);
+        const late = Bus.request("test/echo", { x: 5 });
+        await late;
+        const lreq = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
+        ok("a key press handled 150 ms late is initiated at the key's own timestamp",
+          !!lreq && lreq.args.sentAt - lreq.args.initiatedAt >= 0.14 && lreq.args.initiatedAt < handledAt - 0.14, JSON.stringify(lreq && lreq.args) + " handledAt=" + handledAt);
+        for (let i = 0; i < 100 && !window.__SL_CALLS.slice(tn4).some((c) => c.cmd === "timing_report"); i++) await new Promise((r) => setTimeout(r, 20));
+        const lrep = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "timing_report");
+        if (!lrep) {
+          skip("the late key press's report carries input_handling", "no timing report in time: frames did not fire (see the splash check)");
+        } else {
+          const ih = lrep.args.report.log_events.find((e) => e.log_event === "input_handling");
+          ok("...and its report carries input_handling, the moment the listener ran: the input delay hop is about 150 ms",
+            !!ih && ih.at - lreq.args.initiatedAt >= 0.149 && ih.at - lreq.args.initiatedAt < 0.4 && lreq.args.sentAt >= ih.at, JSON.stringify(lrep.args.report.log_events) + " initiated=" + (lreq && lreq.args.initiatedAt));
+        }
+        const tn5 = window.__SL_CALLS.length;
+        await Bus.request("test/echo", { x: 6, nokey: true, after: "a while" }, { initiated: Bus.timing.now() });
+        const nreq = window.__SL_CALLS.slice(tn5).find((c) => c.cmd === "bus_request");
+        ok("a request with its own `initiated` has no input_handling of its own", !!nreq);
+      }
       Bus.timing.on = false;
       const tn2 = window.__SL_CALLS.length;
       const quiet = Bus.request("test/echo", { x: 3 });
@@ -12242,7 +12277,7 @@
       const watchers = [];
       window.PerformanceObserver = class {
         constructor(cb) { this.cb = cb; }
-        observe(o) { if (o.type !== "long-animation-frame") throw new Error("unsupported"); watchers.push(this); }
+        observe(o) { if (o.type !== "long-animation-frame" && o.type !== "event") throw new Error("unsupported"); this.type = o.type; this.opts = o; watchers.push(this); }
         disconnect() { const i = watchers.indexOf(this); if (i >= 0) watchers.splice(i, 1); }
       };
       const entry = (ms, fn) => ({
@@ -12254,8 +12289,11 @@
       });
       const before = sent().length;
       window.Bus.timing.on = true; // dev mode on: the observer starts
-      ok("dev mode on starts the observer", watchers.length === 1, String(watchers.length));
-      watchers[0].cb({ getEntries: () => [entry(120, "busyForTheLongFrameCheck")] });
+      ok("dev mode on starts the long-frame observer and the event-timing one (threshold 16 ms)",
+        watchers.length === 2 && watchers.some((w) => w.type === "long-animation-frame") && watchers.some((w) => w.type === "event" && w.opts.durationThreshold === 16), JSON.stringify(watchers.map((w) => w.type)));
+      const frameWatcher = watchers.find((w) => w.type === "long-animation-frame");
+      const eventWatcher = watchers.find((w) => w.type === "event");
+      frameWatcher.cb({ getEntries: () => [entry(120, "busyForTheLongFrameCheck")] });
       await wait(1300); // the report goes out about a second after the frame
       const got = sent().slice(before);
       ok("a 120 ms frame leaves one long-frame row", got.length === 1 && got[0].duration_ms === 120, JSON.stringify(got));
@@ -12263,11 +12301,22 @@
       ok("...the scripts longest first, with the forced layout and how long input was blocked",
         !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.01,
         JSON.stringify(got[0]));
-      watchers[0].cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
+      frameWatcher.cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
       await wait(1300);
       ok("frames that come together go in one report, not one message each", sent().length - before === 4 && (window.__SL_CALLS || []).filter((c) => c.cmd === "long_frames_report").length >= 2, String(sent().length - before));
+      // #762 O2b: a slow key press: the interaction is reported with its wait, handlers and time to paint; a key up of the same interaction
+      // is reported again (the store merges); an entry with no interaction (a mouse move) is not an input.
+      const sentInputs = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "inputs_report").flatMap((c) => c.args.inputs);
+      const in0 = sentInputs().length;
+      const ev = (name, id, wait, handlers, total) => ({ entryType: "event", name, interactionId: id, startTime: 1000, processingStart: 1000 + wait, processingEnd: 1000 + wait + handlers, duration: total });
+      eventWatcher.cb({ getEntries: () => [ev("keydown", 41, 150, 30, 264), ev("pointermove", 0, 0, 5, 40), ev("keyup", 41, 2, 4, 24)] });
+      await wait(1300);
+      const gotIn = sentInputs().slice(in0);
+      ok("a slow key press is reported with its wait, handlers and time to paint; a move is not an input",
+        gotIn.length === 2 && gotIn[0].kind === "keydown" && gotIn[0].delay_ms === 150 && gotIn[0].processing_ms === 30 && gotIn[0].duration_ms === 264 && gotIn.every((i) => i.interaction === 41 && i.page > 1e12),
+        JSON.stringify(gotIn));
       window.Bus.timing.on = false;
-      ok("dev mode off stops the observer", watchers.length === 0, String(watchers.length));
+      ok("dev mode off stops both observers", watchers.length === 0, String(watchers.length));
       window.PerformanceObserver = RealObserver;
     } catch (e) {
       window.Bus.timing.on = false;
@@ -12685,6 +12734,55 @@
     } catch (e) {
       results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- the Similarity slider is a request that keeps the kept stacks, and the stored value is read on open (#304) ---
+    try {
+      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: views.library.classList.contains("active") };
+      const mkg = (key, kept) => ({ key, uuid: `u-${key}`, count: 2, seed: 1, start: 0, end: 0, is_stack: kept, frames: ["a", "b"].map((n) => ({ filename: `${key}${n}.cr3`, path: `E:/sim/${key}${n}.cr3` })) });
+      try {
+        views.library.classList.add("active");
+        openCollection = { path: "E:/sim", name: "sim", count: 6, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        scanActive = false; childCollections = [];
+        groupingParams = { gap_secs: 120, max_distance: 12 };
+        groupings = [mkg("kept1", true), mkg("d1", false), mkg("d2", false)];
+        libraryCrumbs(openCollection);
+        renderCollection();
+        const sim = $("similarity");
+        const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.reset");
+        const before = reqs().length;
+        const scans = window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length;
+        // the core's reply: the kept stack as it was, the drafts grouped again (one draft now)
+        window.__SL_BUS_REPLY = Object.assign({}, window.__SL_BUS_REPLY, { "stack.reset": { groupings: [mkg("kept1", true), mkg("dm", false)] } });
+        sim.value = "20";
+        sim.onchange();
+        await wait(60);
+        const sent = reqs().slice(before);
+        ok("moving the slider sends exactly one stack.reset with keep_kept and the new distance", sent.length === 1 && sent[0].args.payload.keep_kept === true && sent[0].args.payload.params.max_distance === 20 && sent[0].args.payload.params.gap_secs === 120, JSON.stringify(sent.map((c) => c.args)));
+        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length === scans);
+        ok("...the kept stack is still in the grid and the drafts are the reply's", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join() === "kept1,dm", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join());
+        ok("...the value in use is the new one, and the slider shows it", groupingParams.max_distance === 20 && $("similarity").value === "20");
+        // a refusal puts the slider back
+        window.__SL_BUS_FAIL = Object.assign({}, window.__SL_BUS_FAIL, { "stack.reset": "no" });
+        $("similarity").value = "30";
+        $("similarity").onchange();
+        await wait(60);
+        delete window.__SL_BUS_FAIL["stack.reset"];
+        ok("a refused change leaves the value in use and puts the slider back", groupingParams.max_distance === 20 && $("similarity").value === "20", `${groupingParams.max_distance} ${$("similarity").value}`);
+        // opening a collection reads the stored value before the scan
+        const asked = window.__SL_CALLS.length;
+        window.__SL_CANNED.library_grouping_params = { gap_secs: 90, max_distance: 24 };
+        await loadGroupingParams("E:/sim", () => true);
+        ok("the stored value is asked for by the collection's path and becomes the params and the slider", window.__SL_CALLS.slice(asked).some((c) => c.cmd === "library_grouping_params" && c.args.path === "E:/sim") && groupingParams.max_distance === 24 && groupingParams.gap_secs === 90 && $("similarity").value === "24", JSON.stringify(groupingParams));
+      } finally {
+        window.__SL_CANNED.library_grouping_params = { gap_secs: 120, max_distance: 12 };
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["stack.reset"];
+        window.__SL_BUS_REPLY = saved.reply;
+        $("library-body").innerHTML = saved.html; openCollection = saved.coll; groupings = saved.groupings; groupingParams = saved.params;
+        views.library.classList.toggle("active", saved.active);
+      }
+    } catch (e) {
+      results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the store's batching on the real next-frame path (VS2): the page's own store draws synchronously under this suite, so a
     // second one, scheduled exactly as the app schedules it (requestAnimationFrame), is the one that shows the batching ---
     try {

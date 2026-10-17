@@ -2625,6 +2625,8 @@ fn main() {
             timing::timing_report,
             timing::long_frames_report,
             timing::dev_long_frames,
+            timing::inputs_report,
+            timing::dev_inputs,
             timing::dev_timings,
             timing::dev_queues,
             timing::dev_timings_clear,
