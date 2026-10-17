@@ -12524,6 +12524,36 @@
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the level is view.library.level (VS3): 1 the grid, 2 a stack open, 3 preview-view over it ---
+    section("the level is view.library.level", () => {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, screen: SL.getState().view.screen };
+      const level = () => SL.getState().view.library.level;
+      try {
+        setScreen("library");
+        openCollection = openCollection || { name: "c", path: "E:/x" };
+        const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+        const g = { key: "lv", uuid: "u-lv", is_stack: true, count: 3, start: 0, end: 0, frames, name: "LV" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        removeLoupe();
+        ok("with no stack open the level is 1", level() === 1 && SL.getState().view.library.stack === null);
+        expandStack(g, null);
+        ok("a stack open is level 2, and the store has its key", level() === 2 && SL.getState().view.library.stack === "lv", JSON.stringify(SL.getState().view.library));
+        previewViewOpen("E:/x/b.cr3", g);
+        ok("preview-view over it is level 3", level() === 3 && previewViewIsOpen(), String(level()));
+        previewViewClose();
+        ok("closing the preview goes back to level 2 with the stack still open", level() === 2 && SL.getState().view.library.stack === "lv");
+        previewViewOpen("E:/x/a.cr3", g);
+        removeLoupe();
+        ok("closing the stack from level 3 is level 1 and no stack", level() === 1 && SL.getState().view.library.stack === null);
+      } finally {
+        try { removeLoupe(); } catch (_) {}
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    });
+
     // --- store.flush() is an escape hatch from one draw per frame (Tech Lead, 2026-10-11): the allowed call sites are listed here, and a
     // new one fails the suite until it is argued for and added ---
     section("SL.flush() call sites", () => {
