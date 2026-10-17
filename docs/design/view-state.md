@@ -265,3 +265,28 @@ own stale check (all cards) still runs in the frame; VS5 removes it with the key
 collection for reconcile. Re-run (a loaded machine, other builds running): full renderCollection 26-40 ms, P on a grid card handler 0.3-0.5 ms,
 key to the end of the draw 23-29 ms, the no-op 33-56 ms (it moves with the load, the flag change moves with it), 10 quick undos
 10/10 right. Unchanged from 7.1 within the noise.
+
+### 7.3 The VS2 baseline, next to VS0 (Dev-2, 2026-10-11, main a4426587, three runs on a loaded machine)
+
+Every flag, dimension, label, score, quality score, stack list and the Develop edit is in the store. The machine was busy with other
+builds, so the frame-bound lines move with the load; the no-op line (a dispatch that changes nothing, which is the harness's own floor)
+is given beside them so each can be read against it. The handler lines do not move with load.
+
+| Case | VS0 (quiet) | VS2: best run | VS2: worst run |
+|---|---|---|---|
+| The harness floor: a no-op dispatch to the second frame | not measured (2 frames = 33 ms) | 36 ms | 80 ms |
+| P on a grid card: key to handler done | 7.6-12 ms | 0.3 ms | 0.5 ms |
+| ...to the second frame | 33-60 ms | 50 ms (floor 36) | 75 ms (floor 80) |
+| ...key to the end of the draw | not measured | 25 ms | 44 ms |
+| P in an open stack: handler / second frame | 2.4-3 ms / 33 ms | 0.5 ms / 40 ms | 0.5 ms / 73 ms |
+| P in preview-view: handler / second frame | 2.6-3.7 ms / 34 ms | 0.5 ms / 50 ms | 0.5 ms / 96 ms |
+| Burst of 20 P in 2 s, grid: handler / draws per s / worst gap | 5.3-6.6 ms / 60 / 33 ms | 0.5 ms / 55 / 50 ms | 0.4 ms / 25 / 67 ms |
+| 10 quick undos: handler / last correct paint after the last fact | 6.6 ms / 49 ms | 0.1 ms / 71 ms | 0.1 ms / 106 ms |
+| Level and stack right after each undo | 10/10 | 10/10 | 10/10 |
+| One full renderCollection | 20-36 ms | 22 ms | 41 ms |
+
+Reading: the work the key press does in its own handler fell from 7.6-12 ms to 0.3-0.5 ms (the paint moved to the frame), and level
+and stack stay right through ten undos. The frame-bound numbers are no better than the floor on a loaded machine and no worse than
+it: P on a grid card to the second frame is within 14 ms of the no-op in the best run, and the worst run is the load. A quiet-machine
+re-run is the number to quote; I will repeat it when the machine is idle. The target (a flag within one frame, 16 ms) is met in the
+handler and is limited by the frame loop in the harness; the remaining per-frame work (the grid's all-card stale check) goes with VS5.
