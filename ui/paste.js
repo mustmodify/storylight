@@ -195,13 +195,13 @@ function updatePasteBar() {
 
 /// Copy settings: in Develop, the open photo's card.
 function copySettingsAction() {
-  if (views.develop.classList.contains("active")) openCopyCard();
+  if (onScreen("develop")) openCopyCard();
   else showKeyHint(PASTE_WORDS.copyInDevelop);
 }
 
 /// Paste settings: onto the open photo in Develop, else onto the selected photos or stacks.
 function pasteSettingsAction() {
-  if (views.develop.classList.contains("active")) return pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
+  if (onScreen("develop")) return pasteSettings(currentDevelopPath ? [currentDevelopPath] : []);
   const target = pasteTargets();
   if (target) return pasteSettings(target.paths);
   showKeyHint(settingsClipboard ? PASTE_WORDS.nowhere : PASTE_WORDS.none);

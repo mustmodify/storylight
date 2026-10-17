@@ -632,15 +632,15 @@ function showView(name) {
   // position (publishAttention in library.js): the backend frees the decodes it
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
-  const wasDevelop = views.develop.classList.contains("active");
+  const wasDevelop = onScreen("develop");
   // The Copy settings and Presets cards belong to Develop (#681).
   if (name !== "develop" && typeof closeCopyCard === "function") {
     closeCopyCard();
     closePresetCard();
     if (typeof closeHeaderMenus === "function") closeHeaderMenus(); // Develop's Utilities card
   }
-  for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
-  for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
+  SL.dispatch({ type: "screen.set", screen: name });
+  SL.flush(); // what follows measures the screen that was just shown
   if (typeof publishAttention === "function") {
     try {
       publishAttention(name, wasDevelop);
@@ -678,7 +678,7 @@ function showView(name) {
 }
 
 function activeViewName() {
-  return Object.entries(views).find(([, el]) => el.classList.contains("active"))?.[0] || null;
+  return SL.getState().view.screen || null;
 }
 
 // Swallow the mouse's Back/Forward buttons (X1 = 3, X2 = 4) so the webview
@@ -705,7 +705,7 @@ for (const type of ["mousedown", "mouseup"]) {
 let lastScreen = null;
 
 function deriveScreen() {
-  const view = Object.entries(views).find(([, el]) => el.classList.contains("active"))?.[0];
+  const view = SL.getState().view.screen;
   if (!view) return null;
   if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null };
   // library.js loads after this file, so until it has run these names are not
@@ -2018,7 +2018,7 @@ function hideViewportStill() {
 }
 
 function syncViewportRect() {
-  if (!views.develop.classList.contains("active")) {
+  if (!onScreen("develop")) {
     hideViewportStill();
     return;
   }

@@ -24,6 +24,7 @@
 
     const draw = () => {
       queued = false;
+      if (state === drawn) return; // flushed already: nothing is waiting
       frame++;
       const next = state;
       const prev = drawn;
@@ -55,6 +56,11 @@
           schedule(draw);
         }
         return state;
+      },
+      /// Draw now what is waiting, instead of at the next frame: for code that must read the screen right after it changed it
+      /// (showing a view and then measuring it). The scheduled frame then finds nothing to do.
+      flush() {
+        if (state !== drawn) draw();
       },
       /// Register a renderer: called with (next, prev, frame) once per frame in which anything changed.
       render(fn) {

@@ -339,7 +339,7 @@ function setHuePick(target) {
 
 /// A press on the photo while picking: ask for the hue there and put it on the range.
 async function onHuePointer(e) {
-  if (e.kind !== "down" || !views.develop.classList.contains("active") || !huePick) return;
+  if (e.kind !== "down" || !onScreen("develop") || !huePick) return;
   const hit = zoomHit(e);
   if (!hit || !currentDevelopPath) return;
   const { mi, ci } = huePick;
@@ -507,7 +507,7 @@ function maskHandleTarget() {
 
 function maskHandlesActive() {
   return (
-    views.develop.classList.contains("active") &&
+    onScreen("develop") &&
     !cropToolOn &&
     zoomCentres.length === 0 &&
     Math.abs(developState.straighten || 0) < 1e-6 &&

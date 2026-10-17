@@ -667,7 +667,7 @@ function setWbEyedropper(on) {
 }
 
 function onWbPointer(e) {
-  if (e.kind !== "down" || !views.develop.classList.contains("active")) return;
+  if (e.kind !== "down" || !onScreen("develop")) return;
   const hit = zoomHit(e);
   if (hit) wbSample(hit.fx, hit.fy);
 }
@@ -992,7 +992,7 @@ function setViewportCursor(kind) {
 }
 
 function onViewportPointer(e) {
-  if (!cropToolOn || !views.develop.classList.contains("active")) return;
+  if (!cropToolOn || !onScreen("develop")) return;
   const p = pointerToFrame(e);
   if (e.kind === "hover") {
     // Hovers only arrive while the crop tool is open (the window procedure
@@ -1264,7 +1264,7 @@ function zoomFollowParents() {
 }
 
 function onZoomPointer(e) {
-  if (wbEyedropperOn || cropToolOn || !views.develop.classList.contains("active")) return;
+  if (wbEyedropperOn || cropToolOn || !onScreen("develop")) return;
   zoomVp = { w: e.w, h: e.h };
   if (e.kind === "dblclick") {
     // A context click just zoomed out and re-laid the viewport; the second
@@ -1362,13 +1362,13 @@ listen("viewport://pointer", (ev) => {
 // through the facts the commands publish (develop.crop.toggle, develop.eyedropper.toggle). Escape closes the
 // innermost tool first.
 function developCropToggle() {
-  if (views.develop.classList.contains("active")) setCropTool(!cropToolOn);
+  if (onScreen("develop")) setCropTool(!cropToolOn);
 }
 function developEyedropperToggle() {
-  if (views.develop.classList.contains("active")) setWbEyedropper(!wbEyedropperOn);
+  if (onScreen("develop")) setWbEyedropper(!wbEyedropperOn);
 }
 window.addEventListener("keydown", (e) => {
-  if (!views.develop.classList.contains("active")) return;
+  if (!onScreen("develop")) return;
   if (e.altKey || e.metaKey) return;
   const isTextEntry = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range");
   if (isTextEntry) return;
@@ -2401,7 +2401,7 @@ if (window.Bus) window.Bus.on("develop.changed", (p) => {
 // a slider (an <input>) typically HAS focus right after you drag it, and
 // that's exactly when undo is most likely to be reached for.
 window.addEventListener("keydown", (e) => {
-  if (!views.develop.classList.contains("active")) return;
+  if (!onScreen("develop")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
   const isTextEntry = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range");
   if (isTextEntry) return;

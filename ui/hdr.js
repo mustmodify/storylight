@@ -1184,7 +1184,7 @@ function hdrClose() {
 
 // Esc leaves the screen like the Back button (the mouse's Back goes through goBack in library.js).
 window.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !views.hdr.classList.contains("active")) return;
+  if (e.key !== "Escape" || !onScreen("hdr")) return;
   if (e.target.matches && e.target.matches("input, textarea")) return;
   e.preventDefault();
   hdrClose();
