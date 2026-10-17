@@ -397,6 +397,15 @@ CREATE TABLE IF NOT EXISTS stamps (
     PRIMARY KEY (id, log_event)
 );
 CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
+-- How many messages were waiting in each queue (#765): one row per queue per health tick that had anything in it (a queue with
+-- nothing waiting writes nothing, so a gap is a zero). `peak` is the most there were since the previous tick.
+CREATE TABLE IF NOT EXISTS queue_samples (
+    at    REAL NOT NULL,
+    queue TEXT NOT NULL,
+    depth INTEGER NOT NULL,
+    peak  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queue_samples_by_time ON queue_samples(at);
 -- JW's open questions (#569), one row each. AUTOINCREMENT: a number is never
 -- handed out twice, even after a drop.
 CREATE TABLE IF NOT EXISTS questions (
@@ -568,11 +577,38 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Delete requests initiated before `before` (unix seconds) with their events.
+/// One queue's depth at one health tick (#765).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueSample {
+    pub at: f64,
+    pub queue: String,
+    pub depth: i64,
+    pub peak: i64,
+}
+
+/// Write queue samples into the dev store at `db`, in one transaction.
+pub fn write_queue_samples(db: &Path, rows: &[QueueSample]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for r in rows {
+        tx.execute(
+            "INSERT INTO queue_samples(at, queue, depth, peak) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![r.at, r.queue, r.depth, r.peak],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Delete requests initiated before `before` (unix seconds) with their events, and the queue samples taken before it.
 /// Returns how many requests went.
 pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
     let mut conn = open(db)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM queue_samples WHERE at < ?1", [before]).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM stamps WHERE id IN (SELECT id FROM commands WHERE initiated_at < ?1)", [before])
         .map_err(|e| e.to_string())?;
     let n = tx.execute("DELETE FROM commands WHERE initiated_at < ?1", [before]).map_err(|e| e.to_string())?;
@@ -4481,6 +4517,33 @@ mod tests {
             vec![("zzn A".to_string(), "first note".to_string()), ("zzn B".to_string(), "second note".to_string())],
             "every section note, by name"
         );
+    }
+
+    #[test]
+    fn queue_samples_are_written_reported_by_queue_and_purged_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("sl-queues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        let s = |at: f64, queue: &str, depth: i64, peak: i64| QueueSample { at, queue: queue.into(), depth, peak };
+        write_queue_samples(
+            &db,
+            &[s(10.0, "dispatcher", 0, 3), s(11.5, "dispatcher", 40, 100), s(13.0, "dispatcher", 0, 40), s(11.5, "lane:stack.set", 2, 2)],
+        )
+        .unwrap();
+        let r = timings::queues(&db, 0.0).unwrap();
+        let q = r["queues"].as_array().unwrap();
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0]["name"], "dispatcher", "the queue that got longest first");
+        assert_eq!(q[0]["max_peak"], 100);
+        assert_eq!(q[0]["series"].as_array().unwrap().len(), 3);
+        assert_eq!(q[1]["name"], "lane:stack.set");
+        assert_eq!(q[1]["max_peak"], 2);
+        assert_eq!(timings::queues(&db, 12.0).unwrap()["queues"].as_array().unwrap().len(), 1, "only the window asked for");
+        purge_timings(&db, 11.0).unwrap();
+        assert_eq!(timings::queues(&db, 0.0).unwrap()["queues"][0]["series"].as_array().unwrap().len(), 2, "the oldest sample is purged");
+        timings::clear(&db).unwrap();
+        assert!(timings::queues(&db, 0.0).unwrap()["queues"].as_array().unwrap().is_empty());
     }
 
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {

@@ -47,6 +47,10 @@ pub struct Timed {
     pub initiated_at: f64,
     /// A count the handler reported (photos flagged, members moved), if any.
     pub size: Option<u64>,
+    /// The lane the request waited in (its topics joined by `+`), and how many requests of that lane were ahead of it when it
+    /// joined, the one being handled included: 0 is "first in line", 3 is "4th in line" (#765).
+    pub lane: String,
+    pub ahead: usize,
     /// `initiated`, `sent`, `received`, whatever the handler recorded, `handled`,
     /// `replied`, each with its stamp (sort by stamp for the order they happened:
     /// the catalog's writer events are handed over when the command ends). One

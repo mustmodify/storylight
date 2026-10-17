@@ -97,6 +97,9 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             last_bus = bus_now;
         }
 
+        // How long the lines were since the last tick (peaks), for the Efficiency tab's "Waiting in line" panel (#765).
+        crate::timing::queues(storylight_bus::timing::now(), storylight_bus::bus().queue_depths(true));
+
         let health = mon.sample();
         let band = health.low_score().band();
         if let Ok(mut cell) = latest_cell().lock() {

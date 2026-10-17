@@ -195,6 +195,14 @@ CANNED.dev_timings = {
   ],
 };
 
+// The Efficiency tab's "Waiting in line" read (devtools timings::queues, #765).
+CANNED.dev_queues = {
+  queues: [
+    { name: "dispatcher", max_peak: 100, last_depth: 0, series: [[1000.0, 3], [1001.5, 100], [1003.0, 40]] },
+    { name: "lane:stack.set", max_peak: 4, last_depth: 1, series: [[1001.5, 4], [1003.0, 1]] },
+  ],
+};
+
 // The dev tab's read (devtools.rs `overview`). A check can set
 // window.__SL_DEV_OVERVIEW = (args) => value | Promise to script the replies.
 CANNED.dev_overview = {
