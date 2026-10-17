@@ -123,6 +123,14 @@ pagination
 | Full-view | the bare photo, an overlay bar | exception (comment in `fullview.js`) |
 | Settings | name row, sections, open section | a tab (#674), in order |
 
+## winnow-view (JW, 2026-10-11, #751)
+
+A screen of its own, like full-view: the whole window, only the stack's photos on the plain dark background, up to 8 a page, each as large
+as it fits in its own shape. "No bands at all": no cell, box, panel or grey around a photo, no name line under it, only an 8 px gap between
+photos and at the window's edges; the name and the trophy show faintly over a photo on hover. Everything else is an overlay that takes no room:
+the counts line at the top left (small, dim, on a soft shadow), the controls top right and the page arrows bottom right, which fade out
+when the pointer is still. The temporary **Details** toggle draws the stack view's tiles instead of bare photos (compare-view.md, 3.0).
+
 ## The change dot (JW, 2026-10-11, #747)
 
 A photo an operation is about to change shows a small accent dot (8 px, with a dark ring so it reads on light and dark photos) in the

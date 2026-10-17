@@ -1,12 +1,20 @@
 // Winnow: choosing the best frames of a stack side by side (docs/design/compare-view.md,
-// #579). A mode of the open stack's drawer, not a screen: the drawer's own figures stay
-// (so flags, selection, the cursor, trophies and badges keep working), and in Winnow the
-// layout shows one page of at most WINNOW_PAGE_MAX of them, large, in a grid chosen to
-// make them as big as the room allows. Pass 2 shows only the stack's picks, paged the
-// same way, so the best of each page meet; un-picking or rejecting sends a frame back.
+// #579). Since #751 (JW, 2026-10-11) it is winnow-view: a whole-window screen like full-view, with only the
+// stack's photos on it, a page of at most WINNOW_PAGE_MAX at a time, each as large as the window allows in its
+// own shape, "no bands at all" ("We just want to view the images max size available"). The drawer's own figures
+// stay the photos (so flags, selection, the cursor, trophies and the hold-to-zoom keep working): while it is on, the
+// app's header and banners, the stack column, the stack's header and preview-view are hidden (body.winnow-view)
+// and the drawer fills the window. Pass 2 shows only the stack's picks, paged the same way, so the best of each
+// page meet; un-picking or rejecting sends a frame back.
 //
-// Slice 1 (this file): pages, layout, the toggle, pass 2, "remembered per stack".
-// Press-and-hold zoom of all frames is slice 2.
+// The counts line and the controls are overlays that take no room: the counts at the top left, the Details toggle,
+// the pass button and the close at the top right, the page arrows at the bottom right; the controls fade out when
+// the pointer has been still for WINNOW_IDLE_MS.
+//
+// Details (TEMPORARY, JW: "I'd be interested in a temporary toggle to use the same "view" as we have now of images
+// (ie just the image, name, flags, etc) as opposed to whatever the dev comes up with"): off (the default) draws bare
+// photos; on draws the stack view's tiles (the same figures, with the name line, flag mark, trophy and badges), laid
+// out the same way. JW chooses one later and the other is deleted (compare-view.md, §3).
 
 // The words JW sees. "page N of M" and "Winnow the picks" are working words (the doc,
 // §3.2a): one place, so a rename is one edit.
@@ -19,8 +27,11 @@ const WINNOW_WORDS = {
   picks: (n) => `Winnow the picks (${n})`,
   picksTitle: "A second pass over this stack's picks, for the best of the best",
   picksOn: (n) => `the picks (${n})`,
-  allBack: "All frames",
-  allBackTitle: "Back to every frame of the stack",
+  allBack: "All photos",
+  allBackTitle: "Back to every photo of the stack",
+  details: "Details",
+  detailsTitle: "Show each photo with its name line and marks, as in the stack view (temporary)",
+  close: "Close Winnow (Esc)",
   none: "no picks yet",
   notMatched: "not matched",
   notMatchedTitle: "This frame could not be lined up with the one you are holding: it shows the same place by position only",
@@ -29,6 +40,8 @@ const WINNOW_WORDS = {
 /// Hold this long on a frame, without moving, and every frame zooms to 100% (a move first is
 /// the drag that makes a stack, a quick click still selects).
 const WINNOW_HOLD_MS = 300;
+/// The controls fade out after the pointer has been still this long.
+const WINNOW_IDLE_MS = 2000;
 /// A pointer that moves more than this before the hold is a drag, not a hold.
 const WINNOW_HOLD_SLOP = 6;
 
@@ -121,11 +134,11 @@ function winnowRows(aspects, w, h, gap = 6) {
 
 // ---- the view -----------------------------------------------------------------------
 
-// State of the open drawer's Winnow. One stack is open at a time.
-let winnowState = { on: false, page: 0, pass: 1, id: null, title: "" };
-
-const WINNOW_KEY = "storylight.winnow";
-const WINNOW_KEEP_MS = 60 * 24 * 3600 * 1000; // the #524 stopgap: forgotten after 60 days unused
+// State of the open stack's Winnow. One stack is open at a time. `details`: the temporary toggle (the stack view's
+// tiles instead of bare photos), remembered across sessions.
+const WINNOW_DETAILS_KEY = "storylight.winnowDetails";
+let winnowState = { on: false, page: 0, pass: 1, id: null, title: "", details: false };
+try { winnowState.details = localStorage.getItem(WINNOW_DETAILS_KEY) === "1"; } catch (e) {}
 
 const winnowOn = () => winnowState.on;
 
@@ -141,60 +154,36 @@ function winnowPassFigures() {
   return winnowState.pass === 2 ? figs.filter((f) => flagOf(f.dataset.path) === 1) : figs;
 }
 
-function winnowRemember() {
-  if (!winnowState.id) return;
-  try {
-    const k = `${WINNOW_KEY}:${winnowState.id}`;
-    if (winnowState.on) localStorage.setItem(k, JSON.stringify({ on: true, at: Date.now() }));
-    else localStorage.removeItem(k);
-  } catch (e) {}
-}
-
-/// Was this stack left in Winnow? Entries unused for 60 days are dropped as the drawer opens.
-function winnowRecalled(id) {
-  let on = false;
-  try {
-    const now = Date.now();
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith(`${WINNOW_KEY}:`)) continue;
-      let v = null;
-      try { v = JSON.parse(localStorage.getItem(k)); } catch (e) {}
-      if (!v || !v.at || now - v.at > WINNOW_KEEP_MS) { localStorage.removeItem(k); continue; }
-      if (k === `${WINNOW_KEY}:${id}`) {
-        on = !!v.on;
-        localStorage.setItem(k, JSON.stringify({ on: v.on, at: now })); // used: the clock restarts
-      }
-    }
-  } catch (e) {}
-  return on;
-}
-
-/// Called as a drawer opens for `g`: the header button and the remembered mode.
+/// Called as a drawer opens for `g`: the Utilities row. Winnow is never on as a stack opens.
 function winnowMount(loupe, g) {
-  winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end) };
-  // The Utilities card's Winnow row (#672): the same act as the W key.
-  const row = loupe.querySelector('[data-util="winnow"]');
+  const details = winnowState.details;
+  winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end), details };
+  document.body.classList.remove("winnow-view");
+  // The Utilities card's Winnow row (#672): a plain action, the same as the W key.
+  const row = loupe.querySelector('[data-act="winnow"]');
   if (row) {
-    row.parentElement.title = WINNOW_WORDS.buttonTitle;
-    row.onchange = () => winnowToggle(row.checked);
+    row.title = WINNOW_WORDS.buttonTitle;
+    row.onclick = () => {
+      closeHeaderMenus();
+      winnowToggle(true);
+    };
   }
-  if (winnowRecalled(winnowState.id)) winnowState.on = true;
   winnowPaintHeader();
-  if (winnowState.on) layoutDrawer();
 }
 
 function winnowToggle(on = !winnowState.on) {
   if (!document.querySelector(".stack-loupe")) return;
-  if (on && previewViewIsOpen()) previewViewClose(); // Winnow is level 2's: W from preview-view goes back there first (#705)
   winnowState.on = !!on;
+  document.body.classList.toggle("winnow-view", winnowState.on);
   if (!winnowState.on) winnowRelease();
   winnowState.page = 0;
   winnowState.pass = 1;
-  winnowRemember();
   winnowPaintHeader();
   layoutDrawer();
-  if (winnowState.on) winnowShowFocus();
+  if (winnowState.on) {
+    winnowShowFocus();
+    winnowWake();
+  }
 }
 
 /// Leave Winnow if it is on (Esc): true when it was, so the caller does not also close the drawer.
@@ -231,50 +220,104 @@ function winnowShowFocus() {
   }
 }
 
-/// The header's Winnow button and, while it is on, the page strip: where you are, the
-/// previous and next page, and the way into (and out of) the second pass.
+/// The Details toggle: bare photos or the stack view's tiles, at once, keeping the page and the selection.
+function winnowSetDetails(on) {
+  winnowState.details = !!on;
+  try { localStorage.setItem(WINNOW_DETAILS_KEY, winnowState.details ? "1" : "0"); } catch (e) {}
+  winnowPaintHeader();
+  layoutDrawer();
+}
+
+let winnowIdleTimer = null;
+/// The pointer moved: the controls show, and fade after WINNOW_IDLE_MS still.
+function winnowWake() {
+  const loupe = document.querySelector(".stack-loupe");
+  if (!loupe) return;
+  loupe.classList.remove("wv-idle");
+  clearTimeout(winnowIdleTimer);
+  if (winnowState.on) winnowIdleTimer = setTimeout(() => loupe.classList.add("wv-idle"), WINNOW_IDLE_MS);
+}
+
+/// The counts line (always shown, top left, taking no room), the controls and the window title: where you are, how many
+/// are picked, rejected and unflagged, the page, and the way into and out of the second pass.
 function winnowPaintHeader() {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe) return;
+  const pages = winnowState.on ? winnowPages(winnowPassFigures()).length || 1 : 0;
+  const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
   // The title names the page while Winnow is on (#586).
-  if (openCollection) {
-    const pages = winnowState.on ? winnowPages(winnowPassFigures()).length || 1 : 0;
-    const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
-    setWindowTitle(openCollection.name, winnowState.title, winnowState.on ? WINNOW_WORDS.page(page, pages) : "");
-  }
-  // The Winnow row of the Utilities card reads as on, and so does the Utilities button, so there is a way back
-  // besides Esc.
-  const row = loupe.querySelector('[data-util="winnow"]');
-  if (row) row.checked = winnowState.on;
-  loupe.querySelector('[data-menu="stack-utilities"] .hbtn')?.classList.toggle("on", winnowState.on);
+  if (openCollection) setWindowTitle(openCollection.name, winnowState.title, winnowState.on ? WINNOW_WORDS.page(page, pages) : "");
+  loupe.classList.toggle("wv-bare", winnowState.on && !winnowState.details);
+  const counts = loupe.querySelector(".wv-counts");
+  const top = loupe.querySelector(".wv-top");
   const nav = loupe.querySelector(".winnow-nav");
-  if (!nav) return;
-  nav.hidden = !winnowState.on;
   const foot = loupe.querySelector(".loupe-foot");
-  if (foot) foot.hidden = !winnowState.on; // pages are below the photos, and only while Winnow is on
+  if (counts) counts.hidden = !winnowState.on;
+  if (top) top.hidden = !winnowState.on;
+  if (nav) nav.hidden = !winnowState.on;
+  if (foot) foot.hidden = !winnowState.on;
   if (!winnowState.on) return;
-  const pages = winnowPages(winnowPassFigures()).length || 1;
-  const page = Math.min(winnowState.page, pages - 1) + 1;
-  const picks = winnowFigures().filter((f) => flagOf(f.dataset.path) === 1).length;
+  const figs = winnowFigures();
+  const picks = figs.filter((f) => flagOf(f.dataset.path) === 1).length;
+  const rejects = figs.filter((f) => flagOf(f.dataset.path) === -1).length;
   const pass2 = winnowState.pass === 2;
-  nav.innerHTML = `
-    <button type="button" class="winnow-prev" title="${esc(WINNOW_WORDS.prev)}"${page <= 1 ? " disabled" : ""}>‹</button>
-    <span class="winnow-page">${esc(WINNOW_WORDS.page(page, pages))}</span>
-    <button type="button" class="winnow-next" title="${esc(WINNOW_WORDS.next)}"${page >= pages ? " disabled" : ""}>›</button>
-    ${pass2
-      ? `<span class="winnow-pass">${esc(WINNOW_WORDS.picksOn(picks))}</span>
-         <button type="button" class="winnow-all" title="${esc(WINNOW_WORDS.allBackTitle)}">${esc(WINNOW_WORDS.allBack)}</button>`
-      : `<button type="button" class="winnow-picks" title="${esc(WINNOW_WORDS.picksTitle)}"${picks ? "" : " disabled"}>${esc(WINNOW_WORDS.picks(picks))}</button>`}`;
-  nav.querySelector(".winnow-prev").onclick = () => winnowMovePage(-1);
-  nav.querySelector(".winnow-next").onclick = () => winnowMovePage(1);
-  const p = nav.querySelector(".winnow-picks");
-  if (p) p.onclick = () => winnowSetPass(2);
-  const a = nav.querySelector(".winnow-all");
-  if (a) a.onclick = () => winnowSetPass(1);
+  if (counts) {
+    const where = [openCollection && openCollection.name, winnowState.title].filter(Boolean).map(esc).join(" › ");
+    counts.innerHTML = pass2
+      ? `${where ? where + " · " : ""}the picks: <b class="pick">${picks}</b> · ${esc(WINNOW_WORDS.page(page, pages))}`
+      : `${where ? where + " · " : ""}${figs.length} photo${figs.length === 1 ? "" : "s"} · <b class="pick">${picks} picked</b> · <b class="rej">${rejects} rejected</b> · ${figs.length - picks - rejects} unflagged · ${esc(WINNOW_WORDS.page(page, pages))}`;
+  }
+  if (top) {
+    top.innerHTML = `
+      <button type="button" class="winnow-details${winnowState.details ? " on" : ""}" title="${esc(WINNOW_WORDS.detailsTitle)}" aria-pressed="${winnowState.details}">${esc(WINNOW_WORDS.details)}</button>
+      ${pass2
+        ? `<span class="winnow-pass">${esc(WINNOW_WORDS.picksOn(picks))}</span>
+           <button type="button" class="winnow-all" title="${esc(WINNOW_WORDS.allBackTitle)}">${esc(WINNOW_WORDS.allBack)}</button>`
+        : `<button type="button" class="winnow-picks" title="${esc(WINNOW_WORDS.picksTitle)}"${picks ? "" : " disabled"}>${esc(WINNOW_WORDS.picks(picks))}</button>`}
+      <button type="button" class="winnow-close" title="${esc(WINNOW_WORDS.close)}">✕</button>`;
+    top.querySelector(".winnow-details").onclick = () => winnowSetDetails(!winnowState.details);
+    const p = top.querySelector(".winnow-picks");
+    if (p) p.onclick = () => winnowSetPass(2);
+    const a = top.querySelector(".winnow-all");
+    if (a) a.onclick = () => winnowSetPass(1);
+    top.querySelector(".winnow-close").onclick = () => winnowLeave();
+  }
+  if (nav) {
+    nav.innerHTML = `
+      <button type="button" class="winnow-prev" title="${esc(WINNOW_WORDS.prev)}"${page <= 1 ? " disabled" : ""}>‹</button>
+      <span class="winnow-page">${esc(WINNOW_WORDS.page(page, pages))}</span>
+      <button type="button" class="winnow-next" title="${esc(WINNOW_WORDS.next)}"${page >= pages ? " disabled" : ""}>›</button>`;
+    nav.querySelector(".winnow-prev").onclick = () => winnowMovePage(-1);
+    nav.querySelector(".winnow-next").onclick = () => winnowMovePage(1);
+  }
 }
 
-/// layoutDrawer's Winnow half: one page of the pass's figures, large, in the grid that
-/// fills the room; the rest are out of the layout. Returns false when Winnow is off.
+/// A page of photos with aspects `ars`, as large as they fit in `w` x `h` with `gap` between them. A photo's tile is its
+/// picture plus `x` across and `y` down (zero for a bare photo; the stack view's margins and name line for a tile). Returns
+/// { mode: "grid", cols, cellW, cellH, boxes } (equal cells, each photo fitted into its cell) or { mode: "rows", boxes }
+/// (mixed orientations: rows that share a height), `boxes` the width and height of every tile, in order.
+function winnowArrange(ars, w, h, gap, x, y) {
+  const fit = (cellW, cellH, a) => {
+    const pw = Math.max(1, Math.min(cellW - x, (cellH - y) * a));
+    return { w: Math.floor(pw) + x, h: Math.floor(pw / a) + y };
+  };
+  if (true) {
+    // Rows that share a height, whatever the orientations (#751: with equal cells the photos sit apart, which is a band): the arrangement
+    // of winnowRows, then each row's height again with the tile's extras. winnowGrid stays for the pages' own arithmetic.
+    const groups = winnowRows(ars, w, h, gap).map((r) => r.items.map((it) => it.index));
+    const hs = groups.map((g) => Math.max(1, (w - gap * (g.length - 1) - x * g.length) / g.reduce((sum, i) => sum + ars[i], 0)));
+    const room = h - gap * (groups.length - 1) - y * groups.length;
+    const scale = Math.min(1, room / hs.reduce((sum, v) => sum + v, 0));
+    const boxes = new Array(ars.length);
+    groups.forEach((g, k) => g.forEach((i) => { boxes[i] = { w: Math.floor(hs[k] * scale * ars[i]) + x, h: Math.floor(hs[k] * scale) + y }; }));
+    return { mode: "rows", boxes };
+  }
+  const g = winnowGrid(ars, w, h, gap);
+  return { mode: "grid", cols: g.cols, cellW: Math.floor(g.cellW), cellH: Math.floor(g.cellH), boxes: ars.map((a) => fit(g.cellW, g.cellH, a)) };
+}
+
+/// layoutDrawer's Winnow half: one page of the pass's figures, as large as the window allows, in the arrangement that
+/// covers the most picture; the rest are out of the layout. Returns false when Winnow is off.
 function winnowLayout(grid) {
   if (!winnowState.on) return false;
   grid.classList.add("winnow");
@@ -291,36 +334,34 @@ function winnowLayout(grid) {
   }
   if (!page.length) {
     grid.style.removeProperty("--winnow-cols");
-    grid.style.removeProperty("--winnow-cell-h");
     return true;
   }
   const scroll = grid.closest(".loupe-scroll");
-  const cs = getComputedStyle(grid);
-  const w = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-  const h = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
+  const sc = scroll ? getComputedStyle(scroll) : null;
+  const w = scroll ? scroll.clientWidth - (parseFloat(sc.paddingLeft) || 0) - (parseFloat(sc.paddingRight) || 0) : grid.clientWidth;
+  const h = scroll ? scroll.clientHeight - (parseFloat(sc.paddingTop) || 0) - (parseFloat(sc.paddingBottom) || 0) : 400;
   winnowDeclarePage(page);
+  if (w <= 0 || h <= 0) return true;
+  const GAP = 8;
   const ars = page.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
-  // Mixed landscape and portrait frames: rows that share a height, each frame its own aspect.
-  if (w > 0 && winnowMixed(ars)) {
-    grid.classList.add("winnow-rows");
-    grid.style.minHeight = `${Math.floor(h)}px`;
-    for (const row of winnowRows(ars, w, h, 6)) {
-      for (const it of row.items) {
-        page[it.index].style.width = `${Math.floor(it.w)}px`;
-        page[it.index].style.height = `${Math.floor(it.h)}px`;
-      }
-    }
-    return true;
+  // a tile of the stack view is the picture with 4 px round it and the name line under it (the drawer's own CSS)
+  const tile = winnowState.details;
+  const a = winnowArrange(ars, w, h, GAP, tile ? 8 : 0, tile ? TILE_LINE + 8 : 0);
+  grid.style.minHeight = `${Math.floor(h)}px`;
+  grid.classList.toggle("winnow-rows", a.mode === "rows");
+  if (a.mode === "grid") {
+    grid.style.setProperty("--winnow-cols", String(a.cols));
+    grid.style.setProperty("--winnow-cell-w", `${a.cellW}px`);
+    grid.style.setProperty("--winnow-cell-h", `${a.cellH}px`);
   }
-  grid.classList.remove("winnow-rows");
-  grid.style.minHeight = "";
-  const g = winnowGrid(ars, w, h, 6);
-  grid.style.setProperty("--winnow-cols", String(g.cols));
-  grid.style.setProperty("--winnow-cell-h", `${Math.floor(g.cellH)}px`);
+  page.forEach((f, i) => {
+    f.style.width = `${a.boxes[i].w}px`;
+    f.style.height = `${a.boxes[i].h}px`;
+  });
   return true;
 }
 
-/// A flag changed: the picks of pass 2 (and the picks button) follow it.
+/// A flag changed: the counts, the picks of pass 2 (and the picks button) follow it.
 function winnowRefresh() {
   if (!winnowState.on) return;
   winnowPaintHeader();
@@ -348,6 +389,9 @@ function winnowDeclarePage(page) {
 /// Winnow closed (or the drawer did): the backend drops the previews.
 function winnowRelease() {
   winnowEndHold();
+  clearTimeout(winnowIdleTimer);
+  document.body.classList.remove("winnow-view");
+  document.querySelector(".stack-loupe")?.classList.remove("wv-idle");
   if (!winnowDeclared) return;
   winnowDeclared = "";
   invoke("winnow_release").catch(() => {});
@@ -431,6 +475,7 @@ async function winnowStartHold(hold) {
 }
 
 if (typeof document !== "undefined") {
+  document.addEventListener("pointermove", () => { if (winnowState.on) winnowWake(); });
   document.addEventListener("pointerdown", (e) => {
     if (!winnowState.on || e.button !== 0) return;
     const fig = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");

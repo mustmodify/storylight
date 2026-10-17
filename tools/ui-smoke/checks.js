@@ -4429,7 +4429,7 @@
       headEdge("");
       ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
       const card = loupe.querySelector("#card-stack-utilities");
-      ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-util="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
+      ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
       ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
@@ -4496,20 +4496,13 @@
       const lp = document.querySelector(".stack-loupe");
       ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
 
-      // Utilities > Winnow is the W key
-      const row = document.querySelector('.stack-loupe [data-util="winnow"]');
-      row.checked = true;
-      row.dispatchEvent(new Event("change", { bubbles: true }));
-      ok("Utilities > Winnow turns Winnow on, like W", winnowOn(), String(winnowOn()));
-      ok("...the row reads as on, and so does the Utilities button", row.checked && document.querySelector("#menu-stack-utilities").classList.contains("on"));
-      const foot = R(".loupe-foot"), nav = R(".loupe-foot .winnow-nav");
-      const lastPhoto = Math.max(...photos().map((f) => f.getBoundingClientRect().bottom));
-      ok("the pages are below the last row of photos", !!nav && nav.top >= lastPhoto - 1, `${nav && nav.top} vs ${lastPhoto}`);
-      ok("...with its right edge at the right-most photo's right edge", !!nav && near(nav.right, rightmost()), `${nav && nav.right} vs ${rightmost()}`);
-      ok("...and no photo overlaps the footer", !!foot && photos().every((f) => f.getBoundingClientRect().bottom <= foot.top + 1));
-      headEdge(" in Winnow");
+      // Utilities > Winnow is a plain action, the same as the W key (#751)
+      const row = document.querySelector('.stack-loupe [data-act="winnow"]');
+      ok("the Utilities menu's Winnow is a button, not a checked row", !!row && row.tagName === "BUTTON" && !document.querySelector('.stack-loupe [data-util="winnow"]'));
+      row.click();
+      ok("Utilities > Winnow opens winnow-view, like W", winnowOn() && document.body.classList.contains("winnow-view"), String(winnowOn()));
       press("w");
-      ok("with Winnow off there is no footer", document.querySelector(".loupe-foot").hidden && !winnowOn());
+      ok("W again closes it, and nothing of winnow-view stays", !winnowOn() && !document.body.classList.contains("winnow-view") && document.querySelector(".loupe-foot").hidden);
     } finally {
       removeLoupe();
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
@@ -4576,18 +4569,11 @@
       press("Escape");
       ok("Esc leaves Winnow and keeps the stack open", !winnowOn() && !!document.querySelector(".stack-loupe:not(.leaving)") && live() === names.join(""), `${winnowOn()} ${live()}`);
 
-      // Remembered per stack.
+      // winnow-view is a screen you opened, not a mode a stack remembers (#751): a stack opens as the stack view again.
       press("w");
       closeLoupe();
       expandStack(groupings[0], null);
-      let remembered = true;
-      try { localStorage.setItem("storylight.winnow:probe", "1"); localStorage.removeItem("storylight.winnow:probe"); } catch (e) { remembered = false; }
-      if (remembered) {
-        ok("the same stack opens in Winnow again (picks first since #593: g and h are picked)", winnowOn() && live() === "ghabc", `${winnowOn()} ${live()}`);
-        closeLoupe();
-        expandStack(groupings[1], null);
-        ok("another stack opens as the grid", !winnowOn() && live() === "pq", `${winnowOn()} ${live()}`);
-      }
+      ok("a stack closed in winnow-view opens as the stack view again", !winnowOn() && !document.body.classList.contains("winnow-view") && live().length === names.length, `${winnowOn()} ${live()}`);
       closeLoupe();
 
       // Rebinding.
@@ -4689,6 +4675,145 @@
     const g = winnowGrid(ars, W, H, GAP);
     const gridArea = ars.reduce((s2, a2) => { const fw = Math.min(g.cellW, g.cellH * a2); return s2 + fw * (fw / a2); }, 0);
     ok("...and cover more picture than equal cells would", rowsArea > gridArea, `${Math.round(rowsArea)} vs ${Math.round(gridArea)}`);
+  });
+
+  // --- winnow-view: a whole-window screen of just the stack's photos (#751) ----------------------------------
+  // JW, 2026-10-11: "winnow-view ... all images in the stack, again up to 8 at a time, are stretched to max size on the screen; other parts
+  // of the window (the stacks, titlebar) go away", then "no bands at all ... We just want to view the images max size available".
+  section("winnow-view", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile, sel: frameSelection, dims: { ...dimsMap } };
+    const press = (key, extra = {}) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+    const shown = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off") && f.getBoundingClientRect().width > 0);
+    const vis = (el) => !!el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0;
+    const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/x/${key}${i}.cr3` })) });
+    const open = (g, ar) => {
+      closeLoupe();
+      expandStack(g, null);
+      const l = document.querySelector(".stack-loupe");
+      l.classList.remove("entering");
+      l.getAnimations().forEach((a) => a.finish());
+      document.querySelectorAll(".stack-loupe .frame-grid figure").forEach((f, i) => { f.dataset.ar = String(typeof ar === "function" ? ar(i) : ar); });
+      layoutDrawer();
+    };
+    const union = (els) => { const rs = els.map((e) => e.getBoundingClientRect()); return { w: Math.max(...rs.map((r) => r.right)) - Math.min(...rs.map((r) => r.left)), h: Math.max(...rs.map((r) => r.bottom)) - Math.min(...rs.map((r) => r.top)) }; };
+    const prefs = (() => { try { return localStorage.getItem("storylight.winnowDetails"); } catch (e) { return null; } })();
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "Garden" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("a", 5), mk("b", 20), mk("c", 8)];
+      groupings[0].name = "8:25pm";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnowDetails"); } catch (e) {}
+      winnowState.details = false;
+
+      // entry: Utilities > Winnow and W; nothing but the photos is on the screen
+      open(groupings[0], 0.6667);
+      document.querySelector('.stack-loupe [data-act="winnow"]').click();
+      ok("Utilities > Winnow opens winnow-view", winnowOn() && document.body.classList.contains("winnow-view"));
+      ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && !vis(document.getElementById("banners")) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
+      const loupe = document.querySelector(".stack-loupe");
+      const lr = loupe.getBoundingClientRect();
+      ok("...the drawer is the whole window", Math.abs(lr.left) <= 1 && Math.abs(lr.top) <= 1 && Math.abs(lr.right - innerWidth) <= 1 && Math.abs(lr.bottom - innerHeight) <= 1, JSON.stringify(lr));
+      press("Escape");
+      ok("Esc closes it and shows the stack view again", !winnowOn() && !document.body.classList.contains("winnow-view") && vis(document.querySelector(".stack-loupe .loupe-head")));
+      press("w");
+      ok("W opens it too", winnowOn());
+
+      // bare: 5 portraits, each photo is its own box, nothing between them, and they fill the window
+      const figs = shown();
+      const boxes = figs.map((f) => f.getBoundingClientRect());
+      ok("a 5-portrait stack shows 5 photos", figs.length === 5, String(figs.length));
+      ok("...each box is the photo's own shape, to 2 px", boxes.every((r) => Math.abs(r.width - r.height * 0.6667) <= 2), boxes.map((r) => `${Math.round(r.width)}x${Math.round(r.height)}`).join(" "));
+      ok("...with nothing drawn behind or between them but the plain background", figs.every((f) => getComputedStyle(f).backgroundColor === "rgba(0, 0, 0, 0)" || getComputedStyle(f).backgroundImage === "none") && getComputedStyle(figs[0].parentElement).backgroundColor === "rgba(0, 0, 0, 0)");
+      ok("...and they use at least 80% of the window's height or width", union(figs).h >= 0.8 * innerHeight || union(figs).w >= 0.8 * innerWidth, `${Math.round(union(figs).w)}x${Math.round(union(figs).h)} of ${innerWidth}x${innerHeight}`);
+      const gaps = boxes.slice(1).map((r, i) => (Math.abs(r.top - boxes[i].top) < 2 ? r.left - boxes[i].right : null)).filter((g) => g !== null);
+      ok("...a row's photos are 8 px apart", gaps.length > 0 && gaps.every((g) => Math.abs(g - 8) <= 1.5), gaps.join(","));
+      figs.forEach((f) => f.querySelector(".tile-line").getAnimations().forEach((a) => a.finish()));
+      ok("...no tile line is showing on a bare photo (the name shows on hover only)", figs.every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 0));
+
+      // the counts line
+      const counts = () => document.querySelector(".stack-loupe .wv-counts")?.textContent || "";
+      ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 unflagged · page 1 of 1/.test(counts()), counts());
+      ok("...small and dim, overlaid at the top left, taking no room", getComputedStyle(document.querySelector(".wv-counts")).position === "fixed" && parseFloat(getComputedStyle(document.querySelector(".wv-counts")).fontSize) <= 13 && document.querySelector(".wv-counts").getBoundingClientRect().left < 40 && document.querySelector(".wv-counts").getBoundingClientRect().top < 40);
+      focusFile = "a1.cr3";
+      frameSelection = new Set();
+      press("p");
+      ok("P changes it at once", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      focusFile = "a2.cr3";
+      press("x");
+      ok("X too", /1 picked · 1 rejected · 3 unflagged/.test(counts()), counts());
+      press("u");
+      ok("U too", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      press("Escape");
+      press("w");
+
+      // Details: bare photos or the stack view's tiles, keeping the page and the selection, remembered
+      winnowState.page = 0;
+      focusFile = "a3.cr3";
+      frameSelection = new Set(["E:/x/a3.cr3"]);
+      loupe.querySelector(".winnow-details").click();
+      const tiles = shown();
+      ok("Details switches to the stack view's tiles: each shows its name line", winnowState.details && tiles.length === 5 && tiles.every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 1 && vis(f.querySelector(".tl-name"))), String(winnowState.details));
+      ok("...each tile's box is the photo plus its margins and name line, to 2 px", tiles.every((f) => { const r = f.getBoundingClientRect(); return Math.abs((r.width - 8) - (r.height - 8 - TILE_LINE) * 0.6667) <= 2.5; }), tiles.map((f) => { const r = f.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; }).join(" "));
+      ok("...with the flag mark of the picked one, and no empty band", /⚑|pick/i.test(tiles.find((f) => f.dataset.file === "a1.cr3").innerHTML), "");
+      ok("...and the tiles fill the window as the bare photos did", union(tiles).h >= 0.8 * innerHeight || union(tiles).w >= 0.8 * innerWidth, `${Math.round(union(tiles).w)}x${Math.round(union(tiles).h)}`);
+      ok("...it keeps the page and the selection", winnowState.page === 0 && frameSelection.has("E:/x/a3.cr3") && focusFile === "a3.cr3");
+      let stored = null;
+      try { stored = localStorage.getItem("storylight.winnowDetails"); } catch (e) {}
+      ok("...is remembered, and after closing and reopening it is still on", stored === "1" && (press("Escape"), press("w"), winnowOn() && winnowState.details && !document.querySelector(".stack-loupe").classList.contains("wv-bare")), String(stored));
+      loupe.querySelector(".winnow-details").click();
+      ok("...and back to bare photos at once", !winnowState.details && document.querySelector(".stack-loupe").classList.contains("wv-bare"));
+
+      // pages: 20 photos are 7, 7 and 6
+      press("Escape");
+      open(groupings[1], 1.5);
+      press("w");
+      const counts20 = [];
+      for (let i = 0; i < 3; i++) { counts20.push(shown().length); press("PageDown"); }
+      ok("a 20-photo stack shows pages of 7, 7 and 6", counts20.join("/") === "7/7/6", counts20.join("/"));
+      press("PageUp");
+      ok("PageUp goes back, and the counts line says the page", shown().length === 7 && /page 2 of 3/.test(counts()), counts());
+
+      // the controls fade when the pointer is still, and wake on a move; the counts line stays
+      document.querySelector(".stack-loupe").classList.add("wv-idle");
+      const top = document.querySelector(".stack-loupe .wv-top");
+      void getComputedStyle(top).opacity; // starts the fade, which is then played to its end (the page is not painted here)
+      top.getAnimations().forEach((a) => a.finish());
+      ok("an idle pointer fades the controls out (and takes no clicks), the counts line stays", getComputedStyle(top).opacity === "0" && getComputedStyle(top).pointerEvents === "none" && getComputedStyle(document.querySelector(".wv-counts")).opacity === "1", `${getComputedStyle(top).opacity} ${getComputedStyle(top).pointerEvents} ${getComputedStyle(document.querySelector(".wv-counts")).opacity} idle=${document.querySelector(".stack-loupe").classList.contains("wv-idle")} hidden=${top.hidden}`);
+      document.dispatchEvent(new Event("pointermove"));
+      void getComputedStyle(top).opacity;
+      top.getAnimations().forEach((a) => a.finish());
+      ok("...and a pointer move brings them back", !document.querySelector(".stack-loupe").classList.contains("wv-idle") && getComputedStyle(top).opacity !== "0");
+      ok("...Details, the picks button and the close are top right, the page arrows bottom right", !!top.querySelector(".winnow-details") && !!top.querySelector(".winnow-picks") && !!top.querySelector(".winnow-close") && getComputedStyle(document.querySelector(".stack-loupe .loupe-foot")).position === "fixed" && !!document.querySelector(".stack-loupe .winnow-next"));
+      press("Escape");
+
+      // Esc returns to where it was opened: level 3, the same stack and photo
+      open(groupings[2], 1.5);
+      previewViewOpen("E:/x/c3.cr3", groupings[2]);
+      layoutDrawer();
+      focusFile = "c3.cr3";
+      press("w");
+      ok("winnow-view opens over level 3 too, and hides its picture", winnowOn() && !vis(document.getElementById("preview-view")));
+      press("Escape");
+      ok("Esc returns to level 3: the same stack, photo and preview", !winnowOn() && previewViewIsOpen() && previewView.path === "E:/x/c3.cr3" && focusFile === "c3.cr3" && openGrouping === "c" && vis(document.getElementById("preview-view")), `${previewViewIsOpen()} ${focusFile}`);
+      previewViewClose();
+    } finally {
+      winnowLeave();
+      document.body.classList.remove("winnow-view");
+      if (previewViewIsOpen()) previewViewClose();
+      removeLoupe();
+      try { if (prefs === null) localStorage.removeItem("storylight.winnowDetails"); else localStorage.setItem("storylight.winnowDetails", prefs); } catch (e) {}
+      winnowState.details = prefs === "1";
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap; qualityScores = saved.qualityScores; focusFile = saved.focus; frameSelection = saved.sel;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      views.library.classList.toggle("active", saved.wasActive);
+    }
   });
 
   section("winnow names its page in the title", () => {

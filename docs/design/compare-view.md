@@ -43,6 +43,36 @@ go and they all zoom back out.
 
 ## 3. Design (draft; the parts that wait on JW are marked)
 
+### 3.0 winnow-view: a screen now (JW, 2026-10-11, #751)
+
+Winnow is a whole-window screen, **winnow-view**, like full-view; the drawer-mode layout below (3.1, 3.2) is what it replaced where the two
+differ. JW, with a screenshot of the stack view and one of Lightroom's Survey: "Here's what I want from winnow. From this screen, (a) winnow is
+a button not a checkbox. (b) when I click on it, I go to winnow-view which looks a the biggest pane here (just the images in the stack) but all
+images in the stack, again up to 8 at a time, are stretched to max size on the screen; other parts of the window (the stacks, titlebar) go
+away. Here's what lightroom does. I see you copied the grey box bit. NO! That's not the cool part of what it's doing. The cool part is that
+it's saying "ok let's _just_ focus on these images. Pick these then go to the next page of images."" Then: "no bands at all, if I understand
+what a band is. That grey box from lightroom does not serve our purposes. We just want to view the images max size available." And: "We do
+want to see a total number of images, number picked/rejected/unflagged, and the page we're on, total pages, etc." And: "I'd be interested in a
+temporary toggle to use the same "view" as we have now of images (ie just the image, name, flags, etc) as opposed to whatever the dev comes up
+with. Might be useful to keep the meta-data."
+
+What it is: the stack's Utilities menu has Winnow as a plain action (not a checked row), and W does the same, at level 2 and level 3. While
+it is open the app's header and banners, the stack column, the stack's header and preview-view are hidden (`body.winnow-view`) and the drawer's
+own figures fill the window, so flags, selection, the cursor, trophies, undo and the press-and-hold zoom (3.3) are the same code as before.
+Pages are at most 8 (3.2a), each laid out as rows that share a height, every photo in its own shape, as large as the window allows, with only a
+gap of 8 px between photos and at the window's edges: no cell, no box, no grey, no name line. The filename and the trophy show faintly over a photo on
+hover; the flag is the photo's own outline (#719). Esc, the close button or W returns to where it was opened (level 2 or level 3), same stack
+and photo. It is not remembered per stack: a stack opens as the stack view.
+
+Overlays that take no room: the counts line at the top left ("Into The Orchard › 8:25pm · 23 photos · 5 picked · 2 rejected · 16 unflagged ·
+page 2 of 3"; in the second pass "the picks: 5 · page 1 of 1"), always shown; at the top right the **Details** toggle, "Winnow the picks (N)" /
+"All photos" and a close; at the bottom right the page arrows. The controls fade out when the pointer has been still for 2 s and come back
+on a move; the counts line stays.
+
+**Details is TEMPORARY** (JW's ask): off (the default) draws bare photos; on draws the stack view's tiles (the same figures with the name line,
+flag mark, trophy and badges), laid out the same way, as large as fits. It keeps the page and the selection and is remembered in localStorage
+(`storylight.winnowDetails`); it has no key (I is Develop's eyedropper). JW chooses one later and the other, and this toggle, are deleted.
+
 ### 3.1 Entering and leaving
 
 **The view is called Winnow** (JW, item 128, 2026-09-12: "ok go for it",

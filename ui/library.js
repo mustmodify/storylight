@@ -3369,7 +3369,7 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 /// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
 function stackUtilitiesCardHtml(g) {
-  return `<label class="hrow"><input type="checkbox" data-util="winnow"> Winnow <kbd>W</kbd></label>` +
+  return `<button type="button" class="btn hrow-btn" data-act="winnow">Winnow <kbd>W</kbd></button>` +
     `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto fix on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto fix: whole stack</button>` +
     `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto fix on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto fix: selected photos</button>` +
     `<label class="hrow auto-fix-strength" title="${esc(AUTO_WORDS.strengthTitle)}">${esc(AUTO_WORDS.strength)} <input type="range" data-util="auto-strength" min="0" max="100" step="5" value="${autoFixStrength}"> <output data-util="auto-strength-out">${autoFixStrength}%</output></label>` +
@@ -3502,7 +3502,7 @@ function layoutDrawer() {
   unseatPhotos(grid); // a cell layout seats each photo again below; level 3, Winnow and the rows draw them filling the tile
   placePreviewView(); // the drawer's width (the frame column, at level 3) decides where the picture starts
   // Level 3: the frames are one column, each one shrunk-stack-card wide, in stack order.
-  if (previewViewIsOpen()) {
+  if (previewViewIsOpen() && !winnowState.on) {
     grid.classList.remove("winnow");
     grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
     const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
@@ -3987,7 +3987,9 @@ function expandStack(g0, stackEl, keep) {
       </div>
     </header>
     <div class="loupe-scroll">${framePanel(gd)}</div>
-    <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>`;
+    <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>
+    <div class="wv-counts" hidden></div>
+    <div class="wv-top" hidden></div>`;
   document.getElementById("view-library").appendChild(loupe);
   winnowMount(loupe, g);
   if (keep && !keep.instant) {
