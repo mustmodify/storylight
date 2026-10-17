@@ -819,6 +819,16 @@ fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::
     out
 }
 
+/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
+/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
+#[tauri::command(async)]
+fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
+    paths
+        .into_iter()
+        .filter_map(|p| storylight_library::crop_hints(&p).map(|h| (storylight_catalog::pathkey::canon(&p), h)))
+        .collect()
+}
+
 /// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
 #[tauri::command(async)]
 fn tag_vocabulary() -> Vec<String> {
@@ -2580,6 +2590,7 @@ fn main() {
             photo_caption_get,
             tag_vocabulary,
             frames_tags,
+            crop_hints,
             wb_sample,
             winnow_points,
             develop_peek,
