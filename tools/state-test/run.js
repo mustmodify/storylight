@@ -66,12 +66,46 @@ for (const c of reconcileCases) {
     const before = state(c.build);
     const after = clone(before);
     c.change(after.data);
+    after.data.stackOf = S.stackOfFrom(after.data.stacks); // the fact transformations keep it; a hand-made change recomputes it
     deepFreeze(before);
     deepFreeze(after);
     const out = S.reconcile(after.view, after.data, before.data);
     c.expect(out, after);
   });
 }
+
+// ---- 2b. cost: a structural change with every photo selected stays under 1 ms (Tech Lead, 2026-10-11) ----------------------------------
+record("reconcile with 1,797 selected photos after a merge takes under 1 ms", () => {
+  const paths = Array.from({ length: 1797 }, (_, i) => `e:/x/p${i}.cr3`);
+  const mk = (n, from, to) => paths.slice(from, to).map((p) => p) && { key: `s${n}`, photos: paths.slice(from, to), name: null, cover: null };
+  const stacksA = {};
+  for (let i = 0; i < 156; i++) stacksA[`s${i}`] = mk(i, Math.floor((i * 1797) / 156), Math.floor(((i + 1) * 1797) / 156));
+  const before = state((s) => {
+    s.data.stacks = stacksA;
+    s.data.stackOf = S.stackOfFrom(stacksA);
+    s.view.library.selection = { stacks: Object.keys(stacksA), photos: paths.slice(), anchor: "s0" };
+    s.view.library.level = 2;
+    s.view.library.stack = "s5";
+    s.view.library.photo = stacksA.s5.photos[0];
+  });
+  // merge s5 into s6: s5 disappears
+  const stacksB = Object.assign({}, stacksA);
+  stacksB.s6 = { key: "s6", photos: stacksA.s5.photos.concat(stacksA.s6.photos), name: null, cover: null };
+  delete stacksB.s5;
+  const after = clone(before);
+  after.data.stacks = stacksB;
+  after.data.stackOf = S.stackOfFrom(stacksB);
+  const times = [];
+  let out;
+  for (let i = 0; i < 7; i++) {
+    const t0 = process.hrtime.bigint();
+    out = S.reconcile(after.view, after.data, before.data);
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  const best = Math.min(...times);
+  eq([out.library.stack, out.library.selection.stacks.length, out.library.selection.photos.length], ["s6", 155, 1797]);
+  is(best < 1, `best of 7 was ${best.toFixed(3)} ms`);
+});
 
 // ---- 3. sequences through a real store (a stub scheduler: nothing waits) -------------------------------------------------
 for (const q of sequences) {

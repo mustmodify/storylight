@@ -97,6 +97,10 @@ data = {                       // mirrors of the catalog, keyed; changed only by
 - **Reconcile**: after every data change, one rule fixes the view.
   - If the open stack no longer exists, open the stack that now holds `view.library.photo`.
   - If the cursor's photo is gone, move it to its neighbour.
+  - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
+    dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the
+    grid if that stack is now empty.
+  - Every lookup is O(1): `data.stackOf[path]` (photo to stack key) is kept up to date by the `fact/*` transformations.
   - If the selection lost members, drop them.
   This one rule replaces today's case-by-case "keep the drawer" code. It's what makes undo, merges, drags and scans
   land correctly.

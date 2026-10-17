@@ -36,6 +36,7 @@
       collections: {}, // uuid -> collection
       stacks: {}, // key -> { key, photos: [paths], name, cover }
       order: {}, // collection uuid -> [stack keys]
+      stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
     },
@@ -58,6 +59,12 @@
   const list = (a) => (Array.isArray(a) ? a : []);
   const keyOf = (p) => String(p).replace(/\\/g, "/").toLowerCase(); // a photo's key: one spelling per file
   S.keyOf = keyOf;
+  /// The photo -> stack map for a stacks table (the same thing fact/stacks.loaded keeps up to date); for tests and fixtures.
+  S.stackOfFrom = (stacks) => {
+    const m = {};
+    for (const k of Object.keys(stacks)) for (const p of stacks[k].photos) m[p] = k;
+    return m;
+  };
 
   const lib = (view, patch) => {
     const library = with_(view.library, patch);
@@ -122,9 +129,16 @@
   /// The stacks of a collection, as the core sent them: [{ key, photos: [paths], name, cover }] in order.
   def("fact/stacks.loaded", (v, d, { collection, stacks }) => {
     const byKey = Object.assign({}, d.stacks);
-    for (const k of list(d.order[collection])) delete byKey[k];
-    for (const s of stacks) byKey[s.key] = s;
-    return same(v, with_(d, { stacks: byKey, order: with_(d.order, { [collection]: stacks.map((s) => s.key) }) }));
+    const stackOf = Object.assign({}, d.stackOf);
+    for (const k of list(d.order[collection])) {
+      for (const p of byKey[k] ? byKey[k].photos : []) if (stackOf[p] === k) delete stackOf[p];
+      delete byKey[k];
+    }
+    for (const s of stacks) {
+      byKey[s.key] = s;
+      for (const p of s.photos) stackOf[p] = s.key;
+    }
+    return same(v, with_(d, { stacks: byKey, stackOf, order: with_(d.order, { [collection]: stacks.map((s) => s.key) }) }));
   });
   def("fact/photo.flag.changed", (v, d, { changes }) => {
     // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.
