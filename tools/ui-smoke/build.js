@@ -133,6 +133,8 @@ if (unloaded.length) {
 // (loading.js reaches for window.__TAURI__ immediately).
 const preamble =
   `<script>\n${stub}\n` +
+  // the baseline measures the app's own scheduling: a draw on the next frame, not at the end of the dispatch
+  (process.argv.includes("--baseline") ? "window.__SL_SYNC_DRAW = false;\n" : "") +
   `window.__SL_REGISTERED = ${JSON.stringify(registered)};\n` +
   `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
   `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
