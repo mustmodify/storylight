@@ -3563,14 +3563,15 @@ mod tests {
         // silent 10 min: b was promoted then, not timed out at 15 (c, silent
         // too, timed out at 15).
         advance_clock(3 * 3600);
+        // b is promoted by the first call after the jump (the lease_state calls below), not by the list further down. The clock is the wall
+        // clock plus the shift, so a minute can turn anywhere between that first call and the list: the minute it was promoted in is the
+        // one before the calls or the one after the list, and either is accepted (#652; the first fix only covered the list itself).
+        let earlier = hhmm(now());
         assert_eq!(lease_state(&w, a), "expired");
         assert_eq!(lease_state(&w, b), "holding", "promoted at 10 min, and its 30 min run from when it was first seen");
         assert_eq!(lease_state(&w, c), "timed_out");
         // It says it has held since it was first seen, not since three hours
         // ago, when nobody was there to run anything.
-        // The clock is the wall clock plus the shift: a minute that turns between the list and the
-        // check must not fail the test (#652), so either side of the call is accepted.
-        let earlier = hhmm(now());
         let line = w.ok("build_lease_list", json!({}));
         let later = hhmm(now());
         assert!(line.contains(&format!("since {earlier}")) || line.contains(&format!("since {later}")), "{line}");
