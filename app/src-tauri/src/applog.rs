@@ -19,7 +19,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Sender, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate};
 
@@ -33,6 +36,102 @@ struct Sink {
 }
 
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+
+/// A log line (or a flush marker) on its way to the writer thread.
+enum Msg {
+    Line(String),
+    Flush(Sender<()>),
+}
+
+/// The logger's own thread (#761 A1, observability.md O0). A line is formatted by the caller and handed over; the stderr echo
+/// and the file write, which can both stall (a console that drains slowly, a busy disk), happen on this thread, never on the
+/// bus dispatcher or a request lane that logged it. On 2026-10-11 a log gap of 15 s matched a flag reply that finished in 12 ms
+/// and reached the window 2.8 s later: the thread that would have delivered it was writing a log line.
+struct Writer {
+    tx: SyncSender<Msg>,
+    /// Lines refused because the queue was full (a flood past anything the writer could drain), counted, never blocked on.
+    dropped: AtomicU64,
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
+
+/// How many lines may wait for the writer. Far past what the app logs in a busy minute.
+const QUEUE_LINES: usize = 8192;
+/// A stderr or file write longer than this is itself written to the log (A0), naming which one was slow.
+const SLOW_WRITE: Duration = Duration::from_millis(50);
+
+/// Start the writer thread. `write_line` writes one line and says how long its stderr echo and its file write each took.
+fn spawn_writer(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static) -> Writer {
+    let (tx, rx) = sync_channel::<Msg>(QUEUE_LINES);
+    let writer = Writer { tx, dropped: AtomicU64::new(0) };
+    std::thread::Builder::new()
+        .name("storylight-log".into())
+        .spawn(move || {
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    Msg::Line(line) => {
+                        let (echo, file) = write_line(&line);
+                        if echo > SLOW_WRITE || file > SLOW_WRITE {
+                            let which = if echo > file { "stderr" } else { "file" };
+                            let head: String = line.chars().take(90).collect();
+                            let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+                            write_line(&format!(
+                                "{ts} WARN  perf log write: stderr {} ms, file {} ms ({which} was slow) for: {head}",
+                                echo.as_millis(),
+                                file.as_millis()
+                            ));
+                        }
+                    }
+                    Msg::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        })
+        .expect("spawn storylight-log");
+    writer
+}
+
+/// Wait up to `bound` for every line logged so far to be written (the exit, a test). True when they all were.
+pub fn flush(bound: Duration) -> bool {
+    let Some(w) = WRITER.get() else { return true };
+    flush_writer(w, bound)
+}
+
+fn flush_writer(w: &Writer, bound: Duration) -> bool {
+    let start = Instant::now();
+    let (done, wait) = std::sync::mpsc::channel();
+    let mut marker = Msg::Flush(done);
+    // a full queue has no room for the marker yet: try again while the writer drains
+    loop {
+        match w.tx.try_send(marker) {
+            Ok(()) => break,
+            Err(TrySendError::Full(m)) if start.elapsed() < bound => {
+                marker = m;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return false,
+        }
+    }
+    wait.recv_timeout(bound.saturating_sub(start.elapsed())).is_ok()
+}
+
+/// Hand a line to the writer. Never blocks; a full queue drops the line and counts it.
+fn enqueue(w: &Writer, line: String) {
+    match w.tx.try_send(Msg::Line(line)) {
+        Ok(()) => {
+            let n = w.dropped.swap(0, Ordering::Relaxed);
+            if n > 0 {
+                let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+                let _ = w.tx.try_send(Msg::Line(format!("{ts} WARN  perf log queue was full: {n} line(s) dropped")));
+            }
+        }
+        Err(TrySendError::Full(_)) => {
+            w.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(TrySendError::Disconnected(_)) => {}
+    }
+}
 
 fn file_for(dir: &Path, day: NaiveDate) -> PathBuf {
     dir.join(format!("storylight-{}.log", day.format("%Y-%m-%d")))
@@ -67,6 +166,7 @@ pub fn init() {
     let day = Local::now().date_naive();
     let file = OpenOptions::new().create(true).append(true).open(file_for(&dir, day)).ok();
     let _ = SINK.set(Mutex::new(Sink { day, file }));
+    let _ = WRITER.set(spawn_writer(write_to_sink));
 
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
     sys(&format!(
@@ -95,21 +195,34 @@ fn prune(dir: &Path, today: NaiveDate) {
     }
 }
 
-fn write(level: &str, cat: &str, msg: &str) {
+/// One line to the file, and in debug builds to stderr too, each timed: what the writer thread does for every line.
+fn write_to_sink(line: &str) -> (Duration, Duration) {
     // Echo to stderr in debug builds so `cargo run` shows a live tail.
+    let t = Instant::now();
     #[cfg(debug_assertions)]
-    eprintln!("{level:<5} {cat:<4} {msg}");
+    eprintln!("{}", line.splitn(3, ' ').last().unwrap_or(line));
+    let echo = t.elapsed();
 
-    let Some(m) = SINK.get() else { return };
-    let Ok(mut guard) = m.lock() else { return };
-    rotate(&mut guard, &logs_dir(), Local::now().date_naive());
-    if let Some(f) = guard.file.as_mut() {
-        let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-        let _ = writeln!(f, "{ts} {level:<5} {cat:<4} {msg}");
-        // Low volume, so flush each line — a crash should not eat the tail that
-        // explains it.
-        let _ = f.flush();
+    let t = Instant::now();
+    if let Some(m) = SINK.get() {
+        if let Ok(mut guard) = m.lock() {
+            rotate(&mut guard, &logs_dir(), Local::now().date_naive());
+            if let Some(f) = guard.file.as_mut() {
+                let _ = writeln!(f, "{line}");
+                // Low volume, so flush each line — a crash should not eat the tail that
+                // explains it.
+                let _ = f.flush();
+            }
+        }
     }
+    (echo, t.elapsed())
+}
+
+fn write(level: &str, cat: &str, msg: &str) {
+    let Some(w) = WRITER.get() else { return };
+    // The time is the caller's, not the writer's: a line that waits its turn still says when it happened.
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    enqueue(w, format!("{ts} {level:<5} {cat:<4} {msg}"));
 }
 
 // -- bucket helpers ---------------------------------------------------------
@@ -197,6 +310,82 @@ mod tests {
         assert!(body.contains("after midnight"), "{body}");
         assert!(!file_for(&dir, day("2026-10-25")).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    /// A writer whose every line takes `each` to write, recording what it wrote and when.
+    fn slow_writer(each: Duration) -> (Writer, Arc<StdMutex<Vec<(String, Instant)>>>) {
+        let wrote: Arc<StdMutex<Vec<(String, Instant)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let w = wrote.clone();
+        let writer = spawn_writer(move |line| {
+            std::thread::sleep(each);
+            w.lock().unwrap().push((line.to_string(), Instant::now()));
+            (Duration::ZERO, each)
+        });
+        (writer, wrote)
+    }
+
+    /// #761 A1: a log write that stalls does not hold up the thread that logged.
+    #[test]
+    fn a_stalled_write_never_blocks_the_caller() {
+        let (w, wrote) = slow_writer(Duration::from_millis(400));
+        let t = Instant::now();
+        for i in 0..5 {
+            enqueue(&w, format!("line {i}"));
+        }
+        assert!(t.elapsed() < Duration::from_millis(20), "five log calls took {:?} with a 400 ms write behind them", t.elapsed());
+        assert!(flush_writer(&w, Duration::from_secs(10)), "the flush waits for them all");
+        let lines: Vec<String> = wrote.lock().unwrap().iter().map(|(l, _)| l.clone()).filter(|l| l.starts_with("line ")).collect();
+        assert_eq!(lines, ["line 0", "line 1", "line 2", "line 3", "line 4"], "in order, none lost");
+    }
+
+    /// A full queue drops the line and says so; it never waits.
+    #[test]
+    fn a_flood_past_the_queue_drops_lines_and_counts_them_without_waiting() {
+        let (w, wrote) = slow_writer(Duration::from_micros(200));
+        let t = Instant::now();
+        for i in 0..QUEUE_LINES + 500 {
+            enqueue(&w, format!("flood {i}"));
+        }
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(w.dropped.load(Ordering::Relaxed) > 0, "some were refused and counted");
+        // the next line to get in carries the count
+        std::thread::sleep(Duration::from_millis(50));
+        let dropped_before = w.dropped.load(Ordering::Relaxed);
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            enqueue(&w, "after".into());
+            if w.dropped.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+        }
+        assert!(flush_writer(&w, Duration::from_secs(20)));
+        let said = wrote.lock().unwrap().iter().any(|(l, _)| l.contains("queue was full") && l.contains("dropped"));
+        assert!(said || dropped_before == 0, "the log says how many lines it dropped");
+    }
+
+    /// #761 A0: a slow write names which of the two was slow.
+    #[test]
+    fn a_slow_stderr_write_is_named_in_the_log() {
+        let wrote: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let w = wrote.clone();
+        let writer = spawn_writer(move |line| {
+            w.lock().unwrap().push(line.to_string());
+            if line.starts_with("slow one") {
+                (Duration::from_millis(120), Duration::from_millis(1))
+            } else {
+                (Duration::ZERO, Duration::ZERO)
+            }
+        });
+        enqueue(&writer, "slow one: the console drains slowly".into());
+        assert!(flush_writer(&writer, Duration::from_secs(5)));
+        let note = wrote.lock().unwrap().iter().find(|l| l.contains("log write")).cloned().expect("a note about the slow write");
+        assert!(note.contains("stderr 120 ms") && note.contains("file 1 ms") && note.contains("stderr was slow") && note.contains("slow one"), "{note}");
+        let n = wrote.lock().unwrap().len();
+        enqueue(&writer, "quick".into());
+        assert!(flush_writer(&writer, Duration::from_secs(5)));
+        assert_eq!(wrote.lock().unwrap().len(), n + 1, "a quick write makes no note");
     }
 
     /// MSG-17: five days kept, today included (it kept six).

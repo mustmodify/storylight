@@ -2728,6 +2728,10 @@ fn main() {
                     applog::warn("sys", &format!("exit dropped {n} queued move(s) to a new collection that had not started"));
                 }
             }
+            // The log has its own writer thread (#761): let it finish what was logged before the process ends.
+            if let tauri::RunEvent::Exit = event {
+                applog::flush(std::time::Duration::from_millis(1500));
+            }
             // Flush pending sidecars and take the catalog backup on a clean exit. The work starts at
             // `ExitRequested`, not `Exit`: the single-instance plugin releases its lock when it sees `Exit`, and a
             // second copy started in the gap between the lock and the backup would open the same catalog (#88, SHL-4).
