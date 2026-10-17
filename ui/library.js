@@ -286,7 +286,7 @@ function loadBrackets(dir, still) {
 // The loupe's single "current image" cursor (a filename), moved by the arrow
 // keys. Distinct from the multi-frame `frameSelection` used for stacks: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
-let focusFile = null;
+// `focusFile`, the cursor's file name, is an accessor over view.library.photo (ui/state/page.js).
 let loupeFrames = []; // frame objects of the open stack, in display order
 
 // Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted

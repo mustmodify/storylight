@@ -12538,6 +12538,10 @@
         ok("with no stack open the level is 1", level() === 1 && SL.getState().view.library.stack === null);
         expandStack(g, null);
         ok("a stack open is level 2, and the store has its key", level() === 2 && SL.getState().view.library.stack === "lv", JSON.stringify(SL.getState().view.library));
+        ok("the cursor is in the store as the photo's path, and focusFile reads it back as the file name", SL.getState().view.library.photo === "E:/x/a.cr3" && focusFile === "a.cr3", JSON.stringify([SL.getState().view.library.photo, focusFile]));
+        focusFile = "c.cr3";
+        ok("...moving it moves the store's photo", SL.getState().view.library.photo === "E:/x/c.cr3" && focusFile === "c.cr3");
+        focusFile = "a.cr3";
         previewViewOpen("E:/x/b.cr3", g);
         ok("preview-view over it is level 3", level() === 3 && previewViewIsOpen(), String(level()));
         previewViewClose();
