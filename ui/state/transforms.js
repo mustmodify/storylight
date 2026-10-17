@@ -37,6 +37,7 @@
       open: [], // the open collection's stacks exactly as the screen holds them (the array `groupings` is today); the next three are its index
       stacks: {}, // key -> the stack (a grouping: { key, frames: [{ filename, path }], name, cover, ... } or { key, photos: [paths], ... })
       order: {}, // collection key -> [stack keys], for the open collection
+      edit: {}, // the Develop edit of the photo being edited: slider key -> value (masks, auto, crop, ... included); what developState is today
       quality: {}, // filename -> the quality record of the open collection
       cache: {}, // collection key -> the stacks last seen for it, so re-entering a collection shows them at once
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
@@ -231,6 +232,10 @@
     else quality[filename] = want;
     return same(v, with_(d, { quality }));
   });
+  // The Develop edit of the photo on the bench. A value is replaced, never edited in place (a mask list or an auto proposal is a new
+  // array/object each time), so an unchanged key keeps its identity and a snapshot is a shallow copy.
+  def("develop/edit.set", (v, d, { key, value }) => (Object.is(d.edit[key], value) && key in d.edit ? same(v, d) : same(v, with_(d, { edit: Object.assign({}, d.edit, { [key]: value }) }))));
+  def("develop/edit.loaded", (v, d, { edit }) => same(v, with_(d, { edit: Object.assign({}, edit || {}) })));
   /// Flags of photos outside the open collection (a Home filler's folder), added to what is held.
   def("fact/flags.merged", (v, d, { flags }) => table["fact/photo.flag.changed"](v, d, { changes: Object.keys(flags || {}).map((p) => ({ path: p, after: flags[p] })) }));
 

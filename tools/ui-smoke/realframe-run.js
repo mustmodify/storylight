@@ -1,0 +1,71 @@
+// The real-frame run (Tech Lead, 2026-10-11): the normal ui-smoke run is in virtual time, where animation frames do not fire, so the
+// checks that need real frames (the store's next-frame batching, the long-frame and input-timing observers) skip there. This runs the
+// same page in headless Chrome in real time over the DevTools port and counts a SKIP as a FAILURE: a check that always skips tests
+// nothing. Part of landing any change to ui/bus.js, ui/state/ or the devboard.
+//
+//   node tools/ui-smoke/build.js out.html && node tools/ui-smoke/realframe-run.js out.html [chrome.exe]
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const page = path.resolve(process.argv[2] || "");
+const chromePath = process.argv[3] || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+if (!fs.existsSync(page)) {
+  console.error("usage: node tools/ui-smoke/realframe-run.js <ui-smoke.html> [chrome.exe]");
+  process.exit(2);
+}
+const port = 9300 + Math.floor(Math.random() * 500);
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "sl-realframe-"));
+const chrome = spawn(chromePath, [`--remote-debugging-port=${port}`, "--headless=new", "--disable-gpu", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let code = 1;
+(async () => {
+  try {
+    let targets;
+    for (let i = 0; i < 50; i++) {
+      try {
+        targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        if (targets.some((t) => t.type === "page")) break;
+      } catch (_) {}
+      await sleep(200);
+    }
+    const t = targets.find((x) => x.type === "page");
+    const ws = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((r) => (ws.onopen = r));
+    let id = 0;
+    const pending = new Map();
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (d.id && pending.has(d.id)) pending.get(d.id)(d);
+    };
+    const call = (method, params = {}) => new Promise((r) => {
+      const n = ++id;
+      pending.set(n, r);
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+    await call("Page.enable");
+    await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
+    let results = null;
+    for (let i = 0; i < 600; i++) {
+      await sleep(500);
+      const r = await call("Runtime.evaluate", { expression: "window.__SL_DONE ? JSON.stringify(window.__SL_RESULTS) : null", returnByValue: true });
+      if (r.result && r.result.result && r.result.result.value) {
+        results = JSON.parse(r.result.result.value);
+        break;
+      }
+    }
+    if (!results) {
+      console.log("the suite did not finish in 300 s");
+      return;
+    }
+    const failed = results.filter((x) => !x.pass);
+    const skipped = results.filter((x) => x.skipped);
+    console.log(`real-frame run: ${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed, ${skipped.length} skipped (each counts as a failure here)`);
+    for (const x of failed) console.log(`FAIL  ${x.name}${x.detail ? "\n        " + x.detail : ""}`);
+    for (const x of skipped) console.log(`SKIP  ${x.name}${x.detail ? "\n        " + x.detail : ""}`);
+    code = failed.length || skipped.length ? 1 : 0;
+  } finally {
+    chrome.kill();
+    setTimeout(() => process.exit(code), 300);
+  }
+})();
