@@ -246,12 +246,62 @@ async function devEffRefresh() {
     const data = await invoke("dev_timings", { command: devEff.command, since: devEffSince() });
     if (mine !== devEff.gen) return;
     devEff.data = data;
+    try {
+      devEff.queues = await invoke("dev_queues", { since: devEffSince() });
+    } catch (e) {
+      devEff.queues = null;
+    }
+    if (mine !== devEff.gen) return;
   } catch (e) {
     if (mine !== devEff.gen) return;
     host.innerHTML = `<section class="dev-section"><h3>Efficiency</h3><p class="dev-empty">Could not read the timings: ${esc(String(e))}</p></section>`;
     return;
   }
   renderDevEff();
+}
+
+/// A queue's name for people: the bus's own line, or one request lane's (#765).
+function devQueueLabel(name) {
+  if (name === "dispatcher") return "Announcements waiting to be delivered (the bus)";
+  if (name.startsWith("lane:")) return `Requests waiting for ${name.slice(5)}`;
+  return name;
+}
+
+/// "Waiting in line": for each queue, how many messages were waiting at the worst moment of each health tick. A bar is one tick,
+/// its height the most waiting then; no bar means nothing was waiting.
+function renderDevQueues() {
+  const q = devEff.queues;
+  if (!q) return "";
+  const list = q.queues || [];
+  const body = list.length
+    ? `<table data-queue-table><tr><th>Queue</th><th>Waiting now</th><th>Most at once</th></tr>${list
+        .map((x) => `<tr data-queue="${esc(x.name)}"><td>${esc(devQueueLabel(x.name))}</td><td>${Number(x.last_depth)}</td><td>${Number(x.max_peak)}</td></tr>`)
+        .join("")}</table>
+      <div class="dev-eff-graphs">${list
+        .slice(0, 6)
+        .map((x, i) => `<canvas data-queue-graph="${i}" width="560" height="70" aria-label="${esc(devQueueLabel(x.name))}"></canvas>`)
+        .join("")}</div>`
+    : `<p class="dev-empty" data-queue-empty>Nothing has had to wait in line in this window.</p>`;
+  return `<section class="dev-section" data-queue-section><h3>Waiting in line <small>how many messages were queued up, at the worst moment of each second and a half</small></h3>${body}</section>`;
+}
+
+function drawDevQueues(host) {
+  const list = (devEff.queues && devEff.queues.queues) || [];
+  list.slice(0, 6).forEach((x, i) => {
+    const cv = host.querySelector(`[data-queue-graph="${i}"]`);
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const fg = devEffAxes(ctx, cv.width, cv.height, `${devQueueLabel(x.name)}: most waiting at once ${x.max_peak}`);
+    const t0 = x.series[0][0];
+    const t1 = x.series[x.series.length - 1][0];
+    const X = (t) => 8 + ((t - t0) / Math.max(t1 - t0, 1e-6)) * (cv.width - 16);
+    ctx.fillStyle = "#e5a13b";
+    for (const [t, peak] of x.series) {
+      const h = (peak / Math.max(x.max_peak, 1)) * (cv.height - 24);
+      ctx.fillRect(X(t) - 1, cv.height - 4 - h, 2, h);
+    }
+    ctx.fillStyle = fg;
+  });
 }
 
 const devMs = (v) => (v == null ? "-" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
@@ -267,7 +317,7 @@ function renderDevEff() {
         <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
     )
     .join("");
-  host.innerHTML = `<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+  host.innerHTML = `${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
     <div class="dev-toolbar">
       <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
       <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>
@@ -303,6 +353,7 @@ function renderDevEff() {
     }
     devEffRefresh();
   };
+  drawDevQueues(host);
   drawDevEffTimeline(q("[data-eff-timeline]"), d);
   drawDevEffDistribution(q("[data-eff-dist]"), d);
   drawDevEffStack(q("[data-eff-stack]"), d);

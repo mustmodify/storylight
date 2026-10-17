@@ -179,10 +179,55 @@ pub fn report(db: &Path, command: &str, since: f64, last_n: usize) -> Result<Val
     Ok(json!({ "commands": commands, "count": requests.len(), "rows": rows, "requests": recent }))
 }
 
-/// Delete every timing.
+/// The most points one queue's series keeps for the graph; a longer window keeps the highest peak of each stretch.
+const QUEUE_POINTS: usize = 300;
+
+/// How many messages were waiting in each queue since `since` (#765), the longest-getting queue first: `{queues: [{name, max_peak,
+/// last_depth, series: [[at, peak], ...]}]}`. A tick with nothing waiting is not stored, so a gap in a series is a zero.
+pub fn queues(db: &Path, since: f64) -> Result<Value, String> {
+    let conn = open(db)?;
+    let mut st = conn
+        .prepare("SELECT at, queue, depth, peak FROM queue_samples WHERE at >= ?1 ORDER BY at")
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([since], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))
+        .map_err(|e| e.to_string())?;
+    let mut by: Vec<(String, i64, Vec<(f64, i64)>)> = Vec::new();
+    for row in rows {
+        let (at, queue, depth, peak) = row.map_err(|e| e.to_string())?;
+        let i = match by.iter().position(|b| b.0 == queue) {
+            Some(i) => i,
+            None => {
+                by.push((queue, 0, Vec::new()));
+                by.len() - 1
+            }
+        };
+        by[i].1 = depth;
+        by[i].2.push((at, peak));
+    }
+    by.sort_by_key(|b| std::cmp::Reverse(b.2.iter().map(|p| p.1).max().unwrap_or(0)));
+    let queues: Vec<Value> = by
+        .into_iter()
+        .map(|(name, last_depth, series)| {
+            let max_peak = series.iter().map(|p| p.1).max().unwrap_or(0);
+            let step = series.len().div_ceil(QUEUE_POINTS).max(1);
+            let points: Vec<Value> = series
+                .chunks(step)
+                .map(|c| {
+                    let top = c.iter().max_by_key(|p| p.1).unwrap();
+                    json!([top.0, top.1])
+                })
+                .collect();
+            json!({ "name": name, "max_peak": max_peak, "last_depth": last_depth, "series": points })
+        })
+        .collect();
+    Ok(json!({ "queues": queues }))
+}
+
+/// Delete every timing and queue sample.
 pub fn clear(db: &Path) -> Result<(), String> {
     let conn = open(db)?;
-    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands;").map_err(|e| e.to_string())
+    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands; DELETE FROM queue_samples;").map_err(|e| e.to_string())
 }
 
 /// Write the window's requests to a CSV next to the store, one line per request

@@ -6039,6 +6039,15 @@
       const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
       ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
       ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      // #765: "Waiting in line": a row and a graph per queue, in words, the longest first.
+      const line = view.querySelector("[data-queue-section]");
+      ok("(#765) the Efficiency tab has a Waiting in line section with a row per queue and a graph for each",
+        !!line && line.querySelectorAll("[data-queue-table] tr[data-queue]").length === 2 && line.querySelectorAll("[data-queue-graph]").length === 2,
+        line && line.innerHTML.slice(0, 300));
+      const dispRow = line && line.querySelector("[data-queue='dispatcher']");
+      ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
+      ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
+      ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
       eff.querySelector("[data-eff-command]").value = "stack.set";
       eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
       await wait(20);

@@ -2613,6 +2613,7 @@ fn main() {
             bus_bridge::bus_request,
             timing::timing_report,
             timing::dev_timings,
+            timing::dev_queues,
             timing::dev_timings_clear,
             timing::dev_timings_export,
             ingest_cmds::ingest_devices,
