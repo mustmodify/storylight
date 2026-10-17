@@ -1449,6 +1449,7 @@ mod tests {
             phash: "0".into(),
             raw: false,
             ev: None,
+            iso: None,
             unreadable: false,
         };
         Some((frame, lib::Signature::default()))

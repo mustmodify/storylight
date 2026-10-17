@@ -76,6 +76,10 @@ pub struct Frame {
     /// shutter, aperture or ISO. Clustering input, not sent to the UI.
     #[serde(skip)]
     pub ev: Option<f64>,
+    /// The ISO from the header (raws only); with the EV it tells a bracket (one ISO) from an auto-ISO burst (#748).
+    /// Clustering input, not sent to the UI.
+    #[serde(skip)]
+    pub iso: Option<u32>,
     /// A Lightroom-style merged DNG whose pixels Storylight cannot read (see
     /// [`brackets::Shot::unreadable`]). Clustering input, not sent to the UI.
     #[serde(skip)]
@@ -375,6 +379,8 @@ struct CaptureFacts {
     captured_at: Option<i64>,
     /// [`rawcheck::ev100`] of the header; raws only.
     ev: Option<f64>,
+    /// The header's ISO; raws only (#748).
+    iso: Option<u32>,
 }
 
 /// One signature-cache record: a frame's look and its header facts.
@@ -392,9 +398,9 @@ fn read_facts(p: &Path) -> CaptureFacts {
             .as_ref()
             .and_then(|e| e.captured_at)
             .or_else(|| storylight_ingest::capture::capture_time(p));
-        CaptureFacts { captured_at, ev: exif.as_ref().and_then(rawcheck::ev100) }
+        CaptureFacts { captured_at, ev: exif.as_ref().and_then(rawcheck::ev100), iso: exif.as_ref().and_then(|e| e.iso) }
     } else {
-        CaptureFacts { captured_at: storylight_ingest::capture::capture_time(p), ev: None }
+        CaptureFacts { captured_at: storylight_ingest::capture::capture_time(p), ev: None, iso: None }
     }
 }
 
@@ -403,8 +409,11 @@ fn read_facts(p: &Path) -> CaptureFacts {
 /// - 56 bytes, v1: dhash (8) + colour (48).
 /// - 73 bytes, v2: the 56, then captured_at i64 LE (0 = none), ev f64 LE (NaN =
 ///   none), raw u8.
+/// - 77 bytes, v3: the 73, then the ISO u32 LE (0 = none) (#748). A v2 record keeps its signature and reads the
+///   header once more, like a v1 one.
 const RECORD_V1: usize = 56;
 const RECORD_V2: usize = 73;
+const RECORD_V3: usize = 77;
 
 fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     let mut h = blake3::Hasher::new();
@@ -439,12 +448,13 @@ fn carry_signature_in(dir: &Path, from: &Path, to: &Path) {
 }
 
 fn encode_record(r: &CachedRecord, raw: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(RECORD_V2);
+    let mut out = Vec::with_capacity(RECORD_V3);
     out.extend_from_slice(&r.sig.dhash.to_le_bytes());
     out.extend_from_slice(&r.sig.color);
     out.extend_from_slice(&r.facts.captured_at.unwrap_or(0).to_le_bytes());
     out.extend_from_slice(&r.facts.ev.unwrap_or(f64::NAN).to_le_bytes());
     out.push(raw as u8);
+    out.extend_from_slice(&r.facts.iso.unwrap_or(0).to_le_bytes());
     out
 }
 
@@ -460,15 +470,16 @@ fn cached_record_in(dir: &Path, p: &Path, path: &str, mtime_secs: u64, size: u64
 
     let mut known: Option<Signature> = None;
     if let Ok(bytes) = fs::read(&f) {
-        if bytes.len() == RECORD_V1 || bytes.len() == RECORD_V2 {
+        if bytes.len() == RECORD_V1 || bytes.len() == RECORD_V2 || bytes.len() == RECORD_V3 {
             let dhash = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             let mut color = [0u8; 48];
             color.copy_from_slice(&bytes[8..56]);
             let sig = Signature { dhash, color };
-            if bytes.len() == RECORD_V2 {
+            if bytes.len() == RECORD_V3 {
                 let at = i64::from_le_bytes(bytes[56..64].try_into().unwrap());
                 let ev = f64::from_le_bytes(bytes[64..72].try_into().unwrap());
-                let facts = CaptureFacts { captured_at: (at != 0).then_some(at), ev: (!ev.is_nan()).then_some(ev) };
+                let iso = u32::from_le_bytes(bytes[73..77].try_into().unwrap());
+                let facts = CaptureFacts { captured_at: (at != 0).then_some(at), ev: (!ev.is_nan()).then_some(ev), iso: (iso != 0).then_some(iso) };
                 return CachedRecord { sig, facts };
             }
             known = Some(sig);
@@ -1028,6 +1039,7 @@ fn fingerprint_in(cache: &Path, p: &Path) -> Option<(Frame, Signature)> {
             phash: format!("{:016x}", rec.sig.dhash),
             raw: storylight_ingest::is_raw_path(p),
             ev: rec.facts.ev,
+            iso: rec.facts.iso,
             unreadable,
             filename,
             path,
@@ -2685,6 +2697,7 @@ mod grouping_key_tests {
                     path: format!("c:/x/IMG_{i:03}.CR3"),
                     raw: true,
                     ev: None,
+                    iso: None,
                     unreadable: false,
                 };
                 (f, sig(i))
@@ -2792,6 +2805,7 @@ mod grouping_key_tests {
             path: format!("c:/x/{name}"),
             raw,
             ev,
+            iso: None,
             unreadable: false,
         }
     }
@@ -2961,21 +2975,22 @@ mod grouping_key_tests {
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).unwrap();
         let path = storylight_ingest::pathkey::from_path(&file);
-        let rec = CachedRecord { sig: Signature { dhash: 7, color: [3; 48] }, facts: CaptureFacts { captured_at: Some(1_234_567), ev: Some(9.5) } };
+        let rec = CachedRecord { sig: Signature { dhash: 7, color: [3; 48] }, facts: CaptureFacts { captured_at: Some(1_234_567), ev: Some(9.5), iso: Some(800) } };
         fs::write(record_file(&cache, &path, mtime, md.len()), encode_record(&rec, true)).unwrap();
 
         let (f, sig) = fingerprint_in(&cache, &file).unwrap();
         assert_eq!(f.epoch, 1_234_567);
         assert_eq!(f.mtime, mtime as i64);
         assert_eq!(f.ev, Some(9.5));
+        assert_eq!(f.iso, Some(800), "the ISO survives the record");
         assert!(f.raw);
         assert_eq!(sig.dhash, 7);
     }
 
-    /// A 56-byte record (every cache that exists today) keeps its signature and
-    /// grows into a 73-byte one holding the header facts.
+    /// A 56-byte record keeps its signature and grows into a 77-byte one holding the header facts (a 73-byte one,
+    /// from before the ISO, does the same).
     #[test]
-    fn a_v1_signature_record_upgrades_to_v2_in_place() {
+    fn a_v1_signature_record_upgrades_to_v3_in_place() {
         let dir = scratch("v1");
         let file = dir.join("a.jpg");
         fs::write(&file, b"no exif in here").unwrap();
@@ -2994,9 +3009,9 @@ mod grouping_key_tests {
         assert_eq!(rec.sig, Signature { dhash: 42, color: [9; 48] });
         assert_eq!(rec.facts, CaptureFacts::default(), "no EXIF in a text file: the mtime stands in later");
         let after = fs::read(&rf).unwrap();
-        assert_eq!(after.len(), RECORD_V2);
+        assert_eq!(after.len(), RECORD_V3);
         assert_eq!(&after[..56], &v1[..], "the signature bytes are untouched");
-        // A second read is served from the v2 record.
+        // A second read is served from the v3 record.
         assert_eq!(cached_record_in(&cache, &file, &path, mtime, md.len()).sig, rec.sig);
     }
 
