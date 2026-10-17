@@ -19,7 +19,7 @@ fn ms(t: Instant) -> String {
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let db = args.next().expect("catalog copy");
-    let (cat, _) = Catalog::open_at(Path::new(&db), None, None)?;
+    let (cat, _) = Catalog::open_copy(Path::new(&db))?;
     let Some(dir) = args.next() else {
         for (path, name, ..) in cat.collections()? {
             println!("{:>6} photos  {name}  {path}", cat.images_of(&path)?.len());

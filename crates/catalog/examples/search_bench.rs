@@ -23,7 +23,7 @@ fn main() {
     let copy = dir.join("catalog.slcat");
     std::fs::copy(&src, &copy).unwrap();
     let t = Instant::now();
-    let (cat, _) = Catalog::open_at(&copy, None, None).unwrap();
+    let (cat, _) = Catalog::open_copy(&copy).unwrap();
     println!("opened (and migrated) the copy in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     println!("{:<18} {:>5} {:>9} {:>11} {:>11}", "query", "hits", "cold ms", "median ms", "slowest ms");
     let mut worst = 0.0f64;

@@ -35,7 +35,7 @@ fn sets_of(shots: &[lib::brackets::Shot], rules: lib::brackets::Rules) -> Sets {
 fn main() -> anyhow::Result<()> {
     let copy = std::env::args().nth(1).expect("usage: bracket_rules <catalog copy> [<out file>]");
     let out_path = std::env::args().nth(2);
-    let (cat, _) = Catalog::open_at(Path::new(&copy), None, None)?;
+    let (cat, _) = Catalog::open_copy(Path::new(&copy))?;
     let mut lines: Vec<String> = Vec::new();
     let (mut total_old, mut total_new, mut total_lost, mut total_both) = (0usize, 0usize, 0usize, 0usize);
     for (dir, name, ..) in cat.collections()? {

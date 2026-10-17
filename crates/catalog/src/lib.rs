@@ -1494,6 +1494,27 @@ impl Catalog {
         )
     }
 
+    /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
+    /// and writes, and the app may be running. Copy `catalog.slcat` (`VACUUM INTO` is the safe way) and pass that.
+    pub fn open_copy(db_path: &Path) -> Result<(Self, Option<String>)> {
+        Self::open_copy_unless(db_path, &catalog_path())
+    }
+
+    /// [`Catalog::open_copy`] against any "live" path (the test uses a stand-in, so it never touches the real catalog).
+    fn open_copy_unless(db_path: &Path, live: &Path) -> Result<(Self, Option<String>)> {
+        let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => pathkey::canon(&a.to_string_lossy()) == pathkey::canon(&b.to_string_lossy()),
+        };
+        if same(db_path, live) {
+            anyhow::bail!(
+                "{} is the live catalog: opening it migrates and writes. Make a copy (sqlite3 \"VACUUM INTO 'copy.slcat'\") and pass that",
+                db_path.display()
+            );
+        }
+        Self::open_at(db_path, None, None)
+    }
+
     /// Testable core of `open_default`. `ledger_json` is the JSON ledger to
     /// migrate from if the catalog is new; `label_defaults` the app-level
     /// default label names file (seeded with built-ins when absent).
@@ -4721,6 +4742,36 @@ pub(crate) mod seed_hook {
         if let Some(f) = hook {
             f(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod open_copy_tests {
+    use super::*;
+
+    /// A tool opens a copy of a catalog, never the live one (#756). The "live" path here is a stand-in file in a
+    /// temp folder, so the test cannot touch the real catalog whatever it does.
+    #[test]
+    fn the_live_catalog_is_refused_and_a_copy_opens() {
+        let dir = std::env::temp_dir().join(format!("sl-open-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("live.slcat");
+        let (cat, _) = Catalog::open_at(&live, None, None).unwrap();
+        drop(cat);
+
+        let err = Catalog::open_copy_unless(&live, &live).err().expect("the live catalog is refused");
+        assert!(err.to_string().contains("live catalog"), "{err}");
+        let slashes = std::path::PathBuf::from(live.to_string_lossy().replace('\\', "/"));
+        assert!(Catalog::open_copy_unless(&slashes, &live).is_err(), "a forward-slash spelling of the live path");
+        let dotted = dir.join(".").join("live.slcat");
+        assert!(Catalog::open_copy_unless(&dotted, &live).is_err(), "a ./ spelling of the live path");
+
+        let copy = dir.join("copy.slcat");
+        let (cat, _) = Catalog::open_copy_unless(&copy, &live).expect("a copy opens");
+        drop(cat);
+        assert!(copy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -23,7 +23,7 @@ fn main() -> anyhow::Result<()> {
     let db = dir.join("bench.slcat");
     let _ = std::fs::remove_file(&db);
 
-    let (cat, _recovery) = Catalog::open_at(&db, None, None)?;
+    let (cat, _recovery) = Catalog::open_copy(&db)?;
     let coll = "c:/photos/bench";
     cat.collection_add(coll, "bench", "import")?;
 

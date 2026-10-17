@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let db = dir.join("bench.slcat");
     let _ = std::fs::remove_file(&db);
-    let (cat, _) = Catalog::open_at(&db, None, None)?;
+    let (cat, _) = Catalog::open_copy(&db)?;
 
     let t = Instant::now();
     for c in 0..COLLECTIONS {
