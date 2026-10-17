@@ -6017,6 +6017,34 @@
         String(view.querySelectorAll("[data-question]").length));
       ok("the section notes are listed", view.querySelectorAll("[data-section]").length === 1 && /note <img/.test(view.querySelector("[data-section]")?.textContent || ""),
         view.querySelector("[data-section]")?.textContent);
+      // #759: the sub-menu is exactly Questions | Todo | Efficiency | Status | Builds | Schema, the first page shows on entry, and
+      // each item opens its own page.
+      const pageButtons = [...view.querySelectorAll("[data-devpage]")];
+      ok("(#759) the dev sub-menu is exactly Questions, Todo, Efficiency, Status, Builds, Schema, in that order",
+        pageButtons.map((b) => b.textContent.trim()).join("|") === "Questions|Todo|Efficiency|Status|Builds|Schema", pageButtons.map((b) => b.textContent.trim()).join("|"));
+      const shownPages = () => [...view.querySelectorAll("[data-page]")].filter((p) => !p.hidden).map((p) => p.dataset.page);
+      ok("...the first page, Questions, is the one showing on entry", shownPages().join() === "questions" && pageButtons[0].classList.contains("on"), shownPages().join());
+      const pageHas = { questions: "[data-question]", todo: "[data-todo]", efficiency: "[data-eff-section]", status: "[data-post]", builds: "[data-lease]", schema: "[data-schema]" };
+      for (const b of pageButtons) {
+        b.click();
+        await wait(10);
+        const name = b.dataset.devpage;
+        ok(`...${b.textContent.trim()} opens its own page and only that page, with its content`,
+          shownPages().join() === name && !!view.querySelector(`[data-page="${name}"] ${pageHas[name]}`) && b.classList.contains("on"), `${shownPages().join()} / ${name}`);
+      }
+      ok("...the todo tools (status chips, search) are on the Todo page only", !!view.querySelector('[data-page="todo"] [data-chip]') && !view.querySelector('[data-page="efficiency"] [data-chip]'));
+      ok("...claims and section notes sit with the Todo page", !!view.querySelector('[data-page="todo"] [data-claim]') && !!view.querySelector('[data-page="todo"] [data-section]'));
+      // The Efficiency page explains itself: a line under each chart, and a key naming every colour of "where the time went".
+      const effPage = view.querySelector('[data-page="efficiency"]');
+      const captions = [...effPage.querySelectorAll("figcaption")].map((f) => f.textContent.trim());
+      ok("(#759) every Efficiency chart has a line saying what a dot or bar is and how to read it",
+        effPage.querySelectorAll("canvas").length >= 3 && captions.length === effPage.querySelectorAll("canvas").length && captions.every((t) => t.length > 40), `${captions.length} captions, ${effPage.querySelectorAll("canvas").length} charts`);
+      const keyNames = [...effPage.querySelectorAll("[data-eff-key] [data-key]")].map((li) => li.dataset.key);
+      const effNames = [...effPage.querySelectorAll("[data-row]")].filter((r) => !r.classList.contains("dev-eff-end_to_end")).map((r) => r.dataset.row);
+      ok("...the where-the-time-went chart has a key naming every span and hop colour, each with its swatch",
+        keyNames.length === 2 && effNames.every((n) => keyNames.includes(n)) && [...effPage.querySelectorAll("[data-eff-key] i")].every((i) => i.style.background), `${keyNames.join()} / ${effNames.join()}`);
+      pageButtons[0].click();
+      await wait(10);
 
       // Agent-written text is data: never markup.
       ok("markup in agent text is shown as text, not made into elements", view.querySelector("img") === null && view.querySelector("script") === null && view.querySelector("b") === null);

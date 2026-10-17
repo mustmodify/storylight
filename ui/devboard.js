@@ -19,7 +19,20 @@ const devBoard = {
   gen: 0, // the newest request; older replies are ignored
   data: null, // the last good reply
   timer: null, // the search box's debounce
+  page: "questions", // the page showing (#759): the first of the sub-menu on entry
 };
+
+const DEV_PAGES = ["questions", "todo", "efficiency", "status", "builds", "schema"];
+
+/// Show one page of the dev tab and mark its button.
+function showDevPage(name) {
+  if (!DEV_PAGES.includes(name)) return;
+  devBoard.page = name;
+  const view = $("view-dev");
+  if (!view) return;
+  view.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== name));
+  view.querySelectorAll("[data-devpage]").forEach((b) => b.classList.toggle("on", b.dataset.devpage === name));
+}
 
 const DEV_CHIPS = ["active", "open", "claimed", "done", "dropped", "all"];
 const DEV_PRIO_CHIPS = ["any", "critical", "high", "med", "low", "unset"];
@@ -121,9 +134,9 @@ function renderDevBoard() {
   renderDevChips();
   renderDevPrioChips();
   const d = devBoard.data;
-  const body = document.querySelector("#view-dev [data-body]");
+  const page = (name) => document.querySelector(`#view-dev [data-page="${name}"]`);
   const store = document.querySelector("#view-dev [data-store]");
-  if (!d || !body) return;
+  if (!d || !page("questions")) return;
   if (store) store.textContent = d.store ? `Store: ${d.store}` : "";
 
   const posts = (d.status || [])
@@ -169,26 +182,28 @@ function renderDevBoard() {
     .map((x) => `<details class="dev-todo" data-section="${esc(x.name)}"><summary>${esc(x.name)}</summary><pre>${esc(x.note)}</pre></details>`)
     .join("");
 
-  body.innerHTML =
-    devSection("Questions for JW", (d.questions || []).length, questions || `<p class="dev-empty">None.</p>`) +
-    devSection("Status updates", (d.status || []).length, `<ul class="dev-posts">${posts}</ul>`) +
+  // One page each (#759). Claims and section notes belong with the todos they are about.
+  page("questions").innerHTML = devSection("Questions for JW", (d.questions || []).length, questions || `<p class="dev-empty">None.</p>`);
+  page("todo").querySelector("[data-todo-body]").innerHTML =
     devSection(`Todos (${devBoard.status})`, (d.todos || []).length, todos || `<p class="dev-empty">None.</p>`) +
-    devSection(
-      `Build leases (${Number(d.max_builds)} at once; hold cap ${Number((d.hold_caps || {}).warm_min || 0)} min warm, ${Number((d.hold_caps || {}).cold_min || 0)} cold)`,
-      (d.leases || []).length,
-      `<table><tr><th>#</th><th>Agent</th><th>State</th><th>Since</th><th>Command</th><th>Worktree</th></tr>${leases}</table>`
-    ) +
     devSection(
       "Claims",
       (d.claims || []).length,
       `<table><tr><th>#</th><th>Todo</th><th>Agent</th><th>State</th><th>Branch</th><th>Since</th></tr>${claims}</table>`
     ) +
-    devSection("Section notes", (d.sections || []).length, sections || `<p class="dev-empty">None.</p>`) +
-    devSection(
-      `Schema numbers (app is at v${Number(d.schema_version)})`,
-      (d.schema_claims || []).length,
-      `<table><tr><th>Number</th><th>Agent</th><th>Todo</th><th>State</th><th>Claimed</th></tr>${schema}</table>`
-    );
+    devSection("Section notes", (d.sections || []).length, sections || `<p class="dev-empty">None.</p>`);
+  page("status").innerHTML = devSection("Status updates", (d.status || []).length, `<ul class="dev-posts">${posts}</ul>`);
+  page("builds").innerHTML = devSection(
+    `Build leases (${Number(d.max_builds)} at once; hold cap ${Number((d.hold_caps || {}).warm_min || 0)} min warm, ${Number((d.hold_caps || {}).cold_min || 0)} cold)`,
+    (d.leases || []).length,
+    `<table><tr><th>#</th><th>Agent</th><th>State</th><th>Since</th><th>Command</th><th>Worktree</th></tr>${leases}</table>`
+  );
+  page("schema").innerHTML = devSection(
+    `Schema numbers (app is at v${Number(d.schema_version)})`,
+    (d.schema_claims || []).length,
+    `<table><tr><th>Number</th><th>Agent</th><th>Todo</th><th>State</th><th>Claimed</th></tr>${schema}</table>`
+  );
+  showDevPage(devBoard.page);
 }
 
 (function wireDevBoard() {
@@ -206,6 +221,8 @@ function renderDevBoard() {
   }
   const refresh = view.querySelector("[data-refresh]");
   if (refresh) refresh.onclick = () => devBoardRefresh();
+  view.querySelectorAll("[data-devpage]").forEach((b) => (b.onclick = () => showDevPage(b.dataset.devpage)));
+  showDevPage(devBoard.page);
   renderDevChips();
   renderDevPrioChips();
   refreshDevTab();
@@ -282,7 +299,11 @@ function renderDevQueues() {
         .join("")}</table>
       <div class="dev-eff-graphs">${list
         .slice(0, 6)
-        .map((x, i) => `<canvas data-queue-graph="${i}" width="560" height="70" aria-label="${esc(devQueueLabel(x.name))}"></canvas>`)
+        .map(
+          (x, i) =>
+            `<figure><canvas data-queue-graph="${i}" width="560" height="70" aria-label="${esc(devQueueLabel(x.name))}"></canvas>
+            <figcaption>Each bar is one check (every second and a half): its height is the most messages waiting at any moment since the last check. No bar means nothing was waiting.</figcaption></figure>`
+        )
         .join("")}</div>`
     : `<p class="dev-empty" data-queue-empty>Nothing has had to wait in line in this window.</p>`;
   return `<section class="dev-section" data-queue-section><h3>Waiting in line <small>how many messages were queued up, at the worst moment of each second and a half</small></h3>${body}</section>`;
@@ -346,9 +367,13 @@ function renderDevEff() {
     <table data-eff-table><tr><th>Span or hop (ms)</th><th>Count</th><th>Median</th><th>95th</th><th>Worst</th></tr>${rows}</table>
     <p class="dev-empty" data-eff-empty ${d.count ? "hidden" : ""}>No timings yet. Turn on dev mode, use the app, then Refresh.</p>
     <div class="dev-eff-graphs">
-      <canvas data-eff-timeline width="560" height="160" aria-label="Timeline"></canvas>
-      <canvas data-eff-dist width="560" height="160" aria-label="Distribution"></canvas>
-      <canvas data-eff-stack width="560" height="220" aria-label="Where the time went, newest requests"></canvas>
+      <figure><canvas data-eff-timeline width="560" height="160" aria-label="Timeline"></canvas>
+        <figcaption data-eff-caption="timeline">Each dot is one request. Left to right is when it began; height is how long the chosen step took (higher means slower). Red dots are requests that failed.</figcaption></figure>
+      <figure><canvas data-eff-dist width="560" height="160" aria-label="Distribution"></canvas>
+        <figcaption data-eff-caption="dist">How the requests spread over time taken. Each bar counts the requests that fell in one bucket (labelled in ms or s along the bottom); a taller bar means more of them. Green line: the median, a typical request. Orange: the 95th, which 1 request in 20 is slower than. Red: the worst.</figcaption></figure>
+      <figure><canvas data-eff-stack width="560" height="220" aria-label="Where the time went, newest requests"></canvas>
+        <figcaption data-eff-caption="stack">Each bar is one of the newest 24 requests, newest at the bottom. Its coloured pieces are the steps the time went in, in order, left to right; a longer bar is a slower request. The key names every colour.</figcaption>
+        <ul class="dev-key" data-eff-key>${devEffKey(d)}</ul></figure>
     </div></section>`;
   const q = (s) => host.querySelector(s);
   q("[data-eff-command]").onchange = (e) => ((devEff.command = e.target.value), devEffRefresh());
@@ -374,6 +399,14 @@ function renderDevEff() {
   drawDevEffTimeline(q("[data-eff-timeline]"), d);
   drawDevEffDistribution(q("[data-eff-dist]"), d);
   drawDevEffStack(q("[data-eff-stack]"), d);
+}
+
+/// The colour of each step in the "where the time went" chart, in the order it draws them (spans, and hops between them).
+function devEffKey(d) {
+  return d.rows
+    .filter((r) => r.kind !== "end_to_end")
+    .map((r, k) => `<li data-key="${esc(r.name)}"><i style="background:${DEV_EFF_COLORS[k % DEV_EFF_COLORS.length]}"></i>${r.kind === "hop" ? "hop: " : ""}${esc(r.name)}</li>`)
+    .join("");
 }
 
 function devEffAxes(ctx, w, h, title) {
