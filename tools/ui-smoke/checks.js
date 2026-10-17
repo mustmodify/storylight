@@ -6111,6 +6111,27 @@
         sin && sin.textContent.slice(0, 300));
       ok("...with the slowest inputs and where their time went", !!sin && sin.querySelectorAll("[data-inputs-list] tr[data-input]").length === 3 && /150/.test(sin.querySelectorAll("[data-input]")[1].textContent), sin && sin.innerHTML.slice(0, 300));
       ok("...it asked for the same window", calls("dev_inputs").length >= 1 && typeof calls("dev_inputs")[0].args.since === "number", JSON.stringify(calls("dev_inputs").map((c) => c.args)));
+      // #762 O3: the context filters: three boxes; each narrows every read on the page, and they add up.
+      const filt = view.querySelector("[data-eff-filters]");
+      ok("(#762) the Efficiency tab offers three context filters: first input after 10 s idle, window not focused, a task running",
+        !!filt && [...filt.querySelectorAll("[data-eff-filter]")].map((b) => b.dataset.effFilter).join() === "idle10,unfocused,task", filt && filt.textContent);
+      ok("...with none ticked the reads ask for no filter", calls("dev_timings").slice(-1)[0].args.filters.length === 0, JSON.stringify(calls("dev_timings").slice(-1)[0].args));
+      const tickFilter = async (word, on) => {
+        const b = view.querySelector(`[data-eff-filter=${word}]`);
+        b.checked = on;
+        b.dispatchEvent(new Event("change"));
+        await wait(30);
+      };
+      await tickFilter("idle10", true);
+      await tickFilter("task", true);
+      const lastArgs = (cmd) => JSON.stringify(calls(cmd).slice(-1)[0].args.filters);
+      ok("...ticking two sends both to the timings, the long frames and the slow inputs",
+        lastArgs("dev_timings") === '["idle10","task"]' && lastArgs("dev_long_frames") === '["idle10","task"]' && lastArgs("dev_inputs") === '["idle10","task"]',
+        [lastArgs("dev_timings"), lastArgs("dev_long_frames"), lastArgs("dev_inputs")].join(" "));
+      ok("...and the boxes stay ticked after the page redraws", view.querySelector("[data-eff-filter=idle10]").checked && view.querySelector("[data-eff-filter=task]").checked && !view.querySelector("[data-eff-filter=unfocused]").checked);
+      await tickFilter("idle10", false);
+      await tickFilter("task", false);
+      ok("...unticking them all asks for none again", lastArgs("dev_timings") === "[]", lastArgs("dev_timings"));
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
@@ -11520,6 +11541,9 @@
           skip("the late key press's report carries input_handling", "no timing report in time: frames did not fire (see the splash check)");
         } else {
           const ih = lrep.args.report.log_events.find((e) => e.log_event === "input_handling");
+          ok("(#762 O3) a request's report carries its context: focus, visibility and the seconds the user had been idle before the key",
+            !!lrep.args.report.ctx && typeof lrep.args.report.ctx.focused === "boolean" && typeof lrep.args.report.ctx.visible === "boolean" && typeof lrep.args.report.ctx.idle_s === "number" && lrep.args.report.ctx.idle_s >= 0,
+            JSON.stringify(lrep.args.report.ctx));
           ok("...and its report carries input_handling, the moment the listener ran: the input delay hop is about 150 ms",
             !!ih && ih.at - lreq.args.initiatedAt >= 0.149 && ih.at - lreq.args.initiatedAt < 0.4 && lreq.args.sentAt >= ih.at, JSON.stringify(lrep.args.report.log_events) + " initiated=" + (lreq && lreq.args.initiatedAt));
         }
@@ -12300,6 +12324,8 @@
       ok("...the scripts longest first, with the forced layout and how long input was blocked",
         !!got[0] && got[0].scripts.length === 2 && got[0].scripts[0].fn === "busyForTheLongFrameCheck" && got[0].scripts[0].forced_ms === 12 && got[0].blocking_ms === 100 && Math.abs(got[0].render_ms - 9) < 0.01,
         JSON.stringify(got[0]));
+      ok("(#762 O3) a long-frame row carries the context: window focused and visible, seconds idle before it",
+        !!got[0] && !!got[0].ctx && typeof got[0].ctx.focused === "boolean" && typeof got[0].ctx.visible === "boolean" && typeof got[0].ctx.idle_s === "number" && got[0].ctx.idle_s >= 0, JSON.stringify(got[0] && got[0].ctx));
       frameWatcher.cb({ getEntries: () => [entry(80, "a"), entry(90, "b"), entry(70, "c")] });
       await wait(1300);
       ok("frames that come together go in one report, not one message each", sent().length - before === 4 && (window.__SL_CALLS || []).filter((c) => c.cmd === "long_frames_report").length >= 2, String(sent().length - before));
@@ -12314,6 +12340,7 @@
       ok("a slow key press is reported with its wait, handlers and time to paint; a move is not an input",
         gotIn.length === 2 && gotIn[0].kind === "keydown" && gotIn[0].delay_ms === 150 && gotIn[0].processing_ms === 30 && gotIn[0].duration_ms === 264 && gotIn.every((i) => i.interaction === 41 && i.page > 1e12),
         JSON.stringify(gotIn));
+      ok("...and so does a slow input", !!gotIn[0] && !!gotIn[0].ctx && typeof gotIn[0].ctx.focused === "boolean" && typeof gotIn[0].ctx.idle_s === "number", JSON.stringify(gotIn[0] && gotIn[0].ctx));
       window.Bus.timing.on = false;
       ok("dev mode off stops both observers", watchers.length === 0, String(watchers.length));
       window.PerformanceObserver = RealObserver;

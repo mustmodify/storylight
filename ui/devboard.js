@@ -235,7 +235,13 @@ function renderDevBoard() {
 // timings the app writes to the dev store in dev mode. Spans are pairs of log
 // events; a hop is the gap between two spans. A negative gap is shown as it is.
 
-const devEff = { command: "", window: "today", focus: "end to end", data: null, gen: 0 };
+const devEff = { command: "", window: "today", focus: "end to end", data: null, gen: 0, filters: [] };
+/// The context filters (#762 O3): the word the backend takes, and what it counts.
+const DEV_EFF_FILTERS = [
+  ["idle10", "First input after 10 s idle"],
+  ["unfocused", "Window not focused"],
+  ["task", "A background task was running"],
+];
 const DEV_EFF_WINDOWS = [
   ["hour", "Last hour", 3600],
   ["today", "Today", 0],
@@ -260,7 +266,7 @@ async function devEffRefresh() {
   if (!host) return;
   const mine = ++devEff.gen;
   try {
-    const data = await invoke("dev_timings", { command: devEff.command, since: devEffSince() });
+    const data = await invoke("dev_timings", { command: devEff.command, since: devEffSince(), filters: devEff.filters });
     if (mine !== devEff.gen) return;
     devEff.data = data;
     try {
@@ -269,12 +275,12 @@ async function devEffRefresh() {
       devEff.queues = null;
     }
     try {
-      devEff.frames = await invoke("dev_long_frames", { since: devEffSince() });
+      devEff.frames = await invoke("dev_long_frames", { since: devEffSince(), filters: devEff.filters });
     } catch (e) {
       devEff.frames = null;
     }
     try {
-      devEff.inputs = await invoke("dev_inputs", { since: devEffSince() });
+      devEff.inputs = await invoke("dev_inputs", { since: devEffSince(), filters: devEff.filters });
     } catch (e) {
       devEff.inputs = null;
     }
@@ -285,6 +291,13 @@ async function devEffRefresh() {
     return;
   }
   renderDevEff();
+}
+
+/// "Count only ..." (#762 O3): every number on this page can be narrowed to the measurements taken in a context. They add up.
+function renderDevFilters() {
+  return `<section class="dev-section" data-eff-filters><h3>Count only <small>every number below, for the measurements taken when ...</small></h3><div class="dev-toolbar">${DEV_EFF_FILTERS.map(
+    ([word, label]) => `<label><input type="checkbox" data-eff-filter="${word}"${devEff.filters.includes(word) ? " checked" : ""}> ${esc(label)}</label>`
+  ).join(" ")}</div></section>`;
 }
 
 /// "Slow inputs" (#762 O2b): the headline is how many key presses and clicks took over 200 ms to reach the next paint (web.dev's
@@ -404,7 +417,7 @@ function renderDevEff() {
         <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
     )
     .join("");
-  host.innerHTML = `${renderDevInputs()}${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+  host.innerHTML = `${renderDevFilters()}${renderDevInputs()}${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
     <div class="dev-toolbar">
       <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
       <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>
@@ -426,6 +439,13 @@ function renderDevEff() {
         <ul class="dev-key" data-eff-key>${devEffKey(d)}</ul></figure>
     </div></section>`;
   const q = (s) => host.querySelector(s);
+  host.querySelectorAll("[data-eff-filter]").forEach((box) => {
+    box.onchange = () => {
+      const word = box.dataset.effFilter;
+      devEff.filters = box.checked ? [...devEff.filters.filter((w) => w !== word), word] : devEff.filters.filter((w) => w !== word);
+      devEffRefresh();
+    };
+  });
   q("[data-eff-command]").onchange = (e) => ((devEff.command = e.target.value), devEffRefresh());
   q("[data-eff-window]").onchange = (e) => ((devEff.window = e.target.value), devEffRefresh());
   q("[data-eff-focus]").onchange = (e) => ((devEff.focus = e.target.value), renderDevEff());
