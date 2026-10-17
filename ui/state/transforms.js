@@ -34,8 +34,10 @@
     },
     data: {
       collections: {}, // uuid -> collection
-      stacks: {}, // key -> { key, photos: [paths], name, cover }
-      order: {}, // collection uuid -> [stack keys]
+      open: [], // the open collection's stacks exactly as the screen holds them (the array `groupings` is today); the next three are its index
+      stacks: {}, // key -> the stack (a grouping: { key, frames: [{ filename, path }], name, cover, ... } or { key, photos: [paths], ... })
+      order: {}, // collection key -> [stack keys], for the open collection
+      cache: {}, // collection key -> the stacks last seen for it, so re-entering a collection shows them at once
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
@@ -68,9 +70,11 @@
   /// The photo -> stack map for a stacks table (the same thing fact/stacks.loaded keeps up to date); for tests and fixtures.
   S.stackOfFrom = (stacks) => {
     const m = {};
-    for (const k of Object.keys(stacks)) for (const p of stacks[k].photos) m[p] = k;
+    for (const k of Object.keys(stacks)) for (const p of S.stackPhotos(stacks[k])) m[keyOf(p)] = k;
     return m;
   };
+  /// The paths of a stack's photos, whichever shape it has (a grouping has `frames`, a plain stack `photos`).
+  S.stackPhotos = (s) => s.photos || (s.frames || []).map((f) => f.path);
 
   const lib = (view, patch) => {
     const library = with_(view.library, patch);
@@ -132,19 +136,26 @@
   });
 
   // --- data: the catalog's facts ---
-  /// The stacks of a collection, as the core sent them: [{ key, photos: [paths], name, cover }] in order.
+  /// The open collection's stacks, as the screen holds them, in order: they replace the ones held (the store mirrors the open
+  /// collection; another collection's last stacks are in `cache`). The array itself is kept as `open` so the old `groupings` is the very
+  /// array that was set.
   def("fact/stacks.loaded", (v, d, { collection, stacks }) => {
-    const byKey = Object.assign({}, d.stacks);
-    const stackOf = Object.assign({}, d.stackOf);
-    for (const k of list(d.order[collection])) {
-      for (const p of byKey[k] ? byKey[k].photos : []) if (stackOf[p] === k) delete stackOf[p];
-      delete byKey[k];
-    }
+    const byKey = {};
+    const stackOf = {};
     for (const s of stacks) {
       byKey[s.key] = s;
-      for (const p of s.photos) stackOf[p] = s.key;
+      for (const p of S.stackPhotos(s)) stackOf[keyOf(p)] = s.key;
     }
-    return same(v, with_(d, { stacks: byKey, stackOf, order: with_(d.order, { [collection]: stacks.map((s) => s.key) }) }));
+    return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
+  });
+  /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
+  def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
+  def("fact/stacks.dropped", (v, d, { collection }) => {
+    const k = keyOf(collection);
+    if (!(k in d.cache)) return same(v, d);
+    const cache = Object.assign({}, d.cache);
+    delete cache[k];
+    return same(v, with_(d, { cache }));
   });
   def("fact/photo.flag.changed", (v, d, { changes }) => {
     // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.

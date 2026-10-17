@@ -25,19 +25,22 @@
     let selection = lib0.selection;
     const openIsThere = !!(stack && data.stacks[stack]);
     // A photo is in the view when it exists and, with a stack open at level 2 or 3, is in that stack.
-    const inView = (p) => !!stackOf[p] && (!openIsThere || level === 1 || stackOf[p] === stack);
+    const k = S.keyOf;
+    const inView = (p) => !!stackOf[k(p)] && (!openIsThere || level === 1 || stackOf[k(p)] === stack);
 
     if (photo && !inView(photo)) {
       // its neighbour: the next photo of the stack it was in that is in the view, else the previous one
-      const was = prev && (prev.stacks[stack] || prev.stacks[prev.stackOf[photo]]);
+      const wasStack = prev && (prev.stacks[stack] || prev.stacks[prev.stackOf[k(photo)]]);
+      const was = wasStack ? S.stackPhotos(wasStack) : null;
       let next = null;
       if (was) {
-        const i = was.photos.indexOf(photo);
-        for (let j = i + 1; j < was.photos.length && !next; j++) if (inView(was.photos[j])) next = was.photos[j];
-        for (let j = i - 1; j >= 0 && !next; j--) if (inView(was.photos[j])) next = was.photos[j];
+        const i = was.findIndex((p) => k(p) === k(photo));
+        for (let j = i + 1; j < was.length && !next; j++) if (inView(was[j])) next = was[j];
+        for (let j = i - 1; j >= 0 && !next; j--) if (inView(was[j])) next = was[j];
       }
       // still none (the open stack is all new photos): its first
-      if (!next && openIsThere && data.stacks[stack].photos.length) next = data.stacks[stack].photos[0];
+      const now = openIsThere ? S.stackPhotos(data.stacks[stack]) : [];
+      if (!next && now.length) next = now[0];
       photo = next;
       if (!photo && openIsThere) {
         stack = null; // the open stack is empty: back to the grid
@@ -46,7 +49,7 @@
     }
 
     if (stack && !data.stacks[stack]) {
-      const owner = photo ? stackOf[photo] : null;
+      const owner = photo ? stackOf[k(photo)] : null;
       if (owner) stack = owner;
       else {
         stack = null;
@@ -55,7 +58,7 @@
     }
 
     const keptStacks = selection.stacks.filter((k) => data.stacks[k]);
-    const keptPhotos = selection.photos.filter((p) => stackOf[p]);
+    const keptPhotos = selection.photos.filter((p) => stackOf[k(p)]);
     if (keptStacks.length !== selection.stacks.length || keptPhotos.length !== selection.photos.length) {
       selection = Object.assign({}, selection, { stacks: keptStacks, photos: keptPhotos });
     }

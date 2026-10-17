@@ -7,7 +7,7 @@ let openCollection = null;
 // folder can hold frames of its own and other collections both (Safari has
 // 4022 frames and twelve children carved out of the same shoot).
 let childCollections = [];
-let groupings = [];
+// `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 let openGrouping = null;
 const selectedGroupings = new Set();
 /// The slider fills this in. Its start must equal the library's default
@@ -888,7 +888,7 @@ class PathMap extends Map {
 // Last stacks seen per collection path, so re-entering a collection shows them
 // immediately instead of a blank "Grouping 0/N" while it re-scans. Updated on
 // every partial and on completion.
-const groupingsCache = new PathMap();
+const groupingsCache = SL.stackCache; // data.cache in the store, with the Map calls this file makes
 // Scans currently running, path -> generation. Re-entering a collection whose
 // scan is still going re-adopts that generation instead of starting a second,
 // competing scan (which starved the first and left the grid stuck at 0).

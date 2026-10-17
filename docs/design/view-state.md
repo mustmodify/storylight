@@ -257,3 +257,11 @@ in the same runs) is at the floor. The time from the key event to the end of the
 The target line, P on a grid card to paint: 33-60 ms against 16 ms. It is at the two-frame floor of the measurement (the key is
 handled, the next frame paints it, the next frame is where the harness looks), and the handler no longer does the painting. The grid's
 own stale check (all cards) still runs in the frame; VS5 removes it with the keyed patch.
+
+### 7.2 VS2 part 2: the stacks live in `data` (Dev-2, 2026-10-11)
+
+`groupings` (the open collection's stacks) and `groupingsCache` (the last stacks seen per collection) are now `data.open` and
+`data.cache`; the old names are accessors over the store until VS8, and `data.stacks`, `data.order` and `data.stackOf` index the open
+collection for reconcile. Re-run (a loaded machine, other builds running): full renderCollection 26-40 ms, P on a grid card handler 0.3-0.5 ms,
+key to the end of the draw 23-29 ms, the no-op 33-56 ms (it moves with the load, the flag change moves with it), 10 quick undos
+10/10 right. Unchanged from 7.1 within the noise.
