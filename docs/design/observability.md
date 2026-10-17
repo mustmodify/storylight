@@ -71,6 +71,11 @@ When a stall (O1), a long frame (O2) or an end-to-end over 500 ms happens, write
 file next to the dev store, and link it from the Efficiency tab's row. It opens in ui.perfetto.dev. Our own command
 stamps go in the same file as spans, so one picture shows everything that ran during the slow moment.
 
+**O7. Queue depth on every queue (#765, high).** JW: "The question is 'how many messages are waiting in line?'"
+Every queue (the bus dispatcher, each request lane, the writer, the UI bridge and the task throttle) gets a depth
+gauge. Every message records how many were ahead of it, and the Efficiency tab charts depth over time per queue. That,
+not the wait time alone, decides where more workers would help: a line that grows behind one busy worker needs another.
+
 **O5. Errors and rates.** The Efficiency table gets a count of failed requests per command and requests per minute,
 completing RED. Percentiles stay computed from raw values (we keep them all; no histogram needed at this volume).
 
@@ -83,7 +88,9 @@ add traffic or show up as slow commands. The dev store keeps 14 days and then pr
 - No always-on sampling profiler. Windows' own tools (WPR/WPA) are for a dev chasing one named problem; the flight
   recorder covers the everyday case.
 - No alerts or budgets beyond applog's existing perf lines. We look at the numbers; we don't page anyone.
-- More parallel workers were looked at on 2026-10-11 and don't fit: the backend's waits are about 0 ms (#761).
+- More parallel workers: deciding needs queue depth (O7), not wait times alone. What we know now is that the request
+  lanes and the writer show about 0 ms of waiting, while the dispatcher has one thread for every subscriber and does
+  back up. #761 A gives the window hand-off its own worker.
 - Batching was looked at the same day. Batching commands doesn't fit, because the slow cases are isolated presses. But
   batching the hand-off to the window does: the bus's single dispatcher thread waits on a synchronous emit to the
   webview, so a busy window holds up every message. #761 part A fixes that first.
