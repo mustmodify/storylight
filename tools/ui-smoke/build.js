@@ -15,6 +15,7 @@
 // out of the repo.
 //
 //   node tools/ui-smoke/build.js <out.html>
+//   node tools/ui-smoke/build.js <out.html> --baseline   (the view-state baseline measures instead of the checks)
 
 const fs = require("fs");
 const path = require("path");
@@ -108,7 +109,7 @@ if (registered.length < 10) {
 // --- assemble --------------------------------------------------------------
 const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
 const stub = fs.readFileSync(path.join(__dirname, "stub.js"), "utf8");
-const checks = fs.readFileSync(path.join(__dirname, "checks.js"), "utf8");
+const checks = fs.readFileSync(path.join(__dirname, process.argv.includes("--baseline") ? "baseline.js" : "checks.js"), "utf8");
 
 // Replace each `<script src="./x.js"></script>` with the file inlined. Order is
 // load-bearing (main.js defines helpers the others use), and reading them in

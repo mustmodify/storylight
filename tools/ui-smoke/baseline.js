@@ -1,0 +1,260 @@
+// The view-state baseline (VS0, docs/design/view-state.md section 5): how long the Library takes to respond today, on a
+// collection of the size of Witchy Photo Shoot with Jo (1,797 photos in 156 stacks), so every later step has a number to be
+// compared with.
+//
+// It runs in place of checks.js (`node tools/ui-smoke/build.js <out.html> --baseline`), in real time and not in the virtual
+// time the suite uses, because the numbers are durations. The page it makes is the real ui/*.js over the stub bus: the cost of
+// the UI itself (renderers, handlers, layout), not of the catalog. Results are written as JSON into #baseline-out.
+//
+//   chrome --headless=new --disable-gpu --timeout=40000 --dump-dom file:///<out.html>
+(function () {
+  const out = { cases: {}, notes: [] };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  const median = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const round = (n) => Math.round(n * 100) / 100;
+
+  // Long animation frames (#762 is not built): count and worst duration, per case.
+  let loaf = [];
+  let loafOk = false;
+  try {
+    new PerformanceObserver((list) => loaf.push(...list.getEntries())).observe({ type: "long-animation-frame", buffered: false });
+    loafOk = true;
+  } catch (_) {}
+  const takeLoaf = async () => {
+    await wait(120); // entries are delivered after the frame
+    const got = loaf;
+    loaf = [];
+    setTimeout(show, 0);
+    return loafOk ? { count: got.length, worst_ms: got.length ? round(Math.max(...got.map((e) => e.duration))) : 0 } : { count: null, worst_ms: null };
+  };
+
+  // Frame gaps over a window: the worst time between two frames.
+  const watchFrames = () => {
+    let last = performance.now();
+    let worst = 0;
+    let frames = 0;
+    let stop = false;
+    (function tick(t) {
+      worst = Math.max(worst, t - last);
+      last = t;
+      frames++;
+      if (!stop) requestAnimationFrame(tick);
+    })(last);
+    return () => {
+      stop = true;
+      return { frames, worst_gap_ms: round(worst) };
+    };
+  };
+
+  // 156 stacks, 1,797 photos: most stacks of 6 to 14, a few singles, the way a shoot is.
+  const NSTACKS = 156;
+  const NPHOTOS = 1797;
+  const build = () => {
+    const list = [];
+    let made = 0;
+    for (let s = 0; s < NSTACKS; s++) {
+      const left = NSTACKS - s;
+      const n = s === NSTACKS - 1 ? NPHOTOS - made : Math.max(1, Math.min(NPHOTOS - made - (left - 1), 6 + ((s * 7) % 9)));
+      const key = `s${s}`;
+      const frames = Array.from({ length: n }, (_, i) => {
+        const f = `IMG_${String(s).padStart(3, "0")}_${String(i).padStart(2, "0")}.cr3`;
+        return { filename: f, path: `E:/Witchy/${f}`, captured: `10:${String(Math.floor(s / 3)).padStart(2, "0")}:${String((s * 7 + i) % 60).padStart(2, "0")}` };
+      });
+      made += n;
+      list.push({ key, uuid: `u-${key}`, count: n, seed: 1, start: s * 60, end: s * 60 + n, is_stack: s % 3 === 0, frames });
+    }
+    return list;
+  };
+
+  const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const flagPath = (p) => (window.pathKey ? window.pathKey(p) : p);
+
+  const show = () => {
+    let pre = document.getElementById("baseline-out");
+    if (!pre) {
+      pre = document.createElement("pre");
+      pre.id = "baseline-out";
+      document.body.appendChild(pre);
+    }
+    pre.textContent = JSON.stringify(out, null, 1);
+  };
+  window.addEventListener("error", (e) => {
+    out.notes.push("window error: " + e.message);
+    show();
+  });
+  (async () => {
+    try {
+      window.__SL_BUS_SILENT = { "photo.flag.set": true, "history.undo": true };
+      views.library.classList.add("active");
+      openCollection = { path: "E:/Witchy", name: "Witchy Photo Shoot with Jo", count: NPHOTOS, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 18:00:00", present: true };
+      groupings = build();
+      scanActive = false;
+      childCollections = [];
+      flagFilter = "all";
+      out.size = { stacks: groupings.length, photos: groupings.reduce((n, g) => n + g.frames.length, 0) };
+      libraryCrumbs(openCollection);
+      renderCollection();
+      await frame();
+      await frame();
+      out.size.cards_in_dom = document.querySelectorAll("#library-body .grouping").length;
+      out.size.flags_set_before = Object.keys(flagMap).length;
+      out.size.dom_nodes = document.querySelectorAll("*").length;
+      await takeLoaf();
+
+      // 1. one full renderCollection
+      {
+        const t = [];
+        for (let i = 0; i < 7; i++) {
+          const a = performance.now();
+          renderCollection();
+          t.push(performance.now() - a);
+          await frame();
+        }
+        out.cases.render_collection = { sync_ms_median: round(median(t)), sync_ms_all: t.map(round), loaf: await takeLoaf() };
+      }
+
+      // 2. a P press on one stack of the grid (level 1): the key to the card painted
+      {
+        const sync = [];
+        const painted = [];
+        for (let i = 0; i < 8; i++) {
+          const g = groupings[10 + i];
+          selectedGroupings.clear();
+          selectedGroupings.add(g.key);
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          sync.push(performance.now() - a);
+          await frame();
+          painted.push((await frame()) - a);
+        }
+        out.cases.p_press_grid = { sync_ms_median: round(median(sync)), to_second_frame_ms_median: round(median(painted)), loaf: await takeLoaf() };
+        selectedGroupings.clear();
+      }
+
+      // 3. a burst of 20 P presses in 2 s on the grid (alternating stacks)
+      {
+        const stop = watchFrames();
+        const sync = [];
+        const t0 = performance.now();
+        for (let i = 0; i < 20; i++) {
+          const g = groupings[30 + (i % 10)];
+          selectedGroupings.clear();
+          selectedGroupings.add(g.key);
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          sync.push(performance.now() - a);
+          await wait(100);
+        }
+        const lastPaint = (await frame()) - t0;
+        const f = stop();
+        out.cases.p_burst_20_in_2s = {
+          sync_ms_median: round(median(sync)),
+          sync_ms_worst: round(Math.max(...sync)),
+          draws_per_second: round(f.frames / ((performance.now() - t0) / 1000)),
+          worst_frame_gap_ms: f.worst_gap_ms,
+          last_paint_after_start_ms: round(lastPaint),
+          loaf: await takeLoaf(),
+        };
+        selectedGroupings.clear();
+      }
+
+      // 4. a P press on the focused photo of an open stack (level 2), and the burst there
+      {
+        const g = groupings.find((x) => x.frames.length >= 10);
+        expandStack(g, null);
+        await wait(700);
+        await frame();
+        const files = g.frames.map((f) => f.filename);
+        const sync = [];
+        const painted = [];
+        for (let i = 0; i < 8; i++) {
+          focusFile = files[i];
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          sync.push(performance.now() - a);
+          await frame();
+          painted.push((await frame()) - a);
+        }
+        out.cases.p_press_drawer = { sync_ms_median: round(median(sync)), to_second_frame_ms_median: round(median(painted)), loaf: await takeLoaf() };
+
+        const stop = watchFrames();
+        const bs = [];
+        const t0 = performance.now();
+        for (let i = 0; i < 20; i++) {
+          focusFile = files[i % files.length];
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          bs.push(performance.now() - a);
+          await wait(100);
+        }
+        const lastPaint = (await frame()) - t0;
+        const f = stop();
+        out.cases.p_burst_20_in_2s_drawer = {
+          sync_ms_median: round(median(bs)),
+          sync_ms_worst: round(Math.max(...bs)),
+          draws_per_second: round(f.frames / ((performance.now() - t0) / 1000)),
+          worst_frame_gap_ms: f.worst_gap_ms,
+          last_paint_after_start_ms: round(lastPaint),
+          loaf: await takeLoaf(),
+        };
+
+        // 5. ten quick undos: ten flag facts 40 ms apart while the stack is open; the level and stack must still be right
+        const wrong = [];
+        let lastFactAt = 0;
+        const stop2 = watchFrames();
+        const ts = [];
+        for (let i = 0; i < 10; i++) {
+          const path = g.frames[i % g.frames.length].path;
+          const a = performance.now();
+          window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path, before: 1, after: 0 }] }, origin: "backend" });
+          ts.push(performance.now() - a);
+          lastFactAt = performance.now();
+          if (openGrouping !== g.key || !document.querySelector(".stack-loupe:not(.leaving)")) wrong.push(i);
+          await wait(40);
+        }
+        const last = (await frame()) - lastFactAt;
+        const f2 = stop2();
+        out.cases.undo_10_quick = {
+          fact_handler_ms_median: round(median(ts)),
+          fact_handler_ms_worst: round(Math.max(...ts)),
+          time_to_last_correct_paint_after_last_fact_ms: round(last),
+          worst_frame_gap_ms: f2.worst_gap_ms,
+          level_and_stack_wrong_after: wrong,
+          stack_still_open_at_end: openGrouping === g.key && !!document.querySelector(".stack-loupe:not(.leaving)"),
+          loaf: await takeLoaf(),
+        };
+      }
+
+      // 6. the same flag in preview-view (level 3)
+      try {
+        const g = openLoupeG || groupings[0];
+        if (typeof previewViewOpen === "function") {
+          focusFile = g.frames[0].filename;
+          previewViewOpen(g.frames[0].path, g);
+          await wait(300);
+          await frame();
+          const sync = [];
+          const painted = [];
+          for (let i = 0; i < 8; i++) {
+            const a = performance.now();
+            press(i % 2 ? "u" : "p");
+            sync.push(performance.now() - a);
+            await frame();
+            painted.push((await frame()) - a);
+          }
+          out.cases.p_press_preview_view = { sync_ms_median: round(median(sync)), to_second_frame_ms_median: round(median(painted)), loaf: await takeLoaf() };
+        } else out.notes.push("preview-view: no previewViewOpen entry point; not measured");
+      } catch (e) {
+        out.notes.push("preview-view not measured: " + String((e && e.message) || e));
+      }
+    } catch (e) {
+      out.error = String((e && e.stack) || e);
+    }
+    out.size.flags_set_at_end = Object.keys(flagMap).length;
+    out.loaf_supported = loafOk;
+    out.done = true;
+    show();
+    window.__baselineDone = true;
+  })();
+})();
