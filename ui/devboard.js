@@ -251,6 +251,11 @@ async function devEffRefresh() {
     } catch (e) {
       devEff.queues = null;
     }
+    try {
+      devEff.frames = await invoke("dev_long_frames", { since: devEffSince() });
+    } catch (e) {
+      devEff.frames = null;
+    }
     if (mine !== devEff.gen) return;
   } catch (e) {
     if (mine !== devEff.gen) return;
@@ -258,6 +263,29 @@ async function devEffRefresh() {
     return;
   }
   renderDevEff();
+}
+
+/// "Long frames" (#762): the frames the page took over 50 ms to produce, by the script that held them up, then the worst few with
+/// the browser's own list of scripts.
+function renderDevLongFrames() {
+  const f = devEff.frames;
+  if (!f) return "";
+  const when = (at) => new Date(at * 1000).toLocaleTimeString();
+  const body = f.count
+    ? `<table data-frame-culprits><tr><th>Held up most by</th><th>Frames</th><th>Total (ms)</th><th>Worst (ms)</th></tr>${(f.by_culprit || [])
+        .slice(0, 8)
+        .map((c) => `<tr data-culprit="${esc(c.culprit)}"><td>${esc(c.culprit)}</td><td>${Number(c.count)}</td><td>${devMs(c.total_ms)}</td><td>${devMs(c.worst_ms)}</td></tr>`)
+        .join("")}</table>
+      <table data-frame-list><tr><th>Worst frames</th><th>Took (ms)</th><th>Blocked input (ms)</th><th>Rendering (ms)</th><th>Scripts, longest first</th></tr>${(f.frames || [])
+        .slice(0, 10)
+        .map(
+          (x) => `<tr data-frame><td>${esc(when(x.at))}</td><td>${devMs(x.duration_ms)}</td><td>${devMs(x.blocking_ms)}</td><td>${devMs(x.render_ms)}</td><td>${esc(
+            (x.scripts || []).map((s) => `${s.fn || s.invoker || "(anonymous)"} ${devMs(s.ms)} ms${s.forced_ms > 0 ? ` (forced layout ${devMs(s.forced_ms)} ms)` : ""}`).join("; ") || x.culprit
+          )}</td></tr>`
+        )
+        .join("")}</table>`
+    : `<p class="dev-empty" data-frames-empty>No frame took over 50 ms in this window.</p>`;
+  return `<section class="dev-section" data-frames-section><h3>Long frames <small>${Number(f.count)} over 50 ms, worst ${devMs(f.worst_ms)} ms: the page was busy and could not draw</small></h3>${body}</section>`;
 }
 
 /// A queue's name for people: the bus's own line, or one request lane's (#765).
@@ -317,7 +345,7 @@ function renderDevEff() {
         <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
     )
     .join("");
-  host.innerHTML = `${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+  host.innerHTML = `${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
     <div class="dev-toolbar">
       <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
       <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>

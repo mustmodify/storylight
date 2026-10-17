@@ -243,10 +243,86 @@
     });
   }
 
+  // -- long frames (dev mode; docs/design/observability.md O2a, #762) -----------
+  //
+  // A frame the page took over 50 ms to produce, from the browser's own long-animation-frame record: how long, how long it
+  // blocked input, how much was rendering, and which scripts ran in it. Where that is not offered, a long task (duration
+  // only). Recorded while dev mode is on; batched, one report a second at most, never a bus message per frame.
+  const LONG_FRAME_FLUSH_MS = 1000;
+  const LONG_FRAME_KEEP = 100;
+  const SCRIPTS_KEPT = 5;
+  let longObserver = null;
+  let longFrames = [];
+  let longFlush = 0;
+  const fileOf = (u) => String(u || "").split("?")[0].split(/[\\/]/).pop();
+  function scriptLabel(s) {
+    const fn = s.fn || s.invoker || "(anonymous)";
+    return s.source ? `${fn} (${s.source}${s.pos >= 0 ? ":" + s.pos : ""})` : fn;
+  }
+  function longFrameOf(e) {
+    const at = (performance.timeOrigin + e.startTime) / 1000;
+    if (e.entryType === "long-animation-frame") {
+      const scripts = (e.scripts || [])
+        .map((s) => ({
+          invoker: s.invoker || "",
+          fn: s.sourceFunctionName || "",
+          source: fileOf(s.sourceURL),
+          pos: typeof s.sourceCharPosition === "number" ? s.sourceCharPosition : -1,
+          ms: Math.round(s.duration * 10) / 10,
+          forced_ms: Math.round((s.forcedStyleAndLayoutDuration || 0) * 10) / 10,
+        }))
+        .sort((a, b) => b.ms - a.ms)
+        .slice(0, SCRIPTS_KEPT);
+      return {
+        at,
+        duration_ms: e.duration,
+        blocking_ms: e.blockingDuration || 0,
+        render_ms: e.renderStart > 0 ? Math.max(0, e.startTime + e.duration - e.renderStart) : 0,
+        culprit: scripts.length ? scriptLabel(scripts[0]) : "(no script: style, layout or paint)",
+        scripts,
+      };
+    }
+    return { at, duration_ms: e.duration, blocking_ms: Math.max(0, e.duration - 50), render_ms: 0, culprit: "(long task: the browser names no script)", scripts: [] };
+  }
+  function flushLongFrames() {
+    longFlush = 0;
+    const frames = longFrames;
+    longFrames = [];
+    if (frames.length) invoke("long_frames_report", { frames }).catch(() => {});
+  }
+  function startLongFrames() {
+    if (longObserver || typeof PerformanceObserver === "undefined") return;
+    const take = (list) => {
+      for (const e of list.getEntries()) {
+        if (longFrames.length < LONG_FRAME_KEEP) longFrames.push(longFrameOf(e));
+      }
+      if (longFrames.length && !longFlush) longFlush = setTimeout(flushLongFrames, LONG_FRAME_FLUSH_MS);
+    };
+    for (const type of ["long-animation-frame", "longtask"]) {
+      try {
+        const o = new PerformanceObserver(take);
+        o.observe({ type, buffered: true });
+        longObserver = o;
+        return;
+      } catch (e) {
+        // this browser does not offer that type; try the next
+      }
+    }
+  }
+  function stopLongFrames() {
+    if (longObserver) longObserver.disconnect();
+    longObserver = null;
+    longFrames = [];
+    clearTimeout(longFlush);
+    longFlush = 0;
+  }
+
   window.Bus.timing = {
     now: stampNow,
     set on(v) {
       timingOn = !!v;
+      if (timingOn) startLongFrames();
+      else stopLongFrames();
     },
   };
 

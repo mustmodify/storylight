@@ -224,10 +224,51 @@ pub fn queues(db: &Path, since: f64) -> Result<Value, String> {
     Ok(json!({ "queues": queues }))
 }
 
-/// Delete every timing and queue sample.
+/// The most frames the long-frames table lists.
+const LONG_FRAMES_LISTED: usize = 30;
+
+/// The web page's long frames since `since` (#762): `{count, worst_ms, frames: [the worst 30, longest first], by_culprit:
+/// [{culprit, count, total_ms, worst_ms}]}`, the script that held up most frames first.
+pub fn long_frames(db: &Path, since: f64) -> Result<Value, String> {
+    let conn = open(db)?;
+    let mut st = conn
+        .prepare("SELECT at, duration_ms, blocking_ms, render_ms, culprit, scripts FROM long_frames WHERE at >= ?1 ORDER BY duration_ms DESC, at")
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([since], |r| {
+            Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let mut by: Vec<(String, i64, f64, f64)> = Vec::new();
+    for (_, ms, _, _, culprit, _) in &rows {
+        match by.iter_mut().find(|b| &b.0 == culprit) {
+            Some(b) => {
+                b.1 += 1;
+                b.2 += ms;
+                b.3 = b.3.max(*ms);
+            }
+            None => by.push((culprit.clone(), 1, *ms, *ms)),
+        }
+    }
+    by.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
+    let frames: Vec<Value> = rows
+        .iter()
+        .take(LONG_FRAMES_LISTED)
+        .map(|(at, ms, blocking, render, culprit, scripts)| {
+            let scripts: Value = serde_json::from_str(scripts).unwrap_or(Value::Null);
+            json!({ "at": at, "duration_ms": ms, "blocking_ms": blocking, "render_ms": render, "culprit": culprit, "scripts": scripts })
+        })
+        .collect();
+    let by_culprit: Vec<Value> = by.into_iter().map(|(c, n, total, worst)| json!({ "culprit": c, "count": n, "total_ms": total, "worst_ms": worst })).collect();
+    Ok(json!({ "count": rows.len(), "worst_ms": rows.first().map(|r| r.1).unwrap_or(0.0), "frames": frames, "by_culprit": by_culprit }))
+}
+
+/// Delete every timing, queue sample and long frame.
 pub fn clear(db: &Path) -> Result<(), String> {
     let conn = open(db)?;
-    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands; DELETE FROM queue_samples;").map_err(|e| e.to_string())
+    conn.execute_batch("DELETE FROM stamps; DELETE FROM commands; DELETE FROM queue_samples; DELETE FROM long_frames;").map_err(|e| e.to_string())
 }
 
 /// Write the window's requests to a CSV next to the store, one line per request
