@@ -339,5 +339,6 @@ window.__TAURI__ = {
   },
 };
 window.__SL_LISTENERS = {};
+window.__SL_SYNC_DRAW = true; // the store draws at the end of each dispatch, so a check reads the screen right after a key press
 window.__SL_EMIT = (topic, payload) =>
   (window.__SL_LISTENERS[topic] || []).forEach((f) => f({ payload }));

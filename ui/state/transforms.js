@@ -34,8 +34,11 @@
     },
     data: {
       collections: {}, // uuid -> collection
-      stacks: {}, // key -> { key, photos: [paths], name, cover }
-      order: {}, // collection uuid -> [stack keys]
+      open: [], // the open collection's stacks exactly as the screen holds them (the array `groupings` is today); the next three are its index
+      stacks: {}, // key -> the stack (a grouping: { key, frames: [{ filename, path }], name, cover, ... } or { key, photos: [paths], ... })
+      order: {}, // collection key -> [stack keys], for the open collection
+      cache: {}, // collection key -> the stacks last seen for it, so re-entering a collection shows them at once
+      stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
     },
@@ -56,8 +59,22 @@
   };
   const sameList = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
   const list = (a) => (Array.isArray(a) ? a : []);
-  const keyOf = (p) => String(p).replace(/\\/g, "/").toLowerCase(); // a photo's key: one spelling per file
+  // A photo's key: exactly main.js's pathKey, the backend's `pathkey::canon` (slashes forward, no trailing slash, ASCII capitals
+  // lowercased and nothing else), so a key made here matches the catalog's even for a folder like "Évora" (#266).
+  const keyOf = (path) => {
+    const trimmed = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const key = /^[A-Za-z]:$/.test(trimmed) ? trimmed + "/" : trimmed;
+    return key.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  };
   S.keyOf = keyOf;
+  /// The photo -> stack map for a stacks table (the same thing fact/stacks.loaded keeps up to date); for tests and fixtures.
+  S.stackOfFrom = (stacks) => {
+    const m = {};
+    for (const k of Object.keys(stacks)) for (const p of S.stackPhotos(stacks[k])) m[keyOf(p)] = k;
+    return m;
+  };
+  /// The paths of a stack's photos, whichever shape it has (a grouping has `frames`, a plain stack `photos`).
+  S.stackPhotos = (s) => s.photos || (s.frames || []).map((f) => f.path);
 
   const lib = (view, patch) => {
     const library = with_(view.library, patch);
@@ -119,12 +136,26 @@
   });
 
   // --- data: the catalog's facts ---
-  /// The stacks of a collection, as the core sent them: [{ key, photos: [paths], name, cover }] in order.
+  /// The open collection's stacks, as the screen holds them, in order: they replace the ones held (the store mirrors the open
+  /// collection; another collection's last stacks are in `cache`). The array itself is kept as `open` so the old `groupings` is the very
+  /// array that was set.
   def("fact/stacks.loaded", (v, d, { collection, stacks }) => {
-    const byKey = Object.assign({}, d.stacks);
-    for (const k of list(d.order[collection])) delete byKey[k];
-    for (const s of stacks) byKey[s.key] = s;
-    return same(v, with_(d, { stacks: byKey, order: with_(d.order, { [collection]: stacks.map((s) => s.key) }) }));
+    const byKey = {};
+    const stackOf = {};
+    for (const s of stacks) {
+      byKey[s.key] = s;
+      for (const p of S.stackPhotos(s)) stackOf[keyOf(p)] = s.key;
+    }
+    return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
+  });
+  /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
+  def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
+  def("fact/stacks.dropped", (v, d, { collection }) => {
+    const k = keyOf(collection);
+    if (!(k in d.cache)) return same(v, d);
+    const cache = Object.assign({}, d.cache);
+    delete cache[k];
+    return same(v, with_(d, { cache }));
   });
   def("fact/photo.flag.changed", (v, d, { changes }) => {
     // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.
@@ -140,6 +171,20 @@
     return same(v, with_(d, { photos }));
   });
 
+  /// A collection's flags as library_flags returns them (path -> 1 or -1): every flag is replaced by these.
+  def("fact/flags.loaded", (v, d, { flags }) => {
+    const photos = {};
+    for (const k of Object.keys(d.photos)) {
+      const rest = Object.assign({}, d.photos[k]);
+      delete rest.flag;
+      if (Object.keys(rest).length) photos[k] = rest;
+    }
+    for (const p of Object.keys(flags || {})) if (flags[p]) photos[keyOf(p)] = Object.assign({}, photos[keyOf(p)], { flag: flags[p] });
+    return same(v, with_(d, { photos }));
+  });
+  /// Flags of photos outside the open collection (a Home filler's folder), added to what is held.
+  def("fact/flags.merged", (v, d, { flags }) => table["fact/photo.flag.changed"](v, d, { changes: Object.keys(flags || {}).map((p) => ({ path: p, after: flags[p] })) }));
+
   // --- data: a request that changes the catalog (3.2): optimistic change, then confirm or roll back ---
   def("request/photo.flag.set", (v, d, { id, paths, flag }) => {
     const before = {};
@@ -149,7 +194,7 @@
       before[k] = d.photos[k] ? d.photos[k].flag || 0 : 0;
       photos[k] = Object.assign({}, d.photos[k], { flag: flag || 0 });
     }
-    return same(v, with_(d, { photos, pending: Object.assign({}, d.pending, { [id]: { paths: paths.map(keyOf), before } }) }));
+    return same(v, with_(d, { photos, pending: Object.assign({}, d.pending, { [id]: { paths: paths.map(keyOf), before, flag: flag || 0 } }) }));
   });
   def("request/confirmed", (v, d, { id }) => {
     if (!d.pending[id]) return same(v, d); // confirmed twice, or by the fact first: nothing to do
@@ -160,8 +205,14 @@
   def("request/refused", (v, d, { id }) => {
     const p = d.pending[id];
     if (!p) return same(v, d);
-    const photos = Object.assign({}, d.photos);
-    for (const k of p.paths) photos[k] = Object.assign({}, photos[k], { flag: p.before[k] });
+    let photos = d.photos;
+    // a path is put back only if it still holds the flag this request set: press P then X fast and let the P fail, and the photo
+    // keeps the X
+    for (const k of p.paths) {
+      if (((photos[k] || {}).flag || 0) !== p.flag) continue;
+      if (photos === d.photos) photos = Object.assign({}, photos);
+      photos[k] = Object.assign({}, photos[k], { flag: p.before[k] });
+    }
     const pending = Object.assign({}, d.pending);
     delete pending[id];
     return same(v, with_(d, { photos, pending }));

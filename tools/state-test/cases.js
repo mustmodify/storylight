@@ -23,9 +23,15 @@ const stack = (key, photos, extra) => Object.assign({ key, photos, name: null, c
 /// Two collections' worth of stacks: a (a1 a2 a3), b (b1 b2), c (c1).
 const withStacks = (s) => {
   s.data.stacks = { a: stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"]), b: stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3"]), c: stack("c", ["e:/x/c1.cr3"]) };
-  s.data.order = { u1: ["a", "b", "c"] };
+  s.data.stackOf = S.stackOfFrom(s.data.stacks);
+  s.data.open = Object.values(s.data.stacks);
   s.view.library.collection = "u1";
+  s.data.order = { u1: ["a", "b", "c"] };
 };
+
+// frozen-safe fixtures shared by the loading cases (cloned by the runner, so the identity checks compare against what the case holds)
+const STACKS_A = [stack("a", ["e:/x/a1.cr3"]), stack("b", ["e:/x/b1.cr3"])];
+const GROUPING = { key: "g", frames: [{ filename: "g1.cr3", path: "E:/x/G1.cr3" }, { filename: "g2.cr3", path: "e:/x/g2.cr3" }], name: null };
 
 const eq = (a, b, msg) => {
   const x = JSON.stringify(a);
@@ -66,21 +72,39 @@ const cases = [
   { type: "palette.query.set", name: "typing sets the line and resets the highlight", before: state((s) => { s.view.palette.sel = 3; }), args: { query: "wi" }, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.query, o.view.palette.sel], ["wi", 0]); } },
   { type: "palette.expand", name: "expands a group once", before: state(), args: { id: "commands" }, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.expanded, ["commands"]); } },
   { type: "palette.expand", name: "expanding an expanded group changes nothing", before: state((s) => { s.view.palette.expanded = ["commands"]; }), args: { id: "commands" }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
-  { type: "fact/stacks.loaded", name: "loads a collection's stacks and their order", before: state(), args: { collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3"]), stack("b", ["e:/x/b1.cr3"])] },
-    touches: ["data.stacks", "data.order"], expect: (o) => { eq(Object.keys(o.data.stacks), ["a", "b"]); eq(o.data.order.u1, ["a", "b"]); } },
-  { type: "fact/stacks.loaded", name: "loading again replaces that collection's stacks and leaves another collection's alone", before: state((s) => { withStacks(s); s.data.stacks.z = stack("z", ["e:/y/z1.cr3"]); s.data.order.u2 = ["z"]; }),
-    args: { collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3"])] }, touches: ["data.stacks", "data.order"],
-    expect: (o) => { eq(Object.keys(o.data.stacks).sort(), ["a", "z"]); eq(o.data.order, { u1: ["a"], u2: ["z"] }); } },
+  { type: "fact/stacks.loaded", name: "loads the open collection's stacks, their order and the photo index, keeping the very array", before: state(),
+    args: { collection: "E:/Shoot", stacks: STACKS_A }, touches: ["data.open", "data.stacks", "data.order", "data.stackOf"],
+    expect: (o) => { is(o.data.open === STACKS_A, "the array itself"); eq(Object.keys(o.data.stacks), ["a", "b"]); eq(o.data.order, { "e:/shoot": ["a", "b"] }); eq(o.data.stackOf, { "e:/x/a1.cr3": "a", "e:/x/b1.cr3": "b" }); } },
+  { type: "fact/stacks.loaded", name: "a grouping (frames, not photos) is indexed by its frames' paths and kept as the very object", before: state(),
+    args: { collection: "E:/Shoot", stacks: [GROUPING] }, touches: ["data.open", "data.stacks", "data.order", "data.stackOf"],
+    expect: (o) => { is(o.data.stacks.g === GROUPING, "the same object"); eq(o.data.stackOf, { "e:/x/g1.cr3": "g", "e:/x/g2.cr3": "g" }); } },
+  { type: "fact/stacks.loaded", name: "loading again replaces what was held (the store mirrors the open collection)", before: state((s) => { withStacks(s); }),
+    args: { collection: "E:/Other", stacks: [stack("z", ["e:/y/z1.cr3"])] }, touches: ["data.open", "data.stacks", "data.order", "data.stackOf"],
+    expect: (o) => { eq(Object.keys(o.data.stacks), ["z"]); eq(o.data.order, { "e:/other": ["z"] }); eq(o.data.stackOf, { "e:/y/z1.cr3": "z" }); } },
+  { type: "fact/stacks.cached", name: "remembers a collection's last stacks under its key and leaves the open ones alone", before: state(withStacks),
+    args: { collection: "E:\\Shoot", stacks: STACKS_A }, touches: ["data.cache"], expect: (o) => { is(o.data.cache["e:/shoot"] === STACKS_A); } },
+  { type: "fact/stacks.dropped", name: "forgets a collection's cached stacks", before: state((s) => { s.data.cache["e:/shoot"] = [1]; s.data.cache["e:/other"] = [2]; }),
+    args: { collection: "E:/Shoot" }, touches: ["data.cache"], expect: (o) => { eq(o.data.cache, { "e:/other": [2] }); } },
+  { type: "fact/stacks.dropped", name: "dropping what is not cached changes nothing", before: state(), args: { collection: "E:/Nope" }, touches: [], expect: (o, b) => { is(o.data === b.data); } },
   { type: "fact/photo.flag.changed", name: "sets a flag", before: state(), args: { changes: [{ path: "E:/x/A1.cr3", after: 1 }] }, touches: ["data.photos"], expect: (o) => { eq(o.data.photos["e:/x/a1.cr3"].flag, 1); } },
   { type: "fact/photo.flag.changed", name: "a change to the flag the mirror already holds is not a change", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; }),
     args: { changes: [{ path: "e:/x/a1.cr3", after: 1 }] }, touches: [], expect: (o, b) => { is(o.data === b.data, "the data object itself comes back"); } },
+  { type: "fact/flags.loaded", name: "replaces every flag with the loaded ones and keeps other fields", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1, label: "red" }; s.data.photos["e:/x/a2.cr3"] = { flag: -1 }; }),
+    args: { flags: { "E:/x/A3.cr3": 1 } }, touches: ["data.photos"],
+    expect: (o) => { eq(o.data.photos, { "e:/x/a1.cr3": { label: "red" }, "e:/x/a3.cr3": { flag: 1 } }); } },
+  { type: "fact/flags.merged", name: "adds flags from another folder to what is held", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; }),
+    args: { flags: { "e:/y/b1.cr3": -1 } }, touches: ["data.photos"], expect: (o) => { eq(o.data.photos, { "e:/x/a1.cr3": { flag: 1 }, "e:/y/b1.cr3": { flag: -1 } }); } },
+  { type: "fact/photo.flag.changed", name: "a key is the backend's: only ASCII capitals fold (Évora keeps its É)", before: state(), args: { changes: [{ path: "E:\\Photos\\Évora\\IMG.CR3", after: 1 }] },
+    touches: ["data.photos"], expect: (o) => { eq(Object.keys(o.data.photos), ["e:/photos/Évora/img.cr3"]); } },
   { type: "request/photo.flag.set", name: "applies the flag at once and remembers what it was", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: -1, label: "red" }; }),
     args: { id: "r1", paths: ["e:/x/a1.cr3", "e:/x/a2.cr3"], flag: 1 }, touches: ["data.photos", "data.pending"],
     expect: (o) => { eq([o.data.photos["e:/x/a1.cr3"].flag, o.data.photos["e:/x/a1.cr3"].label, o.data.photos["e:/x/a2.cr3"].flag], [1, "red", 1]); eq(o.data.pending.r1.before, { "e:/x/a1.cr3": -1, "e:/x/a2.cr3": 0 }); } },
   { type: "request/confirmed", name: "forgets the pending change and keeps the flags", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": 0 } }; }),
     args: { id: "r1" }, touches: ["data.pending"], expect: (o) => { eq(o.data.pending, {}); eq(o.data.photos["e:/x/a1.cr3"].flag, 1); } },
   { type: "request/confirmed", name: "confirming an unknown or confirmed request changes nothing", before: state(), args: { id: "r9" }, touches: [], expect: (o, b) => { is(o.data === b.data); } },
-  { type: "request/refused", name: "puts the flags back as they were", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": -1 } }; }),
+  { type: "request/refused", name: "a path that no longer holds this request's flag is left as it is (P then X fast, the P fails)", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: -1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": 0 }, flag: 1 }; }),
+    args: { id: "r1" }, touches: ["data.pending"], expect: (o) => { eq(o.data.photos["e:/x/a1.cr3"].flag, -1); eq(o.data.pending, {}); } },
+  { type: "request/refused", name: "puts the flags back as they were", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": -1 }, flag: 1 }; }),
     args: { id: "r1" }, touches: ["data.photos", "data.pending"], expect: (o) => { eq(o.data.photos["e:/x/a1.cr3"].flag, -1); eq(o.data.pending, {}); } },
 ];
 
@@ -104,6 +128,15 @@ const reconcileCases = [
   { name: "selection members that are gone are dropped, the rest kept", build: (s) => { withStacks(s); s.view.library.selection = { stacks: ["a", "c"], photos: ["e:/x/b1.cr3", "e:/x/a1.cr3"], anchor: "a" }; },
     change: (d) => { d.stacks = { a: d.stacks.a, b: stack("b", ["e:/x/b2.cr3"]) }; d.order = { u1: ["a", "b"] }; },
     expect: (o) => { eq([o.library.selection.stacks, o.library.selection.photos], [["a"], ["e:/x/a1.cr3"]]); } },
+  { name: "a photo dragged out of the open stack into another: the cursor moves to its neighbour in the open stack (Tech Lead's rule)", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a2.cr3"; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { a: stack("a", ["e:/x/a1.cr3", "e:/x/a3.cr3"]), b: stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3", "e:/x/a2.cr3"]) }); },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], ["a", 2, "e:/x/a3.cr3"]); } },
+  { name: "the last photo dragged out of the open stack: the stack is empty, so the grid", build: (s) => { withStacks(s); s.view.library.level = 3; s.view.library.stack = "c"; s.view.library.photo = "e:/x/c1.cr3"; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { c: stack("c", []), b: stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3", "e:/x/c1.cr3"]) }); },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], [null, 1, null]); } },
+  { name: "at level 1 a photo that moved to another stack is still fine: the cursor stays", build: (s) => { withStacks(s); s.view.library.photo = "e:/x/a2.cr3"; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { a: stack("a", ["e:/x/a1.cr3", "e:/x/a3.cr3"]), b: stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3", "e:/x/a2.cr3"]) }); },
+    expect: (o) => { eq([o.library.level, o.library.photo], [1, "e:/x/a2.cr3"]); } },
   { name: "an undo that brings a stack back: the view that was fixed up stays valid, and a stack that is back is not forced open", build: (s) => { withStacks(s); s.view.library.level = 1; s.view.library.stack = null; },
     change: (d) => { d.stacks = Object.assign({}, d.stacks, { z: stack("z", ["e:/x/z1.cr3"]) }); }, expect: (o, b) => { is(o === b.view, "nothing to fix"); } },
 ];

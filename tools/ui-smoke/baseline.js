@@ -132,6 +132,41 @@
         selectedGroupings.clear();
       }
 
+      // 2b. what the harness itself costs (Tech Lead, 2026-10-11): a dispatch that changes nothing, measured the same way (call to
+      // the second frame), and the time from the key to the END of the callback that drew the change
+      if (window.SL) {
+        let drawEnd = 0;
+        SL.render(() => {
+          drawEnd = performance.now();
+        });
+        const noop = [];
+        for (let i = 0; i < 8; i++) {
+          const a = performance.now();
+          SL.dispatch({ type: "library.size.set", size: SL.getState().view.library.size });
+          await frame();
+          noop.push((await frame()) - a);
+        }
+        out.cases.noop_dispatch = { to_second_frame_ms_median: round(median(noop)), note: "nothing changed, so nothing is drawn: this is the harness's own floor" };
+        const toEnd = [];
+        for (let i = 0; i < 8; i++) {
+          const g = groupings[50 + i];
+          selectedGroupings.clear();
+          selectedGroupings.add(g.key);
+          const before = drawEnd;
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          await new Promise((r) => {
+            const tick = () => (drawEnd > before ? r() : requestAnimationFrame(tick));
+            tick();
+          });
+          toEnd.push(drawEnd - a);
+          await frame();
+        }
+        out.cases.p_press_grid_key_to_end_of_draw = { ms_median: round(median(toEnd)), ms_all: toEnd.map(round) };
+        selectedGroupings.clear();
+        await takeLoaf();
+      }
+
       // 3. a burst of 20 P presses in 2 s on the grid (alternating stacks)
       {
         const stop = watchFrames();

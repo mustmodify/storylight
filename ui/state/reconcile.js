@@ -2,19 +2,16 @@
 // that is gone. It replaces the case-by-case "keep the drawer open" code, and is what makes an undo, a merge, a drag and a scan
 // land on the right level, stack and photo.
 //
-//   - the cursor's photo is gone: it moves to its neighbour (the next photo of the stack it was in, else the previous one);
+//   - the cursor's photo is gone, or (at level 2 or 3, while its stack is still open) no longer in the open stack, because it was
+//     dragged into another one: it moves to its neighbour in the open stack, or to the grid if that stack is now empty;
 //   - the open stack is gone: open the stack that now holds the cursor's photo, else go back to the grid;
 //   - the selection loses members that are gone.
 //
-// Pure, like the transformations: (view, data, prevData) -> view, the very same object when nothing needed fixing.
+// Pure, like the transformations: (view, data, prevData) -> view, the very same object when nothing needed fixing. Every lookup is
+// O(1) through data.stackOf (photo -> stack key), so a structural change with all 1,797 photos selected costs microseconds.
 (function (root) {
   "use strict";
   const S = root.SLState || (root.SLState = {});
-
-  const ownerOf = (stacks, path) => {
-    for (const k of Object.keys(stacks)) if (stacks[k].photos.includes(path)) return stacks[k];
-    return null;
-  };
 
   S.reconcile = (view, data, prev) => {
     // Nothing structural changed: nothing can have gone. (An identity test, so it is free on the many data changes that are only
@@ -23,34 +20,45 @@
     const lib0 = view.library;
     if (!lib0.stack && !lib0.photo && !lib0.selection.stacks.length && !lib0.selection.photos.length) return view;
 
+    const stackOf = data.stackOf;
     let { stack, level, photo } = lib0;
     let selection = lib0.selection;
+    const openIsThere = !!(stack && data.stacks[stack]);
+    // A photo is in the view when it exists and, with a stack open at level 2 or 3, is in that stack.
+    const k = S.keyOf;
+    const inView = (p) => !!stackOf[k(p)] && (!openIsThere || level === 1 || stackOf[k(p)] === stack);
 
-    // The cursor's photo is gone.
-    if (photo && !ownerOf(data.stacks, photo)) {
-      const was = prev && (prev.stacks[stack] || ownerOf(prev.stacks, photo));
+    if (photo && !inView(photo)) {
+      // its neighbour: the next photo of the stack it was in that is in the view, else the previous one
+      const wasStack = prev && (prev.stacks[stack] || prev.stacks[prev.stackOf[k(photo)]]);
+      const was = wasStack ? S.stackPhotos(wasStack) : null;
       let next = null;
       if (was) {
-        const i = was.photos.indexOf(photo);
-        for (let j = i + 1; j < was.photos.length && !next; j++) if (ownerOf(data.stacks, was.photos[j])) next = was.photos[j];
-        for (let j = i - 1; j >= 0 && !next; j--) if (ownerOf(data.stacks, was.photos[j])) next = was.photos[j];
+        const i = was.findIndex((p) => k(p) === k(photo));
+        for (let j = i + 1; j < was.length && !next; j++) if (inView(was[j])) next = was[j];
+        for (let j = i - 1; j >= 0 && !next; j--) if (inView(was[j])) next = was[j];
       }
+      // still none (the open stack is all new photos): its first
+      const now = openIsThere ? S.stackPhotos(data.stacks[stack]) : [];
+      if (!next && now.length) next = now[0];
       photo = next;
+      if (!photo && openIsThere) {
+        stack = null; // the open stack is empty: back to the grid
+        level = 1;
+      }
     }
 
-    // The open stack is gone.
     if (stack && !data.stacks[stack]) {
-      const owner = photo ? ownerOf(data.stacks, photo) : null;
-      if (owner) stack = owner.key;
+      const owner = photo ? stackOf[k(photo)] : null;
+      if (owner) stack = owner;
       else {
         stack = null;
         level = 1;
       }
     }
 
-    // The selection keeps only what is still there.
     const keptStacks = selection.stacks.filter((k) => data.stacks[k]);
-    const keptPhotos = selection.photos.filter((p) => ownerOf(data.stacks, p));
+    const keptPhotos = selection.photos.filter((p) => stackOf[k(p)]);
     if (keptStacks.length !== selection.stacks.length || keptPhotos.length !== selection.photos.length) {
       selection = Object.assign({}, selection, { stacks: keptStacks, photos: keptPhotos });
     }

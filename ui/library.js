@@ -7,7 +7,7 @@ let openCollection = null;
 // folder can hold frames of its own and other collections both (Safari has
 // 4022 frames and twelve children carved out of the same shoot).
 let childCollections = [];
-let groupings = [];
+// `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 let openGrouping = null;
 const selectedGroupings = new Set();
 /// The slider fills this in. Its start must equal the library's default
@@ -251,7 +251,9 @@ async function refreshUndecodable(path, gen, rerender) {
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
 // (reject). Loaded when a collection opens; kept in sync as the user flags.
-let flagMap = {};
+// The mirror now lives in the store (SL.getState().data.photos); this is the old object as a view over it, for code and checks that
+// still read or write by key (removed with the other loose variables in step VS8).
+const flagMap = SL.flagProxy;
 // Stored, display-oriented dimensions for the open collection: lowercased path
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
 // grid know a frame's shape without loading a thumbnail to measure it.
@@ -337,31 +339,21 @@ function flagForRequest(n) {
   return n === 1 ? "pick" : n === -1 ? "reject" : null;
 }
 
-/// What the flag map holds for these paths now, to put back if the catalog
-/// refuses the change: path (lower-cased, the map's key) -> flag or undefined.
-function flagSnapshot(paths) {
-  return new Map(paths.map((p) => [pathKey(p), flagMap[pathKey(p)]]));
-}
-
-/// Send a flag change the caller has already painted. Nothing waits for the
-/// answer; if the request fails, the flags go back as they were, the screen is
-/// repainted with `repaint`, and the reason is logged. Otherwise the screen
-/// would keep showing a flag the catalog never took. A path is put back only if
-/// it still holds the flag this send painted: press P then X fast and let the P
-/// fail, and the photo keeps the X.
-function sendFlag(paths, flag, was, repaint, what) {
-  rankingAfterFlag(paths);
-  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
-    for (const [k, v] of was) {
-      const stillThisSend = flag === 0 ? flagMap[k] === undefined : flagMap[k] === flag;
-      if (!stillThisSend) continue;
-      if (v === undefined) delete flagMap[k];
-      else flagMap[k] = v;
+/// Flag these photos: the change is applied to the store at once (the screen shows it on the next frame, from the renderer below),
+/// and sent as a request. Nothing waits for the answer; the reply confirms it, and a refusal puts the flags back as they were and
+/// logs why, so the screen never keeps a flag the catalog never took. A path is put back only if it still holds the flag this send
+/// set: press P then X fast and let the P fail, and the photo keeps the X (request/refused).
+let flagRequests = 0;
+function flagSet(paths, flag, what) {
+  const id = `flag${++flagRequests}`;
+  SL.dispatch({ type: "request/photo.flag.set", id, paths, flag });
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).then(
+    () => SL.dispatch({ type: "request/confirmed", id }),
+    (e) => {
+      SL.dispatch({ type: "request/refused", id });
+      slog(`${what} failed, flags put back: ${e}`, "error");
     }
-    repaint();
-    rankingAfterFlag(paths);
-    slog(`${what} failed, flags put back: ${e}`, "error");
-  });
+  );
 }
 
 /// A rejected frame cannot win the trophy or be a stack's automatic cover (#710): when flags change, the stacks they are
@@ -896,7 +888,7 @@ class PathMap extends Map {
 // Last stacks seen per collection path, so re-entering a collection shows them
 // immediately instead of a blank "Grouping 0/N" while it re-scans. Updated on
 // every partial and on completion.
-const groupingsCache = new PathMap();
+const groupingsCache = SL.stackCache; // data.cache in the store, with the Map calls this file makes
 // Scans currently running, path -> generation. Re-entering a collection whose
 // scan is still going re-adopts that generation instead of starting a second,
 // competing scan (which starved the first and left the grid stuck at 0).
@@ -1264,7 +1256,7 @@ async function enterImporting(c) {
     slog(`library_open failed for ${c.name} while importing: ${e}`, "error");
   }
   if (!here()) return;
-  invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+  invoke("library_flags", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/flags.loaded", flags: m || {} })).catch(() => {});
   loadLabels(c.path, here);
   loadScores(c.path, here);
   scheduleRegroup(c.path);
@@ -1549,7 +1541,7 @@ async function enterCollection(c, focusFrame) {
     focusStack(); // from the stacks already known; none yet means the grid, as before
     loadChildStrip(c);
     const here = () => openCollection && openCollection.path === c.path;
-    invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+    invoke("library_flags", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/flags.loaded", flags: m || {} })).catch(() => {});
   loadLabels(c.path, here);
   loadScores(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
@@ -1630,7 +1622,7 @@ async function enterCollection(c, focusFrame) {
       scanId: gen,
     });
     const flags = await flagsP;
-    if (here()) flagMap = flags;
+    if (here()) SL.dispatch({ type: "fact/flags.loaded", flags: flags || {} });
     loadLabels(c.path, here);
   loadScores(c.path, here);
     const result = await scanP;
@@ -4113,7 +4105,7 @@ function expandStack(g0, stackEl, keep) {
 
 // --- pick / reject flags ------------------------------------------------
 
-const flagOf = (path) => flagMap[pathKey(path)] || 0;
+const flagOf = (path) => SL.flagOf(path);
 /// A photo's flag in words, as Develop's Info card shows it.
 const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "none";
 
@@ -4263,12 +4255,7 @@ async function applyFlag(flag, advance = false) {
   const everyFrame = openLoupeG ? openLoupeG.frames : loupeFrames;
   const byFile = new Map(everyFrame.map((f) => [f.filename, f.path]));
   const paths = withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean);
-  const was = flagSnapshot(paths);
-  for (const p of paths) {
-    if (flag === 0) delete flagMap[pathKey(p)];
-    else flagMap[pathKey(p)] = flag;
-  }
-  paintFlags(panel);
+  flagSet(paths, flag, "flag set");
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   // Auto-advance (#83): culling a stack becomes P P X P instead of alternating
   // with the arrow keys. Only when exactly ONE frame was flagged, not when the
@@ -4280,7 +4267,6 @@ async function applyFlag(flag, advance = false) {
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
-  sendFlag(paths, flag, was, () => paintFlags(panel), "flag set");
 }
 
 // --- advance when pressing P and X (#83, #701) ----------------------------
@@ -4329,7 +4315,7 @@ let gridRepainting = false;
 /// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a stack
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
-function paintGridFlags() {
+function paintGridFlags(onlyKeys) {
   paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
   paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
@@ -4356,6 +4342,7 @@ function paintGridFlags() {
   }
   const byKey = new Map(shown.map((g) => [g.key, g]));
   document.querySelectorAll("#library-body .grouping").forEach((n) => {
+    if (onlyKeys && !onlyKeys.has(n.dataset.key)) return; // a flag change repaints only the cards it is on (the renderer below)
     const g = byKey.get(n.dataset.key);
     const stack = n.querySelector(".stack");
     if (!g || !stack) return;
@@ -4404,15 +4391,8 @@ async function applyGridFlag(flag, keys) {
     if (g) for (const f of g.frames) paths.push(f.path);
   }
   if (!paths.length) return;
-  const was = flagSnapshot(paths);
-  for (const p of paths) {
-    if (flag === 0) delete flagMap[pathKey(p)];
-    else flagMap[pathKey(p)] = flag;
-  }
-  paintGridFlags();
-  applyFlagFilter();
+  flagSet(paths, flag, "grid flag set");
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
-  sendFlag(paths, flag, was, () => { paintGridFlags(); applyFlagFilter(); }, "grid flag set");
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
@@ -4421,15 +4401,24 @@ async function applyGridFlag(flag, keys) {
 // keys library_flags returns.
 if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
   if (!p || !Array.isArray(p.changes)) return;
-  for (const c of p.changes) {
-    const k = pathKey(c.path);
-    if (c.after === 0) delete flagMap[k];
-    else flagMap[k] = c.after;
+  SL.dispatch({ type: "fact/photo.flag.changed", changes: p.changes });
+});
+
+// The screen follows the flags: one pass per frame in which any flag changed, whoever changed it (a key, Claude, an undo).
+SL.render((next, prev) => {
+  if (next.data.photos === prev.data.photos) return;
+  const changed = [];
+  for (const k of new Set([...Object.keys(next.data.photos), ...Object.keys(prev.data.photos)])) {
+    if (((next.data.photos[k] || {}).flag || 0) !== ((prev.data.photos[k] || {}).flag || 0)) changed.push(k);
   }
-  rankingAfterFlag(p.changes.map((c) => c.path));
+  if (!changed.length) return;
+  rankingAfterFlag(changed);
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) paintFlags(panel);
-  paintGridFlags();
+  // only the cards that hold a changed photo need their flag marks again (the grid's own stale check inside still looks at all)
+  const changedSet = new Set(changed);
+  const cards = new Set(groupings.filter((g) => g.frames.some((f) => changedSet.has(pathKey(f.path)))).map((g) => g.key));
+  paintGridFlags(cards);
   applyFlagFilter();
   paintDevelopFlag();
   fullViewPaintFlag(); // a flag changed by undo or Claude shows on the big photo too (#614)
@@ -4716,12 +4705,8 @@ window.addEventListener("keydown", (e) => {
   if (flag === null) return;
   e.preventDefault();
   const path = currentDevelopPath;
-  const was = flagSnapshot([path]);
-  if (flag === 0) delete flagMap[pathKey(path)];
-  else flagMap[pathKey(path)] = flag;
-  paintDevelopFlag();
+  flagSet([path], flag, "flag set in Develop");
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
-  sendFlag([path], flag, was, paintDevelopFlag, "flag set in Develop");
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap
@@ -4732,8 +4717,7 @@ function loadFlagFor(path) {
   invoke("library_flags", { dir })
     .then((m) => {
       if (!m) return;
-      Object.assign(flagMap, m);
-      if (path === currentDevelopPath) paintDevelopFlag();
+      SL.dispatch({ type: "fact/flags.merged", flags: m }); // the renderer repaints the Info card
     })
     .catch(() => {});
   loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
