@@ -44,6 +44,9 @@ let code = 1;
       ws.send(JSON.stringify({ id: n, method, params }));
     });
     await call("Page.enable");
+    // SL_WINDOW=2194x1234 runs it at another window size (the checks that measure layout depend on it)
+    const win = /^(\d+)x(\d+)$/.exec(process.env.SL_WINDOW || "");
+    if (win) await call("Emulation.setDeviceMetricsOverride", { width: +win[1], height: +win[2], deviceScaleFactor: 1, mobile: false });
     await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
     let results = null;
     for (let i = 0; i < 600; i++) {

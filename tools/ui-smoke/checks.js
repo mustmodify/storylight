@@ -1618,7 +1618,7 @@
       const want = frameColumnPlan({ room: views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left), over, s, gap: SC_GAP_X, maxAr: 0.3, H: loupe().clientHeight });
       const figs = [...grid().children];
       const lefts = [...new Set(figs.map((f) => Math.round(f.getBoundingClientRect().left)))];
-      ok(`11 portraits: the frame column has the planned ${want.n} columns`, lefts.length === want.n && want.n >= 2, `${lefts.length} vs ${want.n} (s ${s}, over ${Math.round(over)}, plan ${JSON.stringify(want)}, loupe ${Math.round(lw)}, cell ${Math.round(figs[0].getBoundingClientRect().width)}, grid ${grid().clientWidth}, fc ${loupe().style.getPropertyValue("--fc-w")})`);
+      ok(`11 portraits: the frame column has the planned ${Math.min(want.n, figs.length)} columns (${want.n} fit, ${figs.length} photos)`, lefts.length === Math.min(want.n, figs.length) && want.n >= 2, `${lefts.length} vs ${want.n} (s ${s}, over ${Math.round(over)}, plan ${JSON.stringify(want)}, loupe ${Math.round(lw)}, cell ${Math.round(figs[0].getBoundingClientRect().width)}, grid ${grid().clientWidth}, fc ${loupe().style.getPropertyValue("--fc-w")})`);
       ok("...each at least 0.8 of the old column's width, and never wider than it", figs.every((f) => f.getBoundingClientRect().width >= Math.floor(0.8 * s) - 1 && f.getBoundingClientRect().width <= s + 1), `${Math.round(figs[0].getBoundingClientRect().width)} vs ${s}`);
       ok("...the frame column is wider than the stack column's width, never narrower", lw >= stackColW - 1, `${lw} vs ${stackColW}`);
       const el = document.getElementById("preview-view");
