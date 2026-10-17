@@ -136,6 +136,13 @@
     /* dev tab (dev mode only; ui/devboard.js) */
     #view-dev { grid-template-columns: minmax(0, 1fr); }
     .dev-wrap { overflow-y: auto; padding: 14px 18px; min-width: 0; }
+    .dev-pages { display: flex; gap: 2px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+    .dev-pages button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim); padding: 6px 14px; font: inherit; cursor: pointer; }
+    .dev-pages button.on { color: var(--accent); border-bottom-color: var(--accent); }
+    .dev-eff figure { margin: 0; max-width: 100%; }
+    .dev-eff figcaption { font-size: 12px; color: var(--dim); max-width: 560px; margin-top: 4px; }
+    .dev-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; font-size: 12px; color: var(--dim); max-width: 560px; }
+    .dev-key i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; vertical-align: -1px; }
     .dev-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
     .dev-chips { display: flex; gap: 4px; flex-wrap: wrap; }
     .dev-chip { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 999px; padding: 3px 11px; font: inherit; cursor: pointer; }
@@ -1930,16 +1937,33 @@
   <!-- ---------------- dev (dev mode only; ui/devboard.js) ---------------- -->
   <section id="view-dev" class="view">
     <div class="dev-wrap">
+      <!-- #759: the pages, in the order JW asked for (JW 2026-10-11). The first shows on entry. -->
+      <nav class="dev-pages" data-dev-pages aria-label="Dev pages">
+        <button type="button" data-devpage="questions">Questions</button>
+        <button type="button" data-devpage="todo">Todo</button>
+        <button type="button" data-devpage="efficiency">Efficiency</button>
+        <button type="button" data-devpage="status">Status</button>
+        <button type="button" data-devpage="builds">Builds</button>
+        <button type="button" data-devpage="schema">Schema</button>
+      </nav>
       <div class="dev-toolbar">
-        <div data-chips class="dev-chips"></div>
-        <div data-prio-chips class="dev-chips" aria-label="Priority"></div>
-        <input type="search" data-q placeholder="Search todos" aria-label="Search todos" />
         <button type="button" class="icon-btn" data-refresh>Refresh</button>
         <span data-store class="dev-store"></span>
       </div>
       <div data-error class="dev-error" role="alert" hidden></div>
-      <div data-body></div>
-      <div data-efficiency class="dev-eff"></div>
+      <div data-page="questions"></div>
+      <div data-page="todo">
+        <div class="dev-toolbar">
+          <div data-chips class="dev-chips"></div>
+          <div data-prio-chips class="dev-chips" aria-label="Priority"></div>
+          <input type="search" data-q placeholder="Search todos" aria-label="Search todos" />
+        </div>
+        <div data-todo-body></div>
+      </div>
+      <div data-page="efficiency"><div data-efficiency class="dev-eff"></div></div>
+      <div data-page="status"></div>
+      <div data-page="builds"></div>
+      <div data-page="schema"></div>
     </div>
   </section>
 

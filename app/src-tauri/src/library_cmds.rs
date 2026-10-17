@@ -604,6 +604,20 @@ pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
     read_stacks(cat, path)
 }
 
+/// The grouping parameters (the Similarity slider's value) chosen for a collection, or the defaults when none was (#304).
+pub(crate) fn grouping_params_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::GroupingParams {
+    match cat.grouping_params_get(path) {
+        Ok(Some((max_distance, gap_secs))) => lib::GroupingParams { gap_secs, max_distance },
+        _ => lib::GroupingParams::default(),
+    }
+}
+
+/// What the Similarity slider shows when a collection is opened: the value chosen for it, or the default.
+#[tauri::command(async)]
+pub fn library_grouping_params(cat: tauri::State<'_, CatalogState>, path: String) -> lib::GroupingParams {
+    grouping_params_of(&cat.0, &path)
+}
+
 /// The first open's seed of flags, edits and captions from the folder's `.xmp` sidecars, run after the stacks
 /// are on screen. The flags it changed go out as a `photo.flag.changed` fact like any other.
 #[tauri::command(async)]
