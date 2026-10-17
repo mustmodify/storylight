@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use storylight_bus::{LogEvent, Origin, Timed};
-use storylight_devtools::{CommandRow, QueueSample, StampRow};
+use storylight_devtools::{CommandRow, LongFrame, QueueSample, StampRow};
 
 /// A request waits this long for its UI half before it is written without it.
 const UI_HALF_WAIT: Duration = Duration::from_secs(60);
@@ -44,10 +44,26 @@ pub struct UiLogEvent {
     pub at: f64,
 }
 
+/// A long frame the page reports (#762): the page's own numbers and the browser's script attribution.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UiLongFrame {
+    pub at: f64,
+    pub duration_ms: f64,
+    pub blocking_ms: f64,
+    pub render_ms: f64,
+    pub culprit: String,
+    pub scripts: serde_json::Value,
+}
+
+/// The most frames one report may carry and the longest text kept of a frame, so a page gone wrong cannot grow the store.
+const LONG_FRAMES_PER_REPORT: usize = 100;
+const LONG_FRAME_TEXT: usize = 4000;
+
 enum Msg {
     Bus(Timed),
     Ui(UiReport),
     Queues(Vec<QueueSample>),
+    LongFrames(Vec<LongFrame>),
 }
 
 /// The sending side. Dev mode off: [`Collector::report`] and [`Collector::ui`]
@@ -76,6 +92,29 @@ impl Collector {
     pub fn ui(&self, r: UiReport) {
         if self.on.load(Relaxed) {
             let _ = self.tx.lock().map(|tx| tx.send(Msg::Ui(r)));
+        }
+    }
+
+    /// The page's long frames (#762): stored as they come, one report a second at most from the page.
+    pub fn long_frames(&self, frames: Vec<UiLongFrame>) {
+        if !self.on.load(Relaxed) || frames.is_empty() {
+            return;
+        }
+        let rows: Vec<LongFrame> = frames
+            .into_iter()
+            .take(LONG_FRAMES_PER_REPORT)
+            .filter(|f| f.at.is_finite() && f.duration_ms.is_finite() && f.duration_ms > 0.0)
+            .map(|f| LongFrame {
+                at: f.at,
+                duration_ms: f.duration_ms,
+                blocking_ms: f.blocking_ms.max(0.0),
+                render_ms: f.render_ms.max(0.0),
+                culprit: f.culprit.chars().take(200).collect(),
+                scripts: f.scripts.to_string().chars().take(LONG_FRAME_TEXT).collect(),
+            })
+            .collect();
+        if !rows.is_empty() {
+            let _ = self.tx.lock().map(|tx| tx.send(Msg::LongFrames(rows)));
         }
     }
 
@@ -189,6 +228,7 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
     let mut merger = Merger::new();
     let mut ready: Vec<CommandRow> = Vec::new();
     let mut queues: Vec<QueueSample> = Vec::new();
+    let mut frames: Vec<LongFrame> = Vec::new();
     let mut last_flush = Instant::now();
     loop {
         let got = rx.recv_timeout(FLUSH_EVERY);
@@ -197,6 +237,7 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
             Ok(Msg::Bus(t)) => ready.extend(merger.bus(t, now)),
             Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now)),
             Ok(Msg::Queues(q)) => queues.extend(q),
+            Ok(Msg::LongFrames(f)) => frames.extend(f),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -204,11 +245,25 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
             ready.extend(merger.expire(now));
             flush(&mut ready, &db);
             flush_queues(&mut queues, &db);
+            flush_long_frames(&mut frames, &db);
             last_flush = now;
         }
     }
     flush(&mut ready, &db);
     flush_queues(&mut queues, &db);
+    flush_long_frames(&mut frames, &db);
+}
+
+fn flush_long_frames(frames: &mut Vec<LongFrame>, db: &impl Fn() -> Option<PathBuf>) {
+    if frames.is_empty() {
+        return;
+    }
+    if let Some(db) = db() {
+        if let Err(e) = storylight_devtools::write_long_frames(&db, frames) {
+            crate::applog::warn("proc", &format!("long frames not written: {e}"));
+        }
+    }
+    frames.clear();
 }
 
 fn flush_queues(queues: &mut Vec<QueueSample>, db: &impl Fn() -> Option<PathBuf>) {
@@ -291,6 +346,14 @@ pub fn timing_report(report: UiReport) {
     }
 }
 
+/// The page's long frames (#762), sent by `Bus.timing` about once a second while there are any.
+#[tauri::command(async)]
+pub fn long_frames_report(frames: Vec<UiLongFrame>) {
+    if let Some(c) = COLLECTOR.get() {
+        c.long_frames(frames);
+    }
+}
+
 /// The dev store's file, if dev mode is on.
 fn store_of(cat: &storylight_catalog::Catalog) -> Result<PathBuf, String> {
     let s = crate::devtools::settings(cat);
@@ -320,6 +383,17 @@ pub async fn dev_queues(cat: tauri::State<'_, crate::CatalogState>, since: f64) 
     crate::tasks::run_job(timing_job("dev-queues", "Reading queue depths"), move || {
         let db = store_of(&cat).map_err(anyhow::Error::msg)?;
         storylight_devtools::timings::queues(&db, since).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// The web page's long frames since `since`, for the Efficiency tab; see `storylight_devtools::timings::long_frames`.
+#[tauri::command(async)]
+pub async fn dev_long_frames(cat: tauri::State<'_, crate::CatalogState>, since: f64) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-long-frames", "Reading long frames"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::long_frames(&db, since).map_err(anyhow::Error::msg)
     })
     .await
 }
@@ -457,6 +531,28 @@ mod tests {
         let mut ready = vec![row(&timed("e", Origin::Backend), None)];
         flush(&mut ready, &|| None);
         assert!(ready.is_empty());
+    }
+
+    /// #762: the page's long frames are kept only in dev mode, a nonsense frame is dropped, and a report is capped.
+    #[test]
+    fn long_frames_are_sent_only_in_dev_mode_and_a_report_is_capped_and_cleaned() {
+        let (c, rx) = Collector::new();
+        let f = |ms: f64| UiLongFrame { at: 5.0, duration_ms: ms, blocking_ms: -3.0, render_ms: 4.0, culprit: "x".repeat(500), scripts: serde_json::json!([{"fn": "paintGridFlags"}]) };
+        c.long_frames(vec![f(80.0)]);
+        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+        c.set_on(true);
+        c.long_frames(vec![f(0.0), f(f64::NAN)]);
+        assert!(rx.try_recv().is_err(), "a frame with no length is not a frame");
+        c.long_frames((0..300).map(|i| f(60.0 + i as f64)).collect());
+        match rx.try_recv() {
+            Ok(Msg::LongFrames(rows)) => {
+                assert_eq!(rows.len(), LONG_FRAMES_PER_REPORT);
+                assert_eq!(rows[0].culprit.chars().count(), 200);
+                assert_eq!(rows[0].blocking_ms, 0.0, "a negative blocking time is clamped");
+                assert!(rows[0].scripts.contains("paintGridFlags"));
+            }
+            _ => panic!("expected the long frames"),
+        }
     }
 
     #[test]

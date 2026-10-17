@@ -2623,6 +2623,8 @@ fn main() {
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,
+            timing::long_frames_report,
+            timing::dev_long_frames,
             timing::dev_timings,
             timing::dev_queues,
             timing::dev_timings_clear,
