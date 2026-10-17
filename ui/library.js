@@ -5401,7 +5401,7 @@ function updateGroupingMergeBar() {
 // the stack without returning to the grid each time.
 let developContext = null;
 
-async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false } = {}) {
+async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -5412,6 +5412,7 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
       fromFullView, // Back returns to full-view on the photo being developed (#605)
+      fromFullViewPreview, // ...and that full-view came from preview-view, which Back from it returns to (#743)
       fromPreviewView, // ...or to preview-view (#612)
     };
   } else {
@@ -5609,8 +5610,10 @@ function backToGrouping() {
     frameAnchor = focusFile;
     paintFrameSelection(panel);
   }
-  if (developContext.fromFullView) fullViewOpen(cur.path, g);
-  else if (developContext.fromPreviewView) previewViewOpen(cur.path, g);
+  if (developContext.fromFullView) {
+    if (developContext.fromFullViewPreview) previewViewOpen(cur.path, g);
+    fullViewOpen(cur.path, g, { fromPreview: !!developContext.fromFullViewPreview });
+  } else if (developContext.fromPreviewView) previewViewOpen(cur.path, g);
 }
 
 /// Leave Develop for the whole collection (the Collection crumb) — no stack

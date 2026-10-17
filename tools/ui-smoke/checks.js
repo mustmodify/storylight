@@ -7275,6 +7275,33 @@
           if (keep.flag === undefined) delete flagMap[pathKey(lastFig.dataset.path)]; else flagMap[pathKey(lastFig.dataset.path)] = keep.flag;
           sortKeys.stack = keep.key;
         }
+        // #743: a double click on the level-3 picture opens full-view on that photo; Back/Esc returns to level 3
+        {
+          const keyOn = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          const shown0 = previewView.path;
+          const photo = document.querySelector("#preview-view .pv-photo");
+          photo.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          ok("level 3: a double click on the picture opens full-view on that photo", fullViewIsOpen() && fullView.frames[fullView.index].path === shown0, shown0);
+          ok("...and the preview underneath is still there", previewViewIsOpen());
+          keyOn("ArrowRight");
+          const moved = fullView && fullView.frames[fullView.index].path;
+          keyOn("Escape");
+          ok("Esc leaves full-view and lands back on level 3", !fullViewIsOpen() && previewViewIsOpen() && !!drawer(), "");
+          ok("...with the photo full-view ended on shown in the preview and in the column", !!moved && previewView.path === moved && !!frameFigureOf(moved)?.classList.contains("focus"), `${moved} vs ${previewView.path}`);
+          // from level 2 a double click on a frame still opens full-view, and Back returns to level 2
+          previewViewClose();
+          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await settle();
+          const fig2 = drawer().querySelector(".frame-grid figure");
+          fig2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          ok("level 2: a double click on a frame opens full-view", fullViewIsOpen());
+          keyOn("Escape");
+          ok("...and Back returns to level 2, not 3", !fullViewIsOpen() && !previewViewIsOpen() && !!drawer());
+          // back to level 3 for the rest of the section
+          fig2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          await wait(PV_DOUBLE_CLICK_MS + 250);
+          await settle();
+        }
         ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
         // the column's shapes (#722): a horizontal frame fills it, neighbouring verticals share a row, a lone vertical sits at half
         {
