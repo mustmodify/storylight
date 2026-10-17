@@ -5,7 +5,7 @@
 // carries them as `xmp:Label`.
 
 /// pathKey -> "red" | "yellow" | "green" | "blue" | "purple" (no entry: no label).
-let labelMap = {};
+const labelMap = SL.labelProxy; // data.photos[key].label in the store; this is the old object as a view over it
 
 const LABEL_WORDS = ["red", "yellow", "green", "blue", "purple"];
 
@@ -21,7 +21,7 @@ function loadLabels(dir, here) {
   return invoke("library_labels", { dir })
     .then((m) => {
       if (here && !here()) return;
-      labelMap = { ...(here ? {} : labelMap), ...(m || {}) };
+      SL.dispatch({ type: "fact/labels.loaded", labels: m || {}, replace: !!here });
       paintLabels();
     })
     .catch(() => {});

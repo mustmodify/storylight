@@ -15,6 +15,7 @@
   const skip = (name, why) => results.push({ name, pass: true, skipped: true, detail: why });
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
   // The flags live in the store now (SL), and flagMap is a view over it; a check that wants the whole set replaced says so.
+  const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} }, { silent: true });
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} }, { silent: true });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -415,7 +416,7 @@
 
   // --- hand scores and the one winner rule (#710) -----------------------------------------
   section("hand scores and the winner rule", () => {
-    const saved = { q: qualityScores, hand: handScores, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
+    const saved = { q: qualityScores, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
     const mark = window.__SL_CALLS.length;
     let libraryWas = true;
     try {
@@ -424,7 +425,7 @@
       const fr = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
       const k = (n) => pathKey(`E:/x/${n}.cr3`);
       qualityScores = { "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) };
-      handScores = {};
+      setScores({});
       for (const key of Object.keys(flagMap)) delete flagMap[key];
       const names = (r) => r.frames.map((f) => f.filename).join(",");
 
@@ -457,7 +458,7 @@
       r = rankFrames(fr);
       ok("4 on the lowest frame gives it the trophy", r.winner === "c.cr3" && names(r) === "c.cr3,a.cr3,b.cr3", JSON.stringify([r.winner, names(r)]));
       ok("a hand score replaces both measured scores", qualityOf(fr[2]).score === 4 && qualityOf(fr[2]).rank_score === 4 && qualityOf(fr[2]).measured.rank_score === 1.0);
-      handScores = {};
+      setScores({});
 
       // the keys, in the drawer
       for (const key of Object.keys(flagMap)) delete flagMap[key];
@@ -501,7 +502,7 @@
       views.library.classList.toggle("active", libraryWas);
       openInDevelop = saved.develop;
       qualityScores = saved.q;
-      handScores = saved.hand;
+      setScores(saved.hand);
       for (const key of Object.keys(flagMap)) delete flagMap[key];
       Object.assign(flagMap, saved.flags);
       frameSelection.clear();
