@@ -120,7 +120,7 @@ pub struct Collection {
     pub total_bytes: u64,
     pub start: String,
     pub end: String,
-    /// False when the folder named in the import ledger is no longer there.
+    /// False when the collection's folder is no longer there.
     pub present: bool,
     /// A frame to show as the cover tile.
     pub cover: Option<String>,
@@ -1444,8 +1444,6 @@ pub fn decorate(groupings: &mut [Grouping], names: &std::collections::BTreeMap<S
     }
 }
 
-/// Read a whole catalog of collections from the import ledger, plus anything
-/// else the user has pinned.
 /// Describe registered collections given as (path, display name, pinned
 /// cover) triples, deduped case-insensitively, newest shoot first.
 pub fn collections_from_registry(entries: &[(String, String, Option<String>)]) -> Vec<Collection> {

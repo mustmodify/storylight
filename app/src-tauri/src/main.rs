@@ -2525,9 +2525,9 @@ fn main() {
                         }
                     });
                 }
-                // The screen the UI reports, served to `--mcp` processes over a
-                // named pipe. The thread blocks on connections forever, so it gets
-                // its own; it holds only this Arc, nothing Tauri-owned.
+                // The screen the UI reports, read by the MCP server's `screen_get`
+                // (hosted below, in this process). Shared as an Arc so the MCP thread
+                // holds only this, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one, the MCP

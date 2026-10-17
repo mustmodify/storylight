@@ -14,8 +14,8 @@ const SCOPE: &str = "grouping";
 /// The bus topic that pauses/resumes a collection's background scan. Carries
 /// `{ path, paused }`. A running scan subscribes to it (see
 /// `library_scan_progress`) and reacts to the one addressed to its own
-/// collection — the broadcast bus replacing the old per-scan mailbox: no map to
-/// keep, and any subscriber (a future re-prioritiser, the panel) can watch it.
+/// collection: a broadcast, so there is no map of running scans to keep, and any
+/// subscriber (a future re-prioritiser, the panel) can watch it.
 const TOPIC_PAUSE: &str = "control/pause";
 
 /// "Stop doing things" / "carry on": the moment the user starts stacking, the UI
@@ -25,7 +25,7 @@ const TOPIC_PAUSE: &str = "control/pause";
 ///
 /// Now a published message, not a point-to-point send. The scan itself filters
 /// for its own collection; a pause for a collection with no running scan simply
-/// reaches nobody, which is the same no-op as before.
+/// reaches nobody, which is the intended no-op.
 #[tauri::command]
 pub fn library_pause_background(path: String, paused: bool) {
     // A pause is a lease (#255): it lapses unless the screen renews it, so a screen that never says "carry on" cannot
