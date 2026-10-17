@@ -3445,13 +3445,44 @@ function frameColumnRows(ars, colW, gap) {
   return rows;
 }
 
-/// How many landscape photos S, M and L put across the frame column (#742), and the shape they are counted in.
+/// How many photos S, M and L put across the frame column (#742), and the shape the justified rows count them in.
 const DRAWER_ACROSS = { s: 7, m: 5, l: 3 };
 const DRAWER_AR = 1.5;
+/// The justified rows of before #742 (each photo its own height, rows filled by photos), kept for comparison (JW, 2026-10-11:
+/// "Normally I would have said to have the same size for all images. This isn't terrible, though."). The default is the same
+/// size cell for every photo; set localStorage "drawerJustified" to "1" to see the rows.
+let drawerJustified = false;
+try { drawerJustified = localStorage.getItem("drawerJustified") === "1"; } catch (e) {}
+/// A photo inside its cell: the box it is drawn in (whole, centred, its own shape) and how far that box sits in from the
+/// cell's own, for the border (--pb-x, --pb-y in index.html). Cleared whenever a layout does not use cells.
+function seatPhoto(fig, cw, ch, ar) {
+  const img = fig.querySelector(":scope > img.thumb");
+  if (!img) return;
+  const availW = Math.max(1, cw - 8), availCH = Math.max(1, ch - 8);
+  let pw = availW, ph = pw / ar;
+  if (ph > availCH) { ph = availCH; pw = ph * ar; }
+  pw = Math.floor(pw); ph = Math.floor(ph);
+  const x = Math.floor((availW - pw) / 2), y = Math.floor((availCH - ph) / 2);
+  img.style.width = pw + "px";
+  img.style.height = ph + "px";
+  img.style.margin = `${4 + y}px 0 0 ${4 + x}px`;
+  fig.style.setProperty("--pb-x", x + "px");
+  fig.style.setProperty("--pb-y", y + "px");
+}
+function unseatPhotos(grid) {
+  for (const fig of grid.children) {
+    if (fig.tagName !== "FIGURE") continue;
+    fig.style.removeProperty("--pb-x");
+    fig.style.removeProperty("--pb-y");
+    const img = fig.querySelector(":scope > img.thumb");
+    if (img && (img.style.width || img.style.height || img.style.margin)) { img.style.width = ""; img.style.height = ""; img.style.margin = ""; }
+  }
+}
 
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
+  unseatPhotos(grid); // a cell layout seats each photo again below; level 3, Winnow and the rows draw them filling the tile
   placePreviewView(); // the drawer's width (the frame column, at level 3) decides where the picture starts
   // Level 3: the frames are one column, each one shrunk-stack-card wide, in stack order.
   if (previewViewIsOpen()) {
@@ -3509,6 +3540,27 @@ function layoutDrawer() {
   const minW = stackColumnCardWidth();
   let n = DRAWER_ACROSS[loupeSize] || DRAWER_ACROSS.s;
   while (n > 1 && tileAt(n) < minW) n--;
+  if (!drawerJustified) {
+    // Every photo in a cell of the same size (JW, 2026-10-11, #742; the Tech Lead's 1070): n cells across fill the row exactly,
+    // the cell has the shape of the stack's median photo, and each photo sits whole inside it, centred, in its own shape.
+    // MIN and MAX as above: fewer across when a cell would be narrower than the stack card; a cell never taller than what is
+    // visible, then narrower, and the rest of the row stays empty.
+    const sorted = ars.slice().sort((a, b) => a - b);
+    const medAr = N % 2 ? sorted[(N - 1) / 2] : (sorted[N / 2 - 1] + sorted[N / 2]) / 2;
+    const room = Math.floor(Wfit) - GAP * (n - 1);
+    let cellH = Math.min(tileAt(n) / medAr, availH);
+    const capped = tileAt(n) / medAr > availH;
+    const colW = (c) => (capped ? Math.floor(cellH * medAr) : Math.round(((c + 1) * room) / n) - Math.round((c * room) / n));
+    figs.forEach((fig, k) => {
+      const cw = colW(k % n);
+      fig.style.width = cw + "px";
+      fig.style.height = Math.floor(cellH) + TILE_LINE + "px";
+      seatPhoto(fig, cw, Math.floor(cellH), ars[k]);
+    });
+    fitDrawerTiles(grid);
+    alignDrawerChrome();
+    return;
+  }
   const h = Math.min(tileAt(n) / DRAWER_AR, availH);
   let i = 0;
   while (i < N) {

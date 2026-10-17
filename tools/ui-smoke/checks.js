@@ -2103,17 +2103,44 @@
           loupe.remove();
         }
       }
-      // portrait-heavy rows: every full row still ends at the right edge, with more photos in it
+      // a mixed landscape and portrait stack: every photo has a cell of the same size, in the shape of the median photo, and sits
+      // whole inside it, centred, in its own shape (the Tech Lead's 1070); the cells of a full row end at the right edge
       for (const size of ["s", "m", "l"]) {
         loupeSize = size;
-        const { loupe, grid } = build(1700, 700, 36, (i) => (i % 3 === 0 ? 1.5 : 0.667));
+        const { loupe, grid } = build(1700, 900, 36, (i) => (i % 3 === 0 ? 1.5 : 0.667));
         try {
           layoutDrawer();
+          const rects = [...grid.children].map((f) => f.getBoundingClientRect());
+          ok(`${size.toUpperCase()}: every cell is the same size (to a pixel)`, Math.max(...rects.map((r) => r.width)) - Math.min(...rects.map((r) => r.width)) <= 1.5 && Math.max(...rects.map((r) => r.height)) - Math.min(...rects.map((r) => r.height)) <= 1, `${Math.min(...rects.map((r) => r.width))}..${Math.max(...rects.map((r) => r.width))} x ${Math.min(...rects.map((r) => r.height))}..${Math.max(...rects.map((r) => r.height))}`);
           const rows = rowsOf(grid);
-          ok(`${size.toUpperCase()}: a mixed landscape and portrait stack still fills every full row to the right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 4).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          ok(`...and every full row ends at the right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 3).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          const seated = [...grid.children].every((f, k) => {
+            const img = f.querySelector("img.thumb").getBoundingClientRect(), r = f.getBoundingClientRect();
+            const ar = k % 3 === 0 ? 1.5 : 0.667;
+            const cx = (img.left + img.right) / 2 - (r.left + r.right) / 2;
+            return img.left >= r.left - 0.5 && img.right <= r.right + 0.5 && img.top >= r.top - 0.5 && img.bottom <= r.bottom - TILE_LINE + 0.5 && Math.abs(img.width / img.height - ar) <= 0.06 * ar && Math.abs(cx) <= 1.5;
+          });
+          ok(`...with each photo whole inside its cell, centred, in its own shape`, seated);
         } finally {
           loupe.remove();
         }
+      }
+      // the justified rows stay for comparison (drawerJustified): each row is filled by photos and ends at the right edge
+      drawerJustified = true;
+      try {
+        for (const size of ["s", "m", "l"]) {
+          loupeSize = size;
+          const { loupe, grid } = build(1700, 700, 36, (i) => (i % 3 === 0 ? 1.5 : 0.667));
+          try {
+            layoutDrawer();
+            const rows = rowsOf(grid);
+            ok(`${size.toUpperCase()}, justified rows: a mixed stack still fills every full row to the right edge`, rows.slice(0, -1).every((row) => Math.abs(rightOf(row) - edge(grid)) <= 2.5), rows.slice(0, 4).map((row) => Math.round(rightOf(row))).join(",") + " vs " + Math.round(edge(grid)));
+          } finally {
+            loupe.remove();
+          }
+        }
+      } finally {
+        drawerJustified = false;
       }
       // a narrower drawer: the count drops until a tile is at least a stack card wide
       loupeSize = "s";
@@ -4288,7 +4315,7 @@
       openCollection = { path: "E:/x", name: "x" };
       flagMap = {};
       qualityScores = {};
-      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p", "q"], null)];
+      groupings = [mk("k1", names, "u-k1"), mk("k2", ["p"], null)];
       body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       try { localStorage.removeItem("storylight.winnow:u-k1"); } catch (e) {}

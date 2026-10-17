@@ -1591,10 +1591,10 @@
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
     .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before,
     .stack-loupe .frame-grid figure.trophy::before {
-      content: ""; position: absolute; left: 1px; top: 1px; right: 1px; bottom: calc(var(--tile-line) + 1px); z-index: 4; pointer-events: none;
+      content: ""; position: absolute; left: calc(1px + var(--pb-x, 0px)); top: calc(1px + var(--pb-y, 0px)); right: calc(1px + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + 1px + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
       border: 1px solid var(--photo-border); border-radius: 5px;
     }
-    .stack-loupe .frame-grid figure.focus::before { left: 0; top: 0; right: 0; bottom: var(--tile-line); border-width: 2px; border-radius: 6px; }
+    .stack-loupe .frame-grid figure.focus::before { left: var(--pb-x, 0px); top: var(--pb-y, 0px); right: var(--pb-x, 0px); bottom: calc(var(--tile-line) + var(--pb-y, 0px)); border-width: 2px; border-radius: 6px; }
 
     /* settings */
     dialog {

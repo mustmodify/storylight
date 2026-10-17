@@ -221,17 +221,19 @@ many fillers** to add so the block ends in a flush rectangle:
 Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
 frame reads portrait, not a cropped box) while every row fills the width:
 
-- Stack sizes: S/M/L = 7/5/3 landscape photos across, between the stack card
-  width (MIN) and the visible height (MAX) (JW, 2026-10-11, #742; counts from
-  the Tech Lead). The target tile height is that of n landscape (3:2) photos
-  filling the row, never above the visible height; fewer across when a tile
-  would be narrower than the stack card.
-- Grow each row (`figs[i..=j]`) adding aspect ratios while the fill-width height
-  (`(W − gaps)/Σar`) stays at or above the target, so a portrait-heavy row holds
-  more photos, then set every tile in the row to the fill-width height and
-  `height·ar` width, the whole pixels shared out so the row ends at the right
-  edge. A row taller than the visible height is capped at it and the width left
-  over stays empty. Last partial row is left at the target height.
+- Stack sizes: S/M/L = 7/5/3 photos across, between the stack card width (MIN)
+  and the visible height (MAX) (JW, 2026-10-11, #742; counts and the cell rule
+  from the Tech Lead). Every photo has a cell of the same size, n across filling
+  the row exactly, in the shape of the stack's median photo (an all-portrait
+  stack gets portrait cells); each photo sits whole inside its cell, centred, in
+  its own shape, and its border is on the photo, not the cell. A cell is never
+  narrower than the stack card (fewer across if it would be) and never taller
+  than the visible drawer (then narrower, and the rest of the row stays empty).
+  The last row is left-aligned.
+- The justified rows of before (each photo its own height, a row filled by photos
+  while its height stays at the cell height) stay in the code behind
+  `drawerJustified` (localStorage "drawerJustified" = "1"), so the two can be
+  compared; the cells are the default.
 - `data-ar` per figure carries the true aspect; re-run on resize
   (`scheduleDrawerLayout`). DOM order is never touched — that's the whole reason
   it's flex-wrap justified rows and not transform-positioned.
