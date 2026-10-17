@@ -44,7 +44,9 @@
         if (!fn) throw new Error(`no transformation called ${action && action.type}`);
         const t0 = now();
         const out = fn(state.view, state.data, action);
-        const view = S.reconcile(out.view, out.data, state.data);
+        // A silent dispatch is the old way of writing a loose variable: it changes what it says and nothing else, so reconcile (which
+        // moves the view to follow the data) does not run for it.
+        const view = dopts && dopts.silent ? out.view : S.reconcile(out.view, out.data, state.data);
         if (view !== state.view || out.data !== state.data) state = { view, data: out.data };
         if (o.onLog) o.onLog({ type: action.type, ms: now() - t0, frame });
         if (dopts && dopts.silent) {

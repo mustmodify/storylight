@@ -8,7 +8,7 @@ let openCollection = null;
 // 4022 frames and twelve children carved out of the same shoot).
 let childCollections = [];
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
-let openGrouping = null;
+// `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = new Set();
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
