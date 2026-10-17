@@ -857,7 +857,6 @@ $("palette-input").addEventListener("keydown", (e) => {
 });
 
 $("palette-input").addEventListener("input", () => {
-  palette.expanded = new Set(); // new text, new groups
   paletteDraw();
   paletteWatch();
 });

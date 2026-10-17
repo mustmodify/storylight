@@ -11873,6 +11873,7 @@
         // Enter on a collection row opens it with the search kept as a filter.
         r.type("search 5811");
         await wait(250);
+        ok("elsewhere: a group opened with '+N more' stays open while you keep typing", r.rows().filter((n) => /_T1A5811/.test(n.textContent) && n.classList.contains("else")).length === 5 && !r.rows().some((n) => n.classList.contains("more")), r.rows().map((n) => n.textContent).join(" / "));
         const rows = r.rows();
         const first = rows.findIndex((n) => n.classList.contains("else"));
         palette.sel = first;
