@@ -11842,9 +11842,8 @@
         r.key("Enter");
         await wait(50);
         ok("elsewhere: Enter on a collection row opens it", entered.length === 1 && window.__SL_CALLS.some((x) => x.cmd === "library_describe" && x.args.path === "E:/other/sunset"), JSON.stringify(entered));
-        ok("elsewhere: ...with the search kept as a filter", nameFilter === "5811" && visibleStacks(groupings, flagFilter).length === 1 && visibleStacks(groupings, flagFilter)[0].key === "k1", nameFilter);
-        setNameFilter("");
-        ok("elsewhere: clearing it shows everything again", nameFilter === "" && visibleStacks(groupings, flagFilter).length === 3);
+        // JW, 2026-10-11 (#753): "I was searching for a title, found it, so I don't need a filter anymore."
+        ok("elsewhere: ...with no search filter: no match chip and every stack shown", nameFilter === "" && !document.querySelector("#match-chip") && visibleStacks(groupings, flagFilter).length === 3, nameFilter);
         // A stack row opens the collection at that stack's frame; a photo row at the photo.
         entered.length = 0;
         for (const [want, label] of [["_T1A0001.CR3", /^golden hour/], ["_T1A5811a.CR3", /^_T1A5811a/]]) {

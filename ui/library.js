@@ -6792,13 +6792,12 @@ document.addEventListener("click", (e) => {
 
 /// Enter on an "elsewhere" row (docs/design/command-palette.md section 3a): a photo opens its
 /// collection and its stack, a stack opens the collection and the stack, a collection opens
-/// with `text` kept as a filter. `hit` is a library_search row.
+/// as it is, with no filter (JW, 2026-10-11, #753; enterCollection clears one left from before). `hit` is a library_search row.
 async function paletteGoElsewhere(hit, text) {
   const c = await invoke("library_describe", { path: hit.collection }).catch(() => null);
   if (!c) return false;
   if (hit.kind === "collection") {
     await enterCollection(c);
-    setNameFilter(text);
   } else {
     await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
   }
