@@ -31,6 +31,10 @@ Headless, from a script (Chrome or Edge; each wants its own `--user-data-dir`, a
 chrome.exe --headless=new --disable-gpu --user-data-dir=<dir> --virtual-time-budget=150000 --dump-dom file:///<path>/ui-smoke.html
 ```
 
+Real time, with real animation frames, and a skip counted as a failure (`node tools/ui-smoke/real-run.js <ui-smoke.html>`, about a minute,
+2194 x 1234): the checks that need frames skip in the virtual-time run above, and this is where they are proven. Run it for a change to
+`ui/bus.js`, `ui/state/` or `ui/devboard.js` (CONTRIBUTING, landing).
+
 The page's size is the runner's (headless Chrome's page is about 1576 x 901, Edge's smaller). Checks must not assume it:
 set up what they need (enough stacks to run past the first screen, a one-card stack column, a scrollbar that is always there)
 instead of reading it off the window. Seven that did (#733) now do. The page passes at 800 x 600, 1000 x 600, 2194 x 1234 (JW's

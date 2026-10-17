@@ -224,7 +224,11 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
    and read "N/M passed" from the dump (every check passes or SKIPs), and the
    view-state tests, `node tools/state-test/run.js` (under a second, no build; it fails
-   a transformation in ui/state/ that has no case). Then
+   a transformation in ui/state/ that has no case), and, when the change touches `ui/bus.js`, `ui/state/` or `ui/devboard.js`, the real-frame
+   ui-smoke run: `node tools/ui-smoke/real-run.js target/ui-smoke.html` (about a minute; real time, real animation frames, JW's window
+   size). The virtual-time run skips the checks that need frames; this one counts a skip as a failure, so those checks are proven somewhere.
+   Two checks fail only here today and fail on plain main too ("11 portraits: the frame column has the planned 16 columns", "ArrowUp
+   comes back to the tile"); any other failure is yours. Then
    the seed: `scripts\worktree.cmd seed` (section 1; works from any shell or
    session, the Bash and PowerShell tools included: the launcher sets the
    execution policy and the script ignores native stderr, #583). Warm, the whole run is 2–4 min (2026-09-12); estimate the
