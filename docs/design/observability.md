@@ -83,9 +83,10 @@ add traffic or show up as slow commands. The dev store keeps 14 days and then pr
 - No always-on sampling profiler. Windows' own tools (WPR/WPA) are for a dev chasing one named problem; the flight
   recorder covers the everyday case.
 - No alerts or budgets beyond applog's existing perf lines. We look at the numbers; we don't page anyone.
-- Batching state changes per frame and adding parallel workers were looked at on 2026-10-11 and don't fit today's data:
-  the backend waits are about 0 ms, and the slow cases are isolated presses, not bursts (#761's MEASURED section).
-  Revisit only if O1 to O3 show bursts.
+- More parallel workers were looked at on 2026-10-11 and don't fit: the backend's waits are about 0 ms (#761).
+- Batching was looked at the same day. Batching commands doesn't fit, because the slow cases are isolated presses. But
+  batching the hand-off to the window does: the bus's single dispatcher thread waits on a synchronous emit to the
+  webview, so a busy window holds up every message. #761 part A fixes that first.
 
 ## 6. Order and size
 
