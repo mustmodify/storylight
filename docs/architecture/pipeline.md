@@ -347,7 +347,7 @@ The tables reach the GPU as a read-only storage buffer, indexed by hand rather
 than sampled — hardware filter weights carry few fractional bits and vary by
 vendor, so a sampler would only approximate the CPU path and the parity test
 would have to be loosened past usefulness. Both paths share
-`ColorProfile::apply`, and `gpu_matches_cpu_through_an_adobe_profile` compares
+`ColorProfile::apply`, and `gpu_matches_cpu_through_every_adobe_profile` compares
 every pixel of a real raw (worst channel difference 0.0019 on an R5, 0.0005 on a
 5D Mark III — f16 storage rounding, not disagreement).
 

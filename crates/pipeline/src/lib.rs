@@ -8090,16 +8090,17 @@ mod tests {
         }
     }
 
-    /// The same parity check, but through an Adobe profile — matrix, hue/sat
+    /// The same parity check, but through every Adobe profile installed for the test raw's camera: matrix, hue/sat
     /// map, tone curve and look table, all reimplemented in WGSL.
     ///
     /// This is the one that matters. The shader duplicates several hundred
     /// lines of colour maths (HSV round trip, trilinear over a 3D grid, a
     /// binary search along the tone curve), and every one of those is a place
     /// the two paths can quietly disagree. A mismatch here means slcli and the
-    /// viewport render the same photo differently.
+    /// viewport render the same photo differently. Adobe Standard has no tone curve, so the Camera Matching
+    /// profiles are the ones that cover `curve_at` (#363): the test fails if none of the profiles checked has one.
     #[test]
-    fn gpu_matches_cpu_through_an_adobe_profile() {
+    fn gpu_matches_cpu_through_every_adobe_profile() {
         let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
             eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
             return;
@@ -8112,42 +8113,47 @@ mod tests {
         crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let profiles = dcp::for_camera(&model);
-        let Some(p) = profiles.get("Adobe Standard").or_else(|| profiles.values().next()) else {
+        if profiles.is_empty() {
             eprintln!("skipping: no Adobe profile installed for {model}");
             return;
-        };
-        let d = dcp::read(p).expect("parse profile");
-        let Some(profile) = color::ColorProfile::from_dcp(&d, 0) else {
-            eprintln!("skipping: profile has no forward matrix");
-            return;
-        };
-        assert!(profile.look.is_some(), "an Adobe profile must carry its look");
-
-        let (cpu_rgb, w, h) = demosaic_half_with(&raw, &profile).expect("cpu demosaic");
-        let data: &[u16] = match &raw.data {
-            rawler::RawImageData::Integer(d) => &d[..],
-            rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
-        };
-        let (look, _) = pack_look(&profile);
-        let uniform = demosaic_uniform(&raw, w, h, &profile);
-        let gpu =
-            run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
-
-        let mut worst = 0.0f32;
-        for i in 0..(w * h) as usize {
-            for c in 0..3 {
-                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
-                worst = worst.max(diff);
-                assert!(
-                    diff <= 0.004,
-                    "pixel {i} ch{c}: gpu {} vs cpu {} (profile {})",
-                    gpu[i * 4 + c],
-                    cpu_rgb[i * 3 + c],
-                    profile.name
-                );
-            }
         }
-        eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
+        // In name order, so a failure names the same profile every run.
+        let mut names: Vec<&String> = profiles.keys().collect();
+        names.sort();
+        let mut with_curve = 0;
+        for name in names {
+            let d = dcp::read(&profiles[name]).expect("parse profile");
+            let Some(profile) = color::ColorProfile::from_dcp(&d, 0) else {
+                eprintln!("skipping {name}: profile has no forward matrix");
+                continue;
+            };
+            with_curve += d.tone_curve.is_some() as usize;
+            let (cpu_rgb, w, h) = demosaic_half_with(&raw, &profile).expect("cpu demosaic");
+            let data: &[u16] = match &raw.data {
+                rawler::RawImageData::Integer(d) => &d[..],
+                rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
+            };
+            let (look, _) = pack_look(&profile);
+            let uniform = demosaic_uniform(&raw, w, h, &profile);
+            let gpu = run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
+
+            let mut worst = 0.0f32;
+            for i in 0..(w * h) as usize {
+                for c in 0..3 {
+                    let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                    worst = worst.max(diff);
+                    assert!(
+                        diff <= 0.004,
+                        "pixel {i} ch{c}: gpu {} vs cpu {} (profile {})",
+                        gpu[i * 4 + c],
+                        cpu_rgb[i * 3 + c],
+                        profile.name
+                    );
+                }
+            }
+            eprintln!("adobe-profile parity ({}, tone curve: {}): worst channel diff {worst}", profile.name, d.tone_curve.is_some());
+        }
+        assert!(with_curve > 0, "none of the {} profiles for {model} has a tone curve, so the shader's curve lookup was not checked", profiles.len());
     }
 
     /// A thread is lowered to below normal and put back to normal: what the wanted
