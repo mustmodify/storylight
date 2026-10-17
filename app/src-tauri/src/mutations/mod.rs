@@ -61,8 +61,23 @@ pub fn actor_name(actor: Actor) -> String {
 /// reset receiver. `params` are the UI's grouping parameters, if it sent any.
 pub(crate) fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
     let params = params.and_then(|p| serde_json::from_value(p.clone()).ok());
-    let g = crate::library_cmds::scan_now(cat, path, params)?;
-    serde_json::to_value(g).map_err(|e| e.to_string())
+    // A task of its own, so the Tasks panel shows the re-cluster while the user waits for it (#458). It is an action, not a
+    // chore: the user asked for it and the reply waits for it, so the throttle never holds it.
+    let spec = crate::tasks::Spec {
+        kind: "grouping",
+        label: format!("Re-grouping {}", crate::applog::base(path)),
+        resource: crate::tasks::Resource::IndexCpu,
+        class: crate::tasks::Class::Action,
+        total: 0,
+    };
+    crate::tasks::run_registered(
+        &spec,
+        |_| {
+            let g = crate::library_cmds::scan_now(cat, path, params)?;
+            serde_json::to_value(g).map_err(|e| e.to_string())
+        },
+        |v| format!("{} groups", v.as_array().map_or(0, Vec::len)),
+    )
 }
 
 /// A collection re-described with its (new) cover, for the cover reply.
