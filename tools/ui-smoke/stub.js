@@ -137,6 +137,7 @@ const CANNED = {
   library_scores: {},
   library_dims: {},
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
+  crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
   home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false },
   collection_image_counts: [],
@@ -159,6 +160,7 @@ const CANNED = {
       ],
     },
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
+    { id: "photo.caption.set", bindings: [] }, // /caption (#529)
   ],
   ui_location_get: null,
   startup_error: null,
@@ -191,6 +193,14 @@ CANNED.dev_timings = {
     { id: "a", command: "stack.set", initiated_at: 1000.0, ok: true, size: 3, values: { apply: 2.0, "bus transit and inbox wait": 0.4, "end to end": 21.0 } },
     { id: "b", command: "stack.set", initiated_at: 1001.0, ok: false, size: null, values: { apply: 9.0, "bus transit and inbox wait": -1.5, "end to end": 40.0 } },
     { id: "c", command: "stack.set", initiated_at: 1002.0, ok: true, size: 1, values: { apply: 1.0, "bus transit and inbox wait": 0.1, "end to end": 15.0 } },
+  ],
+};
+
+// The Efficiency tab's "Waiting in line" read (devtools timings::queues, #765).
+CANNED.dev_queues = {
+  queues: [
+    { name: "dispatcher", max_peak: 100, last_depth: 0, series: [[1000.0, 3], [1001.5, 100], [1003.0, 40]] },
+    { name: "lane:stack.set", max_peak: 4, last_depth: 1, series: [[1001.5, 4], [1003.0, 1]] },
   ],
 };
 
@@ -274,6 +284,8 @@ window.__TAURI__ = {
         window.__SL_HISTOGRAM_FAIL--;
         return Promise.reject("the histogram shader is still compiling");
       }
+      // crop_hints (#758): answers after __SL_CROP_DELAY ms when a check sets it
+      if (cmd === "crop_hints" && window.__SL_CROP_DELAY) return new Promise((r) => setTimeout(() => r(CANNED.crop_hints), window.__SL_CROP_DELAY));
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }

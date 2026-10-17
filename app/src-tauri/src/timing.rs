@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use storylight_bus::{LogEvent, Origin, Timed};
-use storylight_devtools::{CommandRow, StampRow};
+use storylight_devtools::{CommandRow, QueueSample, StampRow};
 
 /// A request waits this long for its UI half before it is written without it.
 const UI_HALF_WAIT: Duration = Duration::from_secs(60);
@@ -47,6 +47,7 @@ pub struct UiLogEvent {
 enum Msg {
     Bus(Timed),
     Ui(UiReport),
+    Queues(Vec<QueueSample>),
 }
 
 /// The sending side. Dev mode off: [`Collector::report`] and [`Collector::ui`]
@@ -75,6 +76,21 @@ impl Collector {
     pub fn ui(&self, r: UiReport) {
         if self.on.load(Relaxed) {
             let _ = self.tx.lock().map(|tx| tx.send(Msg::Ui(r)));
+        }
+    }
+
+    /// The bus's queue depths at `at` (#765). A queue with nothing in it, now or since the last look, is not stored: a gap is a zero.
+    pub fn queues(&self, at: f64, depths: Vec<storylight_bus::QueueDepth>) {
+        if !self.on.load(Relaxed) {
+            return;
+        }
+        let rows: Vec<QueueSample> = depths
+            .into_iter()
+            .filter(|q| q.peak > 0 || q.depth > 0)
+            .map(|q| QueueSample { at, queue: q.name, depth: q.depth as i64, peak: q.peak.max(q.depth) as i64 })
+            .collect();
+        if !rows.is_empty() {
+            let _ = self.tx.lock().map(|tx| tx.send(Msg::Queues(rows)));
         }
     }
 }
@@ -170,6 +186,7 @@ fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
 fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
     let mut merger = Merger::new();
     let mut ready: Vec<CommandRow> = Vec::new();
+    let mut queues: Vec<QueueSample> = Vec::new();
     let mut last_flush = Instant::now();
     loop {
         let got = rx.recv_timeout(FLUSH_EVERY);
@@ -177,16 +194,38 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
         match got {
             Ok(Msg::Bus(t)) => ready.extend(merger.bus(t, now)),
             Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now)),
+            Ok(Msg::Queues(q)) => queues.extend(q),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if ready.len() >= BATCH || now.duration_since(last_flush) >= FLUSH_EVERY {
             ready.extend(merger.expire(now));
             flush(&mut ready, &db);
+            flush_queues(&mut queues, &db);
             last_flush = now;
         }
     }
     flush(&mut ready, &db);
+    flush_queues(&mut queues, &db);
+}
+
+fn flush_queues(queues: &mut Vec<QueueSample>, db: &impl Fn() -> Option<PathBuf>) {
+    if queues.is_empty() {
+        return;
+    }
+    if let Some(db) = db() {
+        if let Err(e) = storylight_devtools::write_queue_samples(&db, queues) {
+            crate::applog::warn("proc", &format!("queue depths not written: {e}"));
+        }
+    }
+    queues.clear();
+}
+
+/// The bus's queue depths since the last look, handed to the collector; the health tick calls this (#765).
+pub fn queues(at: f64, depths: Vec<storylight_bus::QueueDepth>) {
+    if let Some(c) = COLLECTOR.get() {
+        c.queues(at, depths);
+    }
 }
 
 fn flush(ready: &mut Vec<CommandRow>, db: &impl Fn() -> Option<PathBuf>) {
@@ -271,6 +310,18 @@ pub async fn dev_timings(cat: tauri::State<'_, crate::CatalogState>, command: St
     .await
 }
 
+/// How many messages were waiting in each queue since `since` (the Efficiency tab's "Waiting in line" panel); see
+/// `storylight_devtools::timings::queues`.
+#[tauri::command(async)]
+pub async fn dev_queues(cat: tauri::State<'_, crate::CatalogState>, since: f64) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-queues", "Reading queue depths"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::queues(&db, since).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
 /// Delete every recorded timing ("Clear timings").
 #[tauri::command(async)]
 pub async fn dev_timings_clear(cat: tauri::State<'_, crate::CatalogState>) -> Result<(), String> {
@@ -313,6 +364,8 @@ mod tests {
             id: id.into(),
             command: "stack.set".into(),
             origin,
+            lane: "lane:stack.set".into(),
+            ahead: 0,
             ok: true,
             initiated_at: 100.0,
             size: Some(2),
@@ -402,5 +455,24 @@ mod tests {
         let mut ready = vec![row(&timed("e", Origin::Backend), None)];
         flush(&mut ready, &|| None);
         assert!(ready.is_empty());
+    }
+
+    #[test]
+    fn queue_depths_are_sent_only_in_dev_mode_and_only_for_queues_with_something_in_them() {
+        let (c, rx) = Collector::new();
+        let q = |name: &str, depth: usize, peak: usize| storylight_bus::QueueDepth { name: name.into(), depth, peak };
+        c.queues(5.0, vec![q("dispatcher", 1, 4)]);
+        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+        c.set_on(true);
+        c.queues(5.0, vec![q("dispatcher", 0, 0), q("lane:a", 0, 0)]);
+        assert!(rx.try_recv().is_err(), "all idle: nothing to store");
+        c.queues(6.0, vec![q("dispatcher", 0, 7), q("lane:a", 2, 0)]);
+        match rx.try_recv() {
+            Ok(Msg::Queues(rows)) => {
+                let got: Vec<(String, i64, i64)> = rows.into_iter().map(|r| (r.queue, r.depth, r.peak)).collect();
+                assert_eq!(got, vec![("dispatcher".into(), 0, 7), ("lane:a".into(), 2, 2)], "a peak is never below the depth");
+            }
+            _ => panic!("expected the queue rows"),
+        }
     }
 }

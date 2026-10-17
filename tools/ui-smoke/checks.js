@@ -4868,6 +4868,29 @@
     }
   });
 
+  // --- the backend sends the window one batch at a time (#761) ----------------------------------------------
+  // The bus's dispatcher no longer waits on the window: the bridge sends what is waiting as one array, in the order it was published.
+  section("a batch from the backend", () => {
+    const got = [];
+    const stop = Bus.on("batchtest/", (payload, msg) => got.push(msg.topic + ":" + (payload && payload.n)));
+    try {
+      window.__SL_EMIT("bus://message", [
+        { id: "a", topic: "batchtest/one", payload: { n: 1 }, origin: "backend" },
+        { id: "b", topic: "batchtest/two/done", payload: { n: 2 }, origin: "backend", reply_to: "nobody" },
+        { id: "c", topic: "batchtest/three", payload: { n: 3 }, origin: "backend" },
+      ]);
+      ok("an array from the bridge is delivered message by message, in order", got.join(" ") === "batchtest/one:1 batchtest/two/done:2 batchtest/three:3", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", { id: "d", topic: "batchtest/lone", payload: { n: 4 }, origin: "backend" });
+      ok("a lone message object still is", got.join(" ") === "batchtest/lone:4", got.join(" "));
+      got.length = 0;
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty batch is nothing", got.length === 0);
+    } finally {
+      if (typeof stop === "function") stop();
+    }
+  });
+
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
@@ -6039,6 +6062,15 @@
       const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
       ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
       ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      // #765: "Waiting in line": a row and a graph per queue, in words, the longest first.
+      const line = view.querySelector("[data-queue-section]");
+      ok("(#765) the Efficiency tab has a Waiting in line section with a row per queue and a graph for each",
+        !!line && line.querySelectorAll("[data-queue-table] tr[data-queue]").length === 2 && line.querySelectorAll("[data-queue-graph]").length === 2,
+        line && line.innerHTML.slice(0, 300));
+      const dispRow = line && line.querySelector("[data-queue='dispatcher']");
+      ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
+      ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
+      ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
       eff.querySelector("[data-eff-command]").value = "stack.set";
       eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
       await wait(20);
@@ -11829,12 +11861,19 @@
         const rest = after.slice(div + 1);
         ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
         ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · pisgah)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
+        // #757: "+N more" opens its group in place; the input keeps the keyboard.
+        const moreRow = r.rows().find((n) => n.classList.contains("more"));
+        moreRow.click();
+        const opened = labels().slice(div + 1);
+        ok("elsewhere: '+N more' opens the group in place, all five zoo photos, and the row is gone", opened.filter((t) => /_T1A5811/.test(t)).length === 5 && !r.rows().some((n) => n.classList.contains("more")), opened.join(" / "));
+        ok("elsewhere: ...the palette lets the list grow and the input keeps focus", $("palette-list").classList.contains("expanded") && document.activeElement === $("palette-input"), String(document.activeElement && document.activeElement.id));
         r.type("search 5811x");
         ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => n.classList.contains("divider")));
         await wait(250);
         // Enter on a collection row opens it with the search kept as a filter.
         r.type("search 5811");
         await wait(250);
+        ok("elsewhere: a group opened with '+N more' stays open while you keep typing", r.rows().filter((n) => /_T1A5811/.test(n.textContent) && n.classList.contains("else")).length === 5 && !r.rows().some((n) => n.classList.contains("more")), r.rows().map((n) => n.textContent).join(" / "));
         const rows = r.rows();
         const first = rows.findIndex((n) => n.classList.contains("else"));
         palette.sel = first;
@@ -11863,6 +11902,105 @@
       }
     } catch (e) {
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
+    try {
+      const r = paletteRig();
+      const realWait = palette.searchWideAfterMs;
+      const realEnter = window.enterCollection;
+      const entered = [];
+      try {
+        palette.searchWideAfterMs = 40;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        const coll = (name, path, facts) => ({ kind: "collection", name, path, collection: path, member: null, fuzzy: false, facts });
+        window.__SL_CANNED.library_search = [
+          coll("Witchy Vibe Test Shoot 1", "E:/p/witchy1", { cover: "E:/p/witchy1/a.cr3", first_at: Date.UTC(2026, 9, 5, 12) / 1000, photos: 1797, stacks: 156 }),
+          coll("Witchy Vibe with a title long enough that it has to be cut short by an ellipsis rather than wrap", "E:/p/witchy2", { cover: "E:/p/witchy2/a.cr3", first_at: Date.UTC(2026, 6, 4, 12) / 1000, photos: 1, stacks: 1 }),
+          coll("Witchy never opened", "E:/p/witchy3", { cover: null, first_at: null, photos: 0, stacks: 0 }),
+          { kind: "stack", name: "witchy hat", path: "E:/p/witchy1", collection: "E:/p/witchy1", member: "b.cr3", fuzzy: false },
+        ];
+        window.__SL_CANNED.library_describe = { path: "E:/p/witchy1", name: "Witchy Vibe Test Shoot 1", present: true };
+        r.open("witchy");
+        await wait(250);
+        const list = document.getElementById("palette-list");
+        const tiles = () => [...list.querySelectorAll(".palette-row.tile")];
+        const cmds = () => [...list.querySelectorAll(".palette-row.command")];
+        const rect = (el) => el.getBoundingClientRect();
+        ok("witchy shows three collection tiles on the grid", tiles().length === 3 && list.classList.contains("grid") && list.classList.contains("tiled"), `${tiles().length} ${list.className}`);
+        // "witchy" matches no command, so none is drawn: a command's cell is measured as the palette would draw it
+        const colW = parseFloat(getComputedStyle(list).gridTemplateColumns.split(" ")[0]);
+        const cellH = paletteCellHeight(list);
+        const rowGap = parseFloat(getComputedStyle(list).rowGap) || 0;
+        ok("each tile is one grid column wide: as wide as a command's cell", tiles().every((t) => Math.abs(rect(t).width - colW) <= 1.5), `${tiles().map((t) => Math.round(rect(t).width)).join(",")} vs ${Math.round(colW)}`);
+        ok("...and two command rows tall (two rows and the gap between)", tiles().every((t) => Math.abs(rect(t).height - (2 * cellH + rowGap)) <= 1.5), `${tiles().map((t) => Math.round(rect(t).height)).join(",")} vs ${Math.round(2 * cellH + rowGap)}`);
+        ok("...the grid's own numbers (JW's window is 320 x 106 at six across)", colW > 0 && cellH > 0, `${Math.round(colW)} x ${Math.round(2 * cellH + rowGap)}`);
+        const colGap = parseFloat(getComputedStyle(list).columnGap) || 0;
+        ok("the tiles sit on the grid's columns", tiles().every((t) => { const k = (rect(t).left - rect(list).left - parseFloat(getComputedStyle(list).paddingLeft || 0)) / (colW + colGap); return Math.abs(k - Math.round(k)) < 0.05; }), tiles().map((t) => Math.round(rect(t).left)).join(","));
+        const t1 = tiles()[0];
+        ok("a tile has an image, a title, a date and a counts line", !!t1.querySelector("img.pt-img") && /Witchy Vibe Test Shoot 1/.test(t1.querySelector(".pt-title").textContent) && t1.querySelector(".pt-date").textContent === "Oct 5, 2026" && t1.querySelector(".pt-counts").textContent === "1,797 photos \u00b7 156 stacks", t1.textContent);
+        ok("...the image is 3:2 and fills the tile's height", Math.abs(rect(t1.querySelector(".pt-img")).width / rect(t1.querySelector(".pt-img")).height - 1.5) <= 0.05 && Math.abs(rect(t1.querySelector(".pt-img")).height - rect(t1).height) <= 1.5, `${Math.round(rect(t1.querySelector(".pt-img")).width)}x${Math.round(rect(t1.querySelector(".pt-img")).height)} in ${Math.round(rect(t1).height)}`);
+        ok("...and it asks for the cached thumbnail, never a render", /thumb\.localhost/.test(t1.querySelector("img.pt-img").src) && !/rendered/.test(t1.querySelector("img.pt-img").src), t1.querySelector("img.pt-img").src);
+        ok("a count of one reads singular", /1 photo \u00b7 1 stack$/.test(tiles()[1].querySelector(".pt-counts").textContent), tiles()[1].querySelector(".pt-counts").textContent);
+        ok("a collection never opened says so instead of counts", tiles()[2].querySelector(".pt-counts").textContent === "not opened yet" && !tiles()[2].querySelector(".pt-date"), tiles()[2].textContent);
+        ok("a long title is cut with an ellipsis on one line", getComputedStyle(tiles()[1].querySelector(".pt-title")).textOverflow === "ellipsis" && getComputedStyle(tiles()[1].querySelector(".pt-title")).whiteSpace === "nowrap");
+        const overlaps = (t) => {
+          const ls = [...t.querySelectorAll(".pt-title, .pt-date, .pt-counts, .pt-both")].filter((e) => getComputedStyle(e).display !== "none").map(rect);
+          const tr = rect(t.querySelector(".pt-text"));
+          return ls.some((a, i) => ls.some((b, j) => j > i && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)) || ls.some((a) => a.top < tr.top - 1 || a.bottom > tr.bottom + 1);
+        };
+        ok("no two text lines overlap, and every line is inside the tile", tiles().every((t) => !overlaps(t)), tiles().map(overlaps).join(","));
+        ok("a stack row of the same search still takes a whole line of the grid", (() => { const row = r.rows().find((n) => /witchy hat/.test(n.textContent)); return !!row && Math.abs(rect(row).width - rect(list).width) <= 20; })());
+        // too short for three lines: the date and the counts share one
+        list.style.setProperty("--pal-cell-h", "18px");
+        paletteCompactTiles(list);
+        const dbg = tiles().map((t) => `${Math.round(rect(t).height)}:${t.querySelector(".pt-text").scrollHeight}/${t.querySelector(".pt-text").clientHeight}`).join(" ");
+        ok("a tile too short for three lines puts the date and the counts on one, and still does not overlap", tiles().slice(0, 2).every((t) => t.classList.contains("compact")) && tiles().every((t) => !overlaps(t)), `${tiles().map((t) => t.classList.contains("compact")).join(",")} ${tiles().map(overlaps).join(",")} ${dbg}`);
+        r.type("witchy");
+        await wait(250);
+
+        // keys: arrows across and down, Enter opens the collection, unfiltered
+        const sel = () => r.rows().findIndex((n) => n.classList.contains("sel"));
+        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile"));
+        paletteDraw();
+        const first = sel();
+        r.key("ArrowRight");
+        ok("ArrowRight moves from tile to tile", sel() === first + 1 && !!r.rows()[sel()] && r.rows()[sel()].classList.contains("tile"), `${first} -> ${sel()} of ${r.rows().length}`);
+        r.key("ArrowLeft");
+        ok("ArrowLeft goes back", sel() === first);
+        r.key("ArrowDown");
+        ok("ArrowDown goes to what is below it on the screen: the next line, not the next place in the list", rect(r.rows()[sel()]).top >= rect(r.rows()[first]).bottom - 1 && sel() !== first, `${first} -> ${sel()}`);
+        r.key("ArrowUp");
+        ok("ArrowUp comes back to the tile", sel() === first, `${first} -> ${sel()}`);
+        ok("the selected tile has the same highlight as a selected command", getComputedStyle(r.rows()[sel()]).backgroundColor === (() => { const c = document.createElement("div"); c.className = "palette-row command sel"; list.appendChild(c); const b = getComputedStyle(c).backgroundColor; c.remove(); return b; })());
+        entered.length = 0;
+        r.key("Enter");
+        await wait(50);
+        ok("Enter on a tile opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/witchy1" && entered[0][1] === undefined, JSON.stringify(entered));
+        ok("a click on a tile does the same", (() => { r.open("witchy"); return true; })());
+        await wait(250);
+        entered.length = 0;
+        tiles()[1].click();
+        await wait(50);
+        const described = window.__SL_CALLS.filter((x) => x.cmd === "library_describe").map((x) => x.args.path);
+        ok("...the tile clicked (the canned describe answers with one collection, so the request names which)", entered.length === 1 && described[described.length - 1] === "E:/p/witchy2", JSON.stringify([entered, described.slice(-2)]));
+        // a stack row still opens its stack
+        r.open("witchy");
+        await wait(250);
+        palette.sel = r.rows().findIndex((n) => /witchy hat/.test(n.textContent));
+        paletteDraw();
+        entered.length = 0;
+        r.key("Enter");
+        await wait(50);
+        ok("a stack row of the search still opens its stack", entered.length === 1 && entered[0][1] === "b.cr3", JSON.stringify(entered));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette collection tiles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #697: a loose (typo) hit is marked and listed below the exact ones; the pause is short ---
@@ -12055,6 +12193,116 @@
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a library walk's notice (#324) ---
+    try {
+      const hint = () => document.querySelector(".key-hint")?.textContent || "";
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 92, cancelled: false }, origin: "backend" });
+      await wait(30);
+      ok("a walk that found collections says how many, and where", hint() === "Found 92 collections in E:\\Photography", hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 0, cancelled: false }, origin: "backend" });
+      await wait(30);
+      ok("...and one that found none says nothing", hint() === "", hint());
+      window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "E:\\Photography", count: 1, cancelled: true }, origin: "backend" });
+      await wait(30);
+      ok("...a cancelled one says it stopped", hint() === "Stopped after finding 1 collection in E:\\Photography", hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+    } catch (e) {
+      results.push({ name: "library walk notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- cropped thumbnails keep the eyes in (#758) ---
+    try {
+      const inWindow = (pos, axis, win, a, b) => {
+        const start = (axis === "y" ? pos.y : pos.x) / 100 * (1 - win);
+        return a >= start - 1e-6 && b <= start + win + 1e-6;
+      };
+      // a standing portrait (2:3) in a wide card (2.4:1): only 28% of its height shows
+      const win = (2 / 3) / 2.4;
+      const face = { eyes: [[0.46, 0.13], [0.54, 0.13]], faces: [[0.4, 0.08, 0.6, 0.2]], persons: [[0.3, 0.05, 0.7, 0.95]] };
+      const p1 = cropFocus(face, 2 / 3, 2.4);
+      ok("a portrait cover in a wide card: the eyes and the face are inside the window", !!p1 && p1.x === 50 && inWindow(p1, "y", win, 0.08, 0.2), JSON.stringify(p1));
+      const heads = cropFocus({ eyes: [], faces: [], persons: [[0.1, 0.3, 0.4, 0.95], [0.5, 0.32, 0.9, 0.97]] }, 2 / 3, 2.4);
+      ok("a cover with only person boxes keeps the tops of the boxes inside the window", !!heads && inWindow(heads, "y", win, 0.3, 0.32), JSON.stringify(heads));
+      ok("a photo with nothing stored is cropped as before (no position)", cropFocus(null, 2 / 3, 2.4) === null && cropFocus({ eyes: [], faces: [], persons: [] }, 2 / 3, 2.4) === null);
+      ok("the same inputs give the same window", JSON.stringify(cropFocus(face, 2 / 3, 2.4)) === JSON.stringify(cropFocus(face, 2 / 3, 2.4)));
+      ok("a picture the box does not crop needs no position", cropFocus(face, 1.5, 1.5) === null);
+      // landscape in a tall card: the sides are cut and a face at the right edge is kept
+      const side = cropFocus({ eyes: [[0.88, 0.4]], faces: [[0.82, 0.3, 0.95, 0.5]], persons: [] }, 1.5, 0.8);
+      ok("a landscape cover in a tall card slides sideways to the face", !!side && side.y === 50 && side.x > 50 && inWindow(side, "x", 0.8 / 1.5, 0.82, 0.95), JSON.stringify(side));
+      // two faces that cannot both fit: the larger comes first
+      const crowd = cropFocus({ eyes: [], faces: [[0.05, 0.3, 0.3, 0.7], [0.8, 0.3, 0.85, 0.4]], persons: [] }, 1.5, 0.8);
+      ok("when the faces do not all fit, the largest is kept", !!crowd && inWindow(crowd, "x", 0.8 / 1.5, 0.05, 0.3), JSON.stringify(crowd));
+      // the page: a thumbnail whose photo has stored hints gets its object-position when they arrive
+      const path = "e:/crop/camille1.cr3";
+      window.__SL_CANNED.crop_hints = { [pathKey(path)]: face };
+      const img = document.createElement("img");
+      Object.defineProperty(img, "naturalWidth", { value: 400 });
+      Object.defineProperty(img, "naturalHeight", { value: 600 });
+      img.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      img.src = thumbSrc(path, 320);
+      document.body.append(img);
+      ok("an image added outside the watched views (the body) is not tracked", !cropImgs.has(img));
+      trackCropImg(img);
+      await wait(400);
+      const set = img.style.objectPosition;
+      ok("a thumbnail in the page is placed from the stored hints", /^50% (\d+(\.\d+)?)%$/.test(set) && parseFloat(set.split(" ")[1]) < 20, set);
+      const none = document.createElement("img");
+      Object.defineProperty(none, "naturalWidth", { value: 400 });
+      Object.defineProperty(none, "naturalHeight", { value: 600 });
+      none.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      none.src = thumbSrc("e:/crop/nobody.cr3", 320);
+      document.body.append(none);
+      trackCropImg(none);
+      await wait(400);
+      ok("...and a portrait with nothing stored takes its upper part (50% 25%) in a wider box", /^50(\.0)?% 25(\.0)?%$/.test(none.style.objectPosition), none.style.objectPosition);
+      ok("the fallback: a portrait in a wider or square box 50% 25%, a landscape or a box that does not crop stays centred", JSON.stringify(cropFallback(2 / 3, 2.4)) === JSON.stringify({ x: 50, y: 25 }) && JSON.stringify(cropFallback(2 / 3, 1)) === JSON.stringify({ x: 50, y: 25 }) && cropFallback(1.5, 2.4) === null && cropFallback(1.5, 0.8) === null && cropFallback(2 / 3, 0.5) === null);
+      const land = document.createElement("img");
+      Object.defineProperty(land, "naturalWidth", { value: 600 });
+      Object.defineProperty(land, "naturalHeight", { value: 400 });
+      land.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      land.src = thumbSrc("e:/crop/landscape-nobody.cr3", 320);
+      document.body.append(land);
+      trackCropImg(land);
+      await wait(400);
+      ok("...and a landscape with nothing stored stays centred", land.style.objectPosition === "", land.style.objectPosition);
+      land.remove();
+      // hidden until the hints arrive, never longer than 150 ms, and a path already asked is not asked again
+      const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "crop_hints").length;
+      const before = asks();
+      const again = document.createElement("img");
+      Object.defineProperty(again, "naturalWidth", { value: 400 });
+      Object.defineProperty(again, "naturalHeight", { value: 600 });
+      again.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      again.src = thumbSrc(path, 640); // the same photo, another size
+      document.body.append(again);
+      trackCropImg(again);
+      await wait(20);
+      ok("a thumbnail of a photo already hinted is placed at once and not held back", !again.classList.contains("crop-wait") && again.style.objectPosition !== "", `${again.className} ${again.style.objectPosition}`);
+      ok("...and the backend is not asked for it a second time", asks() === before, `${before} -> ${asks()}`);
+      again.remove();
+      const slow = document.createElement("img");
+      Object.defineProperty(slow, "naturalWidth", { value: 400 });
+      Object.defineProperty(slow, "naturalHeight", { value: 600 });
+      slow.style.cssText = "position:fixed;left:0;top:0;width:240px;height:100px;object-fit:cover;";
+      window.__SL_CROP_DELAY = 600; // the backend answers late
+      slow.src = thumbSrc("e:/crop/slowpoke.cr3", 320);
+      document.body.append(slow);
+      trackCropImg(slow);
+      await wait(30);
+      ok("a thumbnail whose hints are not in yet is hidden", slow.classList.contains("crop-wait"));
+      await wait(250);
+      ok("...and is shown after 150 ms at the latest, whatever the backend does", !slow.classList.contains("crop-wait"));
+      window.__SL_CROP_DELAY = 0;
+      slow.remove();
+      img.remove();
+      none.remove();
+      window.__SL_CANNED.crop_hints = {};
+    } catch (e) {
+      results.push({ name: "face-aware crops (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the search of the open collection also matches tags, the analysis's and the user's (#691) ---
     try {
       const r = paletteRig();
@@ -12098,6 +12346,34 @@
       }
     } catch (e) {
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the view-state core is loaded (VS1, #766): the same files the node tests run ---
+    section("view-state core", () => {
+      ok("SLState is on the page with its table, reconcile and store", !!window.SLState && typeof SLState.createStore === "function" && typeof SLState.reconcile === "function" && SLState.types().length >= 10, String(window.SLState && SLState.types && SLState.types().length));
+      const st = SLState.createStore({ schedule: () => {}, now: () => 0 });
+      st.dispatch({ type: "library.size.set", size: "l" });
+      ok("a dispatch changes the view and leaves the data object alone", st.getState().view.library.size === "l" && st.getState().data === st.drawn().data);
+    });
+
+    // --- /caption: a caption by the palette (#529) ---
+    try {
+      const r3 = paletteRig();
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k3");
+        const plan = (t) => paletteCompute(t).plan;
+        const p1 = plan("caption . misty morning");
+        ok("/caption . <text> captions the selection, the text verbatim", p1.topic === "photo.caption.set" && !!p1.payload && p1.payload.caption === "misty morning" && p1.payload.paths.length > 0, JSON.stringify(p1));
+        const p2 = plan("caption .");
+        ok("/caption . with no text clears the caption", p2.topic === "photo.caption.set" && p2.payload && p2.payload.caption === null, JSON.stringify(p2));
+        selectedGroupings.clear();
+        ok("/caption with nothing selected is refused and sends nothing", /nothing is selected/.test(plan("caption . misty").error || "") && !plan("caption . misty").payload);
+      } finally {
+        r3.done();
+      }
+    } catch (e) {
+      results.push({ name: "caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a word that is no command searches (#695); the wider search says it is pending (#696) ---

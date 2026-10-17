@@ -819,6 +819,16 @@ fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::
     out
 }
 
+/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
+/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
+#[tauri::command(async)]
+fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
+    paths
+        .into_iter()
+        .filter_map(|p| storylight_library::crop_hints(&p).map(|h| (storylight_catalog::pathkey::canon(&p), h)))
+        .collect()
+}
+
 /// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
 #[tauri::command(async)]
 fn tag_vocabulary() -> Vec<String> {
@@ -2580,6 +2590,7 @@ fn main() {
             photo_caption_get,
             tag_vocabulary,
             frames_tags,
+            crop_hints,
             wb_sample,
             winnow_points,
             develop_peek,
@@ -2613,6 +2624,7 @@ fn main() {
             bus_bridge::bus_request,
             timing::timing_report,
             timing::dev_timings,
+            timing::dev_queues,
             timing::dev_timings_clear,
             timing::dev_timings_export,
             ingest_cmds::ingest_devices,
@@ -2727,6 +2739,10 @@ fn main() {
                 if n > 0 {
                     applog::warn("sys", &format!("exit dropped {n} queued move(s) to a new collection that had not started"));
                 }
+            }
+            // The log has its own writer thread (#761): let it finish what was logged before the process ends.
+            if let tauri::RunEvent::Exit = event {
+                applog::flush(std::time::Duration::from_millis(1500));
             }
             // Flush pending sidecars and take the catalog backup on a clean exit. The work starts at
             // `ExitRequested`, not `Exit`: the single-instance plugin releases its lock when it sees `Exit`, and a

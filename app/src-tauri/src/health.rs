@@ -77,10 +77,14 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             || bus_now.slow_requests > last_bus.slow_requests
         {
             let (topic, ms) = bus_now.last_slow.clone().unwrap_or_default();
+            // WHO was slow, not only on which topic (#761 A3): the latest, and the worst few by their count
+            let by = bus_now.last_slow_subscriber.as_deref().map(|n| format!(" in {n}")).unwrap_or_default();
+            let top: Vec<String> = bus_now.slow_subscribers.iter().take(3).map(|(n, c, w)| format!("{n} x{c} worst {w} ms")).collect();
+            let who = if top.is_empty() { String::new() } else { format!("; by subscriber: {}", top.join(", ")) };
             crate::applog::warn(
                 "bus",
                 &format!(
-                    "dropped {} (+{}), slow subscribers {} (+{}), slow requests {} (+{}); last slow: {topic} {ms} ms",
+                    "dropped {} (+{}), slow subscribers {} (+{}), slow requests {} (+{}); last slow: {topic} {ms} ms{by}{who}",
                     bus_now.dropped,
                     bus_now.dropped - last_bus.dropped,
                     bus_now.slow_callbacks,
@@ -92,6 +96,9 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             crate::bus_bridge::publish("bus/warning", serde_json::to_value(&bus_now).unwrap_or_default());
             last_bus = bus_now;
         }
+
+        // How long the lines were since the last tick (peaks), for the Efficiency tab's "Waiting in line" panel (#765).
+        crate::timing::queues(storylight_bus::timing::now(), storylight_bus::bus().queue_depths(true));
 
         let health = mon.sample();
         let band = health.low_score().band();

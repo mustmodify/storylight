@@ -1,0 +1,154 @@
+"use strict";
+// The cases for every transformation in ui/state/transforms.js, and for reconcile and sequences (run.js runs them).
+//
+// A transformation case says: from this state, with these args, the result is this. `touches` lists the top-level slices
+// the transformation may replace (e.g. "view.library", "data.photos"); every other slice must come back as the very same object.
+// Every case runs on deep-frozen input, so a transformation that mutates its input throws.
+//
+// A registered type with no case here fails the run (run.js), so adding a transformation means adding its case.
+
+const S = require("../../ui/state/transforms.js");
+require("../../ui/state/reconcile.js");
+require("../../ui/state/state.js");
+
+// ---- builders ------------------------------------------------------------------------------------------------------
+const clone = (x) => JSON.parse(JSON.stringify(x));
+/// A state from the initial one with some changes: build(({ view, data }) => { view.library.level = 2; ... }).
+const state = (build) => {
+  const s = clone(S.initial());
+  if (build) build(s);
+  return s;
+};
+const stack = (key, photos, extra) => Object.assign({ key, photos, name: null, cover: null }, extra);
+/// Two collections' worth of stacks: a (a1 a2 a3), b (b1 b2), c (c1).
+const withStacks = (s) => {
+  s.data.stacks = { a: stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"]), b: stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3"]), c: stack("c", ["e:/x/c1.cr3"]) };
+  s.data.order = { u1: ["a", "b", "c"] };
+  s.view.library.collection = "u1";
+};
+
+const eq = (a, b, msg) => {
+  const x = JSON.stringify(a);
+  const y = JSON.stringify(b);
+  if (x !== y) throw new Error(`${msg || "not equal"}: got ${x}, wanted ${y}`);
+};
+const is = (cond, msg) => {
+  if (!cond) throw new Error(msg || "check failed");
+};
+
+// ---- one case (or more) per transformation ----------------------------------------------------------------------------
+const cases = [
+  { type: "library.stack.open", name: "opens the stack at level 2 with the cursor on its first photo", before: state(withStacks), args: { key: "b" },
+    touches: ["view.library"], expect: (o) => { eq([o.view.library.stack, o.view.library.level, o.view.library.photo], ["b", 2, "e:/x/b1.cr3"]); } },
+  { type: "library.stack.open", name: "at level 3 it stays 3 (preview-view follows the stack) and lands on the named photo", before: state((s) => { withStacks(s); s.view.library.level = 3; s.view.library.stack = "a"; }),
+    args: { key: "b", photo: "e:/x/b2.cr3" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.stack, o.view.library.level, o.view.library.photo], ["b", 3, "e:/x/b2.cr3"]); } },
+  { type: "library.stack.close", name: "closing goes back to level 1 and keeps the cursor", before: state((s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a2.cr3"; }),
+    args: {}, touches: ["view.library"], expect: (o) => { eq([o.view.library.stack, o.view.library.level, o.view.library.photo], [null, 1, "e:/x/a2.cr3"]); } },
+  { type: "library.stack.close", name: "closing with nothing open changes nothing", before: state(withStacks), args: {}, touches: [], expect: (o, b) => { is(o.view === b.view, "the view object itself comes back"); } },
+  { type: "library.level.set", name: "level 1 drops the open stack", before: state((s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; }), args: { level: 1 },
+    touches: ["view.library"], expect: (o) => { eq([o.view.library.level, o.view.library.stack], [1, null]); } },
+  { type: "library.level.set", name: "level 3 keeps the open stack", before: state((s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; }), args: { level: 3 },
+    touches: ["view.library"], expect: (o) => { eq([o.view.library.level, o.view.library.stack], [3, "a"]); } },
+  { type: "library.level.set", name: "a level that is not 1, 2 or 3 is refused", before: state(), args: { level: 4 }, touches: [], throws: /level 4/ },
+  { type: "library.collection.open", name: "another collection starts at the grid with nothing selected", before: state((s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.selection.stacks = ["a"]; }),
+    args: { uuid: "u2" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.collection, o.view.library.level, o.view.library.stack, o.view.library.selection.stacks], ["u2", 1, null, []]); } },
+  { type: "library.collection.open", name: "the same collection changes nothing", before: state(withStacks), args: { uuid: "u1" }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
+  { type: "library.photo.move", name: "moves the cursor", before: state(withStacks), args: { path: "e:/x/b2.cr3" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.photo, "e:/x/b2.cr3"); } },
+  { type: "library.select", name: "selects stacks and sets the anchor, leaving photos alone", before: state((s) => { withStacks(s); s.view.library.selection.photos = ["e:/x/a1.cr3"]; }),
+    args: { stacks: ["a", "b"], anchor: "a" }, touches: ["view.library"],
+    expect: (o, b) => { eq([o.view.library.selection.stacks, o.view.library.selection.anchor], [["a", "b"], "a"]); is(o.view.library.selection.photos === b.view.library.selection.photos, "photos keep their identity"); } },
+  { type: "library.select", name: "selecting what is already selected changes nothing", before: state((s) => { withStacks(s); s.view.library.selection.stacks = ["a"]; }), args: { stacks: ["a"] }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
+  { type: "library.size.set", name: "sets the size", before: state(), args: { size: "l" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.size, "l"); } },
+  { type: "library.flagFilter.set", name: "sets the filter", before: state(), args: { filter: "p" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.flagFilter, "p"); } },
+  { type: "library.sort.set", name: "sets one sort and keeps the other", before: state(), args: { which: "stack", key: "name" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.sort, { collection: "time", stack: "name" }); } },
+  { type: "palette.open", name: "opens with an empty line", before: state(), args: {}, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.open, o.view.palette.query], [true, ""]); } },
+  { type: "palette.close", name: "closes", before: state((s) => { s.view.palette.open = true; }), args: {}, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.open, false); } },
+  { type: "palette.query.set", name: "typing sets the line and resets the highlight", before: state((s) => { s.view.palette.sel = 3; }), args: { query: "wi" }, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.query, o.view.palette.sel], ["wi", 0]); } },
+  { type: "palette.expand", name: "expands a group once", before: state(), args: { id: "commands" }, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.expanded, ["commands"]); } },
+  { type: "palette.expand", name: "expanding an expanded group changes nothing", before: state((s) => { s.view.palette.expanded = ["commands"]; }), args: { id: "commands" }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
+  { type: "fact/stacks.loaded", name: "loads a collection's stacks and their order", before: state(), args: { collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3"]), stack("b", ["e:/x/b1.cr3"])] },
+    touches: ["data.stacks", "data.order"], expect: (o) => { eq(Object.keys(o.data.stacks), ["a", "b"]); eq(o.data.order.u1, ["a", "b"]); } },
+  { type: "fact/stacks.loaded", name: "loading again replaces that collection's stacks and leaves another collection's alone", before: state((s) => { withStacks(s); s.data.stacks.z = stack("z", ["e:/y/z1.cr3"]); s.data.order.u2 = ["z"]; }),
+    args: { collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3"])] }, touches: ["data.stacks", "data.order"],
+    expect: (o) => { eq(Object.keys(o.data.stacks).sort(), ["a", "z"]); eq(o.data.order, { u1: ["a"], u2: ["z"] }); } },
+  { type: "fact/photo.flag.changed", name: "sets a flag", before: state(), args: { changes: [{ path: "E:/x/A1.cr3", after: 1 }] }, touches: ["data.photos"], expect: (o) => { eq(o.data.photos["e:/x/a1.cr3"].flag, 1); } },
+  { type: "fact/photo.flag.changed", name: "a change to the flag the mirror already holds is not a change", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; }),
+    args: { changes: [{ path: "e:/x/a1.cr3", after: 1 }] }, touches: [], expect: (o, b) => { is(o.data === b.data, "the data object itself comes back"); } },
+  { type: "request/photo.flag.set", name: "applies the flag at once and remembers what it was", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: -1, label: "red" }; }),
+    args: { id: "r1", paths: ["e:/x/a1.cr3", "e:/x/a2.cr3"], flag: 1 }, touches: ["data.photos", "data.pending"],
+    expect: (o) => { eq([o.data.photos["e:/x/a1.cr3"].flag, o.data.photos["e:/x/a1.cr3"].label, o.data.photos["e:/x/a2.cr3"].flag], [1, "red", 1]); eq(o.data.pending.r1.before, { "e:/x/a1.cr3": -1, "e:/x/a2.cr3": 0 }); } },
+  { type: "request/confirmed", name: "forgets the pending change and keeps the flags", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": 0 } }; }),
+    args: { id: "r1" }, touches: ["data.pending"], expect: (o) => { eq(o.data.pending, {}); eq(o.data.photos["e:/x/a1.cr3"].flag, 1); } },
+  { type: "request/confirmed", name: "confirming an unknown or confirmed request changes nothing", before: state(), args: { id: "r9" }, touches: [], expect: (o, b) => { is(o.data === b.data); } },
+  { type: "request/refused", name: "puts the flags back as they were", before: state((s) => { s.data.photos["e:/x/a1.cr3"] = { flag: 1 }; s.data.pending.r1 = { paths: ["e:/x/a1.cr3"], before: { "e:/x/a1.cr3": -1 } }; }),
+    args: { id: "r1" }, touches: ["data.photos", "data.pending"], expect: (o) => { eq(o.data.photos["e:/x/a1.cr3"].flag, -1); eq(o.data.pending, {}); } },
+];
+
+// ---- reconcile: each rule on its own ------------------------------------------------------------------------------------
+const reconcileCases = [
+  { name: "nothing structural changed: the view comes back as it is", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a1.cr3"; },
+    change: () => {}, expect: (o, b) => { is(o === b.view); } },
+  { name: "the open stack is removed: the stack that now holds the cursor's photo opens", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a2.cr3"; },
+    change: (d) => { // a merged into b: a is gone and b holds a2
+      d.stacks = { b: stack("b", ["e:/x/b1.cr3", "e:/x/a2.cr3", "e:/x/b2.cr3"]), c: d.stacks.c, }; d.order = { u1: ["b", "c"] }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], ["b", 2, "e:/x/a2.cr3"]); } },
+  { name: "the open stack and its photos are all gone: back to the grid", build: (s) => { withStacks(s); s.view.library.level = 3; s.view.library.stack = "c"; s.view.library.photo = "e:/x/c1.cr3"; },
+    change: (d) => { d.stacks = { a: d.stacks.a, b: d.stacks.b }; d.order = { u1: ["a", "b"] }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], [null, 1, null]); } },
+  { name: "the cursor's photo is removed: it moves to the next photo of its stack", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a2.cr3"; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { a: stack("a", ["e:/x/a1.cr3", "e:/x/a3.cr3"]) }); },
+    expect: (o) => { eq([o.library.stack, o.library.photo], ["a", "e:/x/a3.cr3"]); } },
+  { name: "the last photo is removed: the cursor goes to the previous one", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a3.cr3"; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { a: stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3"]) }); },
+    expect: (o) => { eq(o.library.photo, "e:/x/a2.cr3"); } },
+  { name: "selection members that are gone are dropped, the rest kept", build: (s) => { withStacks(s); s.view.library.selection = { stacks: ["a", "c"], photos: ["e:/x/b1.cr3", "e:/x/a1.cr3"], anchor: "a" }; },
+    change: (d) => { d.stacks = { a: d.stacks.a, b: stack("b", ["e:/x/b2.cr3"]) }; d.order = { u1: ["a", "b"] }; },
+    expect: (o) => { eq([o.library.selection.stacks, o.library.selection.photos], [["a"], ["e:/x/a1.cr3"]]); } },
+  { name: "an undo that brings a stack back: the view that was fixed up stays valid, and a stack that is back is not forced open", build: (s) => { withStacks(s); s.view.library.level = 1; s.view.library.stack = null; },
+    change: (d) => { d.stacks = Object.assign({}, d.stacks, { z: stack("z", ["e:/x/z1.cr3"]) }); }, expect: (o, b) => { is(o === b.view, "nothing to fix"); } },
+];
+
+// ---- sequences: a list of actions, the final state checked --------------------------------------------------------------
+const sequences = [
+  { name: "20 picks, then 10 undo facts: the flags end as the undone state and nothing else moves",
+    steps: () => {
+      const paths = Array.from({ length: 20 }, (_, i) => `e:/x/p${i}.cr3`);
+      const steps = [{ type: "fact/stacks.loaded", collection: "u1", stacks: [stack("a", paths)] }, { type: "library.stack.open", key: "a" }];
+      paths.forEach((p, i) => steps.push({ type: "request/photo.flag.set", id: `r${i}`, paths: [p], flag: 1 }));
+      paths.forEach((p, i) => steps.push({ type: "request/confirmed", id: `r${i}` }));
+      // an undo comes back as facts, the last pick first
+      for (let i = 19; i >= 10; i--) steps.push({ type: "fact/photo.flag.changed", changes: [{ path: paths[i], after: 0 }] });
+      return steps;
+    },
+    expect: (s) => {
+      const flags = Array.from({ length: 20 }, (_, i) => (s.data.photos[`e:/x/p${i}.cr3`] || {}).flag || 0);
+      eq(flags, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      eq(s.data.pending, {});
+      eq([s.view.library.stack, s.view.library.level], ["a", 2]);
+    } },
+  { name: "a refused pick among confirmed ones rolls back only itself",
+    steps: () => [
+      { type: "request/photo.flag.set", id: "r1", paths: ["e:/x/a1.cr3"], flag: 1 },
+      { type: "request/photo.flag.set", id: "r2", paths: ["e:/x/a2.cr3"], flag: 1 },
+      { type: "request/confirmed", id: "r1" },
+      { type: "request/refused", id: "r2" },
+    ],
+    expect: (s) => { eq([s.data.photos["e:/x/a1.cr3"].flag, s.data.photos["e:/x/a2.cr3"].flag], [1, 0]); eq(s.data.pending, {}); } },
+  { name: "the fact that arrives before the confirmation leaves a confirmed request idempotent",
+    steps: () => [
+      { type: "request/photo.flag.set", id: "r1", paths: ["e:/x/a1.cr3"], flag: 1 },
+      { type: "fact/photo.flag.changed", changes: [{ path: "e:/x/a1.cr3", after: 1 }] },
+      { type: "request/confirmed", id: "r1" },
+      { type: "request/confirmed", id: "r1" },
+    ],
+    expect: (s) => { eq(s.data.photos["e:/x/a1.cr3"].flag, 1); eq(s.data.pending, {}); } },
+  { name: "a merge while a stack is open lands on the stack that holds the cursor (reconcile through dispatch)",
+    steps: () => [
+      { type: "fact/stacks.loaded", collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3"]), stack("b", ["e:/x/b1.cr3"])] },
+      { type: "library.stack.open", key: "a", photo: "e:/x/a2.cr3" },
+      { type: "fact/stacks.loaded", collection: "u1", stacks: [stack("b", ["e:/x/b1.cr3", "e:/x/a1.cr3", "e:/x/a2.cr3"])] },
+    ],
+    expect: (s) => { eq([s.view.library.stack, s.view.library.level, s.view.library.photo], ["b", 2, "e:/x/a2.cr3"]); } },
+];
+
+module.exports = { cases, reconcileCases, sequences, clone, state, eq, is, stack, withStacks };
