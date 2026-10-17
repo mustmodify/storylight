@@ -4816,6 +4816,58 @@
     }
   });
 
+  // --- a grid card's flag mark is the badge at the top right (#752) ---------------------------------------
+  // JW, 2026-10-11: "I'm confused about why the X changes from left to right here. I see it's one image vs a stack, that doesn't seem
+  // super important? Also let's make the background red and the foreground white or something for additional contrast... hard to see."
+  section("a card's flag mark is the top-right badge", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, wasActive: views.library.classList.contains("active") };
+    const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+    const rgb = (c) => { const v = (c.match(/[\d.]+/g) || []).slice(0, 3).map(Number); return /^color\(srgb/.test(c) ? v.map((x) => Math.round(x * 255)) : v; }; // color-mix serializes as color(srgb r g b), 0 to 1
+    const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [mk("rs", ["rs1"]), mk("rr", ["rr1", "rr2"]), mk("ps", ["ps1"]), mk("us", ["us1"]), mk("mx", ["mx1", "mx2", "mx3"])];
+      flagMap = {};
+      flagMap[pathKey("E:/x/rs1.cr3")] = -1;
+      flagMap[pathKey("E:/x/rr1.cr3")] = -1;
+      flagMap[pathKey("E:/x/rr2.cr3")] = -1;
+      flagMap[pathKey("E:/x/ps1.cr3")] = 1;
+      flagMap[pathKey("E:/x/mx1.cr3")] = 1;
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      paintGridFlags();
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const badge = (k) => card(k).querySelector(".stack > .count");
+      const off = (k) => { const b = badge(k).getBoundingClientRect(), st = card(k).querySelector(".stack").getBoundingClientRect(); return b.right - st.right; };
+      ok("a rejected single and an all-rejected stack both show the badge", !!badge("rs") && !!badge("rr") && badge("rs").textContent === "\u2715" && badge("rr").textContent === "\u2715");
+      ok("...both at the top right, the same place (right edges within 2 px of each other and of the card's own badge spot)", Math.abs(off("rs") - off("rr")) <= 2 && Math.abs(off("rs") - off("mx")) <= 2 && off("rs") > 0, `${off("rs")} ${off("rr")} ${off("mx")}`);
+      const rj = getComputedStyle(badge("rs"));
+      const rjc = rgb(rj.backgroundColor), rjf = rgb(rj.color);
+      ok("...a white glyph on red", rjf.join() === "255,255,255" && rjc[0] > 120 && rjc[0] > 1.8 * rjc[1] && rjc[0] > 1.8 * rjc[2], `${rj.color} on ${rj.backgroundColor}`);
+      ok("...with a contrast of at least 4.5:1", contrast(rjf, rjc) >= 4.5, contrast(rjf, rjc).toFixed(2));
+      ok("an all-rejected stack looks the same as a rejected single", getComputedStyle(badge("rr")).backgroundColor === rj.backgroundColor && getComputedStyle(badge("rr")).color === rj.color);
+      ok("a picked single shows a green flag badge at the top right", badge("ps") && badge("ps").textContent === "\u2691" && badge("ps").classList.contains("done") && rgb(getComputedStyle(badge("ps")).backgroundColor)[1] > rgb(getComputedStyle(badge("ps")).backgroundColor)[0] && Math.abs(off("ps") - off("rs")) <= 2);
+      ok("an unflagged single has no badge", !badge("us"));
+      ok("a stack with some flagged keeps its count badge", badge("mx") && /unflagged/.test(badge("mx").textContent));
+      ok("no flag mark sits top-left on any card: no old chip, and every badge is in the right half", !body.querySelector(".stack-flags") && [...body.querySelectorAll(".stack > .count")].every((b) => { const r = b.getBoundingClientRect(), st = b.parentElement.getBoundingClientRect(); return (r.left + r.right) / 2 > st.left + st.width / 2; }));
+      // a flag changes: the mark follows, in place
+      flagMap[pathKey("E:/x/us1.cr3")] = -1;
+      paintGridFlags();
+      ok("flagging a single rejected puts the red cross at the top right at once", badge("us") && badge("us").textContent === "\u2715" && Math.abs(off("us") - off("rs")) <= 2);
+      delete flagMap[pathKey("E:/x/us1.cr3")];
+      paintGridFlags();
+      ok("...and clearing it takes it away", !badge("us"));
+      ok("a single that gains a frame in a scan is rebuilt with a stack badge, not left wearing its flag", updateStackCountInPlace(card("rs"), { ...groupings[0], count: 2 }) === false);
+    } finally {
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; flagMap = saved.flagMap;
+      views.library.classList.toggle("active", saved.wasActive);
+    }
+  });
+
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
