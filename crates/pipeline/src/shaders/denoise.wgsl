@@ -53,6 +53,11 @@ const FLOOR = 0.002;
 // strength still holds at ISO 3200.
 const GRAIN = 0.03;
 
+// EXPERIMENT (#78): a multiplier on GRAIN, from the uniform; 0 means 1.
+fn grain_scale() -> f32 {
+    return select(1.0, np.site.y, np.site.y > 0.0);
+}
+
 fn at(p: vec2<i32>) -> vec3<f32> {
     let q = clamp(p, vec2<i32>(0), vec2<i32>(np.dims.xy) - vec2<i32>(1));
     return textureLoad(src, q, 0).rgb;
@@ -82,7 +87,7 @@ fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, apart: f32) -> vec3<f32>
     let tol = 0.5;
     let site = np.site.x;
     let step = max(i32(round(apart / site)), 1);
-    let grain = 2.0 * GRAIN / site;
+    let grain = 2.0 * GRAIN * grain_scale() / site;
     var csum = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var j = -2; j <= 2; j = j + 1) {
@@ -116,7 +121,7 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         // In photosites: a texel holding `site` of them is that much farther
         // away, and carries 1/site of a photosite's grain.
         let site = np.site.x;
-        let sigma = lum_amt * GRAIN / site;
+        let sigma = lum_amt * GRAIN * grain_scale() / site;
         var sum = 0.0;
         var wsum = 0.0;
         for (var j = -2; j <= 2; j = j + 1) {

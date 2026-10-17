@@ -18,6 +18,7 @@ pub mod lens;
 pub mod lensfun;
 pub mod look;
 pub mod masks;
+pub mod noise;
 pub mod rcd;
 mod cancel;
 pub mod rawread;
@@ -982,6 +983,9 @@ const COLOR_NR_MIX: f32 = 4.0;
 /// against Lightroom's 40 on edge crispness and on grain together.
 const SHARPEN_GAIN: f32 = 5.5;
 
+/// EXPERIMENT (#78): the multiplier on the shader's GRAIN, as f32 bits; 0 means 1.
+static EXPERIMENT_GRAIN_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Uniform for the noise-reduction pass — must match `DenoiseParams` in
 /// denoise.wgsl.
 #[repr(C)]
@@ -1081,7 +1085,7 @@ impl DenoisePass {
 
     fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4], site: f32) {
         let (w, h) = (src.width(), src.height());
-        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0], site: [site, 0.0, 0.0, 0.0] };
+        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0], site: [site, f32::from_bits(EXPERIMENT_GRAIN_SCALE.load(std::sync::atomic::Ordering::Relaxed)), 0.0, 0.0] };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&u));
         // Level 0 of each: a storage binding can't span several mips, and the
         // working image's copy has a chain (rebuilt after this pass).
@@ -5898,8 +5902,9 @@ mod tests {
         let (lw, lh) = (lr.width() as usize, lr.height() as usize);
         let lr: Vec<[f32; 3]> = lr.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
 
-        // The middle 2400×2400 photosites of the sensor.
-        let size = 2400u32;
+        // The middle 2400×2400 photosites of the sensor (STORYLIGHT_WINDOW=<n> for a smaller square: an export with
+        // lens correction on is scaled a little, and a smaller window sits closer to the centre where it matters least).
+        let size = std::env::var("STORYLIGHT_WINDOW").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(2400);
         let (ew, eh) = (d.w * 2, d.h * 2);
         let rect = [(ew - size) / 2, (eh - size) / 2, size, size];
         let window = run_gpu_pass(
@@ -5938,12 +5943,38 @@ mod tests {
         eprintln!("window found in the export at ({x}, {y}) of {lw}x{lh}");
         let lr_crop: Vec<[f32; 3]> = (0..s).flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| lr[(y + j) * lw + x + i]).collect();
 
-        let (flat, textured) = masks(&lr_crop, s);
+        // STORYLIGHT_LR_MASK=<export>: the flat and textured areas come from this export (a scene's Lum 0 one) instead of the
+        // compared one, so every export of a scene is measured on the same pixels (#78). Its window is found the same way, and
+        // both positions are printed: they should be the same.
+        let mask_crop = match std::env::var("STORYLIGHT_LR_MASK") {
+            Ok(path) => {
+                let m = image::open(&path).expect("open the mask export").into_rgb8();
+                let (mw, mh) = (m.width() as usize, m.height() as usize);
+                let m: Vec<[f32; 3]> = m.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
+                let (mx, my) = locate(&base, s, &m, mw, mh);
+                eprintln!("window found in the mask export at ({mx}, {my}); {}", if (mx, my) == (x, y) { "the same place" } else { "NOT the same place: do not trust this run" });
+                (0..s).flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| m[(my + j) * mw + mx + i]).collect()
+            }
+            Err(_) => lr_crop.clone(),
+        };
+        let (flat, textured) = masks(&mask_crop, s);
         let report = |name: &str, img: &[[f32; 3]]| {
             let m = measure(img, s, &flat, &textured);
             eprintln!("{name:<32} crispness {:.4}   grain {:.4}   colour speckle {:.4}", m[0], m[1], m[2]);
         };
-        report("Lightroom (40 / 0 / 25)", &lr_crop);
+        report("Lightroom (the export)", &lr_crop);
+        if let Ok(v) = std::env::var("STORYLIGHT_NR_GRAIN_SCALE") {
+            EXPERIMENT_GRAIN_SCALE.store(v.parse::<f32>().unwrap().to_bits(), std::sync::atomic::Ordering::Relaxed);
+            eprintln!("EXPERIMENT: GRAIN x {v}");
+        }
+        // STORYLIGHT_SWEEP_LUM=1: our Luminance from 0 to 100 at Lightroom's other defaults, to read off which of ours
+        // matches the export's grain and speckle (#78).
+        if std::env::var("STORYLIGHT_SWEEP_LUM").is_ok() {
+            for lum in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0] {
+                report(&format!("ours (40 / {:.0} / 25)", lum * 100.0), &ours(0.4, lum, 0.25));
+            }
+            return;
+        }
         // In Lightroom's units: the row to compare is 40 / 0 / 25.
         for (sharpen, color) in [
             (0.4, 0.25),
