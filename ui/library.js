@@ -257,7 +257,7 @@ const flagMap = SL.flagProxy;
 // Stored, display-oriented dimensions for the open collection: lowercased path
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
 // grid know a frame's shape without loading a thumbnail to measure it.
-let dimsMap = {};
+const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in the store, this is the old object as a view over it
 // Exposure brackets in the open collection: lowercased path -> { id, role, size }
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
@@ -1487,7 +1487,7 @@ async function enterCollection(c, focusFrame) {
       if (n > 0 && openCollection && openCollection.path === c.path) {
         loadBrackets(c.path, () => openCollection && openCollection.path === c.path);
         return invoke("library_dims", { dir: c.path }).then((m) => {
-          if (openCollection && openCollection.path === c.path) dimsMap = m || {};
+          if (openCollection && openCollection.path === c.path) SL.dispatch({ type: "fact/dims.loaded", dims: m || {} });
         });
       }
     })
@@ -1546,7 +1546,7 @@ async function enterCollection(c, focusFrame) {
   loadScores(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
-    invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
     loadBrackets(c.path, here);
     return;
   }
@@ -1611,7 +1611,7 @@ async function enterCollection(c, focusFrame) {
   const t = performance.now();
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
-    invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
     loadBrackets(c.path, here);
     refreshUndecodable(c.path, gen);
     refreshVerifyFailed(c.path, gen);

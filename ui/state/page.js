@@ -45,6 +45,20 @@
     }
   );
 
+  // The stored dimensions, the same way: dimsMap is the old object as a view over data.photos[key].dims.
+  const dimsAt = (k) => (typeof k === "string" ? (photos()[k] || {}).dims : undefined);
+  SL.dimsProxy = new Proxy(
+    {},
+    {
+      get: (_, k) => dimsAt(k),
+      set: (_, k, v) => (SL.dispatch({ type: "fact/dims.set", path: k, dims: v }, { silent: true }), true),
+      deleteProperty: (_, k) => (SL.dispatch({ type: "fact/dims.set", path: k, dims: null }, { silent: true }), true),
+      has: (_, k) => dimsAt(k) !== undefined,
+      ownKeys: () => Object.keys(photos()).filter((k) => photos()[k].dims),
+      getOwnPropertyDescriptor: (_, k) => (dimsAt(k) === undefined ? undefined : { value: dimsAt(k), enumerable: true, configurable: true, writable: true }),
+    }
+  );
+
   // The open collection's stacks. `groupings` is the old loose variable as an accessor over the store: reading it gives the array that
   // was last set (the same object), writing it loads the store (silently: the writer paints, as before). Removed with the other loose
   // variables in step VS8, when the readers take the stacks from the store.
