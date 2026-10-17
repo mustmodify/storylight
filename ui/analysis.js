@@ -79,7 +79,7 @@ function drawAnalysisBoxes() {
 }
 
 window.addEventListener("resize", () => {
-  if (views.analysis && views.analysis.classList.contains("active")) drawAnalysisBoxes();
+  if (views.analysis && onScreen("analysis")) drawAnalysisBoxes();
 });
 
 function analysisCollapsedSet() {
@@ -376,7 +376,7 @@ function syncDevelopToContext() {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (!views.analysis.classList.contains("active")) return;
+  if (!onScreen("analysis")) return;
   if (e.target.matches("input, textarea")) return;
   // The keymap's prev and next (#258), not fixed keys.
   const act = e.key === "ArrowUp" || e.key === "ArrowDown" ? null : keyAction(e); // Up and Down stay as they were

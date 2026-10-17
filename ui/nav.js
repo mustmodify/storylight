@@ -1,0 +1,10 @@
+// Navigation, drawn from the store (docs/design/view-state.md, step VS3): which screen is showing is `view.screen`; the `.active` class
+// on the screens and the tabs is set here, from it, and is never read back as state. Ask `onScreen("library")` instead of
+// reading the class off the page.
+const onScreen = (name) => SL.getState().view.screen === name;
+
+SL.render((next, prev) => {
+  if (next.view.screen === prev.view.screen) return;
+  for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === next.view.screen);
+  for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === next.view.screen);
+});

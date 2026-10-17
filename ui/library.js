@@ -142,7 +142,7 @@ function openVerifyMenu(badge) {
       delete verifyFailed[pathKey(String(full))];
       slog(`dismissed the failed-copy badge: ${file}`);
       if (openCollection) renderCollectionLive(true);
-      else if (views.home.classList.contains("active")) renderHome();
+      else if (onScreen("home")) renderHome();
     } catch (err) {
       alert(`Could not dismiss it: ${err}`);
     }
@@ -530,7 +530,7 @@ document.addEventListener(
     if (!keymapCapture) return;
     // A capture belongs to the open Settings tab (#408): with it away, nothing is being rebound, and a capture
     // left armed must not swallow keys or bind the first free one.
-    if (!views.settings.classList.contains("active")) {
+    if (!onScreen("settings")) {
       keymapCapture = null;
       return;
     }
@@ -656,7 +656,7 @@ async function restoreLocationOnce() {
   restoredLocation = true; // one attempt per session, success or not
   // The user may go somewhere while the saved location is being read: a collection opened, or
   // another screen. Then the saved location has no claim on the screen (true: nothing to draw).
-  const wentElsewhere = () => !!openCollection || !views.library.classList.contains("active");
+  const wentElsewhere = () => !!openCollection || !onScreen("library");
   let saved = null;
   try {
     saved = JSON.parse((await invoke("ui_location_get")) || "{}");
@@ -830,7 +830,7 @@ Bus.on("task/", (payload, msg) => {
     showKeyHint(`Synchronize: ${payload.detail}`);
   }
   paintSyncButton();
-  if (!openCollection && views.library.classList.contains("active")) renderLibraryRoot();
+  if (!openCollection && onScreen("library")) renderLibraryRoot();
 });
 
 function wireAddCollection() {
@@ -1151,7 +1151,7 @@ function onPhotoAdded(p) {
   groupings = groupings.concat(singles);
   groupingsCache.set(p.collection, groupings);
   const container = document.querySelector("#library-body .groupings");
-  if (!container || document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) {
+  if (!container || document.querySelector(".stack-loupe") || !onScreen("library")) {
     pendingRegroup = true; // drawn from `groupings` when the drawer closes or the grid comes back
   } else {
     // The batch fades in one tile after another: 50 ms apart, or squeezed into a
@@ -1212,7 +1212,7 @@ async function regroupImporting(path) {
       groupingsCache.set(path, next);
       if (open()) {
         groupings = next;
-        if (document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) pendingRegroup = true;
+        if (document.querySelector(".stack-loupe") || !onScreen("library")) pendingRegroup = true;
         else renderCollectionLive();
       }
     }
@@ -1281,7 +1281,7 @@ async function enterImporting(c) {
 // A collection added, renamed or removed from anywhere (the list's own button, Claude, an undo): the Library list, if it is
 // what is showing, reads again (#55). Inside a collection nothing moves under the user; the list is read when it is next shown.
 if (window.Bus) window.Bus.on("collection.changed", () => {
-  if (views.library.classList.contains("active") && !openCollection && $("add-collection")) renderLibraryRoot();
+  if (onScreen("library") && !openCollection && $("add-collection")) renderLibraryRoot();
 });
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
@@ -2434,7 +2434,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 function renderCollection(keepLoupe = false) {
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
-  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
+  if (openCollection && onScreen("library")) setWindowTitle(openCollection.name);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -3048,7 +3048,7 @@ function paintFrameSelection(panel) {
 /// grid always has. Only publishes; it never touches the page.
 function publishLibraryAttention() {
   // Develop says its own position; a stale "library" message must not replace it.
-  if (typeof views !== "undefined" && views.library && !views.library.classList.contains("active")) return;
+  if (typeof views !== "undefined" && views.library && !onScreen("library")) return;
   const paths = (frames) => (frames || []).map((f) => f.path).filter(Boolean);
   const open = paths(openStackFrames);
   const visible = groupings.filter((g) => visibleKeys.has(g.key)).flatMap((g) => paths(g.frames));
@@ -3337,7 +3337,7 @@ function closeLoupe() {
   }
   previewViewClose(true);
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
-  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
+  if (openCollection && onScreen("library")) setWindowTitle(openCollection.name);
   clearFrameSelection();
   markOpenStack(null);
   switchSeq++; // a switch still fading out does not open anything after this
@@ -3854,7 +3854,7 @@ window.addEventListener(
     if (e.target && e.target.matches && e.target.matches("input, textarea, select, [contenteditable]")) return;
     const act = keyAction(e);
     if (act !== "nextStack" && act !== "prevStack") return;
-    if (!views.library.classList.contains("active")) return;
+    if (!onScreen("library")) return;
     if (!(document.querySelector(".stack-loupe:not(.leaving)") || fullViewIsOpen())) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -3870,12 +3870,12 @@ window.addEventListener(
 /// The photo Ctrl+C means on the screen that is showing: `{ path }`, `{ many: true }` for several selected, or `{}`
 /// when nothing is there to copy.
 function photoToCopy() {
-  if (views.develop.classList.contains("active")) return currentDevelopPath ? { path: currentDevelopPath, develop: true } : {};
-  if (views.analysis.classList.contains("active")) {
+  if (onScreen("develop")) return currentDevelopPath ? { path: currentDevelopPath, develop: true } : {};
+  if (onScreen("analysis")) {
     const f = typeof developContext !== "undefined" && developContext ? developContext.frames[developContext.index] : null;
     return f ? { path: f.path } : {};
   }
-  if (!views.library.classList.contains("active")) return {};
+  if (!onScreen("library")) return {};
   if (fullViewIsOpen()) return { path: fullView.frames[fullView.index].path };
   if (previewViewIsOpen()) return { path: previewView.path };
   if (document.querySelector(".stack-loupe:not(.leaving)")) {
@@ -4493,7 +4493,7 @@ async function stepLibraryHistory(redo, confirmed = false) {
 
 window.addEventListener("keydown", (e) => {
   const lib = document.getElementById("view-library");
-  if (!lib || !lib.classList.contains("active")) return;
+  if (!lib || !onScreen("library")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
   if (e.target.matches("input, textarea")) return;
   const k = e.key.toLowerCase();
@@ -4664,7 +4664,7 @@ window.addEventListener("keydown", (e) => {
   // Opening a frame in Develop hides the Library but leaves the drawer in the
   // DOM; its keys belong to the Library, or P/X/U/C in Develop would change the
   // drawer's frame instead of the photo on screen (#211).
-  if (!views.library.classList.contains("active")) return;
+  if (!onScreen("library")) return;
   if (e.target.matches("input, textarea")) return;
   const panel = loupe.querySelector(".frame-panel");
   const menuOpen = !!document.getElementById("frame-menu");
@@ -4733,7 +4733,7 @@ listen("app://close-blocked", async () => {
 // is open, through the same photo.flag.set request the Library uses (undoable and
 // published), and the Info card's Flag row shows the result.
 window.addEventListener("keydown", (e) => {
-  if (!views.develop.classList.contains("active") || !currentDevelopPath) return;
+  if (!onScreen("develop") || !currentDevelopPath) return;
   if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
   const flag = act === "pick" ? 1 : act === "reject" ? -1 : act === "unflag" ? 0 : null;
@@ -4772,7 +4772,7 @@ window.addEventListener("keydown", (e) => {
   if (document.querySelector(".stack-loupe:not(.leaving)")) return; // drawer handler owns keys
   if (e.defaultPrevented) return; // the drawer handler just used this key (S closed the drawer)
   const lib = document.getElementById("view-library");
-  if (!lib || !lib.classList.contains("active")) return;
+  if (!lib || !onScreen("library")) return;
   if (e.target.matches("input, textarea")) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
@@ -5788,7 +5788,7 @@ document.addEventListener("mouseover", (e) => {
 
 // Keyboard: flip through the stack, Esc goes back to it.
 window.addEventListener("keydown", (e) => {
-  if (!views.develop.classList.contains("active") || !developContext) return;
+  if (!onScreen("develop") || !developContext) return;
   if (e.target.matches("input, textarea")) return;
   const step = e.repeat ? stepDevelopHeld : stepDevelop;
   // The keymap's next, prev and back (Settings > Keyboard rebinds them; #258), not fixed keys. Up and Down are
@@ -5815,14 +5815,14 @@ function goBack() {
   if (headerMenuOpen()) { closeHeaderMenus(); return; }
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
-  if (previewViewIsOpen() && views.library.classList.contains("active")) { previewViewClose(); return; }
-  if (views.hdr.classList.contains("active")) { hdrClose(); return; }
-  if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
+  if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
+  if (onScreen("hdr")) { hdrClose(); return; }
+  if (onScreen("library") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
-  if (views.develop.classList.contains("active") && zoomOutOne()) return;
-  if (views.develop.classList.contains("active") && developContext) { backToGrouping(); return; }
-  if (views.library.classList.contains("active") && openCollection) { renderLibraryRoot(); return; }
-  if (!views.home.classList.contains("active")) { showHome(); return; }
+  if (onScreen("develop") && zoomOutOne()) return;
+  if (onScreen("develop") && developContext) { backToGrouping(); return; }
+  if (onScreen("library") && openCollection) { renderLibraryRoot(); return; }
+  if (!onScreen("home")) { showHome(); return; }
 }
 
 // The mouse's side "Back" button (XButton1, event.button === 3). WebView2
@@ -5855,7 +5855,7 @@ const VIEWPORT_REOPEN_GAP_MS = 30000;
 let viewportReopenOwed = false;
 listen("viewport://reset", () => {
   if (!currentDevelopPath) return;
-  if (!views.develop.classList.contains("active")) {
+  if (!onScreen("develop")) {
     viewportReopenOwed = true;
     return;
   }
@@ -6088,7 +6088,7 @@ async function showHome() {
   invoke("library_undecodable", { path: null })
     .then((m) => {
       undecodable = m || {};
-      if (views.home.classList.contains("active")) renderHome();
+      if (onScreen("home")) renderHome();
     })
     .catch(() => {});
   // The whole-catalog image-count population for the tile-size histogram.
@@ -6103,7 +6103,7 @@ async function showHome() {
         homeCountByPath.set(pathKey(p), n);
       }
       homeHist = buildCountHistogram(homeCounts.map((r) => r[1]));
-      if (views.home.classList.contains("active")) renderHome();
+      if (onScreen("home")) renderHome();
     })
     .catch(() => {});
   try {
@@ -6125,10 +6125,10 @@ async function showHome() {
 // one clean re-render.
 let homeResizeTimer = null;
 window.addEventListener("resize", () => {
-  if (!views.home.classList.contains("active")) return;
+  if (!onScreen("home")) return;
   clearTimeout(homeResizeTimer);
   homeResizeTimer = setTimeout(() => {
-    if (views.home.classList.contains("active")) renderHome();
+    if (onScreen("home")) renderHome();
   }, 160);
 });
 
@@ -6599,7 +6599,7 @@ function renderHome() {
   }
   if (toValidate.size) {
     Promise.all([...toValidate].map(validateFiller)).then(() => {
-      if (views.home.classList.contains("active")) renderHome();
+      if (onScreen("home")) renderHome();
     });
   }
 
@@ -6706,11 +6706,11 @@ function paletteOpenStack() {
 /// Enter steps to the result); in Library the open stack, else the open collection; nowhere
 /// else. Each is { filename, path }.
 function paletteTargets(forSearch = false) {
-  const develop = views.develop.classList.contains("active");
+  const develop = onScreen("develop");
   if (develop && !forSearch) {
     return currentDevelopPath ? [{ filename: currentDevelopPath.split(/[\\/]/).pop(), path: currentDevelopPath }] : [];
   }
-  if (!develop && !views.library.classList.contains("active")) return [];
+  if (!develop && !onScreen("library")) return [];
   // Only what the filter leaves on screen: a match must name a photo you can see (#591).
   if (!develop && paletteOpenStack()) return paletteOpenStack().frames.filter((f) => framePasses(f.path)).map((f) => ({ filename: f.filename, path: f.path }));
   return visibleStacks(groupings, flagFilter).flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
@@ -6720,7 +6720,7 @@ function paletteTargets(forSearch = false) {
 /// in an open stack the selected frames, else the one under the cursor; on the grid the
 /// selected stacks. { stacks: [keys], frames: [paths] }.
 function paletteSelection() {
-  if (views.develop.classList.contains("active")) {
+  if (onScreen("develop")) {
     return { stacks: [], frames: currentDevelopPath ? [currentDevelopPath] : [] };
   }
   const open = paletteOpenStack();
@@ -6771,7 +6771,7 @@ function paletteGoTo(path) {
   const g = groupings.find((x) => x.frames.some((f) => pathKey(f.path) === lower));
   if (!g) return false;
   const frame = g.frames.find((f) => pathKey(f.path) === lower);
-  if (views.develop.classList.contains("active")) {
+  if (onScreen("develop")) {
     openInDevelop(frame.path, g);
     return true;
   }

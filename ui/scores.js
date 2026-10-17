@@ -124,7 +124,7 @@ if (window.Bus) window.Bus.on("photo.score.changed", (p) => {
 
 // Develop: the keys act on the photo that is open.
 window.addEventListener("keydown", (e) => {
-  if (!views.develop.classList.contains("active") || !currentDevelopPath) return;
+  if (!onScreen("develop") || !currentDevelopPath) return;
   if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
   const value = scoreValueOf(keyAction(e));
   if (value == null) return;
