@@ -312,6 +312,21 @@ pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>)
     storylight_ingest::write_atomic(&file, &bytes).is_ok()
 }
 
+/// Put one frame's detection `outcome` in its record (#370). Only the models' own failure on this frame is remembered
+/// (`subjects_failed`, so the same models do not decode it again every pass); detectors that could not be used just
+/// now leave the record as it was, and a later pass tries again.
+fn apply_outcome(m: &mut Measured, outcome: crate::subjects::Outcome, id: &Option<String>) {
+    use crate::subjects::Outcome;
+    match outcome {
+        Outcome::Measured(s) => {
+            m.subjects = Some(s);
+            m.subjects_failed = None;
+        }
+        Outcome::Failed => m.subjects_failed = id.clone(),
+        Outcome::Unavailable => {}
+    }
+}
+
 /// Whether `m` lacks detections by the models `id`: none stored, or some from
 /// other models, and these models haven't already failed on it.
 fn needs_subjects(m: &Measured, id: &str) -> bool {
@@ -404,13 +419,7 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
                 }
             }
             if need_subjects {
-                match crate::subjects::measure(&canon, &rgb) {
-                    Some(s) => {
-                        m.subjects = Some(s);
-                        m.subjects_failed = None;
-                    }
-                    None => m.subjects_failed = subjects_id.clone(),
-                }
+                apply_outcome(&mut m, crate::subjects::measure_outcome(&canon, &rgb).0, &subjects_id);
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
             if thumb.is_none() {
@@ -805,6 +814,21 @@ pub(crate) mod tests {
         assert!(needs_subjects(&m, "rtdetr@c+yunet@b+rules1"), "new models try again");
         let old: Measured = serde_json::from_str(&serde_json::to_string(&Measured::default()).unwrap().replace(",\"subjects_failed\":null", "")).unwrap();
         assert!(old.subjects_failed.is_none(), "a record from before the field reads");
+    }
+
+    /// #370: only the models failing on the frame is remembered; a pool that could not lend a session is not.
+    #[test]
+    fn detectors_that_were_unavailable_leave_the_frame_to_be_tried_again() {
+        use crate::subjects::Outcome;
+        let id = Some("rtdetr@a+yunet@b+rules1".to_string());
+        let mut m = Measured::default();
+        apply_outcome(&mut m, Outcome::Unavailable, &id);
+        assert!(m.subjects_failed.is_none() && needs_subjects(&m, id.as_deref().unwrap()), "retried by the next pass");
+        apply_outcome(&mut m, Outcome::Failed, &id);
+        assert_eq!(m.subjects_failed, id);
+        assert!(!needs_subjects(&m, id.as_deref().unwrap()), "the models' own failure is remembered");
+        apply_outcome(&mut m, Outcome::Unavailable, &id);
+        assert_eq!(m.subjects_failed, id, "an unavailable pass does not clear or change it");
     }
 
     #[test]
