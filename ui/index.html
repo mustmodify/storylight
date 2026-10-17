@@ -1310,7 +1310,7 @@
     body.stack-col .grouping-name { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     body.stack-col .stack .count { transform: scale(.8); transform-origin: top right; }
     /* Level 3: the frames are a column exactly as wide as the stack column, with its padding and gaps (#728); horizontals fill it, verticals go two across; only the stack's name and its close button stay. */
-    body.preview-view-open .stack-loupe { right: auto; width: var(--sc-w); }
+    body.preview-view-open .stack-loupe { right: auto; width: var(--fc-w, var(--sc-w)); } /* --fc-w: more frame columns when the picture leaves room (#745) */
     body.preview-view-open .stack-loupe .frame-grid { gap: var(--sc-gap-y) var(--sc-gap-x); padding: 0; }
     body.preview-view-open .stack-loupe .loupe-meta,
     body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }

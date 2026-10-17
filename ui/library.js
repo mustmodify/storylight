@@ -3479,6 +3479,23 @@ function unseatPhotos(grid) {
   }
 }
 
+/// How many columns the level-3 frame column has and how wide each is (#745; JW, 2026-10-11: "it seems like there's room for
+/// another column of images from the stack ... You might make the images a bit smaller if needed"). The picture is given the room
+/// it needs for the stack's WIDEST photo at the full height of the preview area, plus the info column beside it and the margins
+/// (the same for every photo of the stack, so moving between them never moves a column); the frame column takes what is left.
+/// `room` is the pixels from the frame column's left edge to the view's right edge, `over` the column's width less its content
+/// width (padding, scrollbar), `s` the content width of one column today (the stack column's), `H` the preview area's height.
+/// n columns of at least 0.8 s fit; one column is today's (#728).
+function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
+  const pic = 2 * PV_MARGIN + Math.floor(Math.max(40, H - 2 * PV_MARGIN) * maxAr) + PV_GAP + PV_INFO_W;
+  const avail = room - pic - over;
+  const min = Math.floor(0.8 * s);
+  let n = 1;
+  while ((n + 1) * min + n * gap <= avail) n++;
+  if (n < 2) return { n: 1, c: s, pic };
+  return { n, c: Math.min(s, Math.floor((avail - (n - 1) * gap) / n)), pic };
+}
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -3491,20 +3508,49 @@ function layoutDrawer() {
     const colFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
     // the column is as wide as the stack column (--sc-w, CSS) with the same padding; its photos fill what is inside
     const cs3 = getComputedStyle(grid);
-    const colW = Math.floor(grid.clientWidth - (parseFloat(cs3.paddingLeft) || 0) - (parseFloat(cs3.paddingRight) || 0));
+    const padX = (parseFloat(cs3.paddingLeft) || 0) + (parseFloat(cs3.paddingRight) || 0);
+    const loupe3 = grid.closest(".stack-loupe");
+    const contentNow = Math.floor(grid.clientWidth - padX);
+    if (contentNow <= 0) return;
+    // the room for more columns (#745): worked out from the whole stack, not from the photo shown
+    const allFigs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
+    const arOf = (fig) => Math.max(0.3, Math.min(3, (typeof pvKnownAspect === "function" && pvKnownAspect(fig.dataset.path || "")) || +fig.dataset.ar || 1.5));
+    const allArs = allFigs.map(arOf);
+    const lr = loupe3.getBoundingClientRect();
+    const over = lr.width - contentNow;
+    const sc = parseFloat(document.body.style.getPropertyValue("--sc-w")) || lr.width;
+    // room from the drawer's CSS left, not its box: the slide-in's transform moves the box, not the place it is going to
+    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, s: Math.floor(sc - over), gap: SC_GAP_X, maxAr: Math.max(...allArs, 0.3), H: loupe3.clientHeight });
+    if (plan.n >= 2) loupe3.style.setProperty("--fc-w", `${Math.ceil(over) + plan.n * plan.c + (plan.n - 1) * SC_GAP_X + 1}px`);
+    else loupe3.style.removeProperty("--fc-w");
+    placePreviewView(); // the picture starts where the (now wider) frame column ends
+    const colW = Math.floor(grid.clientWidth - padX);
     if (colW <= 0) return;
-    const ars = colFigs.map((fig) => Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5)));
-    for (const row of frameColumnRows(ars, colW, SC_GAP_X)) {
-      row.at.forEach((k, n) => {
-        // each frame keeps its own shape; a pair's row is as tall as the taller one
-        colFigs[k].style.width = row.w[n] + "px";
-        colFigs[k].style.height = Math.floor(row.w[n] / ars[k]) + TILE_LINE + "px";
+    const ars = colFigs.map(arOf);
+    if (plan.n >= 2) {
+      // two or more columns: the same-size cells of #742, a column wide, in the shape of the stack's median photo
+      const sorted = allArs.slice().sort((a, b) => a - b);
+      const medAr = allArs.length % 2 ? sorted[(allArs.length - 1) / 2] : (sorted[allArs.length / 2 - 1] + sorted[allArs.length / 2]) / 2;
+      const cellH = Math.floor(plan.c / medAr);
+      colFigs.forEach((fig, k) => {
+        fig.style.width = plan.c + "px";
+        fig.style.height = cellH + TILE_LINE + "px";
+        seatPhoto(fig, plan.c, cellH, ars[k]);
       });
+    } else {
+      for (const row of frameColumnRows(ars, colW, SC_GAP_X)) {
+        row.at.forEach((k, n) => {
+          // each frame keeps its own shape; a pair's row is as tall as the taller one
+          colFigs[k].style.width = row.w[n] + "px";
+          colFigs[k].style.height = Math.floor(row.w[n] / ars[k]) + TILE_LINE + "px";
+        });
+      }
     }
     fitDrawerTiles(grid);
     alignDrawerChrome();
     return;
   }
+  grid.closest(".stack-loupe").style.removeProperty("--fc-w"); // level 3's wider frame column is level 3's
   // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
   if (winnowLayout(grid)) {
     fitDrawerTiles(grid);

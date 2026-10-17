@@ -1567,6 +1567,97 @@
     ok("a very wide window stays two wide, a narrow one one wide", stackColumnPlan(3840, level1CardWidth(3840)).n === 2 && stackColumnPlan(700, level1CardWidth(700)).n === 1);
   });
 
+  // --- the frame column's columns at level 3 (#745) ------------------------------------------------------
+  // JW, 2026-10-11: "In this situation, it seems like there's room for another column of images from the stack. So I guess we should
+  // allow that if there's room. You might make the images a bit smaller if needed."
+  section("frame columns at level 3", () => {
+    // the plan, as numbers: JW's 2194 x 1234 window (the stack column about 420 px, a content width of about 350)
+    const jw = { room: 1774, over: 70, s: 350, gap: 18, H: 1180 };
+    const portrait = frameColumnPlan({ ...jw, maxAr: 2 / 3 });
+    ok("11 portraits in JW's window: 2 frame columns, each at least 0.8 of today's width", portrait.n === 2 && portrait.c >= Math.floor(0.8 * 350) && portrait.c <= 350, JSON.stringify(portrait));
+    const land = frameColumnPlan({ ...jw, maxAr: 1.5 });
+    ok("a stack whose widest photo is landscape keeps 1 column: the picture needs the room", land.n === 1 && land.c === 350, JSON.stringify(land));
+    ok("...and a square widest photo too", frameColumnPlan({ ...jw, maxAr: 1 }).n === 1);
+    {
+      const wide = frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 });
+      ok("more room gives more columns, never wider than today's", wide.n >= 3 && wide.c <= 350 && wide.c >= 280, JSON.stringify(wide));
+      const fits = (p, room) => jw.over + p.n * p.c + (p.n - 1) * jw.gap + p.pic <= room + 0.5;
+      ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
+    }
+    ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
+
+    // the page: a stack of 11 portraits, preview-view open
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
+    const wasLib = views.library.classList.contains("active");
+    try {
+      views.library.classList.add("active");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = Array.from({ length: 11 }, (_, i) => ({ filename: `q${i}.cr3`, path: `E:/x/q${i}.cr3`, captured: `10:${i}` }));
+      const g = { key: "pvc", uuid: "u-pvc", is_stack: true, count: 11, start: 0, end: 0, frames, name: "PVC" };
+      // tall photos (3:10, the shape floor of the layout), so the picture's room is small in whatever window this runs in
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [3000, 10000];
+      expandStack(g, null);
+      const loupe = () => document.querySelector(".stack-loupe");
+      const grid = () => loupe().querySelector(".frame-grid");
+      loupe().classList.remove("entering"); // not mid-slide: the boxes below are where the drawer is
+      loupe().getAnimations().forEach((a) => a.finish());
+      layoutDrawer();
+      const widthAtLevel2 = loupe().getBoundingClientRect().width;
+      previewViewOpen(frames[3].path, g);
+      layoutDrawer();
+      const cs = getComputedStyle(grid());
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const stackColW = parseFloat(document.body.style.getPropertyValue("--sc-w"));
+      const lw = loupe().getBoundingClientRect().width;
+      const over = lw - (grid().clientWidth - padX);
+      const s = Math.floor(stackColW - over);
+      const want = frameColumnPlan({ room: views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left), over, s, gap: SC_GAP_X, maxAr: 0.3, H: loupe().clientHeight });
+      const figs = [...grid().children];
+      const lefts = [...new Set(figs.map((f) => Math.round(f.getBoundingClientRect().left)))];
+      ok(`11 portraits: the frame column has the planned ${want.n} columns`, lefts.length === want.n && want.n >= 2, `${lefts.length} vs ${want.n} (s ${s}, over ${Math.round(over)}, plan ${JSON.stringify(want)}, loupe ${Math.round(lw)}, cell ${Math.round(figs[0].getBoundingClientRect().width)}, grid ${grid().clientWidth}, fc ${loupe().style.getPropertyValue("--fc-w")})`);
+      ok("...each at least 0.8 of the old column's width, and never wider than it", figs.every((f) => f.getBoundingClientRect().width >= Math.floor(0.8 * s) - 1 && f.getBoundingClientRect().width <= s + 1), `${Math.round(figs[0].getBoundingClientRect().width)} vs ${s}`);
+      ok("...the frame column is wider than the stack column's width, never narrower", lw >= stackColW - 1, `${lw} vs ${stackColW}`);
+      const el = document.getElementById("preview-view");
+      const pr = el.getBoundingClientRect();
+      ok("...the picture is never narrower than the stack's widest photo at full height needs", pr.width >= want.pic - 1, `${pr.width} vs ${want.pic}; picture ${Math.round(pr.left)}..${Math.round(pr.right)}, drawer ${Math.round(loupe().getBoundingClientRect().left)}..${Math.round(loupe().getBoundingClientRect().right)}, view ${Math.round(views.library.getBoundingClientRect().left)}..${Math.round(views.library.getBoundingClientRect().right)}, room ${Math.round(views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left))}, H ${loupe().clientHeight}`);
+      ok("...and starts where the frame column ends, and runs to the view's right edge", Math.abs(pr.left - loupe().getBoundingClientRect().right) <= 1.5 && Math.abs(pr.right - views.library.getBoundingClientRect().right) <= 1.5);
+      const rects = figs.map((f) => f.getBoundingClientRect());
+      ok("...every cell is one size, and each photo sits whole inside it", Math.max(...rects.map((r) => r.width)) - Math.min(...rects.map((r) => r.width)) <= 1 && figs.every((f) => { const i = f.querySelector("img.thumb").getBoundingClientRect(), r = f.getBoundingClientRect(); return i.left >= r.left - 0.5 && i.right <= r.right + 0.5 && i.bottom <= r.bottom - TILE_LINE + 0.5; }));
+      // moving between photos of one stack never changes the columns
+      const before = { w: Math.round(loupe().getBoundingClientRect().width), n: lefts.length, cell: Math.round(rects[0].width), pic: Math.round(pr.left) };
+      for (const i of [5, 8, 0]) previewViewOpen(frames[i].path, g);
+      moveFocus(1);
+      const afterRects = [...grid().children].map((f) => f.getBoundingClientRect());
+      const after = { w: Math.round(loupe().getBoundingClientRect().width), n: new Set(afterRects.map((r) => Math.round(r.left))).size, cell: Math.round(afterRects[0].width), pic: Math.round(document.getElementById("preview-view").getBoundingClientRect().left) };
+      ok("moving between photos never changes the column count, the frame column's width or where the picture starts", JSON.stringify(before) === JSON.stringify(after), `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
+      // landscape: a stack with one landscape photo keeps the single column and the closed drawer comes back at its own width
+      const widthLand = (() => {
+        previewViewClose();
+        removeLoupe();
+        const land = { ...g, key: "pvl", uuid: "u-pvl", frames: frames.map((f) => ({ ...f, path: f.path.replace("q", "l") })) };
+        for (const f of land.frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        expandStack(land, null);
+        loupe().classList.remove("entering");
+        loupe().getAnimations().forEach((a) => a.finish());
+        previewViewOpen(land.frames[2].path, land);
+        layoutDrawer();
+        const lefts2 = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left)));
+        return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
+      })();
+      ok("a stack of landscapes keeps the one column, at the stack column's width", widthLand.cols === 1 && Math.abs(widthLand.w - stackColW) <= 1.5, JSON.stringify(widthLand));
+      previewViewClose();
+      layoutDrawer();
+      ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
+    } finally {
+      if (previewViewIsOpen()) previewViewClose();
+      removeLoupe();
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      views.library.classList.toggle("active", wasLib);
+    }
+  });
+
   section("preview-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
     const mark = window.__SL_CALLS.length;

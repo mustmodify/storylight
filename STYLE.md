@@ -177,8 +177,12 @@ unflagged (this replaces the gold of "Photo borders" for this one photo). Edit s
   and a live drop target: dragging a frame out onto a stack is the point) and the drawer
   takes the rest, full height (#705). It slides in from, and out to, the right via an
   `.entering`/`.leaving` opacity+translate class. With preview-view open it narrows to the
-  **frame column**, one shrunk stack card wide. There is no bottom or side dock, grab bar
-  or remembered height.
+  **frame column**, one shrunk stack card wide, or more columns of it when the picture
+  leaves room (JW, 2026-10-11, #745): the picture is given the room its widest photo needs at
+  the full height of the pane (plus the info column and margins), worked out once per stack, so
+  moving between photos never moves a column; the frame column takes the rest in whole columns
+  of at least 0.8 of that width, laid out as the same-size cells of the stack drawer.
+  There is no bottom or side dock, grab bar or remembered height.
 
 ---
 
