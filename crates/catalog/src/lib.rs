@@ -5155,8 +5155,29 @@ mod tests {
             let held = now == last;
             last = now;
             std::thread::sleep(std::time::Duration::from_millis(150));
-            held && (cat.checkpointer.wakes(), cat.checkpointer.runs()) == now
+            // Idle too: a checkpoint in flight changes no count while it runs (#659).
+            held && cat.checkpointer.is_idle() && (cat.checkpointer.wakes(), cat.checkpointer.runs()) == now
         });
+    }
+
+    /// #659: `settle` does not return while the thread is inside a checkpoint, even one that holds every count still for longer than its
+    /// two looks (here 800 ms), and a write that arrived meanwhile has counted its wake by the time it does.
+    #[test]
+    fn settle_waits_for_a_checkpoint_in_flight() {
+        let (cat, dir) = bulk_catalog("cp-settle", 1000);
+        settle(&cat);
+        cat.checkpointer.pause_inside_checkpoints(800);
+        grow_the_log(&cat, 1000);
+        eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
+        // a write while it is stuck: its wake is pending, and counts only when the checkpoint ends
+        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        cat.checkpointer.pause_inside_checkpoints(0);
+        settle(&cat);
+        assert!(cat.checkpointer.is_idle(), "settled with the thread still working");
+        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!((cat.checkpointer.runs(), cat.checkpointer.wakes()), (runs, wakes), "nothing moved after settle returned");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Enough chunked stats writes to push the log well past the checkpoint threshold.
