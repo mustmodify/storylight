@@ -2822,6 +2822,30 @@
     if (!wasDevelop) views.develop.classList.remove("active");
   });
 
+  // --- a change of the display's scale places the photo again (#359) ----------
+  section("display scale change", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    showView("develop");
+    const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").length;
+    const listeners = [];
+    const queries = [];
+    let ratio = 1.5;
+    const fake = (q) => {
+      queries.push(q);
+      return { addEventListener: (_, fn) => listeners.push(fn) };
+    };
+    watchDevicePixelRatio(fake, () => ratio);
+    ok("the watcher asks about the current ratio", queries[0] === "(resolution: 1.5dppx)" && listeners.length === 1, JSON.stringify(queries));
+    const before = rects();
+    ratio = 1; // the window moved to a 100% monitor
+    listeners[0]();
+    ok("when the ratio changes the photo is placed again", rects() > before, `${before} -> ${rects()}`);
+    ok("...and the watcher is armed for the new ratio", queries[1] === "(resolution: 1dppx)" && listeners.length === 2, JSON.stringify(queries));
+    if (prev && prev !== "develop") showView(prev);
+    if (!wasDevelop) views.develop.classList.remove("active");
+  });
+
   // --- `hidden` really hides (STYLE.md "hidden needs help") ---------------
   // An author `display:` rule outranks the UA's `[hidden]{display:none}`, so an
   // element can be "hidden" and still drawn. The colour-profile picker shipped
