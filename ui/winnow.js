@@ -137,7 +137,7 @@ function winnowRows(aspects, w, h, gap = 6) {
 // State of the open stack's Winnow. One stack is open at a time. `details`: the temporary toggle (the stack view's
 // tiles instead of bare photos), remembered across sessions.
 const WINNOW_DETAILS_KEY = "storylight.winnowDetails";
-let winnowState = { on: false, page: 0, pass: 1, id: null, title: "", details: false };
+// `winnowState` (on, page, pass, id, title, details) is view.library.winnow in the store (ui/state/page.js).
 try { winnowState.details = localStorage.getItem(WINNOW_DETAILS_KEY) === "1"; } catch (e) {}
 
 const winnowOn = () => winnowState.on;
