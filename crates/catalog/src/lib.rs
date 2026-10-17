@@ -4293,6 +4293,7 @@ impl Catalog {
             return path;
         }
         match path.strip_prefix(root) {
+            Some("") => "", // the root itself: nothing below it to test
             Some(rest) if rest.starts_with('/') => rest.trim_start_matches('/'),
             _ => path,
         }
