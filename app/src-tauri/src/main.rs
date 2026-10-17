@@ -3511,6 +3511,19 @@ mod tests {
         assert_eq!(noise_color_for(&old, true), DEFAULT_RAW_COLOR_NR);
     }
 
+    /// #407: until the page paints, the window shows its own background, white by default: the same dark colour as
+    /// the splash (`#sl-loading` in ui/index.html) takes the white flash out of every launch.
+    #[test]
+    fn the_window_starts_in_the_splash_colour() {
+        const CONF: &str = include_str!("../tauri.conf.json");
+        const HTML: &str = include_str!("../../../ui/index.html");
+        let conf: serde_json::Value = serde_json::from_str(CONF).unwrap();
+        let colour = conf["app"]["windows"][0]["backgroundColor"].as_str().expect("the main window sets backgroundColor");
+        let at = HTML.find("#sl-loading {").expect("the splash rule");
+        let rule = &HTML[at..][..HTML[at..].find('}').unwrap()];
+        assert!(rule.to_lowercase().contains(&format!("background: {}", colour.to_lowercase())), "{colour} is not the splash background in {rule}");
+    }
+
     /// The number `const <name> = <n>;` declares in develop.js.
     fn develop_js_const(name: &str) -> f32 {
         const JS: &str = include_str!("../../../ui/develop.js");
