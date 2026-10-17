@@ -11861,6 +11861,12 @@
         const rest = after.slice(div + 1);
         ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
         ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · pisgah)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
+        // #757: "+N more" opens its group in place; the input keeps the keyboard.
+        const moreRow = r.rows().find((n) => n.classList.contains("more"));
+        moreRow.click();
+        const opened = labels().slice(div + 1);
+        ok("elsewhere: '+N more' opens the group in place, all five zoo photos, and the row is gone", opened.filter((t) => /_T1A5811/.test(t)).length === 5 && !r.rows().some((n) => n.classList.contains("more")), opened.join(" / "));
+        ok("elsewhere: ...the palette lets the list grow and the input keeps focus", $("palette-list").classList.contains("expanded") && document.activeElement === $("palette-input"), String(document.activeElement && document.activeElement.id));
         r.type("search 5811x");
         ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => n.classList.contains("divider")));
         await wait(250);

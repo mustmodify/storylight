@@ -152,6 +152,10 @@ cleared as the collection opens). The "matches …" filter is gone altogether (t
 Tech Lead, 2026-10-11: nothing set it any more; "if JW ever wants a text filter
 it will be designed fresh").
 
+`+N more` is a row you can click (or reach with the arrows and press Enter): it opens its group in place (#757). The group's rows
+appear where the row was and the row goes; the palette grows to at most 70% of the window height, then scrolls inside; the input keeps
+focus. Typing again closes everything that was opened.
+
 **Collection hits are tiles (JW, 2026-10-11, #754).** JW, on a screenshot of collections as plain text rows: "I'm wondering what it would look
 like if it were three tiles, a preview image, title, a few stats like first date from photos and number of photos. Would have to be like 4x as
 wide as tall?" After mockups, looking at the command grid (six across, each about 320 x 53): "what's this proportion? Seems like it would take up

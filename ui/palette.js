@@ -52,6 +52,8 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
+  // The "+N more" rows opened in place (#757), by their id: a group shows all of itself once its id is here.
+  expanded: new Set(),
 };
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
 const PALETTE_ROWS = 8;
@@ -129,8 +131,8 @@ function paletteCompute(text) {
     // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
     const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
     const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
-    const cmdRows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
-    if (cands.length > PALETTE_ROWS) cmdRows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    const cmdRows = cands.slice(0, palette.expanded.has("commands") ? cands.length : PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
       const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
       const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
@@ -182,8 +184,9 @@ function paletteSelectionRow() {
 }
 
 function palettePhotoRows(frames, max = PALETTE_ROWS) {
-  const rows = frames.slice(0, max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
-  if (frames.length > max) rows.push({ kind: "more", label: `+${frames.length - max} more` });
+  const open = palette.expanded.has("photos");
+  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
+  if (frames.length > max && !open) rows.push({ kind: "more", id: "photos", label: `+${frames.length - max} more` });
   return rows;
 }
 
@@ -212,10 +215,12 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
-    for (const h of hits.slice(0, 3)) shown.push({ kind: "else", hit: h, label: label(h) });
-    if (hits.length > 3) shown.push({ kind: "more", label: `+${hits.length - 3} more in ${where(hits[0])}` });
+    const id = `else:${hits[0].collection}`;
+    const open = palette.expanded.has(id);
+    for (const h of hits.slice(0, open ? hits.length : 3)) shown.push({ kind: "else", hit: h, label: label(h) });
+    if (hits.length > 3 && !open) shown.push({ kind: "more", id, label: `+${hits.length - 3} more in ${where(hits[0])}` });
   }
-  return [...rows, ...tiles, ...shown.slice(0, PALETTE_ROWS)];
+  return [...rows, ...tiles, ...(palette.expanded.size ? shown : shown.slice(0, PALETTE_ROWS))];
 }
 
 /// "1,797" and "1 photo": a count with its word.
@@ -563,10 +568,11 @@ function paletteDraw() {
   const tiled = c.rows.some((r) => r.tile);
   list.classList.toggle("grid", input.value === "" || tiled);
   list.classList.toggle("tiled", tiled);
+  list.classList.toggle("expanded", palette.expanded.size > 0);
   list.style.removeProperty("--pal-cell-h");
   list.innerHTML = c.rows
     .map((r, i) => {
-      const cls = `palette-row ${r.kind}${r.tile ? " tile" : ""}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else") ? " sel" : ""}`;
+      const cls = `palette-row ${r.kind}${r.tile ? " tile" : ""}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more") ? " sel" : ""}`;
       if (r.tile) return `<div class="${cls}" data-i="${i}" title="${esc(r.hit.name)}">${paletteTileHtml(r.hit)}</div>`;
       const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
@@ -613,6 +619,15 @@ function paletteCompactTiles(list) {
     const text = t.querySelector(".pt-text");
     if (text && text.scrollHeight > text.clientHeight + 1) t.classList.add("compact");
   }
+}
+
+/// A "+N more" row opens its group in place (#757): the rows appear where it was, the highlight stays on the first new one,
+/// and the input keeps the keyboard.
+function paletteExpand(row) {
+  if (!row || !row.id) return;
+  palette.expanded.add(row.id);
+  paletteDraw();
+  $("palette-input").focus();
 }
 
 function paletteSay(text, isError = true) {
@@ -699,6 +714,7 @@ function paletteOpen() {
   palette.sel = 0;
   palette.lock = null;
   palette.lastKey = "";
+  palette.expanded = new Set();
   $("palette").hidden = false;
   $("palette-input").value = "";
   paletteDraw();
@@ -776,7 +792,7 @@ window.addEventListener(
 
 $("palette-input").addEventListener("keydown", (e) => {
   const rows = (palette.view && palette.view.rows) || [];
-  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" ? i : -1)).filter((i) => i >= 0);
+  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more" ? i : -1)).filter((i) => i >= 0);
   const grid = $("palette-list").classList.contains("grid");
   const across = grid ? getComputedStyle($("palette-list")).gridTemplateColumns.split(" ").length : 1;
   const move = (d) => {
@@ -833,6 +849,7 @@ $("palette-input").addEventListener("keydown", (e) => {
     case "Enter":
       e.preventDefault();
       e.stopPropagation();
+      if (rows[palette.sel] && rows[palette.sel].kind === "more") return paletteExpand(rows[palette.sel]);
       return paletteEnter(e.shiftKey);
     default:
       e.stopPropagation(); // the single-letter hotkeys are off while you type here
@@ -840,6 +857,7 @@ $("palette-input").addEventListener("keydown", (e) => {
 });
 
 $("palette-input").addEventListener("input", () => {
+  palette.expanded = new Set(); // new text, new groups
   paletteDraw();
   paletteWatch();
 });
@@ -849,6 +867,10 @@ $("palette-list").addEventListener("click", (e) => {
   if (!row) return;
   const i = Number(row.dataset.i);
   const r = palette.view && palette.view.rows[i];
+  if (r && r.kind === "more") {
+    paletteExpand(r);
+    return $("palette-input").focus();
+  }
   if (!r || (r.kind !== "command" && r.kind !== "photo" && r.kind !== "else")) return;
   palette.sel = i;
   if (r.kind === "else") return paletteEnter(false);

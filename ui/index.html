@@ -912,6 +912,8 @@
     .palette.bottom { grid-row: 4; border-bottom: 0; border-top: 1px solid var(--line); display: flex; flex-direction: column-reverse; }
     .palette.bottom .palette-list { display: flex; flex-direction: column-reverse; margin-top: 0; margin-bottom: 4px; }
     .palette-list { max-height: 20em; overflow-y: auto; }
+    .palette-list.expanded { max-height: calc(70vh - 5em); } /* a group opened in place grows the palette, to 70% of the window, then scrolls inside (#757) */
+    .palette-row.more { cursor: pointer; color: var(--text); }
     /* A bare "/": the options as a grid (#684), arrow keys in two dimensions (palette.js). */
     .palette-list.grid, .palette.bottom .palette-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 8px; }
     /* The name above its syntax, not side by side (#694): room is not scarce here. */
