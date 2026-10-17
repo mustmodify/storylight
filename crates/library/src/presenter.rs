@@ -932,7 +932,7 @@ impl SectionPresenter for FaceSection {
                         row(&id("score"), "Confidence", Some(round(face.score as f64, 2)), "0-1", None, "YuNet's confidence that this is a face."),
                         text_row(&id("tiled"), "Found by the tiled pass", Some(yes_no(face.tiled)), None, "Only the tiled pass found it (kept from confidence 0.8)."),
                         row(&id("share"), "Share of frame", pct(Some(face.rect.area())), "% of frame", None, "The face box's area."),
-                        row(&id("height"), "Height", pct(Some(face.rect.height())), "% of frame height", None, "The frame is judged on its largest face with a confidence of 0.75 or more, if it is at least 4% of the frame's height."),
+                        row(&id("height"), "Height", pct(Some(face.rect.height())), "% of frame height", None, "The frame is judged on its largest face with a confidence of 0.75 or more, if it is at least 4% of the frame's short side."),
                         text_row(&id("px"), "Size in the preview", Some(format!("{} x {} px", face.px.0, face.px.1)), None, "The face box in the full-size embedded preview."),
                         text_row(&id("box"), "Box", Some(rect_text(&face.rect)), None, "Edges as a share of the upright frame's width and height."),
                         row(&id("luma"), "Face brightness", face.luma.map(|v| round(v as f64, 1)), "of 255", graded(&FaceBrightness, face.luma.map(f64::from)), light),
