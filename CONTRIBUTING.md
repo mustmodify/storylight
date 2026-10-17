@@ -517,6 +517,17 @@ change doesn't work" reports are really "that isn't the exe you think it is."
   "the catalog was wiped" alarm of 2026-08-08. Use the MCP tools against JW's
   running app to see real state. The details are in @docs/app.md's opening
   warning.
+- **Nothing you write under `%APPDATA%` or `%LOCALAPPDATA%` reaches JW's app.**
+  Every shell a Claude session runs inherits the same redirect, so a copy to
+  `%APPDATA%\Storylight\models` lands in
+  `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Storylight\models`, and
+  a check from your shell reads the merged view and passes. On 2026-10-11 the
+  models copied for JW's build this way were invisible to his app (board
+  1054-1059). To put something into JW's AppData, go through the app itself
+  (for example `models_download_run` over MCP), and confirm it from the app
+  (`models_list`), never from a shell. The repo, the worktrees and `E:` are
+  real paths. The old `.bak`, `.corrupt` and `.pre-v*` catalog files under the
+  package folder were written by earlier sessions, not by JW's app.
 
 ## 4. Schema migrations are not isolated by a worktree
 
