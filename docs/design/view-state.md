@@ -202,6 +202,11 @@ Undo lands with the right level and stack every time.
 
 ## 7. Baseline before step 1 (VS0, Dev-2, 2026-10-11, main 7cb374cd)
 
+This is the yardstick for the UI-side cost of every later step (Tech Lead, 2026-10-11): a synthetic collection in headless Chrome repeats
+and measures only the UI. The time a key press spends in the core (the bus, the catalog) is not counted here; the Efficiency store covers
+that. **The target to beat is the P on a grid card: 33-60 ms to paint against 16 ms** (paintGridFlags walking every card); VS2 and VS5
+should remove it, and each step's re-run shows that line.
+
 How: `node tools/ui-smoke/build.js <out.html> --baseline`, then `node tools/ui-smoke/baseline-run.js <out.html>`. It runs the real
 ui/*.js in headless Chrome (real time, a 1600x1000 window) over the stub bus, on a **synthetic** collection of Witchy's size: 156
 stacks, 1,797 photos, 156 cards and 2,255 DOM nodes. So these are the UI's own costs, not the catalog's, and not the real app
