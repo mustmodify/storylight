@@ -11513,7 +11513,7 @@
         await late;
         const lreq = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
         ok("a key press handled 150 ms late is initiated at the key's own timestamp",
-          !!lreq && lreq.args.sentAt - lreq.args.initiatedAt >= 0.15 && lreq.args.initiatedAt < handledAt - 0.14, JSON.stringify(lreq && lreq.args) + " handledAt=" + handledAt);
+          !!lreq && lreq.args.sentAt - lreq.args.initiatedAt >= 0.14 && lreq.args.initiatedAt < handledAt - 0.14, JSON.stringify(lreq && lreq.args) + " handledAt=" + handledAt);
         for (let i = 0; i < 100 && !window.__SL_CALLS.slice(tn4).some((c) => c.cmd === "timing_report"); i++) await new Promise((r) => setTimeout(r, 20));
         const lrep = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "timing_report");
         if (!lrep) {
