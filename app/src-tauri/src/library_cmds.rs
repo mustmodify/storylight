@@ -968,9 +968,7 @@ fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str) -> Option<V
     let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
     let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
-        let p = e.path();
-        !(p.is_file() && ing::is_media_path(&p))
-            || placed.contains(&e.file_name().to_string_lossy().to_ascii_lowercase())
+        !is_media_file(&e.path()) || placed.contains(&e.file_name().to_string_lossy().to_ascii_lowercase())
     });
     all_placed.then_some(stacks)
 }
@@ -1183,9 +1181,10 @@ pub struct CollCard {
     pub portrait: Option<bool>,
 }
 
-/// A photo file that exists ([`ing::is_media_path`] checks the name only).
+/// A photo file that exists ([`ing::is_media_path`] checks the name only). The name is checked first: a sidecar or
+/// any other file is then never statted (#415).
 fn is_media_file(p: &Path) -> bool {
-    p.is_file() && ing::is_media_path(p)
+    ing::is_media_path(p) && p.is_file()
 }
 
 /// One nominee frame per stack (scene), up to `k`, spread across the shoot.
@@ -2193,6 +2192,29 @@ fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
         return Some("the path is too long for the Recycle Bin (260 characters or more)".into());
     }
     None
+}
+
+#[cfg(test)]
+mod media_file_tests {
+    use super::*;
+
+    /// #415: the scan lists photos by name first and stats only those; a folder named like a photo, a sidecar and a
+    /// note are not listed, and a photo is.
+    #[test]
+    fn only_a_photo_file_is_a_media_file() {
+        let dir = std::env::temp_dir().join(format!("sl-media-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder.cr3")).unwrap();
+        for f in ["IMG_1.CR3", "IMG_1.xmp", "notes.txt"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        assert!(is_media_file(&dir.join("IMG_1.CR3")));
+        assert!(!is_media_file(&dir.join("IMG_1.xmp")) && !is_media_file(&dir.join("notes.txt")));
+        assert!(!is_media_file(&dir.join("folder.cr3")), "a folder with a photo's name is not a photo");
+        assert!(!is_media_file(&dir.join("missing.CR3")));
+        assert_eq!(media_files(&dir.to_string_lossy(), &Default::default()), ["IMG_1.CR3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
