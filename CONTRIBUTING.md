@@ -219,7 +219,9 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    stay ignored) and headless ui-smoke: `node tools/ui-smoke/build.js
    target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu
    --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
-   and read "N/M passed" from the dump (every check passes or SKIPs). Then
+   and read "N/M passed" from the dump (every check passes or SKIPs), and the
+   view-state tests, `node tools/state-test/run.js` (under a second, no build; it fails
+   a transformation in ui/state/ that has no case). Then
    the seed: `scripts\worktree.cmd seed` (section 1; works from any shell or
    session, the Bash and PowerShell tools included: the launcher sets the
    execution policy and the script ignores native stderr, #583). Warm, the whole run is 2–4 min (2026-09-12); estimate the

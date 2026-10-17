@@ -1,0 +1,174 @@
+// The one table of transformations (docs/design/view-state.md 3.2 and 3.2a).
+//
+// A transformation is a pure function (view, data, args) -> { view, data }. It copies only what it changes, so a slice it does
+// not touch keeps its identity, and it never reads the DOM, the bus or a timer: this file runs in the page (a classic script,
+// adding to window.SLState) and in Node (tools/state-test/run.js requires the same file).
+//
+// Nothing else changes `view` or `data`. A new type is added here (or in a file next to it that calls SLState.define) and gets a
+// case in tools/state-test/cases.js; the test run fails a type that has none.
+(function (root) {
+  "use strict";
+  const S = root.SLState || (root.SLState = {});
+
+  // ---- the shape of the two objects ------------------------------------------------------------------------------
+  // view: what the screen should show. data: mirrors of the catalog, changed only by facts and their replies.
+  S.initial = () => ({
+    view: {
+      screen: "library",
+      library: {
+        collection: null, // the open collection's uuid; null at the library root
+        level: 1, // 1 grid, 2 stack column + drawer, 3 + preview
+        stack: null, // the open stack's key
+        photo: null, // the cursor (focusFile today); the previewed photo at level 3
+        selection: { stacks: [], photos: [], anchor: null },
+        size: "m",
+        sort: { collection: "time", stack: "time" },
+        flagFilter: "all",
+        winnow: null,
+        full: null,
+        menu: null,
+        scroll: { grid: 0, column: 0, frames: 0 },
+      },
+      develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
+      palette: { open: false, query: "", sel: 0, expanded: [] },
+    },
+    data: {
+      collections: {}, // uuid -> collection
+      stacks: {}, // key -> { key, photos: [paths], name, cover }
+      order: {}, // collection uuid -> [stack keys]
+      photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
+      pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+    },
+  });
+
+  // ---- helpers: copy-on-write -------------------------------------------------------------------------------------
+  // `with_` returns `obj` itself when every given key already holds the given value (===), so "set to what it already is" is not
+  // a change and an unchanged slice keeps its identity.
+  const with_ = (obj, patch) => {
+    let next = null;
+    for (const k of Object.keys(patch)) {
+      if (obj[k] !== patch[k]) {
+        if (!next) next = Object.assign({}, obj);
+        next[k] = patch[k];
+      }
+    }
+    return next || obj;
+  };
+  const sameList = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+  const list = (a) => (Array.isArray(a) ? a : []);
+  const keyOf = (p) => String(p).replace(/\\/g, "/").toLowerCase(); // a photo's key: one spelling per file
+  S.keyOf = keyOf;
+
+  const lib = (view, patch) => {
+    const library = with_(view.library, patch);
+    return library === view.library ? view : Object.assign({}, view, { library });
+  };
+  const same = (view, data) => ({ view, data });
+
+  // ---- the table ----------------------------------------------------------------------------------------------------
+  const table = Object.create(null);
+  S.transforms = table;
+  /// Register one transformation. A second registration of the same type is a bug, not an override.
+  S.define = (type, fn) => {
+    if (table[type]) throw new Error(`the transformation ${type} is already registered`);
+    if (typeof fn !== "function") throw new Error(`the transformation ${type} is not a function`);
+    table[type] = fn;
+  };
+  const def = S.define;
+
+  // --- view: the library ---
+  def("library.stack.open", (v, d, { key, photo }) => {
+    // Opening a stack puts you at level 2 (level 3 stays 3: preview-view follows the stack, #705), the cursor on `photo` or the
+    // stack's first.
+    const st = d.stacks[key];
+    const first = photo || (st && st.photos.length ? st.photos[0] : null);
+    return same(lib(v, { stack: key, level: v.library.level === 3 ? 3 : 2, photo: first }), d);
+  });
+  def("library.stack.close", (v, d) => same(lib(v, { stack: null, level: 1 }), d));
+  def("library.level.set", (v, d, { level }) => {
+    if (![1, 2, 3].includes(level)) throw new Error(`level ${level} is not 1, 2 or 3`);
+    return same(lib(v, { level, stack: level === 1 ? null : v.library.stack }), d);
+  });
+  def("library.collection.open", (v, d, { uuid }) =>
+    // a different collection starts at the grid with nothing selected; the same one changes nothing
+    v.library.collection === uuid
+      ? same(v, d)
+      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null } }), d)
+  );
+  def("library.photo.move", (v, d, { path }) => same(lib(v, { photo: path }), d));
+  def("library.select", (v, d, { stacks, photos, anchor }) => {
+    const cur = v.library.selection;
+    const next = with_(cur, {
+      stacks: stacks === undefined || sameList(cur.stacks, stacks) ? cur.stacks : stacks.slice(),
+      photos: photos === undefined || sameList(cur.photos, photos) ? cur.photos : photos.slice(),
+      anchor: anchor === undefined ? cur.anchor : anchor,
+    });
+    return same(lib(v, { selection: next }), d);
+  });
+  def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
+  def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
+  def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));
+
+  // --- view: the palette ---
+  def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));
+  def("palette.close", (v, d) => same(with_(v, { palette: with_(v.palette, { open: false }) }), d));
+  def("palette.query.set", (v, d, { query }) => same(with_(v, { palette: with_(v.palette, { query, sel: 0 }) }), d));
+  def("palette.expand", (v, d, { id }) => {
+    const p = v.palette;
+    return p.expanded.includes(id) ? same(v, d) : same(with_(v, { palette: with_(p, { expanded: p.expanded.concat(id) }) }), d);
+  });
+
+  // --- data: the catalog's facts ---
+  /// The stacks of a collection, as the core sent them: [{ key, photos: [paths], name, cover }] in order.
+  def("fact/stacks.loaded", (v, d, { collection, stacks }) => {
+    const byKey = Object.assign({}, d.stacks);
+    for (const k of list(d.order[collection])) delete byKey[k];
+    for (const s of stacks) byKey[s.key] = s;
+    return same(v, with_(d, { stacks: byKey, order: with_(d.order, { [collection]: stacks.map((s) => s.key) }) }));
+  });
+  def("fact/photo.flag.changed", (v, d, { changes }) => {
+    // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.
+    let photos = d.photos;
+    for (const c of changes) {
+      const k = keyOf(c.path);
+      const cur = photos[k];
+      const flag = c.after || 0;
+      if ((cur ? cur.flag || 0 : 0) === flag) continue;
+      if (photos === d.photos) photos = Object.assign({}, photos);
+      photos[k] = Object.assign({}, cur, { flag });
+    }
+    return same(v, with_(d, { photos }));
+  });
+
+  // --- data: a request that changes the catalog (3.2): optimistic change, then confirm or roll back ---
+  def("request/photo.flag.set", (v, d, { id, paths, flag }) => {
+    const before = {};
+    const photos = Object.assign({}, d.photos);
+    for (const p of paths) {
+      const k = keyOf(p);
+      before[k] = d.photos[k] ? d.photos[k].flag || 0 : 0;
+      photos[k] = Object.assign({}, d.photos[k], { flag: flag || 0 });
+    }
+    return same(v, with_(d, { photos, pending: Object.assign({}, d.pending, { [id]: { paths: paths.map(keyOf), before } }) }));
+  });
+  def("request/confirmed", (v, d, { id }) => {
+    if (!d.pending[id]) return same(v, d); // confirmed twice, or by the fact first: nothing to do
+    const pending = Object.assign({}, d.pending);
+    delete pending[id];
+    return same(v, with_(d, { pending }));
+  });
+  def("request/refused", (v, d, { id }) => {
+    const p = d.pending[id];
+    if (!p) return same(v, d);
+    const photos = Object.assign({}, d.photos);
+    for (const k of p.paths) photos[k] = Object.assign({}, photos[k], { flag: p.before[k] });
+    const pending = Object.assign({}, d.pending);
+    delete pending[id];
+    return same(v, with_(d, { photos, pending }));
+  });
+
+  // The names of the types, for the test run and the dev log.
+  S.types = () => Object.keys(table);
+
+  if (typeof module !== "undefined" && module.exports) module.exports = S;
+})(typeof window !== "undefined" ? window : globalThis);

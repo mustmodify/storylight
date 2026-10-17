@@ -15,6 +15,7 @@
 // out of the repo.
 //
 //   node tools/ui-smoke/build.js <out.html>
+//   node tools/ui-smoke/build.js <out.html> --baseline   (the view-state baseline measures instead of the checks)
 
 const fs = require("fs");
 const path = require("path");
@@ -49,7 +50,7 @@ const registered = [
   ),
 ].sort();
 
-const uiFiles = fs.readdirSync(path.join(root, "ui")).filter((f) => f.endsWith(".js"));
+const uiFiles = [...fs.readdirSync(path.join(root, "ui")), ...fs.readdirSync(path.join(root, "ui/state")).map((f) => `state/${f}`)].filter((f) => f.endsWith(".js"));
 const uiSource = uiFiles.map((f) => fs.readFileSync(path.join(root, "ui", f), "utf8")).join("\n");
 const invoked = [
   ...new Set([...uiSource.matchAll(/invoke\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
@@ -108,7 +109,7 @@ if (registered.length < 10) {
 // --- assemble --------------------------------------------------------------
 const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
 const stub = fs.readFileSync(path.join(__dirname, "stub.js"), "utf8");
-const checks = fs.readFileSync(path.join(__dirname, "checks.js"), "utf8");
+const checks = fs.readFileSync(path.join(__dirname, process.argv.includes("--baseline") ? "baseline.js" : "checks.js"), "utf8");
 
 // Replace each `<script src="./x.js"></script>` with the file inlined. Order is
 // load-bearing (main.js defines helpers the others use), and reading them in
@@ -122,7 +123,7 @@ let inlined = html.replace(/<script src="\.\/([^"]+)"><\/script>/g, (_m, file) =
 // reach main with its tag forgotten, and the page then fails at the first call into it.
 // Fail the build rather than let a file sit unloaded (CONTRIBUTING section 5).
 const listed = new Set([...html.matchAll(/<script src="\.\/([^"]+)"><\/script>/g)].map((m) => m[1]));
-const unloaded = fs.readdirSync(path.join(root, "ui")).filter((f) => f.endsWith(".js") && !listed.has(f));
+const unloaded = uiFiles.filter((f) => !listed.has(f));
 if (unloaded.length) {
   console.error(`ui/${unloaded.join(", ui/")} is not loaded by ui/index.html (add its <script> tag)`);
   process.exit(1);

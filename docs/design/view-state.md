@@ -199,3 +199,33 @@ Undo lands with the right level and stack every time.
 - No framework: plain JS plus lit-html (one vendored file) for drawing.
 - The look and behaviour of every screen stays the same; this is plumbing. Any visible change is a bug, caught by the
   existing ui-smoke checks that already pass.
+
+## 7. Baseline before step 1 (VS0, Dev-2, 2026-10-11, main 7cb374cd)
+
+This is the yardstick for the UI-side cost of every later step (Tech Lead, 2026-10-11): a synthetic collection in headless Chrome repeats
+and measures only the UI. The time a key press spends in the core (the bus, the catalog) is not counted here; the Efficiency store covers
+that. **The target to beat is the P on a grid card: 33-60 ms to paint against 16 ms** (paintGridFlags walking every card); VS2 and VS5
+should remove it, and each step's re-run shows that line.
+
+How: `node tools/ui-smoke/build.js <out.html> --baseline`, then `node tools/ui-smoke/baseline-run.js <out.html>`. It runs the real
+ui/*.js in headless Chrome (real time, a 1600x1000 window) over the stub bus, on a **synthetic** collection of Witchy's size: 156
+stacks, 1,797 photos, 156 cards and 2,255 DOM nodes. So these are the UI's own costs, not the catalog's, and not the real app
+or the real photos (Storylight was closed; nothing was run in JW's app). The machine was shared with other builds, so each
+case is given as the quiet run, with the loaded run beside it; later steps are compared by running the same command.
+
+| Case | Quiet run | Loaded run |
+|---|---|---|
+| One full `renderCollection` (median of 7) | 20-36 ms | 37 ms, a 95 ms long frame |
+| P on a grid card: key to handler done / to the second frame | 7.6-12 ms / 33-60 ms | 12 ms / 107 ms |
+| P in an open stack (level 2): handler / second frame | 2.4-3 ms / 33 ms | 5.4 ms / 89 ms, one 69 ms long frame |
+| P in preview-view (level 3): handler / second frame | 2.6-3.7 ms / 34 ms | 5.2 ms / 89 ms |
+| Burst of 20 P in 2 s, grid: handler median (worst) / draws per s / worst frame gap / last paint | 5.3-6.6 (11) ms / 60 / 33 ms / 2.3 s | 11.5 (17) ms / 22 / 83 ms / 3.5 s |
+| Burst of 20 P in 2 s, open stack: same | 2.4 (4.4) ms / 60 / 17 ms / 2.3 s | 5.1 (7.6) ms / 25 / 67 ms / 3.2 s |
+| 10 quick undos (facts 40 ms apart), open stack: handler median (worst) / last correct paint after the last fact | 6.6 (8.5) ms / 49 ms | 14 (25) ms / 85 ms, a 61 ms long frame |
+| ...level and stack right after each of the 10 | yes, all 10 | yes, all 10 |
+
+Reading: a flag is within one frame in the handler (under 16 ms) on a quiet machine, but a P press on the grid costs 8-12 ms of
+handler alone (`paintGridFlags` walks every card), which is most of a frame; a press in the drawer is cheap. A full grid render is
+20-36 ms, over one frame. Under load the long frames (50-95 ms) appear. The cost of `dispatch` plus a transformation is measured when
+step 1 exists (aim under 0.2 ms each). Long frames come from a dev-mode `long-animation-frame` observer in the baseline page,
+which #762 will replace.
