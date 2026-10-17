@@ -46,12 +46,16 @@ Workflow:
    plus `exclude`, to render every pick without typing the list), `out_dir` = the
    album's `images/` folder as an ABSOLUTE path (a relative one is refused),
    the sizes and size budget from section 1b, and - after
-   checking the spread with `frame_metrics_get` - a `min_score` so a soft
-   frame cannot slip into the album unnoticed. **Read the histogram first:**
+   checking the spread with `frame_metrics_get` - a `min_score` so a weak
+   frame cannot slip into the album unnoticed. It holds back a frame whose
+   weakest issue is below the bar: soft, blown highlights, light on the main
+   person or face, a soft face, closed eyes (every frame counts as alone in its
+   burst, so a brief blink counts). **Read the histogram first:**
    the sharpness score is calibrated on detailed subjects, and fog, haze, sky
    and other low-texture scenes read as "soft" (a hazy sunset shoot graded
-   7 of 8 frames F). If most of a good-looking set grades D/F, the score is
-   misreading the scene - skip `min_score` and look at the frames yourself
+   7 of 8 frames F); stage light can read as blown or as bad face light. If most
+   of a good-looking set grades D/F, the score is
+   misreading the scene - read the reasons it prints, skip `min_score` and look at the frames yourself
    (`sheet_get` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
    they asked for. A frame whose source is smaller than `long_edge` is never
