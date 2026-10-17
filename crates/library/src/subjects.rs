@@ -521,6 +521,44 @@ fn pool_shape() -> (usize, usize) {
 const SESSIONS: usize = 1;
 const THREADS: usize = 4;
 
+/// What lending a session pair to a run came to ([`Detectors::with`]).
+pub(crate) enum Lent<T> {
+    Done(T),
+    /// No pair could be opened (a reopen after a panic failed, memory is short, the provider is lost): about the
+    /// pool, not about the frame, so another pass may work.
+    NoPair,
+    /// The run panicked on this input.
+    Panicked,
+}
+
+impl<T> Lent<T> {
+    fn done(self) -> Option<T> {
+        match self {
+            Lent::Done(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// How one frame's detection came out (#370).
+pub(crate) enum Outcome {
+    Measured(Subjects),
+    /// The detectors could not be used right now (none available, or no session could be opened): nothing is said
+    /// about this frame, and a later pass tries again.
+    Unavailable,
+    /// The models ran on this frame and failed (an error or a panic): the same models will fail on it again.
+    Failed,
+}
+
+/// The outcome of a model run that was lent a pair: a pool that could not lend one is not the frame's failure.
+fn run_outcome<T>(lent: Lent<anyhow::Result<T>>) -> Result<T, Outcome> {
+    match lent {
+        Lent::Done(Ok(v)) => Ok(v),
+        Lent::Done(Err(_)) | Lent::Panicked => Err(Outcome::Failed),
+        Lent::NoPair => Err(Outcome::Unavailable),
+    }
+}
+
 /// One session of each installed model.
 struct Pair {
     face: YuNet,
@@ -615,7 +653,7 @@ impl Detectors {
     /// None when no pair can be opened, or when `f` panics: that pair is
     /// dropped rather than lent out again, and its slot freed, so a later
     /// caller opens a fresh one instead of waiting for it forever.
-    fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Option<T> {
+    fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Lent<T> {
         let mut pair = {
             let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
             loop {
@@ -633,7 +671,7 @@ impl Detectors {
                             g = g2;
                             // Fall through to waiting for one of the open pairs.
                             if g.1 == 0 {
-                                return None;
+                                return Lent::NoPair;
                             }
                             g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
                             continue;
@@ -653,7 +691,10 @@ impl Detectors {
             }
         }
         self.returned.notify_one();
-        out.ok()
+        match out {
+            Ok(v) => Lent::Done(v),
+            Err(_) => Lent::Panicked,
+        }
     }
 
     /// How many session pairs are open (for the probe).
@@ -825,8 +866,14 @@ pub(crate) fn measure(path: &str, rgb: &RgbImage) -> Option<Subjects> {
 }
 
 pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, StageMs) {
+    let (outcome, ms) = measure_outcome(path, rgb);
+    (if let Outcome::Measured(s) = outcome { Some(s) } else { None }, ms)
+}
+
+/// [`measure`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
+pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) {
     let mut t_ms = StageMs::default();
-    let Ok(det) = detectors() else { return (None, t_ms) };
+    let Ok(det) = detectors() else { return (Outcome::Unavailable, t_ms) };
     let o = storylight_ingest::orientation_of(Path::new(path));
 
     let t = Instant::now();
@@ -869,7 +916,10 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         };
         Ok((persons, objects, f.dets, tiles, tiled, st))
     });
-    let Some(Ok((persons, objects, faces, tiled_faces, tiled, st))) = found else { return (None, t_ms) };
+    let (persons, objects, faces, tiled_faces, tiled, st) = match run_outcome(found) {
+        Ok(v) => v,
+        Err(o) => return (o, t_ms),
+    };
     t_ms.wait = (ms(t_wait) - st.person - st.face - st.tiles).max(0.0);
     t_ms.person = st.person;
     t_ms.face = st.face;
@@ -942,7 +992,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
                 let Some((mesh, shapes)) = pair.eyes.as_mut() else { return Vec::new() };
                 crops.iter().filter_map(|(i, c)| read_eyes(mesh, shapes, c).map(|e| (*i, e))).collect()
             });
-            for (i, e) in read.unwrap_or_default() {
+            for (i, e) in read.done().unwrap_or_default() {
                 out_faces[i].eyes = Some(e);
             }
         }
@@ -960,7 +1010,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         objects,
         eye_cap: eye_faces_cap(),
     };
-    (Some(subjects), t_ms)
+    (Outcome::Measured(subjects), t_ms)
 }
 
 /// The face's Face Mesh input: centred on the box, a square of
@@ -1365,6 +1415,21 @@ mod tests {
         assert!(!TileTrigger::NoFace.wants_tiles(0, 1));
         assert!(!TileTrigger::PersonWithoutFace.wants_tiles(0, 0));
         assert!(TileTrigger::PersonWithoutFace.wants_tiles(1, 0));
+    }
+
+    /// #370: a pool that could not lend a session is not the frame's failure; a run that failed or panicked is.
+    #[test]
+    fn only_a_run_that_failed_on_the_frame_is_the_frames_failure() {
+        let kind = |l: Lent<anyhow::Result<u8>>| match run_outcome(l) {
+            Ok(_) => "ok",
+            Err(Outcome::Failed) => "failed",
+            Err(Outcome::Unavailable) => "unavailable",
+            Err(Outcome::Measured(_)) => unreachable!(),
+        };
+        assert_eq!(kind(Lent::Done(Ok(1))), "ok");
+        assert_eq!(kind(Lent::Done(Err(anyhow::anyhow!("model error")))), "failed");
+        assert_eq!(kind(Lent::Panicked), "failed");
+        assert_eq!(kind(Lent::NoPair), "unavailable");
     }
 
     fn scratch(tag: &str) -> PathBuf {

@@ -795,6 +795,9 @@ impl SectionPresenter for SubjectsSummary {
             (Some(s), Ok(_)) => format!("{}, on the {}", made_with(s), s.provider.to_uppercase()),
             (Some(s), Err(why)) => format!("not available now ({why}); showing what {} found earlier, on the {}", made_with(s), s.provider.to_uppercase()),
             (None, Ok(_)) if f.measured.undecodable => "available, but the preview could not be decoded".to_string(),
+            (None, Ok(id)) if f.measured.subjects_failed.as_deref() == Some(id.as_str()) => {
+                "available, but the detection failed on this frame with these models (it is tried again when the models change)".to_string()
+            }
             (None, Ok(_)) => "available; this frame hasn't been measured yet".to_string(),
             (None, Err(why)) => format!("detector not available: {why}"),
         };
@@ -1276,6 +1279,25 @@ mod tests {
             blown: Some(BlownArea { blown: 0.03, near_white: 0.06, largest_blown: 0.02, largest_near_white: 0.04 }),
             ..Default::default()
         }
+    }
+
+    /// #370: a frame the models failed on says so, instead of "hasn't been measured yet".
+    #[test]
+    fn a_frame_the_detectors_failed_on_says_it_failed() {
+        let id = "rtdetr@a+yunet@b+rules1";
+        let detector_text = |m: Measured| {
+            let r = build_report("x.cr3", &FrameFacts::from_measured(m, Stored::default(), Ok(id.to_string())), &presenters());
+            match &sec(&r, "subjects").rows.iter().find(|row| row.id == "detector").unwrap().value {
+                Some(Value::Text(t)) => t.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(detector_text(Measured::default()).contains("hasn't been measured yet"));
+        let failed = Measured { subjects_failed: Some(id.into()), ..Default::default() };
+        let t = detector_text(failed);
+        assert!(t.contains("failed on this frame") && !t.contains("hasn't been measured"), "{t}");
+        let other_models = Measured { subjects_failed: Some("rtdetr@c+yunet@b+rules1".into()), ..Default::default() };
+        assert!(detector_text(other_models).contains("hasn't been measured yet"), "a failure by other models is not this one's");
     }
 
     fn report(m: Measured) -> Report {
