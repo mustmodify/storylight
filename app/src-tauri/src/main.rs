@@ -2653,6 +2653,7 @@ fn main() {
             library_cmds::library_open,
             clipboard::photo_clipboard_set,
             library_cmds::library_seed_sidecars,
+            library_cmds::library_grouping_params,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_labels,
