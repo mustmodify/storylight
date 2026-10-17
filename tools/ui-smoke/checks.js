@@ -17,6 +17,10 @@
   // The flags live in the store now (SL), and flagMap is a view over it; a check that wants the whole set replaced says so.
   const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} }, { silent: true });
   const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} }, { silent: true });
+  // The screen showing is view.screen in the store; a check that wants a screen up (or down) says so through it.
+  const setScreen = (n) => SL.dispatch({ type: "screen.set", screen: n });
+  const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
+  const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} }, { silent: true });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -262,7 +266,7 @@
   // DOM; its key handler used to act on the drawer's own cursor from Develop.
   section("drawer keys stay in the Library", () => {
     const lib = views.library, dev = views.develop;
-    const wasLib = lib.classList.contains("active"), wasDev = dev.classList.contains("active");
+    const wasLib = onScreen("library"), wasDev = onScreen("develop");
     const loupe = document.createElement("div");
     loupe.className = "stack-loupe";
     loupe.innerHTML = '<div class="frame-panel"></div>';
@@ -274,8 +278,8 @@
     setCoverFromFrame = (f) => covers.push(f);
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     try {
-      lib.classList.remove("active");
-      dev.classList.add("active");
+      clearScreen("library");
+      setScreen("develop");
       developContext = null;
       for (const k of ["x", "p", "u", "c"]) press(k);
       ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
@@ -283,8 +287,8 @@
       ok("...and Back does not close the hidden drawer", closes.length === 0);
 
       // Control: with the Library showing, the same keys and Back do reach the drawer.
-      dev.classList.remove("active");
-      lib.classList.add("active");
+      clearScreen("develop");
+      setScreen("library");
       press("x");
       ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
       goBack();
@@ -295,8 +299,8 @@
       setCoverFromFrame = realCover;
       developContext = realCtx;
       loupe.remove();
-      lib.classList.toggle("active", wasLib);
-      dev.classList.toggle("active", wasDev);
+      toggleScreen("library", wasLib);
+      toggleScreen("develop", wasDev);
     }
   });
 
@@ -363,8 +367,8 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.label.set").map((c) => c.args.payload);
       openInDevelop = () => {};
-      libraryWas = views.library.classList.contains("active");
-      views.library.classList.add("active"); // the drawer's keys belong to the Library
+      libraryWas = onScreen("library");
+      setScreen("library"); // the drawer's keys belong to the Library
       focusFile = "a.cr3";
       frameSelection.clear();
 
@@ -401,7 +405,7 @@
     } finally {
       if (fullViewIsOpen()) fullViewClose();
       goBack();
-      views.library.classList.toggle("active", libraryWas);
+      toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
       Object.assign(labelMap, saved.labels);
@@ -469,8 +473,8 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.score.set").map((c) => c.args.payload);
       openInDevelop = () => {};
-      libraryWas = views.library.classList.contains("active");
-      views.library.classList.add("active");
+      libraryWas = onScreen("library");
+      setScreen("library");
       focusFile = "b.cr3";
       frameSelection.clear();
       ok("the keymap has 0 to 4 as score0 to score4", ["0", "1", "2", "3", "4"].every((d, i) => KEYMAP[`score${i}`][0] === d));
@@ -500,7 +504,7 @@
       results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       goBack();
-      views.library.classList.toggle("active", libraryWas);
+      toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       setQuality(saved.q);
       setScores(saved.hand);
@@ -521,10 +525,10 @@
     const body = document.getElementById("library-body");
     const saved = {
       html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, filter: flagFilter, sel: [...selectedGroupings],
-      anchor: gridAnchor, move: moveToNewCollection, libWas: views.library.classList.contains("active"),
+      anchor: gridAnchor, move: moveToNewCollection, libWas: onScreen("library"),
     };
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/x", name: "x" };
       // stacks and singles, in a mix: sizes 1 3 2 1 2 3 1 2 1 3 2 1
       const sizes = [1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2, 1];
@@ -620,7 +624,7 @@
       selectedGroupings.clear();
       for (const k of saved.sel) selectedGroupings.add(k);
       gridAnchor = saved.anchor;
-      views.library.classList.toggle("active", saved.libWas);
+      toggleScreen("library", saved.libWas);
     }
   });
 
@@ -710,9 +714,9 @@
   section("pick and reject, and on to the next photo", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, sel: frameSelection, auto: !!(settings && settings.advance_on_flag) };
     const mark = window.__SL_CALLS.length;
-    const lib = views.library, wasLib = lib.classList.contains("active");
+    const lib = views.library, wasLib = onScreen("library");
     try {
-      lib.classList.add("active"); // the drawer's keys belong to the Library
+      setScreen("library"); // the drawer's keys belong to the Library
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       settings = { ...(settings || {}), advance_on_flag: false }; // these keys go on whatever the setting says
@@ -771,7 +775,7 @@
       ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
       previewViewClose();
     } finally {
-      lib.classList.toggle("active", wasLib);
+      toggleScreen("library", wasLib);
       window.__SL_CALLS.splice(mark);
       settings = { ...(settings || {}), advance_on_flag: saved.auto };
       if (fullView) fullViewClose(false);
@@ -953,9 +957,9 @@
     const wasTab = developTab;
     const savedMasks = developState.masks;
     const wasPath = currentDevelopPath;
-    const dev = views.develop, wasActive = dev.classList.contains("active"), wasAspect = baseDisplayAspect;
+    const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
     try {
-      dev.classList.add("active");
+      setScreen("develop");
       baseDisplayAspect = 2;
       currentDevelopPath = "E:/x/a.cr3";
       developState.masks = [{ ...newLuminanceMask(1), components: [newComponent("luminance"), { ...newComponent("hue"), hue: 10 }] }];
@@ -981,7 +985,7 @@
       huePick = null;
       developState.masks = savedMasks;
       currentDevelopPath = wasPath;
-      dev.classList.toggle("active", wasActive);
+      toggleScreen("develop", wasActive);
       baseDisplayAspect = wasAspect;
       maskOverlay = 0;
       setDevelopTab(wasTab);
@@ -1041,10 +1045,10 @@
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const saved = { masks: developState.masks, flip_h: developState.flip_h, crop: [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom], straighten: developState.straighten };
-    const dev = views.develop, wasActive = dev.classList.contains("active"), wasAspect = baseDisplayAspect;
+    const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
     const e = (kind, x, y) => ({ kind, x, y, w: 1000, h: 500 });
     try {
-      dev.classList.add("active");
+      setScreen("develop");
       developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("linear"), x0: 25, y0: 50, x1: 75, y1: 50 }] }];
       baseDisplayAspect = 2; // the photo is twice as wide as high: it fills the 1000 x 500 viewport
       ok("with no mask shown there are no handles", !maskHandlesActive());
@@ -1107,7 +1111,7 @@
       developState.flip_h = saved.flip_h;
       [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom] = saved.crop;
       developState.straighten = saved.straighten;
-      dev.classList.toggle("active", wasActive);
+      toggleScreen("develop", wasActive);
       baseDisplayAspect = wasAspect;
       setDevelopTab(wasTab);
     }
@@ -1119,7 +1123,7 @@
     const mark = window.__SL_CALLS.length;
     const savedList = presetList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
-    const autoWasDevelop = views.develop.classList.contains("active");
+    const autoWasDevelop = onScreen("develop");
     const autoSavedPath = currentDevelopPath;
     try {
       ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
@@ -1173,7 +1177,7 @@
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
       ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
-      views.develop.classList.add("active");
+      setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
       autoTone();
@@ -1181,7 +1185,7 @@
       ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
     } finally {
       window.__SL_CALLS.splice(mark);
-      views.develop.classList.toggle("active", autoWasDevelop);
+      toggleScreen("develop", autoWasDevelop);
       currentDevelopPath = autoSavedPath;
       closePresetCard();
       presetStrength = 100;
@@ -1193,7 +1197,7 @@
 
   // --- Develop's Utilities menu and Before / After (#681) ------------------------------------
   section("develop utilities menu", () => {
-    const wasDevelop = views.develop.classList.contains("active");
+    const wasDevelop = onScreen("develop");
     const prev = activeViewName();
     const savedState = { exposure: developState.exposure, saturation: developState.saturation };
     const savedClip = settingsClipboard;
@@ -1273,16 +1277,16 @@
       setDevelopTab(savedTab);
       window.__SL_CALLS.splice(mark);
       if (prev && prev !== "develop") showView(prev);
-      if (!wasDevelop) views.develop.classList.remove("active");
+      if (!wasDevelop) clearScreen("develop");
     }
   });
 
   // --- Storylight's own picture on every tile; the camera's is a marked stand-in (#645) ------
   section("render-backed tiles and the stand-in marker", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, known: renderKnown, set: [...renderedSet], ticks: [...renderTicks] };
-    const lib = views.library, wasLib = lib.classList.contains("active");
+    const lib = views.library, wasLib = onScreen("library");
     try {
-      lib.classList.add("active");
+      setScreen("library");
       openCollection = openCollection || { name: "c", path: "E:/x" };
       renderedSet.clear();
       renderTicks.clear();
@@ -1367,7 +1371,7 @@
       ok("...one whose top sheet is still the camera's picture has the dot", card.querySelector(".stack").classList.contains("standin"));
       card.remove();
     } finally {
-      lib.classList.toggle("active", wasLib);
+      toggleScreen("library", wasLib);
       clearTimeout(renderReadyTimer);
       renderReadyTimer = null;
       renderReadyQueue = new Set();
@@ -1393,9 +1397,9 @@
     ok("size 0 is the rendered picture", tileSrc("E:/x/a.cr3", 0).startsWith("http://rendered.localhost/") && tileSrc("E:/x/a.cr3", 640).startsWith("http://thumb.localhost/"));
 
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
-    const lib = views.library, wasLib = lib.classList.contains("active");
+    const lib = views.library, wasLib = onScreen("library");
     try {
-      lib.classList.add("active"); // the drawer has a size only while the Library shows
+      setScreen("library"); // the drawer has a size only while the Library shows
       openCollection = openCollection || { name: "c", path: "E:/x" };
       const frames = ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/ts-${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "ts", uuid: "u-ts", is_stack: true, count: 2, start: 0, end: 0, frames, name: "TS" };
@@ -1423,7 +1427,7 @@
       fitDrawerTiles(grid);
       ok("a small tile goes back to 320, not below", pxOf(img) === 320 && img.src.startsWith("http://thumb.localhost/"), img.src);
     } finally {
-      lib.classList.toggle("active", wasLib);
+      toggleScreen("library", wasLib);
       removeLoupe();
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
     }
@@ -1592,9 +1596,13 @@
 
     // the page: a stack of 11 portraits, preview-view open
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
-    const wasLib = views.library.classList.contains("active");
+    const wasLib = onScreen("library");
     try {
-      views.library.classList.add("active");
+      // These layout numbers were tuned in a page where the Welcome screen is still showing beside the Library (both were "active", which
+      // makes the page wider than the 800 px headless window); the screens are one now, so the old picture is made on purpose. The
+      // realistic case, JW's 2194 x 1234 window, is what the real-frame run (SL_WINDOW=2194x1234) checks.
+      setScreen("library");
+      views.home.classList.add("active");
       openCollection = openCollection || { name: "c", path: "E:/x" };
       const frames = Array.from({ length: 11 }, (_, i) => ({ filename: `q${i}.cr3`, path: `E:/x/q${i}.cr3`, captured: `10:${i}` }));
       const g = { key: "pvc", uuid: "u-pvc", is_stack: true, count: 11, start: 0, end: 0, frames, name: "PVC" };
@@ -1658,16 +1666,17 @@
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(dimsMap)) delete dimsMap[k];
       Object.assign(dimsMap, saved.dims);
-      views.library.classList.toggle("active", wasLib);
+      views.home.classList.remove("active");
+      toggleScreen("library", wasLib);
     }
   });
 
   section("preview-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
     const mark = window.__SL_CALLS.length;
-    const wasLib = views.library.classList.contains("active");
+    const wasLib = onScreen("library");
     try {
-      views.library.classList.add("active"); // laid out, and the drawer's keys are the Library's
+      setScreen("library"); // laid out, and the drawer's keys are the Library's
       openCollection = openCollection || { name: "c", path: "E:/x" };
       const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
       const g = { key: "pv", uuid: "u-pv", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PV" };
@@ -1707,7 +1716,7 @@
       window.__SL_CALLS.splice(mark);
       previewViewClose();
       removeLoupe();
-      views.library.classList.toggle("active", wasLib);
+      toggleScreen("library", wasLib);
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(dimsMap)) delete dimsMap[k];
       Object.assign(dimsMap, saved.dims);
@@ -1718,10 +1727,10 @@
 
   // --- the preview-view panel (#670, #671) and the current frame's border (#669) ------------
   section("preview-view panel and current frame", () => {
-    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, lib: views.library.classList.contains("active") };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, lib: onScreen("library") };
     const mark = window.__SL_CALLS.length;
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
@@ -1884,7 +1893,7 @@
       window.__SL_CALLS.splice(mark);
       previewViewClose();
       removeLoupe();
-      views.library.classList.toggle("active", saved.lib);
+      toggleScreen("library", saved.lib);
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, saved.flags);
@@ -1893,10 +1902,10 @@
 
   // --- the flag glow on the big photo (#614) ---------------------------------------------
   section("flag glow", () => {
-    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, settings, lib: views.library.classList.contains("active") };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, settings, lib: onScreen("library") };
     const mark = window.__SL_CALLS.length;
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       settings = { ...(settings || {}), show_flag_in_preview: true };
@@ -1941,7 +1950,7 @@
       settings = { ...settings, show_flag_in_preview: undefined };
       openSettings();
       ok("...and on when the saved settings never heard of it", $("show-flag-in-preview").checked === true);
-      views.settings.classList.remove("active");
+      clearScreen("settings");
       tabs.settings.classList.remove("active");
     } finally {
       window.__SL_CALLS.splice(mark);
@@ -1949,7 +1958,7 @@
       if (fullView) fullViewClose(false);
       removeLoupe();
       settings = saved.settings;
-      views.library.classList.toggle("active", saved.lib);
+      toggleScreen("library", saved.lib);
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, saved.flags);
@@ -2260,9 +2269,9 @@
   // --- the first open uses the chosen size (#742) -----------------------------------------------------------
   section("a stack opens at the size the picker says", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: onScreen("library") };
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       const names = Array.from({ length: 30 }, (_, i) => "p" + i);
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
@@ -2296,7 +2305,7 @@
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
-      views.library.classList.toggle("active", saved.wasActive);
+      toggleScreen("library", saved.wasActive);
     }
   });
 
@@ -2559,7 +2568,7 @@
       const callsBefore = (window.__SL_CALLS || []).length;
       // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
       const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")))).map((c) => c.cmd);
-      ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && views.hdr.classList.contains("active"));
+      ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && onScreen("hdr"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
         cards.length === 3 && cards.map((c) => c.querySelector(".hdr-ev").textContent).join(" / ") === "\u22122 EV / 0 / +2 EV" && cards[1].classList.contains("base") && !!cards[1].querySelector(".hdr-base-tag"),
@@ -2598,13 +2607,13 @@
 
       // Back returns to the stack.
       hdrClose();
-      ok("Back leaves the merge screen for the library", !views.hdr.classList.contains("active") && views.library.classList.contains("active"));
+      ok("Back leaves the merge screen for the library", !onScreen("hdr") && onScreen("library"));
       ok("hdrOpen refuses a bracket that is not in the open stack", hdrOpen("nope") === false);
     } finally {
       document.body.style.cssText = bodyWas;
       bracketMap = mapWas;
       openLoupeG = openWas;
-      if (views.hdr.classList.contains("active")) showView("library");
+      if (onScreen("hdr")) showView("library");
     }
   });
 
@@ -2771,8 +2780,8 @@
   // mid-drag: the crop on screen must still be kept (an undo entry and a save), and
   // a zoom pan must not stay stuck.
   section("a crop drag cut short", () => {
-    const wasActive = views.develop.classList.contains("active");
-    views.develop.classList.add("active");
+    const wasActive = onScreen("develop");
+    setScreen("develop");
     const saved = { path: currentDevelopPath, loaded: developEditLoaded };
     const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
     try {
@@ -2816,7 +2825,7 @@
       cropToolOn = false;
       currentDevelopPath = saved.path;
       developEditLoaded = saved.loaded;
-      if (!wasActive) views.develop.classList.remove("active");
+      if (!wasActive) clearScreen("develop");
     }
   });
 
@@ -2824,8 +2833,8 @@
   // The ratio must hold and the corner the user did not grab must stay where it is,
   // however far past the frame the pointer goes.
   section("locked crop at the frame edge", () => {
-    const wasActive = views.develop.classList.contains("active");
-    views.develop.classList.add("active");
+    const wasActive = onScreen("develop");
+    setScreen("develop");
     const savedAspect = cropAspect;
     const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
     // The frame is 3:2 on a 1500x1000 viewport, so frame x = px/1500, y = px/1000.
@@ -2855,7 +2864,7 @@
       cropDrag = null;
       cropToolOn = false;
       applyDevelop(null);
-      if (!wasActive) views.develop.classList.remove("active");
+      if (!wasActive) clearScreen("develop");
     }
   });
 
@@ -2865,9 +2874,9 @@
   // JS; Rust only draws what `zoomPanes()` hands it, so asserting on that is
   // asserting on what will be drawn.
   section("zoom", () => {
-    const wasActive = views.develop.classList.contains("active");
+    const wasActive = onScreen("develop");
     const prevView = activeViewName();
-    views.develop.classList.add("active");
+    setScreen("develop");
     const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
     const inside = (a, b) => a.x >= b.x - 1e-9 && a.y >= b.y - 1e-9 && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9;
     try {
@@ -3007,7 +3016,7 @@
     } finally {
       resetZoom(false);
       if (prevView) showView(prevView);
-      if (!wasActive) views.develop.classList.remove("active");
+      if (!wasActive) clearScreen("develop");
     }
   });
 
@@ -3042,7 +3051,7 @@
   // it out of the way (a zero rect) while open, and only the LAST one to close
   // may bring it back.
   section("overlays over Develop", () => {
-    const wasDevelop = views.develop.classList.contains("active");
+    const wasDevelop = onScreen("develop");
     const prev = activeViewName();
     showView("develop");
     const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
@@ -3081,12 +3090,12 @@
     // (Settings over Develop is checked in the async section: a dialog's
     // `close` event is dispatched asynchronously.)
     if (prev && prev !== "develop") showView(prev);
-    if (!wasDevelop) views.develop.classList.remove("active");
+    if (!wasDevelop) clearScreen("develop");
   });
 
   // --- a change of the display's scale places the photo again (#359) ----------
   section("display scale change", () => {
-    const wasDevelop = views.develop.classList.contains("active");
+    const wasDevelop = onScreen("develop");
     const prev = activeViewName();
     showView("develop");
     const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").length;
@@ -3105,7 +3114,7 @@
     ok("when the ratio changes the photo is placed again", rects() > before, `${before} -> ${rects()}`);
     ok("...and the watcher is armed for the new ratio", queries[1] === "(resolution: 1dppx)" && listeners.length === 2, JSON.stringify(queries));
     if (prev && prev !== "develop") showView(prev);
-    if (!wasDevelop) views.develop.classList.remove("active");
+    if (!wasDevelop) clearScreen("develop");
   });
 
   // --- `hidden` really hides (STYLE.md "hidden needs help") ---------------
@@ -3418,12 +3427,12 @@
   // --- STYLE.md's screen order on the other screens (#673) -------------------------------------
   section("screen order", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, crumbs: $("library-crumbs").innerHTML, coll: openCollection, groupings, scan: scanActive, children: childCollections, filter: flagFilter, key: sortKeys.collection, active: views.library.classList.contains("active"), imp: views.import.classList.contains("active"), groupsHtml: $("groups").innerHTML };
+    const saved = { html: body.innerHTML, crumbs: $("library-crumbs").innerHTML, coll: openCollection, groupings, scan: scanActive, children: childCollections, filter: flagFilter, key: sortKeys.collection, active: onScreen("library"), imp: onScreen("import"), groupsHtml: $("groups").innerHTML };
     const R = (sel, root = document) => root.querySelector(sel)?.getBoundingClientRect();
     const above = (a, b) => !!a && !!b && a.bottom <= b.top + 1;
     const near = (a, b) => Math.abs(a - b) <= 2;
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       // the Library list: the name row, then the actions row
       $("library-crumbs").innerHTML = "";
       body.innerHTML = libraryRootHeadHtml() + '<div class="collections"><div class="coll-card">x</div></div>';
@@ -3463,24 +3472,24 @@
       body.innerHTML = saved.html;
       $("library-crumbs").innerHTML = saved.crumbs;
       openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.children; flagFilter = saved.filter; sortKeys.collection = saved.key;
-      views.library.classList.toggle("active", saved.active);
+      toggleScreen("library", saved.active);
     }
 
     // HDR merge: the name row (Back right-aligned and outermost), then the actions row (the tabs), then the work area
     try {
-      views.hdr.classList.add("active");
+      setScreen("hdr");
       $("hdr-name").textContent = "HDR merge: IMG_1.CR3";
       $("hdr-tabs").innerHTML = '<button type="button" class="hdr-tab active">Automatic</button>';
       const nameRow = R(".hdr-namerow"), tabs = R("#hdr-tabs"), work = R("#hdr-work"), back = R("#hdr-back"), nm = R("#hdr-name");
       ok("HDR: the name row is above the tabs, and the tabs above the work area", above(nameRow, tabs) && above(tabs, work), JSON.stringify([nameRow, tabs, work].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
       ok("...Back shares the name row's band and is its right-most control, right-aligned", back.top >= nameRow.top - 1 && back.bottom <= nameRow.bottom + 1 && back.left >= nm.right && near(back.right, nameRow.right), `${back.right} vs ${nameRow.right}`);
     } finally {
-      views.hdr.classList.remove("active");
+      clearScreen("hdr");
     }
 
     // an Import card: name, metadata, actions, then the photos
     try {
-      views.import.classList.add("active");
+      setScreen("import");
       const shot = (n) => ({ path: `D:/DCIM/IMG_${n}.CR3`, filename: `IMG_${n}.CR3`, captured: "2026-10-29 10:00:00", epoch: 1000 + n, size: 10, is_raw: true });
       const g = { key: "vol|IMG_1.CR3|1000", name: "Concert", start: "2026-10-29 10:00:00", end: "2026-10-29 10:30:00", count: 3, total_bytes: 30, shots: [1, 2, 3].map(shot), imported: null, changed_since_import: false };
       $("groups").innerHTML = groupHtml(g);
@@ -3490,13 +3499,13 @@
         above(title, meta) && above(meta, actions) && above(actions, thumbs), JSON.stringify([title, meta, actions, thumbs].map((r) => r && [Math.round(r.top), Math.round(r.bottom)])));
     } finally {
       $("groups").innerHTML = saved.groupsHtml;
-      views.import.classList.toggle("active", saved.imp);
+      toggleScreen("import", saved.imp);
     }
   });
 
   section("the header's four buttons (#593)", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, key: sortKeys.collection, scan: scanActive, children: childCollections, active: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, key: sortKeys.collection, scan: scanActive, children: childCollections, active: onScreen("library") };
     const mk = (n, key, at, kept) => ({
       key, uuid: `u-${key}`, count: n, seed: 1, start: at, end: at, is_stack: !!kept,
       frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/h/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })),
@@ -3504,7 +3513,7 @@
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const open = (id) => !$(`card-${id}`).hidden;
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/h", name: "h", count: 7, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
       groupings = [mk(3, "a", "10:00", true), mk(2, "b", "10:10"), mk(2, "c", "10:20")];
       scanActive = false; childCollections = []; flagFilter = "all"; sortKeys.collection = "time";
@@ -3565,17 +3574,17 @@
       openCollection = saved.coll; groupings = saved.groupings; flagFilter = saved.filter; sortKeys.collection = saved.key;
       scanActive = saved.scan; childCollections = saved.children;
       body.innerHTML = saved.html;
-      if (!saved.active) views.library.classList.remove("active");
+      if (!saved.active) clearScreen("library");
     }
   });
 
   section("the open stack's Sort button (#593)", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, key: sortKeys.stack, active: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, key: sortKeys.stack, active: onScreen("library") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const shown = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.file.replace(".cr3", "")).join("");
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/s", name: "s" };
       setFlags({});
       const frames = ["a", "b", "c", "d"].map((n, i) => ({ filename: `${n}.cr3`, path: `E:/s/${n}.cr3`, captured: `2026:10:01 10:0${i}:00`, epoch: 0 }));
@@ -3600,7 +3609,7 @@
       closeLoupe();
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); sortKeys.stack = saved.key;
       body.innerHTML = saved.html;
-      if (!saved.active) views.library.classList.remove("active");
+      if (!saved.active) clearScreen("library");
     }
   });
 
@@ -3893,12 +3902,12 @@
   // the other keys, not wired in Develop.
   section("the S key opens the stack", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, key: KEYMAP.stack, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, key: KEYMAP.stack, wasActive: onScreen("library") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const drawer = () => !!document.querySelector(".stack-loupe:not(.leaving)");
     const hint = () => document.querySelector(".key-hint")?.textContent || "";
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
       setFlags({});
@@ -3944,7 +3953,7 @@
       groupings = saved.groupings;
       setFlags(saved.flagMap);
       setQuality(saved.qualityScores);
-      if (!saved.wasActive) views.library.classList.remove("active");
+      if (!saved.wasActive) clearScreen("library");
     }
   });
 
@@ -3956,11 +3965,11 @@
     const body = document.getElementById("library-body");
     const saved = {
       html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, filter: flagFilter,
-      active: Object.fromEntries(Object.entries(views).map(([k, el]) => [k, el.classList.contains("active")])),
+      active: SL.getState().view.screen,
       recent: (() => { try { return localStorage.getItem(PALETTE_RECENT_KEY); } catch (e) { return null; } })(),
     };
-    for (const el of Object.values(views)) el.classList.remove("active");
-    views.library.classList.add("active");
+    setScreen("");
+    setScreen("library");
     const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.CR3`, path: `E:/x/${n}.CR3` })) });
     openCollection = { path: "E:/x", name: "x" };
     setFlags({});
@@ -3990,7 +3999,7 @@
         setFlags(saved.flagMap);
         setQuality(saved.qualityScores);
         flagFilter = saved.filter;
-        for (const [k, on] of Object.entries(saved.active)) views[k].classList.toggle("active", on);
+        setScreen(saved.active);
         try { saved.recent === null ? localStorage.removeItem(PALETTE_RECENT_KEY) : localStorage.setItem(PALETTE_RECENT_KEY, saved.recent); } catch (e) {}
         document.querySelectorAll(".palette-target").forEach((n) => n.classList.remove("palette-target"));
       },
@@ -4013,12 +4022,12 @@
       ok("...and the line has the focus", document.activeElement === r.input);
       r.key("Escape");
       ok("Esc closes it", !r.isOpen());
-      views.library.classList.remove("active");
-      views.home.classList.add("active");
+      clearScreen("library");
+      setScreen("home");
       r.slash();
       ok("it does not open on Home", !r.isOpen());
-      views.home.classList.remove("active");
-      views.library.classList.add("active");
+      clearScreen("home");
+      setScreen("library");
       const dlg = document.createElement("dialog");
       document.body.appendChild(dlg);
       dlg.setAttribute("open", "");
@@ -4285,8 +4294,8 @@
     const r = paletteRig();
     const saved = currentDevelopPath;
     try {
-      for (const el of Object.values(views)) el.classList.remove("active");
-      views.develop.classList.add("active");
+      setScreen("");
+      setScreen("develop");
       currentDevelopPath = "E:\\shoot\\_T1A5811.CR3";
       const t = paletteTargets();
       ok("the file name is what follows the last backslash", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
@@ -4313,7 +4322,7 @@
       r.input.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true }));
       ok("typing P in the strip does not pick the selection", sent("photo.flag.set").length === n0);
       r.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      ok("Esc closes the strip and nothing else", !r.isOpen() && views.library.classList.contains("active"));
+      ok("Esc closes the strip and nothing else", !r.isOpen() && onScreen("library"));
     } finally { r.done(); }
   });
 
@@ -4396,7 +4405,7 @@
   // --- the stack drawer's chrome: STYLE.md's rows, Utilities, pages below, buttons over the right-most photo (#672) ---
   section("drawer chrome", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: onScreen("library") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const R = (sel) => document.querySelector(sel)?.getBoundingClientRect();
     const near = (a, b) => Math.abs(a - b) <= 2;
@@ -4404,7 +4413,7 @@
     // the right edge of the right-most photo that is laid out
     const rightmost = () => Math.max(...photos().map((f) => f.getBoundingClientRect().right));
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       const names = "abcdefghij".split("");
       const mk = (key, list, uuid) => ({ key, uuid, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
@@ -4513,18 +4522,18 @@
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
-      views.library.classList.toggle("active", saved.wasActive);
+      toggleScreen("library", saved.wasActive);
     }
   });
 
   section("winnow in the open stack", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, keys: KEYMAP.winnow, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, keys: KEYMAP.winnow, wasActive: onScreen("library"), focus: focusFile };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const live = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off")).map((f) => f.dataset.file.replace(".cr3", "")).join("");
     const pageText = () => document.querySelector(".winnow-nav .winnow-page")?.textContent || "";
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       const names = "abcdefghij".split("");
       const mk = (key, list) => ({ key, uuid: `u-${key}`, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
       openCollection = { path: "E:/x", name: "x" };
@@ -4599,7 +4608,7 @@
       setQuality(saved.qualityScores);
       focusFile = saved.focus;
       winnowState = { on: false, page: 0, pass: 1, id: null };
-      if (!saved.wasActive) views.library.classList.remove("active");
+      if (!saved.wasActive) clearScreen("library");
     }
   });
 
@@ -4634,7 +4643,7 @@
       showView("import");
       ok("Import says so", last() === "Storylight \u2014 Import", last());
       // An open stack is part of where you are; closing it names the collection again.
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/x", name: "Shoot" };
       const sg = { key: "ks", uuid: "u-ks", name: "Golden hour", count: 2, seed: 1, frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
       groupings = [sg];
@@ -4642,7 +4651,7 @@
       ok("an open stack adds its name to the title", last() === "Storylight — Shoot — Golden hour", last());
       closeLoupe();
       ok("closing it names the collection again", last() === "Storylight — Shoot", last());
-      views.library.classList.remove("active");
+      clearScreen("library");
       showView("home");
       // Settings: a title of its own while open, and back to the page after.
       const savedSettings = settings;
@@ -4686,7 +4695,7 @@
   // of the window (the stacks, titlebar) go away", then "no bands at all ... We just want to view the images max size available".
   section("winnow-view", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), focus: focusFile, sel: frameSelection, dims: { ...dimsMap } };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), focus: focusFile, sel: frameSelection, dims: { ...dimsMap } };
     const press = (key, extra = {}) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
     const shown = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off") && f.getBoundingClientRect().width > 0);
     const vis = (el) => !!el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0;
@@ -4703,7 +4712,7 @@
     const union = (els) => { const rs = els.map((e) => e.getBoundingClientRect()); return { w: Math.max(...rs.map((r) => r.right)) - Math.min(...rs.map((r) => r.left)), h: Math.max(...rs.map((r) => r.bottom)) - Math.min(...rs.map((r) => r.top)) }; };
     const prefs = (() => { try { return localStorage.getItem("storylight.winnowDetails"); } catch (e) { return null; } })();
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/x", name: "Garden" };
       setFlags({});
       setQuality({});
@@ -4816,7 +4825,7 @@
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores); focusFile = saved.focus; frameSelection = saved.sel;
       for (const k of Object.keys(dimsMap)) delete dimsMap[k];
       Object.assign(dimsMap, saved.dims);
-      views.library.classList.toggle("active", saved.wasActive);
+      toggleScreen("library", saved.wasActive);
     }
   });
 
@@ -4825,13 +4834,13 @@
   // super important? Also let's make the background red and the foreground white or something for additional contrast... hard to see."
   section("a card's flag mark is the top-right badge", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, wasActive: views.library.classList.contains("active") };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, wasActive: onScreen("library") };
     const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
     const rgb = (c) => { const v = (c.match(/[\d.]+/g) || []).slice(0, 3).map(Number); return /^color\(srgb/.test(c) ? v.map((x) => Math.round(x * 255)) : v; }; // color-mix serializes as color(srgb r g b), 0 to 1
     const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
     const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/x", name: "x" };
       groupings = [mk("rs", ["rs1"]), mk("rr", ["rr1", "rr2"]), mk("ps", ["ps1"]), mk("us", ["us1"]), mk("mx", ["mx1", "mx2", "mx3"])];
       setFlags({});
@@ -4868,7 +4877,7 @@
     } finally {
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap);
-      views.library.classList.toggle("active", saved.wasActive);
+      toggleScreen("library", saved.wasActive);
     }
   });
 
@@ -4897,11 +4906,11 @@
 
   section("winnow names its page in the title", () => {
     const body = document.getElementById("library-body");
-    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), focus: focusFile };
     const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
     const last = () => titles().slice(-1)[0];
     try {
-      views.library.classList.add("active");
+      setScreen("library");
       openCollection = { path: "E:/x", name: "Shoot" };
       setFlags({});
       setQuality({});
@@ -4930,7 +4939,7 @@
       setFlags(saved.flagMap);
       setQuality(saved.qualityScores);
       focusFile = saved.focus;
-      if (!saved.wasActive) views.library.classList.remove("active");
+      if (!saved.wasActive) clearScreen("library");
       refreshWindowTitle();
     }
   });
@@ -5302,11 +5311,11 @@
     publishOpenStack(null);
     const all = sentOpen();
     ok("closing it says none is open", all.length === 2 && all[1].open.length === 0, JSON.stringify(all));
-    views.library.classList.remove("active");
+    clearScreen("library");
     try {
       publishOpenStack([{ path: "E:/x/c.cr3" }]);
     } finally {
-      views.library.classList.add("active");
+      setScreen("library");
     }
     ok("...and with the library not showing (Develop) nothing is said: its own position stands", sentOpen().length === 2);
     lastOpenStack = "";
@@ -5387,7 +5396,7 @@
       ok("the nav shows Settings after Analysis and before <dev>", at("tab-settings") === at("tab-analysis") + 1 && at("tab-dev") === at("tab-settings") + 1, nav.join());
       ok("there is no cog button and no Settings dialog", !document.getElementById("open-settings") && !document.getElementById("settings"));
       tabs.settings.click();
-      ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && views.settings.classList.contains("active"));
+      ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
       ok("it has the nine sections, in order (Image quality between Develop and Export, #711)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
@@ -6283,7 +6292,7 @@
       {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const body = document.getElementById("library-body");
-        const saved = { html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, focus: focusFile, sel: new Set(selectedGroupings), fsel: new Set(frameSelection), dev: currentDevelopPath, ctx: typeof developContext === "undefined" ? undefined : developContext, view: activeViewName(), lib: views.library.classList.contains("active"), dvw: views.develop.classList.contains("active"), anv: views.analysis.classList.contains("active") };
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flags: { ...flagMap }, focus: focusFile, sel: new Set(selectedGroupings), fsel: new Set(frameSelection), dev: currentDevelopPath, ctx: typeof developContext === "undefined" ? undefined : developContext, view: activeViewName(), lib: onScreen("library"), dvw: onScreen("develop"), anv: onScreen("analysis") };
         const mark = window.__SL_CALLS.length;
         const copies = (n = mark) => window.__SL_CALLS.slice(n).filter((c) => c.cmd === "photo_clipboard_set").map((c) => c.args.path);
         const press = (init = {}, target = document.body) => {
@@ -6292,7 +6301,7 @@
           return ev;
         };
         const hint = () => (document.querySelector(".key-hint") || {}).textContent || "";
-        const setViews = (name) => { for (const k of ["library", "develop", "analysis"]) views[k].classList.toggle("active", k === name); };
+        const setViews = (name) => setScreen(name === "none" ? "" : name);
         try {
           setViews("library");
           openCollection = openCollection || { name: "c", path: "E:/x" };
@@ -6437,9 +6446,9 @@
           saved.fsel.forEach((k) => frameSelection.add(k));
           currentDevelopPath = saved.dev;
           if (saved.ctx !== undefined) developContext = saved.ctx;
-          views.library.classList.toggle("active", saved.lib);
-          views.develop.classList.toggle("active", saved.dvw);
-          views.analysis.classList.toggle("active", saved.anv);
+          toggleScreen("library", saved.lib);
+          toggleScreen("develop", saved.dvw);
+          toggleScreen("analysis", saved.anv);
           for (const k of Object.keys(flagMap)) delete flagMap[k];
           Object.assign(flagMap, saved.flags);
           window.__SL_CALLS.splice(mark);
@@ -6677,7 +6686,7 @@
         if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
         document.body.style.cssText = saved.body;
         hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
-        if (views.hdr.classList.contains("active")) showView("library");
+        if (onScreen("hdr")) showView("library");
       }
     } catch (e) {
       results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7014,7 +7023,7 @@
         hdrState.merge = hdrNewMerge();
         hdrState.elig = hdrNewElig();
         hdrState.tab = "auto";
-        if (views.hdr.classList.contains("active")) showView("library");
+        if (onScreen("hdr")) showView("library");
       }
     } catch (e) {
       results.push({ name: "HDR Eligibility (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7027,9 +7036,9 @@
     // starts the rectangle), Shift adds, and a drag past the bottom edge scrolls the grid and goes on selecting.
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active") };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library") };
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${key}-${n}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
@@ -7165,7 +7174,7 @@
         groupings = saved.groupings;
         setFlags(saved.flagMap);
         setQuality(saved.qualityScores);
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "drag select in the collection grid (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7178,10 +7187,10 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), dev: { ...developState }, path: currentDevelopPath, clip: settingsClipboard, reply: window.__SL_BUS_REPLY, frames: frameSelection };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), dev: { ...developState }, path: currentDevelopPath, clip: settingsClipboard, reply: window.__SL_BUS_REPLY, frames: frameSelection };
       const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "develop.set": { photos: 4, changed: 4, settings: [], mode: "set", from: null } };
         Object.assign(developState, { exposure: 0.5, contrast: 10, temp: 20, sharpen_amount: 50, vignette_amount: -10, crop_left: 0.1, straighten: 2 });
         currentDevelopPath = "E:/x/a.jpg";
@@ -7279,7 +7288,7 @@
         currentDevelopPath = saved.path;
         settingsClipboard = saved.clip;
         if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "copy and paste settings (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7291,7 +7300,7 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const ev = (key, mods = {}) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods });
-      const saved = { keys: { copy: KEYMAP.copySettings, paste: KEYMAP.pasteSettings }, wasDevelop: views.develop.classList.contains("active"), clip: settingsClipboard, dev: { ...developState }, path: currentDevelopPath };
+      const saved = { keys: { copy: KEYMAP.copySettings, paste: KEYMAP.pasteSettings }, wasDevelop: onScreen("develop"), clip: settingsClipboard, dev: { ...developState }, path: currentDevelopPath };
       try {
         ok("the defaults are Ctrl+Shift+C and Ctrl+Shift+V", JSON.stringify(KEYMAP.copySettings) === '["ctrl+shift+c"]' && JSON.stringify(KEYMAP.pasteSettings) === '["ctrl+shift+v"]', JSON.stringify([KEYMAP.copySettings, KEYMAP.pasteSettings]));
         ok("the palette has the words copy and paste, for the two commands", PALETTE_WORDS.some((w) => w.words.includes("copy") && w.command === "develop.copy.open") && PALETTE_WORDS.some((w) => w.words.includes("paste") && w.command === "develop.paste.run"));
@@ -7305,7 +7314,7 @@
         KEYMAP.copySettings = saved.keys.copy;
 
         // the key opens the card in Develop; nothing without Develop open
-        views.develop.classList.add("active");
+        setScreen("develop");
         currentDevelopPath = "E:/x/a.jpg";
         Object.assign(developState, { exposure: 0.5 });
         window.dispatchEvent(ev("C", { ctrlKey: true, shiftKey: true }));
@@ -7326,7 +7335,7 @@
         KEYMAP.copySettings = saved.keys.copy;
         KEYMAP.pasteSettings = saved.keys.paste;
         closeCopyCard();
-        if (!saved.wasDevelop) views.develop.classList.remove("active");
+        if (!saved.wasDevelop) clearScreen("develop");
         settingsClipboard = saved.clip;
         Object.keys(developState).forEach((k) => delete developState[k]);
         Object.assign(developState, saved.dev);
@@ -7344,10 +7353,10 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), sel: new Set(selectedGroupings) };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), sel: new Set(selectedGroupings) };
       const lsKeys = [];
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
@@ -7471,7 +7480,7 @@
         groupings = saved.groupings;
         setFlags(saved.flagMap);
         setQuality(saved.qualityScores);
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "stack switching (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7484,9 +7493,9 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), dims: { ...dimsMap }, size: loupeSize, sel: new Set(selectedGroupings) };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), dims: { ...dimsMap }, size: loupeSize, sel: new Set(selectedGroupings) };
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
@@ -7874,7 +7883,7 @@
         groupings = saved.groupings;
         setFlags(saved.flagMap);
         setQuality(saved.qualityScores);
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "stack column and frame column (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -7887,9 +7896,9 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: views.library.classList.contains("active"), filter: flagFilter, keys: { n: KEYMAP.nextStack, p: KEYMAP.prevStack } };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, wasActive: onScreen("library"), filter: flagFilter, keys: { n: KEYMAP.nextStack, p: KEYMAP.prevStack } };
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, name: `Stack ${key}`, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/x/${key}-${i}.cr3` })) });
         openCollection = { path: "E:/x", name: "x" };
         setFlags({});
@@ -8030,7 +8039,7 @@
         groupings = saved.groupings;
         setFlags(saved.flagMap);
         setQuality(saved.qualityScores);
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -8038,9 +8047,9 @@
 
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
-      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: views.home.classList.contains("active") };
+      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: onScreen("home") };
       try {
-        views.home.classList.add("active");
+        setScreen("home");
         const base = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: true };
         homeData = { ...base, unfinished_imports: 0 };
         renderHome();
@@ -8055,7 +8064,7 @@
       } finally {
         homeData = saved.data;
         $("home-body").innerHTML = saved.html;
-        if (!saved.wasActive) views.home.classList.remove("active");
+        if (!saved.wasActive) clearScreen("home");
       }
     } catch (e) {
       results.push({ name: "home unfinished imports (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -8278,6 +8287,10 @@
     try {
       const saved = { restored: restoredLocation, enter: enterCollection, canned: { ...window.__SL_CANNED } };
       let entered = 0;
+      // the restore only claims the screen when the Library is showing with nothing open: say so, instead of relying on what an earlier check left
+      const wasScreen = SL.getState().view.screen, wasColl = openCollection;
+      setScreen("library");
+      openCollection = null;
       try {
         window.__SL_CANNED.ui_location_get = JSON.stringify({ path: "E:/gone" });
         window.__SL_CANNED.library_describe = { path: "E:/gone", name: "gone", present: false };
@@ -8290,6 +8303,8 @@
         const went2 = await restoreLocationOnce();
         ok("...a present one still is", entered === 1 && went2 === true, `entered=${entered} went=${went2}`);
       } finally {
+        setScreen(wasScreen);
+        openCollection = wasColl;
         enterCollection = saved.enter;
         restoredLocation = saved.restored;
         for (const k of ["ui_location_get", "library_describe"]) {
@@ -8374,7 +8389,7 @@
     // --- #720: after a merge the merged stack is the active one ----------------------------------------
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: views.library.classList.contains("active") };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: onScreen("library") };
       const frames = (key, names) => names.map((n) => ({ filename: n, path: `E:/m/${n}` }));
       const mk = (key, uuid, names) => ({ key, uuid, count: names.length, seed: 1, name: uuid ? `Stack ${key}` : null, frames: frames(key, names) });
       const lastCall = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
@@ -8382,7 +8397,7 @@
       const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
       const drawer = () => document.querySelector(".stack-loupe:not(.leaving)");
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         scanActive = false;
         openCollection = { path: "E:/m", name: "m" };
         window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true };
@@ -8443,7 +8458,7 @@
         stackRequestsInFlight = saved.inflight;
         selectedGroupings.clear();
         saved.sel.forEach((k) => selectedGroupings.add(k));
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "merge makes the merged stack active (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -8453,7 +8468,7 @@
     // stack and the photo ----------------------------------------------------------------------------------------------
     try {
       const body = document.getElementById("library-body");
-      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: views.library.classList.contains("active"), last: lastStackFact };
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: stackRequestsInFlight, sel: new Set(selectedGroupings), wasActive: onScreen("library"), last: lastStackFact };
       const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, name: `Stack ${key}`, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/n/${n}.cr3` })) });
       const R = (el) => el.getBoundingClientRect();
       const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
@@ -8466,7 +8481,7 @@
       try {
         if (pre) pre.style.display = "none"; // the page's results listing covers the fixture: out of the way for hit-testing
         window.__SL_MOTION = false;
-        views.library.classList.add("active");
+        setScreen("library");
         scanActive = false;
         openCollection = { path: "E:/n", name: "n" };
         window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "stack.set": true, "stack.order.set": true };
@@ -8573,7 +8588,7 @@
         scanActive = saved.scan;
         selectedGroupings.clear();
         saved.sel.forEach((k) => selectedGroupings.add(k));
-        if (!saved.wasActive) views.library.classList.remove("active");
+        if (!saved.wasActive) clearScreen("library");
       }
     } catch (e) {
       results.push({ name: "the stack column's presses and drops (#750) (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -9633,11 +9648,11 @@
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const ev = (key, mods = {}) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods });
-      const saved = { crop: KEYMAP.crop, eye: KEYMAP.eyedropper, next: KEYMAP.next, prev: KEYMAP.prev, was: views.develop.classList.contains("active"), cropOn: cropToolOn, eyeOn: wbEyedropperOn };
+      const saved = { crop: KEYMAP.crop, eye: KEYMAP.eyedropper, next: KEYMAP.next, prev: KEYMAP.prev, was: onScreen("develop"), cropOn: cropToolOn, eyeOn: wbEyedropperOn };
       try {
         ok("the defaults are R and I", JSON.stringify(KEYMAP.crop) === '["r"]' && JSON.stringify(KEYMAP.eyedropper) === '["i"]');
         ok("they are named in the keymap editor and the palette", KEYMAP_LABELS.crop === "Crop tool" && KEYMAP_LABELS.eyedropper === "White balance eyedropper" && PALETTE_WORDS.some((w) => w.command === "develop.crop.toggle") && PALETTE_WORDS.some((w) => w.command === "develop.eyedropper.toggle"));
-        views.develop.classList.add("active");
+        setScreen("develop");
         const eyeBefore = wbEyedropperOn;
         window.dispatchEvent(ev("i"));
         ok("I arms the eyedropper, as before", wbEyedropperOn === !eyeBefore);
@@ -9681,7 +9696,7 @@
         developContext = savedCtx;
         void steps; void realStep;
       } finally {
-        views.develop.classList.toggle("active", saved.was);
+        toggleScreen("develop", saved.was);
         setWbEyedropper(saved.eyeOn);
         setKeyBinding("crop", saved.crop);
         setKeyBinding("eyedropper", saved.eye);
@@ -10062,9 +10077,9 @@
     // --- Winnow, slice 2 (#579): press and hold zooms every frame to 100% -----------------
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
-      const saved = { html: body0().innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, focus: focusFile, wasActive: views.library.classList.contains("active") };
+      const saved = { html: body0().innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, focus: focusFile, wasActive: onScreen("library") };
       function body0() { return document.getElementById("library-body"); }
-      views.library.classList.add("active");
+      setScreen("library");
       const names = "abcdef".split("");
       const g = { key: "kw", uuid: "u-kw", count: 6, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
       openCollection = { path: "E:/x", name: "x" };
@@ -10133,7 +10148,7 @@
       setFlags(saved.flagMap);
       setQuality(saved.qualityScores);
       focusFile = saved.focus;
-      if (!saved.wasActive) views.library.classList.remove("active");
+      if (!saved.wasActive) clearScreen("library");
     } catch (e) {
       results.push({ name: "winnow hold (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -10413,7 +10428,7 @@
       // "marked for change" dot (presumably will be used again) that disappears when the operation is done."
       {
         const body = document.getElementById("library-body");
-        const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: views.library.classList.contains("active"), silent: { ...(window.__SL_BUS_SILENT || {}) }, fail: { ...(window.__SL_BUS_FAIL || {}) }, reply: { ...(window.__SL_BUS_REPLY || {}) } };
+        const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: onScreen("library"), silent: { ...(window.__SL_BUS_SILENT || {}) }, fail: { ...(window.__SL_BUS_FAIL || {}) }, reply: { ...(window.__SL_BUS_REPLY || {}) } };
         const mark = window.__SL_CALLS.length;
         const names = "abcdefghij".split("");
         const paths = names.map((n) => `E:/x/${n}.cr3`);
@@ -10429,7 +10444,7 @@
           layoutDrawer();
         };
         try {
-          views.library.classList.add("active");
+          setScreen("library");
           openCollection = { path: "E:/x", name: "x" };
           setFlags({});
           setQuality({});
@@ -10531,7 +10546,7 @@
           loupeSize = saved.size;
           body.innerHTML = saved.html;
           openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
-          views.library.classList.toggle("active", saved.wasActive);
+          toggleScreen("library", saved.wasActive);
         }
       }
     
@@ -12179,13 +12194,13 @@
         sel.value = "top";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
         const before = pageTop();
-        views.library.classList.remove("active");
-        views.develop.classList.add("active");
+        clearScreen("library");
+        setScreen("develop");
         r.open("pick");
         ok("hover: in Develop the strip hovers too", getComputedStyle(el).position === "fixed", getComputedStyle(el).position);
         r.key("Escape");
-        views.develop.classList.remove("active");
-        views.library.classList.add("active");
+        clearScreen("develop");
+        setScreen("library");
         r.open("pick");
         ok("hover: back in Library it hovers, and no hole is cut in the photo", getComputedStyle(el).position === "fixed" && pageTop() === before);
         r.key("Escape");
@@ -12252,27 +12267,27 @@
     // --- an edit settled in Develop asks for the tile to be read off Develop's own picture (#699) ---
     try {
       const realMs = RENDER_REFRESH_MS;
-      const wasDev = views.develop.classList.contains("active");
+      const wasDev = onScreen("develop");
       const savedPath = currentDevelopPath;
       const mark = window.__SL_CALLS.length;
       const asked = (cmd) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === cmd).map((c) => c.args);
       try {
         RENDER_REFRESH_MS = 20;
-        views.develop.classList.add("active");
+        setScreen("develop");
         currentDevelopPath = "E:/x/dv-a.cr3";
         scheduleRenderRefresh("E:/x/dv-a.cr3");
         scheduleRenderRefresh("E:/x/dv-other.cr3");
         await wait(80);
         ok("an edit settled on the photo Develop shows reads its tile off Develop", asked("rendered_tile_from_develop").length === 1 && asked("rendered_tile_from_develop")[0].path === "E:/x/dv-a.cr3", JSON.stringify(asked("rendered_tile_from_develop")));
         ok("...and the full render is still asked for both photos", asked("rendered_refresh").length === 2);
-        views.develop.classList.remove("active");
+        clearScreen("develop");
         scheduleRenderRefresh("E:/x/dv-a.cr3");
         await wait(80);
         ok("outside Develop no tile is read off the viewport", asked("rendered_tile_from_develop").length === 1);
       } finally {
         RENDER_REFRESH_MS = realMs;
         currentDevelopPath = savedPath;
-        views.develop.classList.toggle("active", wasDev);
+        toggleScreen("develop", wasDev);
         renderStale.clear();
       }
     } catch (e) {
@@ -12507,6 +12522,23 @@
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- navigation is drawn from the store (VS3): the screen showing is view.screen, and the .active classes follow it ---
+    section("the screen showing is view.screen", () => {
+      const was = SL.getState().view.screen;
+      try {
+        showView("library");
+        const active = (o) => Object.keys(o).filter((k) => o[k].classList.contains("active"));
+        ok("showView puts the screen in the store, and the one screen and its tab are .active", SL.getState().view.screen === "library" && onScreen("library") && JSON.stringify(active(views)) === '["library"]' && JSON.stringify(active(tabs)) === '["library"]', JSON.stringify([SL.getState().view.screen, active(views), active(tabs)]));
+        showView("develop");
+        ok("...another screen replaces it", onScreen("develop") && !onScreen("library") && JSON.stringify(active(views)) === '["develop"]' && JSON.stringify(active(tabs)) === '["develop"]');
+        ok("...activeViewName() reads the store", activeViewName() === "develop");
+        SL.dispatch({ type: "screen.set", screen: "" });
+        ok("no screen is a state too: nothing is .active", activeViewName() === null && active(views).length === 0);
+      } finally {
+        SL.dispatch({ type: "screen.set", screen: was });
+      }
+    });
+
     // --- the view-state core is loaded (VS1, #766): the same files the node tests run ---
     section("view-state core", () => {
       ok("SLState is on the page with its table, reconcile and store", !!window.SLState && typeof SLState.createStore === "function" && typeof SLState.reconcile === "function" && SLState.types().length >= 10, String(window.SLState && SLState.types && SLState.types().length));
@@ -12644,8 +12676,8 @@
       const r = paletteRig();
       const savedPath = currentDevelopPath;
       try {
-        for (const el of Object.values(views)) el.classList.remove("active");
-        views.develop.classList.add("active");
+        setScreen("");
+        setScreen("develop");
         currentDevelopPath = "E:/x/_T1A5811.CR3";
         viewportOverlays.clear(); // an earlier check's overlay would hold the photo hidden (all zeros)
         await wait(50);
@@ -12684,7 +12716,7 @@
     }
     // --- only an overlay that overlaps the photo hides it, and a still stands in (#718) ---
     try {
-      const wasDevelop = views.develop.classList.contains("active");
+      const wasDevelop = onScreen("develop");
       const prev = activeViewName();
       showView("develop");
       viewportOverlays.clear();
@@ -12726,7 +12758,7 @@
         viewportOverlays.clear();
         syncViewportRect();
         if (prev && prev !== "develop") showView(prev);
-        if (!wasDevelop) views.develop.classList.remove("active");
+        if (!wasDevelop) clearScreen("develop");
       }
     } catch (e) {
       results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -12735,7 +12767,7 @@
     // --- Develop's Utilities card is an overlay over the photo (#681) ---
     try {
       const savedPath = currentDevelopPath;
-      const wasDevelop = views.develop.classList.contains("active");
+      const wasDevelop = onScreen("develop");
       const prev = activeViewName();
       showView("develop");
       currentDevelopPath = "E:/x/a.cr3";
@@ -12757,17 +12789,17 @@
         closeHeaderMenus();
         currentDevelopPath = savedPath;
         if (prev && prev !== "develop") showView(prev);
-        if (!wasDevelop) views.develop.classList.remove("active");
+        if (!wasDevelop) clearScreen("develop");
       }
     } catch (e) {
       results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     // --- the Similarity slider is a request that keeps the kept stacks, and the stored value is read on open (#304) ---
     try {
-      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: views.library.classList.contains("active") };
+      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: onScreen("library") };
       const mkg = (key, kept) => ({ key, uuid: `u-${key}`, count: 2, seed: 1, start: 0, end: 0, is_stack: kept, frames: ["a", "b"].map((n) => ({ filename: `${key}${n}.cr3`, path: `E:/sim/${key}${n}.cr3` })) });
       try {
-        views.library.classList.add("active");
+        setScreen("library");
         openCollection = { path: "E:/sim", name: "sim", count: 6, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         scanActive = false; childCollections = [];
         groupingParams = { gap_secs: 120, max_distance: 12 };
@@ -12805,7 +12837,7 @@
         if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["stack.reset"];
         window.__SL_BUS_REPLY = saved.reply;
         $("library-body").innerHTML = saved.html; openCollection = saved.coll; groupings = saved.groupings; groupingParams = saved.params;
-        views.library.classList.toggle("active", saved.active);
+        toggleScreen("library", saved.active);
       }
     } catch (e) {
       results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });

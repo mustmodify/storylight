@@ -75,7 +75,7 @@ async function loadPresets() {
 
 /// Where a preset would go now: the photo open in Develop, else the selected photos or stacks.
 function presetTargetPaths() {
-  if (views.develop.classList.contains("active") && currentDevelopPath) return [currentDevelopPath];
+  if (onScreen("develop") && currentDevelopPath) return [currentDevelopPath];
   const t = typeof pasteTargets === "function" ? pasteTargets() : null;
   return t ? t.paths : [];
 }
@@ -86,7 +86,7 @@ function presetTargetPaths() {
 async function autoTone() {
   let paths = [];
   let pooled = false;
-  if (views.develop.classList.contains("active") && currentDevelopPath) {
+  if (onScreen("develop") && currentDevelopPath) {
     paths = [currentDevelopPath];
   } else {
     const t = typeof pasteTargets === "function" ? pasteTargets() : null;

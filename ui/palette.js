@@ -329,7 +329,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
   }
   if (entry.view === "previewView") {
     const g = paletteOpenStack();
-    const ok = views.library.classList.contains("active") && !!g;
+    const ok = onScreen("library") && !!g;
     return {
       p,
       rows: [{ kind: "note", label: ok ? "show the focused photo beside the stack" : "open a stack first" }],
@@ -340,7 +340,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     };
   }
   if (entry.view === "previewClose") {
-    const ok = views.library.classList.contains("active") && previewViewIsOpen();
+    const ok = onScreen("library") && previewViewIsOpen();
     return {
       p,
       rows: [{ kind: "note", label: ok ? "close preview-view, the drawer stays" : "open preview-view first" }],
@@ -352,7 +352,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
   }
   if (entry.view === "full") {
     const g = paletteOpenStack();
-    const ok = views.library.classList.contains("active") && !!g;
+    const ok = onScreen("library") && !!g;
     return {
       p,
       rows: [{ kind: "note", label: ok ? "the focused photo of the open stack, at full size" : "open a stack first" }],
@@ -363,7 +363,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     };
   }
   if (entry.view === "winnow") {
-    const ok = views.library.classList.contains("active") && !!paletteOpenStack();
+    const ok = onScreen("library") && !!paletteOpenStack();
     return {
       p,
       rows: [{ kind: "note", label: ok ? "turn Winnow on or off for the open stack" : "open a stack first" }],
@@ -375,7 +375,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
   }
   if (entry.view === "show") {
     const parsed = paletteParseShow(rest);
-    const inLibrary = views.library.classList.contains("active");
+    const inLibrary = onScreen("library");
     const names = { p: "picked", u: "unflagged", r: "rejected" };
     const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
     return {
@@ -559,7 +559,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
 let paletteCut = "";
 function paletteSyncCutout() {
   const el = $("palette");
-  const on = palette.open && views.develop.classList.contains("active") && !el.hidden;
+  const on = palette.open && onScreen("develop") && !el.hidden;
   const r = on ? el.getBoundingClientRect() : null;
   const key = r ? `${r.x},${r.y},${r.width},${r.height}` : "";
   if (key === paletteCut) return;
@@ -699,7 +699,7 @@ function paletteAccept() {
       const { value } = c.entry.view === "search" ? { value: "" } : paletteSplit(c.p.rest);
       const word = c.p.cmdTok;
       input.value = c.entry.view === "search" ? `${word} ${paletteStem(row.frame.filename)}` : `${word} ${paletteStem(row.frame.filename)} ${value}`;
-      if (!views.develop.classList.contains("active") && !paletteOpenStack()) {
+      if (!onScreen("develop") && !paletteOpenStack()) {
         const g = groupings.find((x) => x.frames.some((f) => f.path === row.frame.path));
         if (g && g.frames.length > 1) expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
       }
