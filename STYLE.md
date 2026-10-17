@@ -216,10 +216,10 @@ many fillers** to add so the block ends in a flush rectangle:
   their thumbnail is validated (`fillerStatus`/`homeFrames`), so a broken
   thumbnail is never a hole.
 
-### The stack drawer — justified rows (`layoutDrawer`, library.js)
+### The stack drawer — same-size cells (`layoutDrawer`, library.js)
 
-Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
-frame reads portrait, not a cropped box) while every row fills the width:
+Each frame keeps its **true aspect** (a portrait frame reads portrait, not a
+cropped box) while every row fills the width:
 
 - Stack sizes: S/M/L = 7/5/3 photos across, between the stack card width (MIN)
   and the visible height (MAX) (JW, 2026-10-11, #742; counts and the cell rule
