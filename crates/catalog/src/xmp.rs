@@ -273,7 +273,13 @@ fn fresh_sidecar(s: &SidecarState) -> String {
 /// Our properties are stripped from every `rdf:Description` (attribute and
 /// element form) and re-added, current, to the first.
 fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
-    let props = our_props(s);
+    let mut props = our_props(s);
+    // The sidecar's own ProcessVersion is Lightroom's (or the version it was written under): never replaced with
+    // ours, which would make a raw edited at 15.4 say 11.0 after any Storylight write (#327). Ours is written only
+    // where there is none.
+    if original.contains("ProcessVersion") {
+        props.retain(|(_, local, _)| *local != "ProcessVersion");
+    }
     let is_ours = |uri: &str, local: &str| {
         (uri == NS_DC && local == "description" && s.caption.is_some())
             || (matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
@@ -1134,6 +1140,33 @@ mod tests {
         assert!(merged.contains(r#"crs:GrainSize="20""#), "{merged}");
         assert!(!merged.contains(r#"crs:GrainAmount="40""#), "{merged}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #327: a Storylight write never replaces the ProcessVersion a sidecar already has (Lightroom's 15.4 stays 15.4);
+    /// a sidecar with none gets ours.
+    #[test]
+    fn an_existing_process_version_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-pv-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sidecar = |name: &str, pv: &str| {
+            let media = dir.join(name);
+            std::fs::write(
+                sidecar_path(&media),
+                format!(
+                    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {pv} crs:Sharpness="40"/>
+</rdf:RDF></x:xmpmeta>"#
+                ),
+            )
+            .unwrap();
+            write_sidecar(&media, &state()).unwrap();
+            std::fs::read_to_string(sidecar_path(&media)).unwrap()
+        };
+        let kept = sidecar("IMG_0301.CR3", r#"crs:ProcessVersion="15.4""#);
+        assert!(kept.contains(r#"crs:ProcessVersion="15.4""#) && !kept.contains("11.0"), "{kept}");
+        assert_eq!(kept.matches("ProcessVersion").count(), 1, "{kept}");
+        let none = sidecar("IMG_0302.CR3", "");
+        assert!(none.contains(r#"crs:ProcessVersion="11.0""#), "a sidecar with none gets ours: {none}");
     }
 
     #[test]
