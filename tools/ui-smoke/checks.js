@@ -12734,6 +12734,55 @@
     } catch (e) {
       results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- the Similarity slider is a request that keeps the kept stacks, and the stored value is read on open (#304) ---
+    try {
+      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: views.library.classList.contains("active") };
+      const mkg = (key, kept) => ({ key, uuid: `u-${key}`, count: 2, seed: 1, start: 0, end: 0, is_stack: kept, frames: ["a", "b"].map((n) => ({ filename: `${key}${n}.cr3`, path: `E:/sim/${key}${n}.cr3` })) });
+      try {
+        views.library.classList.add("active");
+        openCollection = { path: "E:/sim", name: "sim", count: 6, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        scanActive = false; childCollections = [];
+        groupingParams = { gap_secs: 120, max_distance: 12 };
+        groupings = [mkg("kept1", true), mkg("d1", false), mkg("d2", false)];
+        libraryCrumbs(openCollection);
+        renderCollection();
+        const sim = $("similarity");
+        const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.reset");
+        const before = reqs().length;
+        const scans = window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length;
+        // the core's reply: the kept stack as it was, the drafts grouped again (one draft now)
+        window.__SL_BUS_REPLY = Object.assign({}, window.__SL_BUS_REPLY, { "stack.reset": { groupings: [mkg("kept1", true), mkg("dm", false)] } });
+        sim.value = "20";
+        sim.onchange();
+        await wait(60);
+        const sent = reqs().slice(before);
+        ok("moving the slider sends exactly one stack.reset with keep_kept and the new distance", sent.length === 1 && sent[0].args.payload.keep_kept === true && sent[0].args.payload.params.max_distance === 20 && sent[0].args.payload.params.gap_secs === 120, JSON.stringify(sent.map((c) => c.args)));
+        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length === scans);
+        ok("...the kept stack is still in the grid and the drafts are the reply's", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join() === "kept1,dm", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join());
+        ok("...the value in use is the new one, and the slider shows it", groupingParams.max_distance === 20 && $("similarity").value === "20");
+        // a refusal puts the slider back
+        window.__SL_BUS_FAIL = Object.assign({}, window.__SL_BUS_FAIL, { "stack.reset": "no" });
+        $("similarity").value = "30";
+        $("similarity").onchange();
+        await wait(60);
+        delete window.__SL_BUS_FAIL["stack.reset"];
+        ok("a refused change leaves the value in use and puts the slider back", groupingParams.max_distance === 20 && $("similarity").value === "20", `${groupingParams.max_distance} ${$("similarity").value}`);
+        // opening a collection reads the stored value before the scan
+        const asked = window.__SL_CALLS.length;
+        window.__SL_CANNED.library_grouping_params = { gap_secs: 90, max_distance: 24 };
+        await loadGroupingParams("E:/sim", () => true);
+        ok("the stored value is asked for by the collection's path and becomes the params and the slider", window.__SL_CALLS.slice(asked).some((c) => c.cmd === "library_grouping_params" && c.args.path === "E:/sim") && groupingParams.max_distance === 24 && groupingParams.gap_secs === 90 && $("similarity").value === "24", JSON.stringify(groupingParams));
+      } finally {
+        window.__SL_CANNED.library_grouping_params = { gap_secs: 120, max_distance: 12 };
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["stack.reset"];
+        window.__SL_BUS_REPLY = saved.reply;
+        $("library-body").innerHTML = saved.html; openCollection = saved.coll; groupings = saved.groupings; groupingParams = saved.params;
+        views.library.classList.toggle("active", saved.active);
+      }
+    } catch (e) {
+      results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the store's batching on the real next-frame path (VS2): the page's own store draws synchronously under this suite, so a
     // second one, scheduled exactly as the app schedules it (requestAnimationFrame), is the one that shows the batching ---
     try {
