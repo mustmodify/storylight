@@ -9,6 +9,7 @@
 // frame column (level 3), preview-view's picture, and a stack's card while any of its photos is marked. They are painted again after
 // every layout and every card repaint, so a size change, a stack switch or the move to level 3 keeps them.
 
+// loose-state: which photos are marked for change: data, VS8
 const changeMarks = new Map(); // pathKey -> by (the operation's name, for the dot's title)
 
 /// Mark photos `paths` as about to change, by the operation `by` ("Auto fix").

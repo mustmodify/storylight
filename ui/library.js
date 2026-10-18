@@ -1,17 +1,21 @@
 // Storylight library view — catalog → collection → grouping → image.
 // Loaded after main.js and shares its helpers.
 
+// loose-state: the collections list: data.collections is meant for it (VS8)
 let collections = [];
+// loose-state: the open collection: view.library.collection holds its path; the object moves in VS8
 let openCollection = null;
 // Collections that live inside the open one. A collection is a folder, so a
 // folder can hold frames of its own and other collections both (Safari has
 // 4022 frames and twelve children carved out of the same shoot).
+// loose-state: the open collection's sub-collections: data, VS8
 let childCollections = [];
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
+// loose-state: the grouping parameters of the open collection: data, VS8
 let groupingParams = { gap_secs: 120, max_distance: 12 };
 
 // Files in the open collection the decoder refused: lowercased full canonical
@@ -290,6 +294,7 @@ function loadBrackets(dir, still) {
 // keys. Distinct from the multi-frame `frameSelection` used for stacks: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
 // `focusFile`, the cursor's file name, is an accessor over view.library.photo (ui/state/page.js).
+// loose-state: the open stack's frames in display order: derived from data.order, VS8
 let loupeFrames = []; // frame objects of the open stack, in display order
 
 // Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
@@ -346,6 +351,7 @@ function flagForRequest(n) {
 /// and sent as a request. Nothing waits for the answer; the reply confirms it, and a refusal puts the flags back as they were and
 /// logs why, so the screen never keeps a flag the catalog never took. A path is put back only if it still holds the flag this send
 /// set: press P then X fast and let the P fail, and the photo keeps the X (request/refused).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let flagRequests = 0;
 function flagSet(paths, flag, what) {
   const id = `flag${++flagRequests}`;
@@ -373,7 +379,9 @@ function rankingAfterFlag(paths) {
 // (Rust, `command_list`) is its source: when its reply arrives it overlays the
 // defaults and labels, then the user's own rebinds go back on top. If the call
 // fails or is slow the table stays as it is; the keyboard never waits on it.
+// loose-state: the user's key overrides: a setting, moves with the keymap editor
 let keymapOverrides = {};
+// loose-state: the registry's key bindings: a setting
 let registryBindings = [];
 function applyKeymap() {
   for (const b of registryBindings) {
@@ -490,6 +498,7 @@ function keyOf(e) {
 /// A key in the keymap, spelled the way `keyOf` spells it.
 const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b);
 
+// loose: the action listening for a keypress in the keymap editor: a modal capture
 let keymapCapture = null; // the action currently listening for a keypress
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
@@ -647,11 +656,50 @@ function stackSheets(paths, seed) {
 // Restoring is best-effort by design. A remembered folder can be gone, renamed
 // or on an unplugged drive, and the right answer then is the root, silently —
 // the same place you would have landed before this existed.
+// loose: one restore attempt per session (VS7 replaces it)
 let restoredLocation = false;
 
+// loose: the last location blob sent to the catalog, to skip a repeat
+let locationSent = "";
+// loose: the 1 s debounce of the location save
+let locationTimer = null;
+
+/// Save where the user is (the identity only: collection, stack, level, photo, Winnow's page and pass; ui/state/restore.js) to the catalog.
+/// Opening or leaving a collection saves at once; any other change of the view saves after a second without another.
+function sendLocation() {
+  clearTimeout(locationTimer);
+  locationTimer = null;
+  const json = JSON.stringify(SLState.restore.identity(SL.getState().view, openCollection && openCollection.path));
+  if (json === locationSent) return;
+  locationSent = json;
+  Bus.send("ui.location.set", { json });
+}
 function rememberLocation() {
-  const path = openCollection && openCollection.path;
-  Bus.send("ui.location.set", { json: JSON.stringify(path ? { path } : {}) });
+  sendLocation();
+}
+SL.render((next, prev) => {
+  if (next.view.library === prev.view.library) return;
+  if (!restoredLocation) return; // until the saved location has been read (or the user went somewhere), what is on screen is not where they were
+  clearTimeout(locationTimer);
+  locationTimer = setTimeout(sendLocation, 1000);
+});
+
+/// Put back what a saved location says inside the collection that is now open: the stack, its level, the photo, Winnow's page and pass. A piece
+/// that is gone was already dropped by the plan.
+function applyRestorePlan(plan) {
+  if (!plan.stack) return;
+  const g = groupings.find((x) => x.key === plan.stack);
+  if (!g) return;
+  const frame = g.frames.find((f) => pathKey(f.path) === pathKey(plan.photo));
+  expandStack(g, null);
+  if (frame) focusFile = frame.filename;
+  if (plan.level === 3 && frame) {
+    previewViewOpen(frame.path, g);
+  } else if (plan.winnow) {
+    winnowToggle(true);
+    if (plan.winnow.pass === 2) winnowSetPass(2);
+    if (plan.winnow.page > 0) winnowMovePage(plan.winnow.page);
+  }
 }
 
 async function restoreLocationOnce() {
@@ -662,7 +710,7 @@ async function restoreLocationOnce() {
   const wentElsewhere = () => !!openCollection || !onScreen("library");
   let saved = null;
   try {
-    saved = JSON.parse((await invoke("ui_location_get")) || "{}");
+    saved = SLState.restore.parse(await invoke("ui_location_get"));
   } catch (_) {
     return false;
   }
@@ -680,6 +728,15 @@ async function restoreLocationOnce() {
     if (!c.present) return false;
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
+    if (onScreen("library") && openCollection && openCollection.path === c.path) {
+      const plan = SLState.restore.plan(saved, SL.getState().data);
+      try {
+        applyRestorePlan(plan);
+        if (plan.stack) slog(`restored the stack and ${plan.level === 3 ? "its preview" : "its drawer"}`);
+      } catch (e) {
+        slog(`the saved stack could not be opened again: ${e}`, "warn");
+      }
+    }
     return true;
   } catch (e) {
     slog(`last location no longer available (${saved.path}); showing the library root`);
@@ -775,6 +832,7 @@ async function renderLibraryRoot() {
 // M" and is Cancel. The report is a toast when the task ends.
 
 /// The running Synchronize's task id, or null.
+// loose-state: the running library sync task: data.tasks, VS8
 let syncTask = null;
 const SYNC_LAST_KEY = "sl.sync.last";
 
@@ -861,12 +919,15 @@ function wireAddCollection() {
 // and result carries the generation it belongs to, so a collection the user has
 // left can never repaint the current view — while its scan still runs to
 // completion in the background and banks the fingerprint cache.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let scanGen = 0;
 // Issues scan ids and nothing else. scanGen is the id the screen is showing: going
 // back to a collection whose scan is running sets it back to that scan's id, so
 // issuing the next id from scanGen could hand out one another running scan owns,
 // and that scan's events would then paint into the new collection (#306).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let nextScanId = 0;
+// loose-state: a scan is running: #769 moves it into the store
 let scanActive = false;
 
 /// What an open collection with nothing to group says, in one place to reword.
@@ -937,6 +998,7 @@ function loadChildStrip(c) {
 }
 // A structural change (or the final result) arrived while a loupe was open —
 // re-render the grid underneath when the loupe closes.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let pendingRegroup = false;
 
 /// Tell the background scan of the open collection to pause (the user is acting)
@@ -948,6 +1010,7 @@ function pauseBackground(paused, path = openCollection && openCollection.path) {
 
 /// How often a held pause is renewed. The backend lets a pause lapse after 10 s without a renewal (#255), so a screen
 /// that goes away mid-request cannot leave the scan parked; while the request is out this keeps the pause up.
+// loose: a tuning constant that a test shortens
 let PAUSE_RENEW_MS = 3000;
 
 /// Pause the collection's background work and keep it paused until the returned function is called (the resume).
@@ -990,12 +1053,14 @@ function reconcileMidScan(local, persisted) {
 // edit, records it for undo, and replies with the collection's new stack-state.
 // While one of ours is in flight, its own stack.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let stackRequestsInFlight = 0;
 // Ids of this screen's own requests whose reply has not arrived. A fact whose
 // `by` is one of them was caused by this screen, which has already painted it;
 // reading the catalog for it could show an older state of a later, unsaved
 // change (two quick drops: A's fact arrives while B is painted but not yet
 // committed). The fact is published before the reply, so the id is still here.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const ownStackRequests = new Set();
 function sendOwnStackRequest(topic, payload) {
   const p = Bus.request(topic, payload);
@@ -1041,6 +1106,7 @@ function adoptStacks(path, stacks) {
 // stack.added and a stack.changed, both published after the commit): the first
 // reload already sees the whole change, so a fact from the same message for the
 // same collection does not read and repaint again.
+// loose: the last stack fact heard, to tell our own from another's
 let lastStackFact = { by: null, path: null };
 async function onStackFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
@@ -1070,6 +1136,7 @@ if (window.Bus) for (const topic of ["stack.added", "stack.changed", "stack.remo
 // runs at most once per ARRIVE_REGROUP_EVERY_MS, and once more when the import
 // ends. The two numbers are meant to be tuned; they sit side by side.
 const ARRIVE_FIRST_PASS_AT = 10;
+// loose: a tuning constant that a test shortens
 let ARRIVE_REGROUP_EVERY_MS = 2000;
 /// Collections an import is filling, by path: { key (the event), done, total
 /// (files copied of files to copy), frames (path -> frame of each photo that has
@@ -1413,6 +1480,7 @@ function reorderGroupings(list, movedKeys, targetKey, after) {
 /// order info in the UI until you're done" — no entry is made for a photo
 /// grouping hasn't handled): per collection path (lowercased), each
 /// grouping's filenames in the order the user left them.
+// loose-state: the hand orders held during a scan: data.order, VS8
 const heldOrders = new Map();
 const heldKey = (path) => pathKey(path);
 
@@ -1811,6 +1879,7 @@ async function checkGroupingAlive(path) {
 
 // A fact about a folder that is not on screen is for a scan going on in the background: nothing to paint. Said once per folder and
 // kind in the log, so a bar stuck at "Grouping 0 of N" with a job running shows what the screen was listening to (#186).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const droppedScanIds = new Set();
 function noteDroppedScan(what, path) {
   const k = `${what}:${path}`;
@@ -2203,8 +2272,11 @@ function tagGroupingFrames() {
 // few at a time; the rest collapse quietly.
 const STACK_HIGHLIGHT_MS = 2200; // how long a to-be-stacked stack glows first
 const MAX_LIVE_HIGHLIGHTS = 3;   // concurrent highlight-then-collapse beats
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let liveHighlights = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let userScrolled = false; // set once the user takes over scrolling mid-scan
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let autoScrolling = false; // guards our own smooth-scrolls from tripping the above
 
 function frameSetOf(g) {
@@ -2555,6 +2627,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 /// one element for as long as its stack is in the grid: a flag, a rename or a re-ranked cover changes the bindings that depend on it and
 /// nothing else, so its handlers, its decoded pictures and its place in a running animation stay. No code writes into a card's lit parts.
 /// While a scan runs (or if lit did not load) the streaming code owns the cards: the grid is let go of and drawn as markup, as before.
+// loose: wired-once marker: which DOM nodes already have their handlers
 const wiredCards = new WeakSet();
 
 /// Let go of a grid lit drew: the streaming code (a landing, a partial) is about to change its cards by hand. lit's record of the grid and its
@@ -2571,6 +2644,7 @@ function releaseGrid(grid) {
 /// (flags, hand scores, brackets, files that cannot be decoded, failed verifies: each a field of data.photos[path], so an entry's identity changes when
 /// any of them does), the quality scores, the opened brackets, the flag filter and the thumbnail versions. An unchanged stack costs those
 /// comparisons and nothing more; lit then sees the very same template object and skips it.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const cardMemo = new Map();
 function memoCardT(g) {
   const st = SL.getState();
@@ -2832,8 +2906,10 @@ const qualityScores = SL.qualityProxy; // data.quality in the store; this is the
 // Collections whose sharpness pass is in flight. Per collection, not one global
 // flag: with a single flag, opening collection B while A's pass ran started
 // nothing for B (#165).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRunning = new Set();
 // Collections whose pass was asked for once more because scores were missing.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRerun = new Set();
 
 /// Kick off (or reuse) the sharpness pass for the open collection. The backend
@@ -3224,9 +3300,11 @@ function wireGrouping(g) {
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
 /// also moves the focus cursor), double-click to edit, right-click for actions,
 /// and drag-to-stack. Shared shape with the old inline panel so stacks etc. work.
+// loose: wired-once marker: which DOM nodes already have their handlers
 const wiredFigures = new WeakSet();
 /// The stack the drawer shows now (its frames in the order shown): what a figure's handler acts on. The drawer's figures are lit's and are kept
 /// across a re-sort, a re-rank or a filter, so a handler reads this when it runs, not the stack it was wired with.
+// loose-state: the drawer's stack as drawn: derived from data.order and the open stack, VS8
 let openDrawerGd = null;
 function drawerG() {
   return openDrawerGd;
@@ -3380,12 +3458,15 @@ function publishLibraryAttention() {
     Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, collection, open, visible });
   }
 }
+// loose: the last attention message sent, to skip a repeat
 let lastOpenStack = "";
 
 /// The frame the user has rested on in the open drawer, once they have paused on it
 /// (STACK_FOCUS_PAUSE_MS): arrowing through a stack decodes nothing on the way.
 const STACK_FOCUS_PAUSE_MS = 400;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stackFocusSettled = null;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stackFocusTimer = null;
 function noteStackFocus() {
   clearTimeout(stackFocusTimer);
@@ -3396,6 +3477,7 @@ function noteStackFocus() {
     publishLibraryAttention();
   }, STACK_FOCUS_PAUSE_MS);
 }
+// loose-state: the open stack's frames for the attention message: derived, VS8
 let openStackFrames = [];
 
 /// The open stack changed (opened, closed, or the collection left): say so at once.
@@ -3413,8 +3495,11 @@ function publishOpenStack(frames) {
 // one message per quiet 150 ms says which frames they hold. It only observes and
 // publishes: no repaint, no reflow.
 const ATTENTION_DEBOUNCE_MS = 150;
+// loose: a framework handle (observer, directive, animation frame): not state
 let visibleObserver = null;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let attentionTimer = null;
+// loose: which cards the IntersectionObserver says are on screen
 const visibleKeys = new Set();
 
 function observeVisibleStacks() {
@@ -3539,6 +3624,7 @@ function stackColumnTop() {
 
 /// While the stacks are a column: { l1, sb, viewScroll } (a card's width at level 1, the view's scrollbar, where the
 /// view was scrolled); null at level 1.
+// loose: the stack column's measured geometry: layout, not view
 let stackCol = null;
 
 function setStackColumnVars(l1) {
@@ -3733,6 +3819,7 @@ function probeDrawerAspects(panel) {
   if (needsLayout) scheduleDrawerLayout();
 }
 
+// loose: a framework handle (observer, directive, animation frame): not state
 let _drawerLayoutRaf = 0;
 function scheduleDrawerLayout() {
   if (_drawerLayoutRaf) return;
@@ -4039,6 +4126,7 @@ window.addEventListener("resize", () => {
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
 // reorder it. Set on open, cleared on close.
+// loose-state: the open stack object: derived from view.library.stack and data.stacks, VS8
 let openLoupeG = null;
 
 // React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
@@ -4275,11 +4363,14 @@ window.addEventListener(
 );
 
 /// A switch's number: a click on another stack while one is fading goes to the newest.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let switchSeq = 0;
 /// The stack a switch in progress is going to (a second click on it does nothing).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let switchTarget = null;
 /// When the last switch began: a double-click on a stack is a click (which switches) and then a dblclick (which opens,
 /// or closes the stack that is open); the second half must not close what the first just opened.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let lastSwitchAt = -1e9;
 const SWITCH_OUT_MS = 150;
 const SWITCH_IN_MS = 200;
@@ -4527,6 +4618,7 @@ function visibleStacks(list, filter = flagFilter) {
 }
 /// The reduced copy of a stack that a filter made, remembered per stack: while the frames that pass are the same, the copy is the same object, so a
 /// card drawn from it keeps its template (cardMemo compares the stack by identity).
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const filteredStacks = new WeakMap();
 function filterStacks(list, filter) {
   if (filter === "all") return list;
@@ -4706,6 +4798,7 @@ function advanceAfterFlag() {
 /// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a stack
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let gridRepainting = false;
 function paintGridFlags(onlyKeys) {
   // A SETTLED grid (no scan running, drawn by renderCollection for this collection, so lit's) is drawn from the stacks: what a card says
@@ -5088,6 +5181,7 @@ window.addEventListener("keydown", (e) => {
 // Closing the window while photos are still being moved: the backend cancels the
 // close and says so; ask, without blocking, and quit only on a Yes (JW,
 // 2026-08-30). Any failure of the dialog answers no (askUser).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let closePromptOpen = false;
 listen("app://close-blocked", async () => {
   if (closePromptOpen) return;
@@ -5297,7 +5391,9 @@ window.addEventListener("keydown", (e) => {
 // While one is live the drawer is not repainted: replacing the panel removes the
 // figure that holds the pointer capture, its release handler never runs, and the
 // ghost stays on screen for good (#318). A repaint that arrives meanwhile waits.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let frameDragLive = null;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let drawerRepaintWaiting = false;
 
 /// Do the drawer repaint that waited for a frame drag to end.
@@ -5446,6 +5542,7 @@ function groupingOfCard(card) {
 /// Driven by pointer events rather than HTML5 drag-and-drop: the webview hosts
 /// a native file-drop target that swallows dragstart/drop, and pointer events
 /// also give us a ghost that actually follows the cursor.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let dragState = null;
 
 /// Last resort: a drag's cleanup lives on the .stack element, so if that
@@ -5663,6 +5760,7 @@ function wireStackDrag(g0, stack) {
 /// without scrolling back up. The buttons delegate to the real ones rather
 /// than duplicating their handlers, so there is one definition of what
 /// "Check sharpness" does.
+// loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
 
 function mountCompactHeader(c) {
@@ -6129,6 +6227,7 @@ async function stepDevelop(delta) {
 /// opens a frame only when the key has been quiet for HELD_STEP_MS, so holding
 /// never queues decodes for the frames it passes (#227).
 const HELD_STEP_MS = 150;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let heldStepTimer = null;
 function stepDevelopHeld(delta) {
   if (!developContext) return;
@@ -6162,10 +6261,15 @@ function stepDevelopHeld(delta) {
 /// `open_preview` (the path preview-view's Edit uses), at most one per frame and only the latest asked photo, and the label
 /// is updated when the viewport has it, so it never names a photo that is not on screen. The full open still waits for the
 /// key to be quiet. `heldSteps`/`heldPreviews` are the counts logged at that point.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let heldSteps = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let heldPreviews = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let heldPreviewed = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let heldPumpBusy = false;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let heldPumpFrame = 0;
 function pumpHeldPreview() {
   if (heldPumpBusy || heldPumpFrame) return;
@@ -6218,6 +6322,7 @@ function prefetchNeighbors() {
 // Hovering a frame reads its edit, so opening it has the sliders ready. Edits
 // only, and only once the pointer has rested ~120 ms: sweeping across a grid reads
 // the one it stops on, and starts no decode (audit DEV-2).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let hoverPeekTimer = null;
 document.addEventListener("mouseover", (e) => {
   const fig = e.target && e.target.closest && e.target.closest("figure[data-path]");
@@ -6289,10 +6394,12 @@ listen("viewport://mouse-back", () => goBack());
 // one is empty, so put the photo on screen back, with its saved edit. Once
 // per photo per half minute: a photo that panics every time it loads would
 // otherwise reopen, panic and rebuild the GPU device forever.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let lastViewportReopen = { path: null, at: 0 };
 const VIEWPORT_REOPEN_GAP_MS = 30000;
 // A rebuild while Develop is hidden (Library, Analysis) cannot reopen anything the
 // user can see: it is owed, and the Develop tab pays it (#340).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let viewportReopenOwed = false;
 listen("viewport://reset", () => {
   if (!currentDevelopPath) return;
@@ -6524,6 +6631,7 @@ SL.render((next, prev) => {
 });
 
 /// The population the tile sizes come from, derived from the held counts (once per set of counts).
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let homeDerived = { counts: null, byPath: new Map(), hist: null };
 function homeCountsDerived() {
   const counts = homeNow().counts;
@@ -6577,6 +6685,7 @@ async function showHome() {
 // drag, so re-running renderHome (which rebuilds the grid and the pack sim) on
 // every resize event just makes it jitter. Wait until the drag pauses, then do
 // one clean re-render.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let homeResizeTimer = null;
 window.addEventListener("resize", () => {
   if (!onScreen("home")) return;
@@ -6691,6 +6800,7 @@ const HOME_GAP = 12; // px gap between cells
 // Filler thumbnails are verified to load BEFORE they're drawn, so a broken or
 // missing thumbnail never lands in the grid (and there's no flash-then-remove).
 // Results are cached across renders so each candidate is checked at most once.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const fillerStatus = new Map(); // path -> "ok" | "bad"
 function validateFiller(path) {
   return new Promise((resolve) => {

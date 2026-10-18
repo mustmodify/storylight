@@ -374,6 +374,7 @@ async function setProfile(name) {
 }
 
 /// Record what an open_image reply says about profiles, and redraw the picker.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let profilesAsk = 0; // which noteProfile a late list_profiles answer belongs to
 
 function noteProfile(res) {
@@ -878,6 +879,7 @@ function wireGeometry(host) {
 // fresh rectangle.
 
 const CROP_GRAB = 0.035; // how near an edge counts as grabbing it, in frame units
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let cropDrag = null;
 
 /// Client pixels inside the viewport -> position in the frame (0..1 over the
@@ -983,6 +985,7 @@ const ZONE_CURSOR = {
   move: "move", lt: "nwse", rb: "nwse", rt: "nesw", lb: "nesw",
   l: "we", r: "we", t: "ns", b: "ns", new: "cross",
 };
+// loose: the cursor last set on the viewport, to skip a repeat write
 let lastCursor = "";
 function setViewportCursor(kind) {
   if (kind === lastCursor) return; // one call per zone change, not per mouse move
@@ -1050,9 +1053,13 @@ const ZOOM_STRIP = 0.2;   // the trail's share of the viewport
 const ZOOM_GAP_PX = 6;    // between and around context panes, in client px
 
 // (zoomCentres, level 1..n: {cx, cy} in frame space, level 0 being the whole frame, is view.develop.zoomCentres)
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomVp = { w: 0, h: 0 }; // viewport client px, from the last pointer event
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomPan = null;        // an in-progress drag on the easel
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomPoppedAt = -Infinity; // when a strip click last zoomed out (see dblclick)
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let zoomSendQueued = false;
 
 /// Output-frame aspect (w/h): the crop's shape, in display terms. The
@@ -1316,6 +1323,7 @@ function onZoomPointer(e) {
 // A press on the photo while the command palette is open closes the palette and does nothing else (#698): the photo is
 // a native window above the page, so the page's own press-away listener never hears it. The rest of that press (its
 // moves and its release) is dropped too.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let paletteClickAway = false;
 
 listen("viewport://pointer", (ev) => {
@@ -1514,6 +1522,7 @@ const captionFetch = (path) => invoke("photo_caption_get", { path }).then((c) =>
 function captionWrite(path, text) {
   return Bus.request("photo.caption.set", { paths: [path], caption: text || null }).catch((e) => slog(`caption: ${e}`, "warn"));
 }
+// loose: listeners registered by other cards: a subscription list
 const captionListeners = new Set();
 const onCaptionChanged = (fn) => captionListeners.add(fn);
 
@@ -1572,6 +1581,7 @@ onCaptionChanged((p) => {
 // only for what the file carries, so this lays them out in the user's order
 // (Settings → Develop). Same collapse memory as the Info card.
 const TECH_CARD_KEY = "sl.techCard.collapsed";
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let techAsk = 0; // which photo a late answer belongs to
 // (techRows, the open photo's rows as Rust sent them, for re-sorting, is view.develop.techRows)
 
@@ -1907,7 +1917,7 @@ function wireDevelopUtilities(card) {
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
 /// panel is rebuilt on every group switch, so the choice lives here rather than
 /// on the DOM; a section never toggled falls back to its own default.
-const sectionCollapsed = new Map();
+// (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
 function buildDevelopPanel() {
   const host = $("develop-controls");
@@ -2044,6 +2054,7 @@ function buildDevelopPanel() {
 // release (never per drag pixel), flushed before switching photos.
 
 // (currentDevelopPath, the photo open, is view.develop.photo; the four below are view.develop.life)
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let saveTimer = null;
 /// True once the current photo's stored edit has been applied to the panel.
 /// Opening a photo puts the sliders at defaults until open_image replies with
@@ -2070,13 +2081,18 @@ let saveTimer = null;
 const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
 const PEEK_MAX = 12; // ...and only this many are kept
 const peekKey = (p) => pathKey(p);
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const peekCache = new Map(); // key -> { edit, at }
+// loose: a queue or set of work in flight: bookkeeping, not state
 const peekInflight = new Map(); // key -> Promise
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
 
 /// Writes of a photo's edit that have been sent and not yet answered, by key. A
 /// read of that photo in the gap would see the OLD edit, so none is made or kept.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const writesInFlight = new Map();
+// loose: a queue or set of work in flight: bookkeeping, not state
 const writePromises = new Map(); // key -> the writes' promises, for writesSettled
 
 /// Note a write of `path`'s edit until it settles; its answer drops anything
@@ -2105,6 +2121,7 @@ function trackWrite(path, promise) {
 /// How long an open waits for a save of its photo, and for the re-read after it,
 /// before using the reply as it is. Long enough for a slow drive; ui-smoke sets
 /// it low for its run so fixtures that never answer don't eat its time budget.
+// loose: a tuning constant that a test shortens
 let WRITE_SETTLE_MS = 2000;
 
 /// Bounded: a write that never answers must not hold an open for ever.
@@ -2332,9 +2349,13 @@ function applyDevelop(edit) {
 // records only the settings that gesture changed. Ctrl+Z is a history.undo
 // request for this photo; the result comes back as a develop.changed fact.
 
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let dragUndoSnapshot = null; // captured at drag-start, committed at drag-end
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let historyPath = null; // the photo whose gesture is being recorded
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let gestureBefore = null; // the state before the gesture not yet sent
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let gestureTimer = null;
 
 /// Send the pending gesture, if any, as a develop.set request — now. The after
@@ -2446,7 +2467,9 @@ function resetDevelop() {
   resetZoom();
 }
 
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devRendering = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
 async function pushDevelop() {
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
@@ -2490,10 +2513,15 @@ async function pushDevelop() {
 // with it stays under 6.3 ms (docs/design/unmeasured.md #8, JW "ok, do that"), so during a
 // drag it is read on every third render; the 150 ms after the last one is the trailing update.
 
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let histogramTimer = null;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramRetries = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramBusy = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramFrames = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);

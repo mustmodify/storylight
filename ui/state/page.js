@@ -200,6 +200,32 @@
     set: (rows) => SL.dispatch({ type: "develop.set", path: ["techRows"], value: Array.isArray(rows) ? rows : [] }),
   });
 
+  // Per-viewer options (VS8 batch 1) as accessors over view.prefs: the old names keep working, writes draw.
+  const prefOpt = (name, field) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => SL.getState().view.prefs[field],
+      set: (value) => SL.dispatch({ type: "prefs.set", path: [field], value }),
+    });
+  prefOpt("redNoticeDismissed", "redNoticeDismissed");
+  prefOpt("sidecarNoticeDismissed", "sidecarNoticeDismissed");
+  prefOpt("lrWarningDismissed", "lrWarningDismissed");
+  prefOpt("presetStrength", "presetStrength");
+  prefOpt("presetPooled", "presetPooled");
+  prefOpt("autoFixStrength", "autoFixStrength");
+  // sectionCollapsed was a Map of section index -> collapsed: the same calls over the store
+  const secs = () => SL.getState().view.prefs.sectionCollapsed;
+  const sectionMap = {
+    has: (i) => String(i) in secs(),
+    get: (i) => secs()[String(i)],
+    set(i, v) {
+      SL.dispatch({ type: "prefs.set", path: ["sectionCollapsed", String(i)], value: !!v });
+      return sectionMap;
+    },
+    delete: (i) => (String(i) in secs() ? (SL.dispatch({ type: "prefs.set", path: ["sectionCollapsed", String(i)], del: true }), true) : false),
+  };
+  Object.defineProperty(window, "sectionCollapsed", { configurable: true, get: () => sectionMap });
+
   const zoomProxy = () => SL.deepProxy(() => SL.getState().view.develop, (path, value, del) => SL.dispatch({ type: "develop.set", path, value, del }), ["zoomCentres"]);
   let zoomCentresProxy = zoomProxy();
   Object.defineProperty(window, "zoomCentres", {

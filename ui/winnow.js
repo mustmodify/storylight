@@ -228,6 +228,7 @@ function winnowSetDetails(on) {
   layoutDrawer();
 }
 
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let winnowIdleTimer = null;
 /// The pointer moved: the controls show, and fade after WINNOW_IDLE_MS still.
 function winnowWake() {
@@ -370,6 +371,7 @@ function winnowRefresh() {
 
 // ---- press and hold: every frame at 100% around the matching point ----------------------
 
+// loose: the page the backend was last told about, to skip a repeat
 let winnowDeclared = ""; // the page the backend was last told about
 
 /// Tell the backend which page is on screen (nearest the cursor first), so it holds those
@@ -403,6 +405,7 @@ const winnowCropSrc = (path, cx, cy, size) =>
   `http://preview.localhost/?path=${encodeURIComponent(pathKey(path))}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
 
 // The hold in progress: { fig, start: {x, y}, timer, active, points: [{fig, path, cx, cy, matched, w, h}] }.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let winnowHold = null;
 
 /// Where a pointer is on a frame as fractions of the picture (the picture sits letterboxed in its cell).

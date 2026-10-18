@@ -22,6 +22,7 @@
 
 const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let analysisAsk = 0; // which photo a late answer belongs to
 // (analysisPath, the photo the view is showing, and analysisOverlay, the shown report's boxes, are in the store: ui/state/page.js)
 const ANALYSIS_CHIPS_KEY = "sl.analysis.chips";
@@ -180,6 +181,7 @@ function analysisTagSet(change) {
 }
 
 /// The words the "+" chip suggests, asked for once.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let analysisTagWords = null;
 function analysisTagVocabulary() {
   if (!analysisTagWords) analysisTagWords = invoke("tag_vocabulary").catch(() => []);
