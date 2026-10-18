@@ -86,7 +86,7 @@
   (async () => {
     try {
       window.__SL_BUS_SILENT = { "photo.flag.set": true, "history.undo": true };
-      views.library.classList.add("active");
+      SL.dispatch({ type: "screen.set", screen: "library" }); // the screen showing is the store's (VS3)
       openCollection = { path: "E:/Witchy", name: "Witchy Photo Shoot with Jo", count: NPHOTOS, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 18:00:00", present: true };
       groupings = build();
       scanActive = false;
