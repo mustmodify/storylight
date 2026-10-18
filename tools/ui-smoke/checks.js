@@ -12986,6 +12986,15 @@
         const moved = cards();
         ok("a new order moves the kept cards, a new stack is added, a gone one is removed", order() === "c,a,d" && moved.get("a") === first.get("a") && moved.get("c") === first.get("c") && !moved.has("b"));
         ok("the kept cards still answer their handlers (a click on a stack opens it)", typeof moved.get("c").querySelector(".stack").onclick === "function" || !!moved.get("c").querySelector('[data-act="rename"]').onclick);
+        // a flag press on one stack redraws that card only: the others are the same elements, and the pressed one shows the flag
+        groupings = [mkc("a", 3), mkc("b", 3), mkc("c", 4)];
+        renderCollection();
+        const before = cards();
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 1 })) });
+        const flagged = cards();
+        ok("a flag press on one stack: the other cards are the same elements, that one is redrawn and shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") !== before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
+        ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));

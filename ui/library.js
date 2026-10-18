@@ -2447,7 +2447,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 /// The grid's cards by stack key (view-state step VS5): `shown` are the stacks to draw in their order. A card whose markup is the markup it was
 /// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
 /// stacks whose cards are new, which are the ones that need their handlers wired.
-function patchGroupingCards(container, shown) {
+function patchGroupingCards(container, shown, only = null) {
   // No node in the container is on its way out: a merged stack's card is taken out of the grid at once and a copy of it does the leaving
   // (collapseInto), so no timer ever removes a node this function owns.
   const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
@@ -2455,9 +2455,10 @@ function patchGroupingCards(container, shown) {
   const tpl = document.createElement("template");
   let prev = null;
   for (const g of shown) {
-    const html = groupingCardHtml(g);
     let node = have.get(g.key);
     have.delete(g.key);
+    // `only`: the keys whose stacks may have changed; the other cards are as they were, so their markup is not even built
+    const html = node && only && !only.has(g.key) ? node._html : groupingCardHtml(g);
     if (!node || node._html !== html) {
       tpl.innerHTML = html;
       const made = tpl.content.firstElementChild;
@@ -4404,12 +4405,33 @@ function advanceAfterFlag() {
 // frame in the selected stacks/singles. A stack shows an aggregate of its
 // members' flags; a single shows its own flag, mirroring the drawer glyphs.
 
-let gridRepainting = false;
 
 /// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a stack
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
+let gridRepainting = false;
 function paintGridFlags(onlyKeys) {
+  // A SETTLED grid (no scan running, drawn by renderCollection for this collection) is drawn from the stacks: what a card says about flags
+  // (count badge or flag mark, bar, caption) is part of its markup, so the cards are patched again from the stacks and a card whose markup is
+  // unchanged is not touched. `onlyKeys` are the stacks that may have changed (a flag press); none means all; a flag filter that hides or
+  // shows stacks is the same patch. While a scan runs the grid is built by the streaming code, which tracks its stacks by their frames (their
+  // keys change as they grow), so it keeps the in-place version below.
+  const grid = document.querySelector("#library-body > .groupings");
+  // (A card a streaming path or a landing made by hand has no `_html`: such a grid is not the patch's yet, and keeps the in-place version.)
+  if (!scanActive && grid && openCollection && grid.dataset.coll === openCollection.path && [...grid.children].every((n) => n._html !== undefined)) {
+    const fresh = patchGroupingCards(grid, visibleStacks(groupings, flagFilter), onlyKeys || null);
+    fresh.forEach(wireGrouping);
+    for (const n of grid.children) if (fresh.some((g) => g.key === n.dataset.key)) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
+    paintLabels();
+    paintStandins(); // covers still on the camera's picture carry the dot (#645)
+    paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
+    paintChangeDots(); // and a stack's card shows the "marked for change" dot while any of its photos is marked (#747)
+    return;
+  }
+  paintGridFlagsInPlace(onlyKeys);
+}
+
+function paintGridFlagsInPlace(onlyKeys) {
   paintLabels();
   paintStandins(); // covers still on the camera's picture carry the dot (#645)
   paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
