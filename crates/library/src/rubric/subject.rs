@@ -8,7 +8,7 @@
 //!
 //! Each is 4 at or under its `good` end and 0 at or over its `bad` end, on a log
 //! scale between, like the frame's. The ends are fitted to the Witchy shoot's
-//! numbers (docs/DECISIONS-TO-REVIEW.md, 2026-08-29 subjects): see the
+//! numbers (docs/old/decisions-2026-10.md, 2026-08-29 subjects): see the
 //! constants.
 
 use super::{Rubric, Score, Unit};

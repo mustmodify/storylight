@@ -1,0 +1,2 @@
+# vendored files are byte-for-byte what the package shipped (their sha256 is recorded in ui/vendor/README.md): no line-ending conversion
+ui/vendor/** -text

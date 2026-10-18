@@ -4,14 +4,14 @@
 its recommendation the same day**: RT-DETRv2 + YuNet on the CPU now run inside
 the analysis decode (@crates/library/src/subjects.rs, rubrics in
 `crates/library/src/rubric/{subject,face}.rs`; numbers, costs and the
-thresholds chosen in @docs/DECISIONS-TO-REVIEW.md, "2026-08-29 - people and
+thresholds chosen in @docs/old/decisions-2026-10.md, "2026-08-29 - people and
 faces in analysis"). The sections below are the trial as it was run. JW wants person detection (more than a dappled-light
 measure, TODO #80 / #135); before building on it, this checks whether
 off-the-shelf models find his subject in his real photos, and how fast they
 run on this machine (RTX 2060, 6 cores / 12 threads, Windows 11).
 
 The **recommendation at the end is an AI recommendation for JW to rule on**
-(also in @docs/DECISIONS-TO-REVIEW.md).
+(also in @docs/old/decisions-2026-10.md).
 
 ## What was built
 

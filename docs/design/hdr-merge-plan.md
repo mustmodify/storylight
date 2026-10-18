@@ -363,7 +363,7 @@ left/top layout switch (±10% of the breakpoint). Before any merge: previews +
 one **Merge HDR** button, nothing computed.
 
 **4b Automatic. Built 2026-09-13 (Dev-3, #588), without Views and Save as separate steps: the
-merge writes the file (Tech Lead's ruling); see DECISIONS-TO-REVIEW.md for the names and the
+merge writes the file (Tech Lead's ruling); see docs/old/decisions-2026-10.md for the names and the
 history/undo/redo design (D1), `app/src-tauri/src/mutations/hdr.rs`, `ui/hdr.js`. Still to do from
 this paragraph: the Problems overlay and the Compare view.**
 Merge runs as a user-initiated task at **normal** priority

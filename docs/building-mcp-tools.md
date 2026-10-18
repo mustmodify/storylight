@@ -29,7 +29,7 @@ Two places, both required (and a third if the tool decodes pictures):
 3. **If it decodes pictures, the heavy list.** `is_heavy` in the same file
    (@app/src-tauri/src/mcp.rs) names the tools that run one at a time across every
    connected Claude session, show in the Tasks panel and can be cancelled from it
-   (principle 2; DECISIONS-TO-REVIEW.md, "Image-decoding MCP tools run one at a
+   (principle 2; docs/old/decisions-2026-10.md, "Image-decoding MCP tools run one at a
    time"). A new tool that decodes images and is left out of that match runs
    alongside the others and can crowd JW's machine, and no test catches it. Catalog-only
    tools stay out.

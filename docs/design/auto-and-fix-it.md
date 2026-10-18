@@ -18,7 +18,7 @@ Both live in the stack drawer.
 | Visible in the panel | yes | partly — via the sliders it recovers |
 | Undoable | yes | yes |
 | Writes to sliders | yes | **as much as it can** (see below) |
-| Buildable today | built | not yet: the runtime exists (#80), what blocks it is the teacher model and its licence (see DECISIONS-TO-REVIEW) |
+| Buildable today | built | not yet: the runtime exists (#80), what blocks it is the teacher model and its licence (see docs/old/decisions-2026-10.md) |
 
 **Who/why (JW, 2026-08-09):** two buttons rather than one, because the two
 bodies of work behind them genuinely differ (see "Background").

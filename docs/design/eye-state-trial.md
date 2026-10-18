@@ -4,7 +4,7 @@
 the analysis (@crates/library/src/subjects.rs, `rubric::face::EyesOpen`),
 and lowered lids are judged in the burst with the head's tilt as tiebreak
 (`rubric::face::burst_at`, `eyes_call`; "Burst and head tilt" below).
-AI recommendation and calls, for JW to review: docs/DECISIONS-TO-REVIEW.md
+AI recommendation and calls, for JW to review: docs/old/decisions-2026-10.md
 (2026-08-30, face rank).
 
 JW's ruling (2026-08-30): face sharpness, eyes open/closed and blown area

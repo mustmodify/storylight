@@ -124,7 +124,7 @@ threads, `Shared::work` takes any job below the cap and only a waited-for
 job at exactly the cap (`State::take(only_waited)`), nothing above it. Only
 the newest open holds a waiter (`release_waiters` drains the older ones on
 each open), so never more than one extra decode runs. What remains, and is
-listed in DECISIONS-TO-REVIEW for JW: stale decodes still hold their
+listed in docs/old/decisions-2026-10.md for JW: stale decodes still hold their
 workers to the end of their decompress, so neighbour decodes queue behind
 them (#548; the Phase 2 per-line check makes them let go within a line).
 Note (#552): a CRX decode is itself rayon-parallel across its planes

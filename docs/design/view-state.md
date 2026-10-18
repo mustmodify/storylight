@@ -313,3 +313,23 @@ Reading: on a quiet machine a P on a grid card is painted at the floor of this h
 in 20 ms, about one frame; the burst holds 60 draws a second with no frame over 17 ms. The 217 ms gap in the busy run is another build on the
 machine. renderCollection is 14-19 ms, which VS5 is meant to move; the quiet-machine number to compare it with is this one. Undo's last paint
 after the last fact is 58 ms (a request-reply round plus a frame or two).
+
+### 7.5 The baseline after VS4 (Dev-2, 2026-10-11; three runs, the first on a quiet machine: floor 33.2 ms)
+
+Selection (cards and photos), the view options and the palette are in the store; nothing on this path changed since 7.4, and the numbers say so.
+
+| Case | VS3 (7.4, quiet) | VS4: quiet run | VS4: the two busier runs |
+|---|---|---|---|
+| The floor: a no-op dispatch to the second frame | 33.2 / 33.4 ms | 33.2 ms | 48 / 60 ms |
+| P on a grid card: handler / second frame / key to end of draw | 0.3-0.4 / 33.3 / 19.6-19.9 ms | 0.5 / 30.5 / 20.1 ms | 0.3 / 48.8-60.4 / 26.9-46.6 ms |
+| P in an open stack: handler / second frame | 0.3-0.4 / 33.4-33.5 ms | 0.3 / 33.5 ms | 0.3 / 33.7-44.7 ms |
+| P in preview-view: handler / second frame | 0.2-0.3 / 33.4-33.5 ms | 0.3 / 33.3 ms | 0.3 / 33.1-33.7 ms |
+| 20 P in 2 s, grid: handler / draws per s / worst gap | 0.3 ms / 60.7 / 16.8 ms | 0.3 ms / 60.8 / 16.8 ms | 0.4 ms / 32-33 / 50-67 ms |
+| 10 quick undos: handler / last correct paint | 0.1 ms / 58 ms | 0.1 ms / 53 ms | 0.1 ms / 52-61 ms |
+| Level and stack right after each undo | 10/10 | 10/10 | 10/10 |
+| One full renderCollection (median of 7) | 14-19 ms | 20.6 ms | 12.3 / 16.6 ms |
+
+Reading: the quiet run matches 7.4 line by line, so the selection and option accessors cost nothing a P press can feel (a Set call is one
+dispatch of a short list). The busier runs move with the machine, as before. **For VS5 the number to beat is renderCollection at 12-21 ms** (it
+varies with the machine from run to run more than any other line: take the minimum of three quiet runs when comparing, and the P-on-a-card
+line is already at the floor, so VS5's gain there is the all-card stale check going away, not the key press).
