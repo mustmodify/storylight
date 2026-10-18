@@ -9,7 +9,7 @@ let openCollection = null;
 let childCollections = [];
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
-const selectedGroupings = new Set();
+const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
 let groupingParams = { gap_secs: 120, max_distance: 12 };
@@ -2580,7 +2580,7 @@ function renderCollection(keepLoupe = false) {
 // Selection lives within the currently open grouping's frame grid.
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
-let gridAnchor = null; // key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
+// `gridAnchor` is an accessor over view.library.selection.stackAnchor (ui/state/page.js): the key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
 
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
 /// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).

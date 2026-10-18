@@ -20,7 +20,7 @@
         level: 1, // 1 grid, 2 stack column + drawer, 3 + preview
         stack: null, // the open stack's key
         photo: null, // the cursor (focusFile today); the previewed photo at level 3
-        selection: { stacks: [], photos: [], anchor: null },
+        selection: { stacks: [], photos: [], anchor: null, stackAnchor: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from
         size: "m",
         sort: { collection: "time", stack: "time" },
         flagFilter: "all",
@@ -126,15 +126,16 @@
     // a different collection starts at the grid with nothing selected; the same one changes nothing
     v.library.collection === uuid
       ? same(v, d)
-      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null } }), d)
+      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null, stackAnchor: null } }), d)
   );
   def("library.photo.move", (v, d, { path }) => same(lib(v, { photo: path }), d));
-  def("library.select", (v, d, { stacks, photos, anchor }) => {
+  def("library.select", (v, d, { stacks, photos, anchor, stackAnchor }) => {
     const cur = v.library.selection;
     const next = with_(cur, {
       stacks: stacks === undefined || sameList(cur.stacks, stacks) ? cur.stacks : stacks.slice(),
       photos: photos === undefined || sameList(cur.photos, photos) ? cur.photos : photos.slice(),
       anchor: anchor === undefined ? cur.anchor : anchor,
+      stackAnchor: stackAnchor === undefined ? cur.stackAnchor : stackAnchor,
     });
     return same(lib(v, { selection: next }), d);
   });
