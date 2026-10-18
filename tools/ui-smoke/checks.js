@@ -13093,6 +13093,11 @@
         const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
         if (!framed) skip("the arriving class is gone a frame later", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
         else ok("...and the class is gone a frame later (it has faded in)", !cards()[1].classList.contains("arriving"), cards()[1].className);
+        // a flag pressed on a draft stack MID-SCAN works: the streaming code's grid paints it (the in-place version), and the card stays the same element
+        const midCard = cards()[0];
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[0].frames.map((f) => ({ path: f.path, after: 1 })) });
+        ok("a flag on a draft stack during a scan is painted on its card (all picked), and the card is not replaced", cards()[0] === midCard && /✓ 3/.test(midCard.querySelector(".stack .count")?.textContent || ""), midCard.querySelector(".stack .count")?.textContent);
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[0].frames.map((f) => ({ path: f.path, after: 0 })) });
         // 3. the same partial again: nothing changed, nothing is touched
         const stable = cards();
         applyPartialLive(groupings);
@@ -13104,6 +13109,10 @@
         ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && settled.every((n) => n._html !== undefined));
         renderCollection();
         ok("...and a render that changes nothing keeps all of them", cards().every((n, i) => n === settled[i]));
+        // the hand-over: from here the cards are the patch's, and the next flag redraws exactly one of them
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: -1 })) });
+        const afterFlag = cards();
+        ok("after the hand-over a flag redraws exactly the flagged stack's card, from its markup", afterFlag[0] === settled[0] && afterFlag[2] === settled[2] && afterFlag[1] !== settled[1] && afterFlag.every((n) => n._html !== undefined), afterFlag.map((n, i) => n === settled[i]).join());
       } finally {
         lb.innerHTML = saved.html;
         openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
