@@ -2281,8 +2281,10 @@ pub fn forget_edits(merges: &mut Vec<Vec<String>>, splits: &mut Vec<(String, Str
     splits.retain(|(k, _)| k != key);
 }
 
-/// Re-apply every stored merge to a fresh scan.
-pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &str) -> Vec<Group> {
+/// Re-apply every stored merge to a fresh scan. `names` are the stored names by event key: a merged event has its earliest member's
+/// key, so the name of the earliest NAMED member is carried onto it (a name stored under a later member's key would otherwise be
+/// lost when the names are put on after the merge, IMP-38).
+pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &str, names: &BTreeMap<String, String>) -> Vec<Group> {
     for set in merges {
         let present: Vec<String> = groups
             .iter()
@@ -2290,6 +2292,9 @@ pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &
             .map(|g| g.key.clone())
             .collect();
         if present.len() > 1 {
+            for g in groups.iter_mut().filter(|g| present.contains(&g.key)) {
+                g.name = names.get(&g.key).cloned();
+            }
             groups = merge_groups(groups, &present, volume_id);
         }
     }
@@ -2319,11 +2324,41 @@ pub fn decorate(
     imports: &BTreeMap<String, ImportRecord>,
 ) {
     for g in groups.iter_mut() {
-        g.name = names.get(&g.key).cloned();
+        // the name stored under this key, else the one a merge carried onto it (see `apply_merges`)
+        g.name = names.get(&g.key).cloned().or(g.name.take());
         if let Some(rec) = imports.get(&g.key) {
             g.changed_since_import = rec.content_hash != g.content_hash;
             g.imported = Some(rec.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_name_tests {
+    use super::*;
+
+    fn group(first_file: &str, epoch: i64) -> Group {
+        let shot = Shot { path: format!("D:/card/{first_file}"), filename: first_file.into(), captured: "2026-01-01 10:00:00".into(), epoch, size: 10, is_raw: true };
+        build_group(vec![shot], "vol")
+    }
+
+    /// IMP-38: merging an unnamed earlier event with a named later one keeps the name. The merged event has the earlier event's key, so
+    /// a name stored under the later one's key used to vanish when the names were put on after the merge.
+    #[test]
+    fn merging_an_unnamed_earlier_event_with_a_named_later_one_shows_the_name() {
+        let (a, b) = (group("a.cr3", 1000), group("b.cr3", 900_000));
+        let names: BTreeMap<String, String> = [(b.key.clone(), "Sunset".to_string())].into();
+        let merges = vec![vec![a.key.clone(), b.key.clone()]];
+        let mut groups = apply_merges(vec![a.clone(), b.clone()], &merges, "vol", &names);
+        decorate(&mut groups, &names, &BTreeMap::new());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].key, a.key, "the merged event keeps the earlier key");
+        assert_eq!(groups[0].name.as_deref(), Some("Sunset"));
+        // a name under the earlier key wins over the later one's
+        let both: BTreeMap<String, String> = [(a.key.clone(), "Dawn".to_string()), (b.key.clone(), "Sunset".to_string())].into();
+        let mut groups = apply_merges(vec![a, b], &merges, "vol", &both);
+        decorate(&mut groups, &both, &BTreeMap::new());
+        assert_eq!(groups[0].name.as_deref(), Some("Dawn"));
     }
 }
 
