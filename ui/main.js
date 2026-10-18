@@ -1599,6 +1599,35 @@ function deleteSummary(r) {
 
 async function loadSettings() {
   settings = await invoke("ingest_settings");
+  applyBorderSettings();
+}
+
+// --- photo borders (#773) ---------------------------------------------------------------------------------------------------
+// Settings > Culling and the palette's `/border` set four numbers: the border of a flagged, a selected and the active photo (1-4 px)
+// and the wash over a selected one (0-60 %). They drive #772's CSS variables on <html>, so the drawer, the frame column and Winnow
+// change at once; the photo's inset in its tile follows the widest border (index.html), so nothing moves.
+const BORDER_FIELDS = { border_flagged: ["border-flagged", 1], border_selected: ["border-selected", 2], border_active: ["border-active", 2], select_wash: ["select-wash", 32] };
+const borderValue = (key) => {
+  const [, dflt] = BORDER_FIELDS[key];
+  const n = Number(settings && settings[key]);
+  const v = Number.isFinite(n) && settings && settings[key] !== undefined ? Math.round(n) : dflt;
+  return key === "select_wash" ? Math.min(60, Math.max(0, v)) : Math.min(4, Math.max(1, v));
+};
+function applyBorderSettings() {
+  const root = document.documentElement.style;
+  root.setProperty("--photo-border-w-flagged", `${borderValue("border_flagged")}px`);
+  root.setProperty("--photo-border-w-selected", `${borderValue("border_selected")}px`);
+  root.setProperty("--photo-border-w-active", `${borderValue("border_active")}px`);
+  root.setProperty("--select-wash", String(borderValue("select_wash") / 100));
+}
+/// The four values in words, for the palette's `/border` alone.
+function borderSettingsSummary() {
+  return `borders: flagged ${borderValue("border_flagged")} px, selected ${borderValue("border_selected")} px, active ${borderValue("border_active")} px, wash ${borderValue("select_wash")}%`;
+}
+/// The palette's `/border <kind> <n>`: the value goes into the Settings control and is saved the way a change there is, so the two stay one.
+function setBorderSetting(key, value) {
+  $(BORDER_FIELDS[key][0]).value = String(value);
+  return saveSettings();
 }
 const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
 
@@ -1648,6 +1677,7 @@ function fillSettingsForm() {
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("advance-on-flag-help").textContent = advanceHelpText();
+  for (const key of Object.keys(BORDER_FIELDS)) $(BORDER_FIELDS[key][0]).value = String(borderValue(key));
   $("export-folder").value = settings.export_folder || "";
   $("lensfun-folder").value = settings.lensfun_folder || "";
   $("lens-correction-default").checked = settings.lens_correction_default !== false;
@@ -1876,6 +1906,10 @@ function settingsFromForm() {
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     advance_on_flag: $("advance-on-flag").checked,
+    border_flagged: Number($("border-flagged").value),
+    border_selected: Number($("border-selected").value),
+    border_active: Number($("border-active").value),
+    select_wash: Number($("select-wash").value),
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
     lens_correction_default: $("lens-correction-default").checked,
@@ -1914,12 +1948,13 @@ function saveSettings() {
       return;
     }
     settings = next;
+    applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

@@ -12464,6 +12464,85 @@
       results.push({ name: "refused request notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- photo border settings and /border (#773) ---------------------------------------------------------------------------
+    // JW, 2026-10-11: "does config allow me to specify border size for flagged / current photos? it should", "also `/border active 3`".
+    // Four settings (flagged, selected, active width 1-4 px, the selection wash 0-60 %) drive #772's variables; the photo's inset in its
+    // tile is the 2px gap plus the widest border; the palette sets the same values, in range.
+    {
+      const pb = paletteParseBorder;
+      ok("/border alone shows the values", pb("").show === true && pb("   ").show === true);
+      ok("/border active 3 sets the active width", JSON.stringify(pb("active 3")) === JSON.stringify({ key: "border_active", value: 3, label: "active border 3 px" }), JSON.stringify(pb("active 3")));
+      ok("/border flagged 1 and selected 4 set theirs, case and spacing don't matter", pb("  Flagged   1 ").key === "border_flagged" && pb("SELECTED 4").value === 4);
+      ok("/border wash 40 sets the wash, and 0 and 60 are allowed", pb("wash 40").key === "select_wash" && pb("wash 0").value === 0 && pb("wash 60").value === 60);
+      ok("/border active 9 is refused with the range", /1-4/.test(pb("active 9").error || ""), JSON.stringify(pb("active 9")));
+      ok("...and active 0, flagged 5, selected -1", /1-4/.test(pb("active 0").error || "") && /1-4/.test(pb("flagged 5").error || "") && /1-4/.test(pb("selected -1").error || ""));
+      ok("...and wash 61 with 0-60", /0-60/.test(pb("wash 61").error || ""), JSON.stringify(pb("wash 61")));
+      ok("...a kind that is not one, a missing number, a fraction and extra words are refused", !!pb("current 3").error && !!pb("active").error && !!pb("active 2.5").error && !!pb("active 2 3").error && !!pb("wash").error);
+      ok("'border' is a palette word, and 'current' is not", PALETTE_WORDS.some((w) => w.words.includes("border")) && !PALETTE_WORDS.some((w) => w.words.includes("current")));
+
+      const was = { ...settings };
+      const root = document.documentElement;
+      const varOf = (n) => getComputedStyle(root).getPropertyValue(n).trim();
+      const host = document.createElement("div");
+      host.className = "stack-loupe";
+      host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
+      const tile = (c) => `<figure class="${c}" style="width:100px;height:80px"><img alt=""><div class="tile-line"><span class="tl-name">x</span><span class="tl-mark"></span></div></figure>`;
+      host.innerHTML = `<div class="frame-grid">${["pick", "selected", "focus", "pick selected"].map(tile).join("")}</div>`;
+      document.body.appendChild(host);
+      const tiles = [...host.querySelectorAll("figure")];
+      const width = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? 0 : parseFloat(cs.borderTopWidth); };
+      const washAlpha = (f) => { const m = /rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)/.exec(getComputedStyle(f, "::before").backgroundImage); return m ? (m[4] === undefined ? 1 : Number(m[4])) : null; };
+      const set = async (id, v) => { const el = document.getElementById(id); el.value = String(v); el.dispatchEvent(new Event("change")); await settingsSaving; };
+      try {
+        fillSettingsForm();
+        const ids = ["border-flagged", "border-selected", "border-active", "select-wash"];
+        ok("the four controls show the settings in force", ids.map((id) => document.getElementById(id).value).join() === "1,2,2,32", ids.map((id) => document.getElementById(id).value).join());
+        ok("they are in Settings > Culling, with a range and a help line each", !!document.querySelector('.settings-pane[data-section="culling"] #photo-borders') && document.querySelectorAll("#photo-borders .border-setting small").length === 4 && ids.slice(0, 3).every((id) => document.getElementById(id).min === "1" && document.getElementById(id).max === "4") && document.getElementById("select-wash").max === "60");
+        await set("border-active", 3);
+        ok("the active setting changes the active photo's border, and no other", width(tiles[2]) === 3 && width(tiles[0]) === 1 && width(tiles[1]) === 2 && width(tiles[3]) === 2, tiles.map(width).join());
+        await set("border-flagged", 4);
+        ok("the flagged setting changes a photo that is only flagged, and no other", width(tiles[0]) === 4 && width(tiles[1]) === 2 && width(tiles[2]) === 3, tiles.map(width).join());
+        await set("border-selected", 1);
+        ok("the selected setting changes selected photos, flagged or not, and no other", width(tiles[1]) === 1 && width(tiles[3]) === 1 && width(tiles[0]) === 4 && width(tiles[2]) === 3, tiles.map(width).join());
+        await set("select-wash", 50);
+        ok("the wash setting changes the wash on selected photos only", Math.abs(washAlpha(tiles[1]) - 0.5) < 0.01 && Math.abs(washAlpha(tiles[3]) - 0.5) < 0.01 && washAlpha(tiles[0]) === null && washAlpha(tiles[2]) === null, tiles.map(washAlpha).join());
+        await set("select-wash", 0);
+        ok("a wash of 0 turns it off", washAlpha(tiles[1]) === 0 || washAlpha(tiles[1]) === null, String(washAlpha(tiles[1])));
+        const inset = () => [...host.querySelectorAll("figure")].map((f) => Math.round((f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left) * 10) / 10);
+        ok("the photo's inset is 2 + the widest border (flagged 4, selected 1, active 3: 6), the same on every tile", inset().every((v) => v === 6), inset().join());
+        await set("border-flagged", 1);
+        ok("...and follows the widest when it changes (active 3: 5)", inset().every((v) => v === 5), inset().join());
+        const c = paletteCompute("border active 4");
+        ok("/border active 4 in the palette is a plan to set the active width", !!c && !!c.plan && typeof c.plan.run === "function" && c.plan.what === "border", JSON.stringify(c && c.plan && Object.keys(c.plan)));
+        await c.plan.run();
+        await settingsSaving;
+        ok("...it makes the active photo's border 4px and the Settings control shows 4", width(tiles[2]) === 4 && document.getElementById("border-active").value === "4" && settings.border_active === 4, `${width(tiles[2])} ${document.getElementById("border-active").value} ${settings.border_active}`);
+        const bad = paletteCompute("border active 9");
+        ok("/border active 9 in the palette is refused with the range, and changes nothing", !!bad && !!bad.plan && /1-4/.test(bad.plan.error || "") && settings.border_active === 4, JSON.stringify(bad && bad.plan));
+        const none = paletteCompute("border"), spaced = paletteCompute("border ");
+        const four = /flagged 1 px, selected 1 px, active 4 px, wash 0%/;
+        ok("/border alone lists the four values on the palette's line", !!none && !!none.rows && four.test(none.rows[0].label), none && none.rows && none.rows[0].label);
+        ok("...with the space after it too", !!spaced && !!spaced.rows && four.test(spaced.rows[0].label), spaced && spaced.rows && spaced.rows[0].label);
+      } catch (e) {
+        results.push({ name: "photo border settings (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        settings = { ...was };
+        applyBorderSettings();
+        fillSettingsForm();
+        host.remove();
+      }
+      // the values survive a reload: what the app hands back at the next start is what the page applies
+      const keep = { ...settings };
+      settings = { ...keep, border_flagged: 3, border_selected: 4, border_active: 1, select_wash: 10 };
+      applyBorderSettings();
+      ok("at start the settings become the variables (a reload)", varOf("--photo-border-w-flagged") === "3px" && varOf("--photo-border-w-selected") === "4px" && varOf("--photo-border-w-active") === "1px" && varOf("--select-wash") === "0.1", ["--photo-border-w-flagged", "--photo-border-w-selected", "--photo-border-w-active", "--select-wash"].map(varOf).join());
+      settings = { ...keep, border_active: 99, select_wash: -4, border_flagged: undefined };
+      applyBorderSettings();
+      ok("...clamped to the ranges, and a blob without them is the defaults", varOf("--photo-border-w-active") === "4px" && varOf("--select-wash") === "0" && varOf("--photo-border-w-flagged") === "1px", ["--photo-border-w-active", "--select-wash", "--photo-border-w-flagged"].map(varOf).join());
+      settings = keep;
+      applyBorderSettings();
+    }
+
     // --- a library walk's notice (#324) ---
     try {
       const hint = () => document.querySelector(".key-hint")?.textContent || "";

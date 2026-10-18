@@ -1291,6 +1291,11 @@
     .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
     .field-error { color: #e07a6b; margin-top: 6px; }
+    .border-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
+    .border-setting > label { width: 130px; margin: 0; }
+    .border-setting input[type=number] { width: 64px; }
+    .border-setting .unit { color: var(--dim); }
+    .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
       max-height: 70vh; overflow-y: auto;
@@ -1645,15 +1650,15 @@
        The icons are on the right, so the names line up down a column. The photo box is the tile less the line. */
     .stack-loupe { --tile-line: 22px; }
     .stack-loupe .frame-grid figure > img:not(.winnow-zoom) {
-      width: calc(100% - 8px); height: calc(100% - 8px - var(--tile-line)); margin: 4px 4px 0; border-radius: 4px;
+      width: calc(100% - 2 * var(--photo-inset)); height: calc(100% - 2 * var(--photo-inset) - var(--tile-line)); margin: var(--photo-inset) var(--photo-inset) 0; border-radius: 4px;
     }
-    .stack-loupe .frame-grid .q-badge { top: 12px; right: 12px; }
-    .stack-loupe .frame-grid .badge-row { top: 10px; }
-    .stack-loupe .frame-grid .decode-warn { bottom: calc(var(--tile-line) + 8px); right: 8px; }
-    .stack-loupe .frame-grid .verify-warn { bottom: calc(var(--tile-line) + 8px); left: 8px; }
-    .stack-loupe .frame-grid figure.standin::after { bottom: calc(var(--tile-line) + 8px); right: 8px; }
+    .stack-loupe .frame-grid .q-badge { top: calc(var(--photo-inset) + 8px); right: calc(var(--photo-inset) + 8px); }
+    .stack-loupe .frame-grid .badge-row { top: calc(var(--photo-inset) + 6px); }
+    .stack-loupe .frame-grid .decode-warn { bottom: calc(var(--tile-line) + var(--photo-inset) + 4px); right: calc(var(--photo-inset) + 4px); }
+    .stack-loupe .frame-grid .verify-warn { bottom: calc(var(--tile-line) + var(--photo-inset) + 4px); left: calc(var(--photo-inset) + 4px); }
+    .stack-loupe .frame-grid figure.standin::after { bottom: calc(var(--tile-line) + var(--photo-inset) + 4px); right: calc(var(--photo-inset) + 4px); }
     .stack-loupe .frame-grid .tile-line {
-      position: absolute; left: 4px; right: 4px; bottom: 0; height: var(--tile-line); z-index: 5;
+      position: absolute; left: var(--photo-inset); right: var(--photo-inset); bottom: 0; height: var(--tile-line); z-index: 5;
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       font-size: 11px; line-height: 14px; color: var(--faint); pointer-events: none;
     }
@@ -1661,7 +1666,10 @@
     .stack-loupe .frame-grid figure.reject .tl-name { color: var(--bad); }
     .stack-loupe .frame-grid .tl-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
     .stack-loupe .frame-grid figure.selected, .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
-    :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32; }
+    :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32;
+      /* the photo's inset in its tile: the 2px gap plus the widest border, so nothing moves when a flag, a selection or the focus changes (#719);
+         the widths are Settings > Culling and the palette's /border (#773), set on <html> by applyBorderSettings (main.js) */
+      --photo-inset: calc(2px + max(var(--photo-border-w-flagged), var(--photo-border-w-selected), var(--photo-border-w-active))); }
     .stack-loupe .frame-grid figure { --bw: var(--photo-border-w-flagged); }
     .stack-loupe .frame-grid figure.selected { --bw: var(--photo-border-w-selected); }
     .stack-loupe .frame-grid figure.focus { --bw: var(--photo-border-w-active); }
@@ -1672,7 +1680,7 @@
     .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before,
     .stack-loupe .frame-grid figure.trophy::before {
       /* the border's inner edge is always 2px from the photo box: its outer edge is 2px less its width from the box's edge */
-      content: ""; position: absolute; left: calc(2px - var(--bw) + var(--pb-x, 0px)); top: calc(2px - var(--bw) + var(--pb-y, 0px)); right: calc(2px - var(--bw) + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + 2px - var(--bw) + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
+      content: ""; position: absolute; left: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); top: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); right: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
       border: var(--bw) solid var(--photo-border); border-radius: calc(var(--bw) + 4px);
     }
     /* The wash of a selected photo: over the photo's own box only (the border's box less the gap and the width), not the gap or the line. */
@@ -2086,6 +2094,26 @@
               <label for="advance-on-flag" style="margin:0">Advance when pressing P and X
                 <small id="advance-on-flag-help"></small>
               </label>
+            </div>
+            <div class="field" id="photo-borders">
+              <label>Photo borders</label>
+              <div class="dest" style="margin:0 0 6px">The border drawn round a photo in the stack drawer, the frame column and Winnow. The palette sets the same values: <code>/border active 3</code>.</div>
+              <div class="border-setting"><label for="border-flagged">Flagged photo</label>
+                <input type="number" id="border-flagged" min="1" max="4" step="1" /> <span class="unit">px</span>
+                <small>The border of a picked, rejected or trophy photo that is neither selected nor active. 1-4.</small></div>
+              <p class="field-error" data-error="border_flagged" hidden></p>
+              <div class="border-setting"><label for="border-selected">Selected photo</label>
+                <input type="number" id="border-selected" min="1" max="4" step="1" /> <span class="unit">px</span>
+                <small>The border of every photo you have selected. 1-4.</small></div>
+              <p class="field-error" data-error="border_selected" hidden></p>
+              <div class="border-setting"><label for="border-active">Active photo</label>
+                <input type="number" id="border-active" min="1" max="4" step="1" /> <span class="unit">px</span>
+                <small>The border of the photo the cursor is on. 1-4.</small></div>
+              <p class="field-error" data-error="border_active" hidden></p>
+              <div class="border-setting"><label for="select-wash">Selection wash</label>
+                <input type="number" id="select-wash" min="0" max="60" step="1" /> <span class="unit">%</span>
+                <small>The gold tint over a selected photo. 0 turns it off. 0-60.</small></div>
+              <p class="field-error" data-error="select_wash" hidden></p>
             </div>
             <div class="field">
               <label>Culling shortcuts</label>
