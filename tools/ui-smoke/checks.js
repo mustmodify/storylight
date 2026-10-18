@@ -8971,6 +8971,43 @@
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a held arrow key previews the photos it passes, and the label names the one on screen (#508) -------------
+    try {
+      const saved = { ctx: developContext, path: currentDevelopPath, nav: renderDevelopNav };
+      const names = [];
+      renderDevelopNav = () => { names.push(developShownIndex()); };
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: ["a", "b", "c", "d", "e"].map((n) => ({ path: `E:/held/${n}.cr3` })), index: 0,
+      };
+      // A frame, or 60 ms if the runner draws none (a virtual-time run): the check must not wait on an animation frame forever.
+      const frameWait = () => new Promise((r) => { requestAnimationFrame(() => r()); setTimeout(r, 60); });
+      const n0 = window.__SL_CALLS.filter((c) => c.cmd === "open_preview").length;
+      const opens0 = window.__SL_CALLS.filter((c) => c.cmd === "open_image").length;
+      for (let k = 0; k < 4; k++) stepDevelopHeld(1);
+      ok("a held key moves the asked position at once, and the label still names the photo on screen",
+        developContext.index === 4 && developShownIndex() === 0, `${developContext.index} / ${developShownIndex()}`);
+      for (let k = 0; k < 8 && developContext.shown !== 4; k++) {
+        await frameWait();
+        const asked = window.__SL_CALLS.filter((c) => c.cmd === "open_preview").length - n0;
+        ok("at most one preview goes out per frame", asked <= k + 1, `${asked} after ${k + 1} frames`);
+        const previews = window.__SL_CALLS.filter((c) => c.cmd === "open_preview").slice(n0);
+        const last = previews[previews.length - 1];
+        if (last) ok("the label's index is the last preview's photo after each frame", developShownIndex() === developContext.frames.findIndex((f) => f.path === last.args.path), `${developShownIndex()} vs ${last.args.path}`);
+      }
+      ok("the viewport reached the asked photo, by previews and not by a decode",
+        developContext.shown === 4 && window.__SL_CALLS.filter((c) => c.cmd === "open_preview").slice(n0).pop().args.path === "E:/held/e.cr3"
+          && window.__SL_CALLS.filter((c) => c.cmd === "open_image").length === opens0);
+      await new Promise((r) => setTimeout(r, HELD_STEP_MS + 80));
+      ok("when the key is quiet the full open of the asked photo follows and the label follows the position",
+        window.__SL_CALLS.filter((c) => c.cmd === "open_image").slice(opens0).some((c) => c.args.path === "E:/held/e.cr3") && developContext.shown == null && developShownIndex() === 4);
+      developContext = saved.ctx;
+      currentDevelopPath = saved.path;
+      renderDevelopNav = saved.nav;
+    } catch (e) {
+      results.push({ name: "held key previews (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the header dropdowns close the same way (SHL-61) ----------------------
     try {
       const dd = $("health-dropdown"), panel = $("tasks-panel");
@@ -10269,8 +10306,9 @@
       const n1 = opens();
       for (let i = 0; i < 10; i++) key(true); // the key is held
       ok("a held key moves the position at once", developContext.index === 11, String(developContext.index));
-      ok("...and the nav follows it", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
-      await wait(40);
+      ok("...and the nav still names the photo on screen, not the one asked for (#508)", ($("info-card").textContent || "").includes("2 of 30"), ($("info-card").textContent || "").slice(0, 160));
+      await wait(90); // the pump's frame, or its 50 ms fallback where the runner draws none
+      ok("...and follows it once the viewport has that photo's preview", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
       ok("...but opens nothing while the key is still repeating", opens() === n1, String(opens() - n1));
       await wait(260);
       ok("when it settles, only the frame it stopped on is opened", opens() === n1 + 1 && currentDevelopPath === frames[11].path,

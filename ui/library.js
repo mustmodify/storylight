@@ -5935,11 +5935,14 @@ function renderDevelopNav() {
   // that could not ellipsize were forcing it to ~1100 px at the 900 px minimum
   // window, which is what pushed the slider panel off the right edge.
   el.innerHTML = "";
-  renderInfoCard(developContext);
+  // The label names the photo the viewport is SHOWING, not the one a held key has asked for (#508): `shown` is set only while
+  // a held key is previewing, and null otherwise (the label then follows the position, as it always did).
+  const index = developShownIndex();
+  renderInfoCard({ ...developContext, index });
 
   // The window title carries the identity instead: filename first (the taskbar
   // truncates from the right), then the position, then the collection.
-  const { collection, frames, index } = developContext;
+  const { collection, frames } = developContext;
   const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
   setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
 }
@@ -5986,6 +5989,7 @@ async function stepDevelop(delta) {
   if (!developContext) return;
   clearTimeout(heldStepTimer); // a step now supersedes a held key's pending open
   heldStepTimer = null;
+  developContext.shown = null;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
@@ -6004,17 +6008,75 @@ function stepDevelopHeld(delta) {
   if (!developContext) return;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
+  // Until a preview lands the viewport still shows the photo it showed when the hold began (#508).
+  if (developContext.shown == null) developContext.shown = developContext.index;
   developContext.index = next;
-  renderDevelopNav();
+  heldSteps++;
+  pumpHeldPreview();
   clearTimeout(heldStepTimer);
   heldStepTimer = setTimeout(() => {
     heldStepTimer = null;
     if (!developContext) return;
     const frame = developContext.frames[developContext.index];
-    if (!frame || frame.path === currentDevelopPath) return;
+    // The viewport may be showing another photo's preview even when the asked one is the open photo (held away and back).
+    const previewing = developContext.shown != null && developContext.shown !== developContext.index;
+    developContext.shown = null;
+    if (!frame || (frame.path === currentDevelopPath && !previewing && !heldPreviewed)) { renderDevelopNav(); return; }
+    slog(`held key: ${heldPreviews} previews shown over ${heldSteps} steps`);
+    heldSteps = 0;
+    heldPreviews = 0;
+    heldPreviewed = false;
     Bus.send("recent.photo.add", { path: frame.path });
     loadDevelopPhoto(frame.path);
+    renderDevelopNav();
   }, HELD_STEP_MS);
+}
+
+/// Held-key previews (#508): while a key is held, the next photo's cached preview goes onto the Develop viewport through
+/// `open_preview` (the path preview-view's Edit uses), at most one per frame and only the latest asked photo, and the label
+/// is updated when the viewport has it, so it never names a photo that is not on screen. The full open still waits for the
+/// key to be quiet. `heldSteps`/`heldPreviews` are the counts logged at that point.
+let heldSteps = 0;
+let heldPreviews = 0;
+let heldPreviewed = false;
+let heldPumpBusy = false;
+let heldPumpFrame = 0;
+function pumpHeldPreview() {
+  if (heldPumpBusy || heldPumpFrame) return;
+  // A frame, or 50 ms if none comes (a hidden or occluded page gets no animation frames): the pump never stalls on that.
+  let fired = false;
+  const turn = async () => {
+    if (fired) return;
+    fired = true;
+    heldPumpFrame = 0;
+    if (!developContext || heldStepTimer === null) return; // the key is up: the full open took over
+    const i = developContext.index;
+    if (developContext.shown === i) return;
+    const frame = developContext.frames[i];
+    heldPumpBusy = true;
+    try {
+      await invoke("open_preview", { path: frame.path });
+      if (developContext && heldStepTimer !== null) {
+        developContext.shown = i;
+        heldPreviews++;
+        heldPreviewed = true;
+        renderDevelopNav();
+      }
+    } catch (_) {
+      // best effort: the label stays on the photo that is still showing
+    } finally {
+      heldPumpBusy = false;
+    }
+    if (developContext && heldStepTimer !== null && developContext.shown !== developContext.index) pumpHeldPreview();
+  };
+  heldPumpFrame = requestAnimationFrame(turn);
+  setTimeout(turn, 50);
+}
+
+/// The position the Develop label names: the photo the viewport shows (see `stepDevelopHeld`).
+function developShownIndex() {
+  const c = developContext;
+  return c.shown != null ? c.shown : c.index;
 }
 
 /// Read the stored edits of the frames one or two arrows from the open one, so
