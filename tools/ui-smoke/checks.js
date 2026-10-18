@@ -13263,6 +13263,27 @@
         ok("each figure carries its place in the stack's order", nums() === "1,2,3,4", nums());
         const svg = host.querySelector(".photo-num");
         ok("the numbers are hidden until /numbers is on", getComputedStyle(svg).display === "none");
+        {
+          // the number is the place in the order the drawer SHOWS: a re-sort renumbers (the drawer is rebuilt from drawerFrames)
+          const flagsWas = { ...flagMap };
+          const sortWas = sortKeys.stack;
+          try {
+            flagMap["e:/num/z.cr3"] = 1;
+            flagMap["e:/num/y.cr3"] = 1;
+            const order = (key) => {
+              sortKeys.stack = key;
+              const h = document.createElement("div");
+              h.innerHTML = framePanel(Object.assign({}, g, { frames: drawerFrames(g.frames) }));
+              return [...h.querySelectorAll("figure")].map((f) => `${f.dataset.file.split(".")[0]}${f.querySelector(".photo-num text").textContent}`).join();
+            };
+            const byFlag = order("flag"), byTime = order("time");
+            ok("a re-sort renumbers: the numbers run 1..n in the order shown, whichever the sort", /1.*2.*3.*4/.test(byFlag) && /1.*2.*3.*4/.test(byTime) && byFlag !== byTime, `${byFlag} | ${byTime}`);
+          } finally {
+            sortKeys.stack = sortWas;
+            for (const k of Object.keys(flagMap)) delete flagMap[k];
+            Object.assign(flagMap, flagsWas);
+          }
+        }
         ok("preview-view's picture carries a number too", !!previewViewEl().querySelector(".pv-photo > .photo-num"));
         ok("the palette has the word /numbers", PALETTE_WORDS.some((w) => w.view === "numbers" && w.words.includes("numbers")));
         const was = SL.getState().view.library.numbers;
@@ -13275,8 +13296,13 @@
           const fig = svg.parentNode.getBoundingClientRect();
           const hit = document.elementFromPoint(fig.left + fig.width / 2, fig.top + fig.height / 2);
           ok("a click on the number goes to the photo under it", !hit || !hit.closest(".photo-num"), hit && hit.tagName);
+          let stored = null;
+          try { stored = localStorage.getItem("numbers"); } catch (e) {}
+          ok("the choice is remembered: on is written to localStorage", stored === "1", String(stored));
           SL.dispatch({ type: "library.numbers.set", on: false });
           await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000)]);
+          try { stored = localStorage.getItem("numbers"); } catch (e) {}
+          ok("...and off is written too", stored === "0", String(stored));
           ok("...and off again hides them", getComputedStyle(svg).display === "none");
         }
         SL.dispatch({ type: "library.numbers.set", on: was });

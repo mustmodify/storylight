@@ -2994,10 +2994,15 @@ function photoNumberHtml(n) {
 }
 
 // The screen follows the numbers switch.
+// The choice is remembered on this machine (localStorage "numbers"), read into the store once when the file loads.
 SL.render((next, prev) => {
   if (next.view.library.numbers === prev.view.library.numbers) return;
   document.body.classList.toggle("show-numbers", next.view.library.numbers);
+  try { localStorage.setItem("numbers", next.view.library.numbers ? "1" : "0"); } catch (e) {}
 });
+try {
+  if (localStorage.getItem("numbers") === "1") SL.dispatch({ type: "library.numbers.set", on: true });
+} catch (e) {}
 
 function framePanel(g) {
   return `
