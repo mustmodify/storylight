@@ -729,7 +729,7 @@ async function restoreLocationOnce() {
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
     if (onScreen("library") && openCollection && openCollection.path === c.path) {
-      const plan = SLState.restore.plan(saved, SL.getState().data.stacks);
+      const plan = SLState.restore.plan(saved, SL.getState().data);
       try {
         applyRestorePlan(plan);
         if (plan.stack) slog(`restored the stack and ${plan.level === 3 ? "its preview" : "its drawer"}`);

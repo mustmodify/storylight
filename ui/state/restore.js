@@ -6,6 +6,10 @@
 // Pure, like the transformations: `identity` makes the blob from the view; `parse` reads one back (anything unreadable is an empty blob); `plan`
 // says what to put back, given the stacks loaded for the collection, and drops each piece that is gone (a stack that was dissolved, a photo that
 // was deleted) by falling back one step: no stack = the grid; no photo = the stack's first; level 3 without a photo = level 2.
+//
+// The stack is found through the PHOTO first: stack keys can change across a rescan (a draft re-keyed, a tie-break on equal capture times, a
+// merge), a photo's path does not. If the saved photo is still in the collection, the stack that holds it NOW is the one to open, whatever its
+// key; the saved key is used only when the photo is gone, and the grid when both are.
 (function (root) {
   "use strict";
   const S = root.SLState || (root.SLState = {});
@@ -51,15 +55,18 @@
   const framesOf = (stack) => (stack ? (stack.frames || (stack.photos || []).map((p) => ({ path: p }))) : []);
 
   /// What to put back inside the collection: { stack, level, photo, winnow } with level 1 and the rest null when nothing of it survives.
-  /// `stacks` is key -> stack (data.stacks).
-  const plan = (blob, stacks) => {
+  /// `data` is { stacks: key -> stack, stackOf: photo key -> stack key } (data.stacks and data.stackOf).
+  const plan = (blob, data) => {
     const none = { stack: null, level: 1, photo: null, winnow: null };
     const b = parse(blob);
-    const g = b.stack && stacks ? stacks[b.stack] : null;
+    const stacks = (data && data.stacks) || {};
+    const stackOf = (data && data.stackOf) || {};
+    const k = S.keyOf || ((p) => String(p).toLowerCase());
+    const byPhoto = b.photo ? stackOf[k(b.photo)] : null;
+    const g = (byPhoto && stacks[byPhoto]) || (b.stack ? stacks[b.stack] : null);
     if (!g) return none;
     const frames = framesOf(g);
     if (!frames.length) return none;
-    const k = S.keyOf || ((p) => String(p).toLowerCase());
     const have = b.photo ? frames.find((f) => k(f.path) === k(b.photo)) : null;
     let level = b.level || 2;
     let photo = have ? have.path : frames[0].path;

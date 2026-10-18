@@ -5877,14 +5877,14 @@
         locationSent = "";
         sendLocation();
         ok("a collection at the grid is saved as its path", sentJson() && sentJson().path === "E:/rst" && !sentJson().stack, JSON.stringify(sentJson()));
-        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "k1", level: 2, photo: "E:/rst/b.cr3" }, SL.getState().data.stacks));
+        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "k1", level: 2, photo: "E:/rst/b.cr3" }, SL.getState().data));
         ok("a saved stack, level and photo are put back: the drawer is open on the stack with the cursor on the photo", openGrouping === "k1" && stackOpen() && SL.getState().view.library.level === 2 && focusFile === "b.cr3", `${openGrouping} ${SL.getState().view.library.level} ${focusFile}`);
         locationSent = "";
         sendLocation();
         const j = sentJson();
         ok("...and the identity saved now has the stack, level and photo, and nothing else", j && j.stack === "k1" && j.level === 2 && typeof j.photo === "string" && Object.keys(j).sort().join() === "level,path,photo,stack,v", JSON.stringify(j));
         closeLoupe();
-        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "gone", level: 3, photo: "E:/rst/a.cr3" }, SL.getState().data.stacks));
+        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "gone", level: 3, photo: "E:/rst/zz.cr3" }, SL.getState().data));
         ok("a saved stack that is gone leaves the grid as it is", !stackOpen() && openGrouping === null);
       } finally {
         try { closeLoupe(); } catch (e) {}
