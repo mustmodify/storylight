@@ -9978,9 +9978,10 @@
         // The record a copy under way leaves: started, not finished.
         imported: { destination: "E:/Photos/Concert", imported_at: "", file_count: 0, verified: false, content_hash: "h", copies: [] }, changed_since_import: false,
       }];
-      const savedDevice = device, savedGroups = groups;
+      const savedDevice = device, savedDevices = devices, savedGroups = groups;
       const savedScan = window.__SL_CANNED.ingest_scan, savedRunning = window.__SL_CANNED.ingest_importing;
-      device = { root: "D:\\", volume_id: "vol", label: "CARD" };
+      devices = [{ root: "D:\\", volume_id: "vol", label: "CARD" }];
+      device = devices[0];
       window.__SL_CANNED.ingest_scan = event;
       window.__SL_CANNED.ingest_importing = [];
       await scan();
@@ -9992,6 +9993,7 @@
       importing.delete(key);
       window.__SL_CANNED.ingest_scan = savedScan;
       window.__SL_CANNED.ingest_importing = savedRunning;
+      devices = savedDevices;
       device = savedDevice;
       groups = savedGroups;
       window.render();
@@ -11189,12 +11191,13 @@
     // The import's reply says a fresh copy is not verified yet; the verify runs afterwards
     // and ends with ingest://verified, after which the record is read again.
     const realImportReply = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
-    const savedVerifyState = { groups, settings, device, alert: window.alert, scan: CANNED.ingest_scan };
+    const savedVerifyState = { groups, settings, devices, device, alert: window.alert, scan: CANNED.ingest_scan };
     try {
       const alerts = [];
       window.alert = (m) => alerts.push(String(m));
       settings = { ...(settings || {}), library_root: "E:/Photography", verify_after_copy: true };
-      device = { root: "D:\\", volume_id: "smoke", label: "Card" };
+      devices = [{ root: "D:\\", volume_id: "smoke", label: "Card" }];
+      device = devices[0];
       const dest = "E:/Photography/2026/Verify Smoke";
       const shot = { path: "D:/DCIM/100CANON/_T1A0100.CR3", filename: "_T1A0100.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
       const rec = (o) => ({ destination: dest, imported_at: "2026-10-24 12:00:00", file_count: 3, verified: false, content_hash: "h", copies: [], ...o });
@@ -11362,6 +11365,7 @@
       window.alert = savedVerifyState.alert;
       window.__SL_CONFIRM_ANSWER = undefined;
       settings = savedVerifyState.settings;
+      devices = savedVerifyState.devices;
       device = savedVerifyState.device;
       groups = savedVerifyState.groups;
       window.render();
@@ -12984,6 +12988,35 @@
       }
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
+
+    // --- the Import screen's state is in the store (VS6): the cards, the card showing, the events, the ones opened, ticked and importing ---
+    try {
+      const was = { devices, device, groups, skipped: cardSkipped, exp: [...expanded], sel: [...selected], imp: Object.keys(SL.getState().data.import.importing) };
+      try {
+        const dev = { root: "Z:/", volume_id: "zz", label: "Z" };
+        devices = [dev];
+        device = dev;
+        groups = [{ key: "g1" }, { key: "g2" }];
+        cardSkipped = [{ name: "a.wav" }];
+        const st = SL.getState();
+        ok("the cards, the card showing, the events and the skipped files are in the store", st.data.import.devices[0] === dev && st.view.import.device === "zz" && device === dev && st.data.import.groups.length === 2 && st.data.import.skipped[0].name === "a.wav");
+        expanded.add("g1"); selected.add("g1"); selected.add("g2"); selected.delete("g1");
+        ok("the events opened and ticked are view.import (a Set over arrays)", SL.getState().view.import.expanded.join() === "g1" && SL.getState().view.import.selected.join() === "g2" && expanded.has("g1") && selected.size === 1);
+        const had = importing.size;
+        importing.set("g1", null);
+        importing.set("g2", { done: 1, total: 3 });
+        ok("the events importing, with their progress, are data.import.importing (a Map over it)", importing.has("g1") && importing.get("g1") === null && importing.get("g2").done === 1 && importing.size === had + 2, `${had} -> ${importing.size}`);
+        importing.delete("g1");
+        ok("...and one that ends is gone", !importing.has("g1") && importing.has("g2") && importing.delete("nope") === false);
+      } finally {
+        for (const k of [...importing.keys()]) importing.delete(k);
+        devices = was.devices; device = was.device; groups = was.groups; cardSkipped = was.skipped;
+        expanded.clear(); was.exp.forEach((k) => expanded.add(k));
+        selected.clear(); was.sel.forEach((k) => selected.add(k));
+      }
+    } catch (e) {
+      results.push({ name: "import state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
 
     // --- Settings: the settings in force and the section showing are in the store (VS6) ---
     try {
