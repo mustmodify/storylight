@@ -830,11 +830,6 @@ function sampleAcross(shots, k) {
 
 // ------------------------------------------------------------------ state
 
-let devices = [];
-let device = null;
-let groups = [];
-let expanded = new Set();
-let selected = new Set();
 // ------------------------------------------------------------------ devices
 
 async function loadDevices() {
@@ -886,7 +881,7 @@ async function markRunningImports() {
 
 /// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
 /// (HIF, CRM, WAV), which are copied along (#295).
-let cardSkipped = [];
+/// (cardSkipped is data.import.skipped.)
 
 /// The notice above the events for those files: how many, and which, so a card is never formatted with
 /// something on it that nothing imported.
@@ -1252,7 +1247,7 @@ function updateMergeBar() {
 
 /// Groups with an import running, by key -> its latest progress (null before
 /// the first). Outlives render(), which rebuilds every group's DOM.
-const importing = new Map();
+/// (importing is a Map-like over data.import.importing; see ui/state/page.js.)
 /// The background verify of fresh copies, by `verifyKey(key, destination)`:
 /// `{ done, total, ended: null }` while it runs (`done` is the file it is on,
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An

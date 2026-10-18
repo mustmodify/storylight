@@ -45,6 +45,54 @@
     }
   );
 
+  // The Import screen's loose variables, as accessors over the store (until VS8): the cards found (devices), the card showing (device, by its
+  // volume id in the view), the events on it (groups), the files an import leaves behind (cardSkipped), the events opened and ticked
+  // (expanded, selected: Sets over view arrays) and the events importing (importing: a Map over data.import.importing). Writes draw.
+  const imp = () => SL.getState().data.import;
+  const impView = () => SL.getState().view.import;
+  const factProp = (name, type, arg, field) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => imp()[field],
+      set: (v) => SL.dispatch({ type, [arg]: v }),
+    });
+  factProp("devices", "fact/import.devices.loaded", "devices", "devices");
+  factProp("groups", "fact/import.groups.loaded", "groups", "groups");
+  factProp("cardSkipped", "fact/import.skipped.loaded", "skipped", "skipped");
+  Object.defineProperty(window, "device", {
+    configurable: true,
+    get: () => imp().devices.find((d) => d.volume_id === impView().device) || null,
+    set: (d) => SL.dispatch({ type: "import.device.set", volumeId: d ? d.volume_id : null }),
+  });
+  let impExpanded = null;
+  let impSelected = null; // made on first use: StoreSet is defined further down this file
+  Object.defineProperty(window, "expanded", {
+    configurable: true,
+    get: () => (impExpanded ||= new SL.StoreSet(() => impView().expanded, (keys) => SL.dispatch({ type: "import.expanded.set", keys }))),
+  });
+  Object.defineProperty(window, "selected", {
+    configurable: true,
+    get: () => (impSelected ||= new SL.StoreSet(() => impView().selected, (keys) => SL.dispatch({ type: "import.selected.set", keys }))),
+  });
+  const impMap = {
+    has: (k) => k in imp().importing,
+    get: (k) => (k in imp().importing ? imp().importing[k] : undefined),
+    set(k, progress) {
+      SL.dispatch({ type: "fact/import.progress.set", key: k, progress: progress === undefined ? null : progress });
+      return impMap;
+    },
+    delete(k) {
+      const had = k in imp().importing;
+      if (had) SL.dispatch({ type: "fact/import.progress.clear", key: k });
+      return had;
+    },
+    get size() {
+      return Object.keys(imp().importing).length;
+    },
+    keys: () => Object.keys(imp().importing)[Symbol.iterator](),
+  };
+  Object.defineProperty(window, "importing", { configurable: true, get: () => impMap });
+
   // settings: the ingest settings in force, as an accessor over data.settings (null until loaded). Written by a fact; the setter is only for a
   // write that was missed, and it is a plain dispatch (it draws), not a silent one.
   Object.defineProperty(window, "settings", {
