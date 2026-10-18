@@ -14,7 +14,7 @@ const SCOPE: &str = "grouping";
 
 /// The bus topic that pauses/resumes a collection's background scan. Carries
 /// `{ path, paused }`. A running scan subscribes to it (see
-/// `library_scan_progress`) and reacts to the one addressed to its own
+/// `scan_job`) and reacts to the one addressed to its own
 /// collection: a broadcast, so there is no map of running scans to keep, and any
 /// subscriber (a future re-prioritiser, the panel) can watch it.
 const TOPIC_PAUSE: &str = "control/pause";
@@ -659,7 +659,7 @@ pub(crate) fn scan_now(
     // has no generation token — it doesn't stream partials to suppress).
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(cat, &path)?;
-    // Listed before the scan, as in library_scan_progress.
+    // Listed before the scan, as in scan_job.
     let attempted = media_files(&path, &Default::default());
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
@@ -681,45 +681,22 @@ pub(crate) fn scan_now(
     Ok(result)
 }
 
-/// Like `library_scan`, but runs off the UI thread — on the dedicated index
-/// pool, so the foreground stays snappy — and streams its work back live:
+/// One grouping job for `path`, run by the owner (`crate::grouping`) as job number `job` (#168). Off the UI thread, on the
+/// dedicated index pool, and it reports through the `grouping/*` facts (see `crate::grouping`):
 ///
-/// - `library://scan-progress` `(scan_id, done, total)` at ~12 fps for the bar;
-/// - `library://scan-partial` `{scan_id, groupings}` every ~1.2 s with the
-///   clusters formed *so far*, so the user can start culling the first stacks
-///   while the rest of a 1300-frame import is still being fingerprinted;
+/// - `grouping/progress` at ~12 fps for the bar (replaceable per folder in the bridge);
+/// - `grouping/partial` every ~1.2 s with the clusters formed *so far* (a whole snapshot), so the user can start culling the first
+///   stacks while the rest of a 1300-frame import is still being fingerprinted;
 /// - a registered task in the tasks registry, visible in the tasks button.
 ///
-/// `scan_id` is the frontend's generation token, echoed back in every event so
-/// a departed collection's late events can be recognised and ignored — while
-/// the scan itself still runs to completion and banks the fingerprint cache.
-///
-/// Since #168 this is a thin wrapper: the folder's grouping has one owner (`crate::grouping`), which
-/// answers at once when grouping is complete, joins a job already running for the folder, or starts
-/// one; this waits for its result. The three events stay until the screen hears the `grouping/*` facts.
-#[tauri::command]
-pub async fn library_scan_progress(
-    app: tauri::AppHandle,
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    params: Option<lib::GroupingParams>,
-    scan_id: Option<u64>,
-) -> Result<Vec<lib::Grouping>, String> {
-    crate::grouping::ensure(Some(app), cat.0.clone(), path, params, scan_id).await
-}
-
-/// One grouping job for `path`, run by the owner (`crate::grouping`) as job number `job`. `app` is
-/// the window handle the older events go through (none for a request that came over the bus).
+/// A screen that has moved on does not stop it: the scan runs to completion and banks the fingerprint cache.
 pub(crate) async fn scan_job(
-    app: Option<tauri::AppHandle>,
     cat: Arc<storylight_catalog::Catalog>,
     path: String,
     params: Option<lib::GroupingParams>,
-    scan_id: Option<u64>,
     job: u64,
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-    use tauri::Emitter;
 
     // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
     struct ScanDone(String);
@@ -729,15 +706,6 @@ pub(crate) async fn scan_job(
         }
     }
     let _scan_done = ScanDone(path.clone());
-    // The older events, for the window that asked through the command; the facts below go to everyone.
-    let emit = {
-        let app = app.clone();
-        move |event: &str, payload: serde_json::Value| {
-            if let Some(app) = &app {
-                let _ = app.emit(event, payload);
-            }
-        }
-    };
 
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
@@ -764,19 +732,16 @@ pub(crate) async fn scan_job(
     // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
     // folder: adding 20 photos to a grouped 4,000-photo folder is a 20-frame scan (#308).
     let total = attempted.len();
-    emit("library://scan-phase", serde_json::json!([scan_id.unwrap_or(0), "grouping"]));
     crate::bus_bridge::publish("grouping/phase", serde_json::json!({ "path": path, "job": job, "phase": "grouping", "total": total }));
-    let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
     // Announce the scan on the bus (design §3, "everything is a message"). These
     // are lifecycle transitions — start / paused / resumed / done / failed — not
-    // the ~12 fps progress firehose, which stays on its own dedicated
-    // `library://scan-progress` event so the bus is never per-frame spam.
+    // the ~12 fps progress firehose, which is `grouping/progress` (replaceable per folder in the bridge).
     crate::bus_bridge::publish(
         "scan/start",
-        serde_json::json!({ "path": path, "name": name, "total": total, "scanId": sid }),
+        serde_json::json!({ "path": path, "name": name, "total": total, "job": job }),
     );
     let active = crate::tasks::Active::start(&crate::tasks::Spec {
         kind: "grouping",
@@ -819,7 +784,7 @@ pub(crate) async fn scan_job(
             if paused.swap(want, Relaxed) != want {
                 crate::bus_bridge::publish(
                     if want { "scan/paused" } else { "scan/resumed" },
-                    serde_json::json!({ "path": mpath, "scanId": sid }),
+                    serde_json::json!({ "path": mpath, "job": job }),
                 );
             }
         })
@@ -829,7 +794,7 @@ pub(crate) async fn scan_job(
     // stacks appear on screen while the scan is still running. Clustering a
     // snapshot is pure distance math — cheap enough to redo every tick.
     {
-        let (c, d, emit) = (counter.clone(), done.clone(), emit.clone());
+        let (c, d) = (counter.clone(), done.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
         let tick_paused = paused.clone();
@@ -838,7 +803,6 @@ pub(crate) async fn scan_job(
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
             let mut last_alive = std::time::Instant::now();
-            emit("library://scan-progress", serde_json::json!([sid, 0usize, total]));
             crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": 0usize, "total": total }));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
@@ -856,7 +820,6 @@ pub(crate) async fn scan_job(
                     continue;
                 }
                 let n = c.load(Relaxed);
-                emit("library://scan-progress", serde_json::json!([sid, n, total]));
                 crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": n, "total": total }));
                 crate::tasks::progress(task, n);
 
@@ -891,15 +854,10 @@ pub(crate) async fn scan_job(
                                 "grouping/partial",
                                 serde_json::json!({ "path": tick_path, "job": job, "groupings": decorated, "done": frames_now, "total": total }),
                             );
-                            emit(
-                                "library://scan-partial",
-                                serde_json::json!({ "scanId": sid, "groupings": decorated, "done": frames_now, "total": total }),
-                            );
                         }
                     }
                 }
             }
-            emit("library://scan-progress", serde_json::json!([sid, total, total]));
             crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": total, "total": total }));
         });
     }
@@ -946,7 +904,7 @@ pub(crate) async fn scan_job(
             active.fail(&e);
             crate::bus_bridge::publish(
                 "scan/failed",
-                serde_json::json!({ "path": path, "name": name, "error": e, "scanId": sid }),
+                serde_json::json!({ "path": path, "name": name, "error": e, "job": job }),
             );
             return Err(e);
         }
@@ -993,7 +951,7 @@ pub(crate) async fn scan_job(
         Ok(r) => r,
         Err(e) => {
             // the piles were not saved: the scan did not finish (#308)
-            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "scanId": sid }));
+            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "job": job }));
             return Err(err(e));
         }
     };
@@ -1006,7 +964,7 @@ pub(crate) async fn scan_job(
             "stacks": final_result.len(),
             "total": total,
             "elapsedMs": fingerprint_ms,
-            "scanId": sid,
+            "job": job,
         }),
     );
     Ok(final_result)

@@ -60,7 +60,7 @@ back (`Catalog::stacks_of` → `read_stacks` in the shell, ordered by `arrange`:
 placed elements by position, then never-placed ones by capture time, then
 photos with no entry) and shows them with no clustering. If every media file
 in the folder has an entry, grouping is complete and no scan runs
-(`completed_grouping`); otherwise `library_scan_progress` runs an
+(`completed_grouping`); otherwise the grouping owner (`grouping.rs`, asked with `grouping.ensure`) runs an
 **incremental** pass — `scan_collection_into` skips photos that have an entry,
 so it fingerprints and clusters only the ungrouped and **appends** their
 drafts (`add_draft_stacks`, which takes only photos still without an entry,
