@@ -120,6 +120,42 @@ let inlined = html.replace(/<script src="\.\/([^"]+)"><\/script>/g, (_m, file) =
   return `<script data-from="${file}">\n${src}\n</script>`;
 });
 
+// The vendored lit-html is ES modules (ui/vendor/lit-shim.js imports four files); this page is one file opened from file://, where a module
+// cannot import its neighbours. So the module tag becomes an inline classic script that makes a blob URL of each vendored module (their
+// relative imports pointed at each other's blobs, dependencies first) and imports the shim's two entry points: the same end state as the
+// shim, window.lit and the lit-ready event.
+{
+  const vend = (f) => fs.readFileSync(path.join(root, "ui/vendor/lit-html", f), "utf8");
+  const mods = [
+    ["lit-html.js", vend("lit-html.js")],
+    ["directive.js", vend("directive.js")],
+    ["directive-helpers.js", vend("directive-helpers.js")],
+    ["directives/repeat.js", vend("directives/repeat.js")],
+  ];
+  const loader = `(async () => {
+    const src = ${JSON.stringify(Object.fromEntries(mods))};
+    const urls = {};
+    const make = (name) => {
+      if (urls[name]) return urls[name];
+      const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/") + 1) : "";
+      const code = src[name].replace(/from"(\\.\\.?\\/[^"]+)"/g, (_m, rel) => {
+        const parts = (dir + rel).split("/");
+        const out = [];
+        for (const p of parts) { if (p === "..") out.pop(); else if (p !== ".") out.push(p); }
+        return 'from"' + make(out.join("/")) + '"';
+      });
+      return (urls[name] = URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    };
+    const lh = await import(make("lit-html.js"));
+    const rp = await import(make("directives/repeat.js"));
+    window.lit = { html: lh.html, render: lh.render, nothing: lh.nothing, repeat: rp.repeat };
+    window.dispatchEvent(new Event("lit-ready"));
+  })();`;
+  inlined = inlined.replace('<script type="module" src="./vendor/lit-shim.js"></script>', () => `<script>
+${loader}
+</script>`);
+}
+
 // A script in ui/ that index.html never loads has not run: a new file (ui/winnow.js) can
 // reach main with its tag forgotten, and the page then fails at the first call into it.
 // Fail the build rather than let a file sit unloaded (CONTRIBUTING section 5).
