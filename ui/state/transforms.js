@@ -82,7 +82,7 @@
       marks: { change: {}, rendered: {}, stale: {} },
       profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
       analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
-      import: { devices: [], groups: [], skipped: [], importing: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
+      import: { devices: [], groups: [], skipped: [], importing: {}, verifies: {}, doneCards: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
       settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
       home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
     },
@@ -314,6 +314,11 @@
   def("analysis.photo.set", (v, d, { path }) => same(with_(v, { analysis: with_(v.analysis, { photo: path || null }) }), d));
   def("analysis.chips.set", (v, d, { chips }) => same(with_(v, { analysis: with_(v.analysis, { chips: sameList(v.analysis.chips, chips) ? v.analysis.chips : chips.slice() }) }), d));
   def("analysis.subs.set", (v, d, { ids }) => same(with_(v, { analysis: with_(v.analysis, { subsOpen: sameList(v.analysis.subsOpen, ids) ? v.analysis.subsOpen : ids.slice() }) }), d));
+  /// The Import screen's keyed records (the background verify of each import, the finished-import cards) set or removed at a path.
+  def("fact/import.set", (v, d, { path, value, del }) => {
+    const next = setIn(d.import, path, value, !!del);
+    return same(v, next === d.import ? d : with_(d, { import: next }));
+  });
   def("fact/import.devices.loaded", (v, d, { devices }) => same(v, imp(d, { devices: devices || [] })));
   def("fact/import.groups.loaded", (v, d, { groups }) => same(v, imp(d, { groups: groups || [] })));
   def("fact/import.skipped.loaded", (v, d, { skipped }) => same(v, imp(d, { skipped: skipped || [] })));

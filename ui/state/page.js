@@ -238,6 +238,11 @@
   const changeMap = mapOver(() => marks().change, "fact/marks.set", "change");
   const staleMap = mapOver(() => marks().stale, "fact/marks.set", "stale");
   Object.defineProperty(window, "exportsRunning", { configurable: true, get: () => exportsMap });
+  // The Import screen's keyed records (VS8 batch 4): each import's background verify and the finished-import cards, Map-like over data.import.
+  const verifiesMap = mapOver(() => SL.getState().data.import.verifies, "fact/import.set", "verifies");
+  const doneCardsMap = mapOver(() => SL.getState().data.import.doneCards, "fact/import.set", "doneCards");
+  Object.defineProperty(window, "verifies", { configurable: true, get: () => verifiesMap });
+  Object.defineProperty(window, "doneCards", { configurable: true, get: () => doneCardsMap });
   Object.defineProperty(window, "changeMarks", { configurable: true, get: () => changeMap });
   Object.defineProperty(window, "renderStale", { configurable: true, get: () => staleMap });
   const renderedSetLike = {
