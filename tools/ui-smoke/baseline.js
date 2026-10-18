@@ -122,6 +122,35 @@
           await frame();
         }
         out.cases.render_collection_unchanged = { sync_ms_median: round(median(t)), sync_ms_all: t.map(round), loaf: await takeLoaf() };
+        // where an unchanged renderCollection spends its time (Tech Lead 1425): the same call with each phase wrapped in a timer (inclusive, so
+        // a phase inside another is counted in both)
+        {
+          const names = ["noteThumbVersions", "removeLoupe", "visibleStacks", "headerMenuHtml", "childCollectionsHtml", "renderGridCards", "groupingCardT", "stackFlagCounts", "stackCardSheets", "stackSig", "tagGroupingFrames", "wireChildCollections", "mountCompactHeader"];
+          const total = {}, orig = {};
+          const wrap = (obj, n, label) => {
+            orig[label] = obj[n];
+            obj[n] = function () {
+              const a0 = performance.now();
+              try { return orig[label].apply(this, arguments); } finally { total[label] = (total[label] || 0) + performance.now() - a0; }
+            };
+          };
+          for (const n of names) if (typeof window[n] === "function") wrap(window, n, n);
+          const lit = await SL.litReady;
+          wrap(lit, "render", "lit.render");
+          const runs = 7;
+          const whole = [];
+          for (let i = 0; i < runs; i++) {
+            const a0 = performance.now();
+            renderCollection();
+            whole.push(performance.now() - a0);
+            await frame();
+          }
+          for (const n of names) if (orig[n]) window[n] = orig[n];
+          lit.render = orig["lit.render"];
+          const per = {};
+          for (const k of Object.keys(total)) per[k] = round(total[k] / runs);
+          out.cases.render_collection_unchanged_phases = { whole_ms_median: round(median(whole)), per_render_ms_inclusive: per, note: "timers add their own cost; calls to a phase from inside another count in both" };
+        }
         // one stack changed (a flag on its photos, so its card's markup changes): one card is replaced
         const g = groupings[7];
         const one = [];

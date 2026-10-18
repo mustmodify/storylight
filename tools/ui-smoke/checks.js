@@ -1700,6 +1700,9 @@
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
       ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
+      loupe().classList.remove("entering"); // the slide-in is over: the drawer is where it ends up (mid-slide it is painted a drawer-width to the right)
+      loupe().getAnimations().forEach((a) => { if (a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.finish(); });
+      placePreviewView(); // as the observer does when the drawer's box changes
       const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
       ok("...the picture takes the rest of the screen, right of the drawer, which is now the frame column",
         Math.abs(p.left - r.right) <= 1 && p.width > 0 && Math.abs(p.right - views.library.getBoundingClientRect().right) <= 1, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
@@ -2044,17 +2047,18 @@
 
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
   // Red for a reject, green for a pick and for the trophy, gold for a selected or active unflagged photo, otherwise none;
-  // 2px on the ACTIVE (focus) photo, 1px on every other bordered one; always a 1px gap; nothing else (no outline, ring,
+  // 2px on a SELECTED photo and on the ACTIVE (focus) one (#772), 1px on a photo that is only flagged; a SELECTED photo also has a
+  // gold wash (--select-wash), an active one only if it is also selected; always a 2px gap; nothing else (no outline, ring,
   // shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
   section("photo borders", () => {
     const host = document.createElement("div");
     host.className = "stack-loupe";
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
-      ["", "none"], ["selected", "1 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
-      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "1 green"],
-      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "1 red"],
-      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "1 green"],
+      ["", "none"], ["selected", "2 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
+      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "2 green"],
+      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "2 red"],
+      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "2 green"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
       states.map(([c], i) => {
@@ -2071,6 +2075,16 @@
           const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
           ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
+        // the wash (#772): a selected photo has it, whatever its flag; nothing else does, the active photo included
+        const wash = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage) ? "wash" : "none"; };
+        const washed = states.filter(([c], i) => wash(grid.children[i]) === "wash").map(([c]) => c);
+        const selectedOnes = states.filter(([c]) => /selected/.test(c)).map(([c]) => c);
+        ok(`exactly the selected photos have the wash ${where}`, washed.join("|") === selectedOnes.join("|"), `washed: ${washed.join(" | ")}`);
+        // ...and it covers the photo's box only: from the photo's own edge, not the gap or the line under it
+        const sel = grid.children[1], selBox = getComputedStyle(sel, "::before");
+        // (the background is positioned from the border box's edge, which is `left` in from the tile's)
+        ok(`the wash starts at the photo's edge, 4px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 4,
+          `left ${selBox.left} position ${selBox.backgroundPositionX}`);
         // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
         // box's edge, so 2px from the photo
         const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
@@ -2118,10 +2132,51 @@
     try {
       const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
       ok("a plain card has no border", o(0) === "none", o(0));
-      ok("a selected card is gold, 1px, with a 1px gap", o(1) === "1 rgb(217, 164, 65) offset 1", o(1));
+      ok("a selected card is gold, 2px, with a 1px gap (#772)", o(1) === "2 rgb(217, 164, 65) offset 1", o(1));
+      // the wash over a selected card's picture (#772): the selected card has it, a plain one and the open one do not
+      const cardWash = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack"), "::before"); return cs.content !== "none" && /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundColor) ? "wash" : "none"; };
+      ok("a selected card has the wash; a plain card and the open card do not", cardWash(1) === "wash" && cardWash(0) === "none" && cardWash(2) === "none", [cardWash(0), cardWash(1), cardWash(2)].join(","));
       ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
+    }
+  });
+
+  // --- a faded card keeps its all-picked and all-rejected marks at full strength (#771) ------------------------------------
+  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The fade is
+  // on the card's parts, not the card: a child cannot be more opaque than its parent. Effective opacity = its own times its ancestors'.
+  section("a faded card's marks", () => {
+    const effective = (el) => { let o = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+    const card = (cls, mark) => `<div class="grouping ${cls}"><div class="stack" style="width:100px;height:80px"><span class="count ${mark}">${mark === "done" ? "✓" : mark === "rejected" ? "✕" : "3"}</span><div class="sheet"></div></div><div class="flag-bar"></div><div class="grouping-cap"><small>x</small></div></div>`;
+    const read = (bodyClass, cards) => {
+      document.body.classList.toggle("loupe-open", bodyClass);
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+      host.innerHTML = cards;
+      document.body.appendChild(host);
+      const r = [...host.children].map((c) => ({ mark: effective(c.querySelector(".count")), pic: effective(c.querySelector(".sheet")), bar: effective(c.querySelector(".flag-bar")), cap: effective(c.querySelector(".grouping-cap")), card: effective(c) }));
+      host.remove();
+      return r;
+    };
+    const was = document.body.classList.contains("loupe-open");
+    const near = (a, b) => Math.abs(a - b) < 0.01;
+    try {
+      // a stack is open: the others are faded to .45, their marks are not; the open one is all at 1
+      const open = read(true, card("", "done") + card("", "rejected") + card("", "unflagged") + card("open-stack", "done"));
+      ok("with a stack open, another stack's all-picked check is at full strength while its picture is at .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
+      ok("...and its all-rejected cross too", near(open[1].mark, 1) && near(open[1].pic, 0.45), JSON.stringify(open[1]));
+      ok("...a plain count fades with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
+      ok("...the open stack is all at 1", [open[3].mark, open[3].pic, open[3].bar, open[3].cap].every((v) => near(v, 1)), JSON.stringify(open[3]));
+      ok("...and the card itself is not faded: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
+      // nothing open: an all-rejected stack is faded to .4, its cross is not
+      const rej = read(false, card("all-rejected", "rejected") + card("", "done"));
+      ok("an all-rejected stack's cross is at full strength and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
+      ok("a stack that is not faded is all at 1", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)), JSON.stringify(rej[1]));
+      // both at once: an all-rejected stack beside an open one is faded to .45 as before (the open-stack rule's number), the cross at 1
+      const both = read(true, card("all-rejected", "rejected"));
+      ok("an all-rejected stack while another is open: faded once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
+    } finally {
+      document.body.classList.toggle("loupe-open", was);
     }
   });
 
@@ -7399,7 +7454,8 @@
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
         await wait(60);
-        const opacity = (k) => parseFloat(getComputedStyle(card(k)).opacity);
+        // the fade is on the card's parts (#771), so what is read is the picture's effective opacity: its own times its ancestors'
+        const opacity = (k) => { let o = 1; for (let e = card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack"); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
         ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
         ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
         ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
@@ -9528,6 +9584,23 @@
         groupings = [g];
         backToGrouping();
         ok("Back from Develop returns to preview-view, on the photo being developed", previewViewIsOpen() && previewView.path === frames[1].path, String(previewViewIsOpen() && previewView.path));
+        // JW's bug (1399): after Develop -> Back the picture landed outside the pane, at the window's right edge, because the pane was placed while
+        // the drawer was still opening and nothing placed it again. Once the drawer has finished, the pane starts where the drawer ends and the
+        // picture is inside the pane.
+        const paneInside = () => {
+          const pane = $("preview-view").getBoundingClientRect();
+          const photo = $("preview-view").querySelector(".pv-photo").getBoundingClientRect();
+          const dl = document.querySelector(".stack-loupe:not(.leaving)");
+          const drawer = { right: dl.getBoundingClientRect().right - new DOMMatrixReadOnly(getComputedStyle(dl).transform).m41 }; // where it ends (a drawer still sliding in is painted a width to the right)
+          return { ok: Math.abs(pane.left - drawer.right) <= 1 && photo.left >= pane.left - 1 && photo.right <= pane.right + 1 && photo.top >= pane.top - 1 && photo.bottom <= pane.bottom + 1 && photo.width > 0, pane: [pane.left, pane.right], photo: [photo.left, photo.right], drawerRight: drawer.right };
+        };
+        const framed2 = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed2) skip("after Back the picture is inside the pane", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+        else {
+          await wait(900); // the drawer's slide-in and its layout settle
+          const where = paneInside();
+          ok("after Develop -> Back the pane starts where the drawer ends and the picture is inside the pane", where.ok, JSON.stringify(where));
+        }
         previewViewClose();
         removeLoupe();
         await openInDevelop(frames[0].path, g);
@@ -12992,7 +13065,7 @@
         groupings = [mkc("a", 3), mkc("b", 5), mkc("c", 4)];
         renderCollection();
         const changed = cards();
-        ok("a stack that changed gets a new card, the others stay", changed.get("b") !== first.get("b") && changed.get("a") === first.get("a") && changed.get("c") === first.get("c") && order() === "a,b,c");
+        ok("a stack that changed keeps its card element and shows the new count; the others stay", changed.get("b") === first.get("b") && /5/.test(changed.get("b").querySelector(".stack .count").textContent) && changed.get("a") === first.get("a") && changed.get("c") === first.get("c") && order() === "a,b,c", changed.get("b")?.querySelector(".stack .count")?.textContent);
         groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
         renderCollection();
         const moved = cards();
@@ -13004,7 +13077,7 @@
         const before = cards();
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 1 })) });
         const flagged = cards();
-        ok("a flag press on one stack: the other cards are the same elements, that one is redrawn and shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") !== before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
+        ok("a flag press on one stack: every card is the same element, and that one shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") === before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
         ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
@@ -13093,6 +13166,11 @@
         const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
         if (!framed) skip("the arriving class is gone a frame later", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
         else ok("...and the class is gone a frame later (it has faded in)", !cards()[1].classList.contains("arriving"), cards()[1].className);
+        // a flag pressed on a draft stack MID-SCAN works: the streaming code's grid paints it (the in-place version), and the card stays the same element
+        const midCard = cards()[0];
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[0].frames.map((f) => ({ path: f.path, after: 1 })) });
+        ok("a flag on a draft stack during a scan is painted on its card (all picked), and the card is not replaced", cards()[0] === midCard && /✓ 3/.test(midCard.querySelector(".stack .count")?.textContent || ""), midCard.querySelector(".stack .count")?.textContent);
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[0].frames.map((f) => ({ path: f.path, after: 0 })) });
         // 3. the same partial again: nothing changed, nothing is touched
         const stable = cards();
         applyPartialLive(groupings);
@@ -13101,9 +13179,13 @@
         scanActive = false;
         renderCollection();
         const settled = cards();
-        ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && settled.every((n) => n._html !== undefined));
+        ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && lb.querySelector(":scope > .groupings").__lit === true);
         renderCollection();
         ok("...and a render that changes nothing keeps all of them", cards().every((n, i) => n === settled[i]));
+        // the hand-over: from here the cards are the patch's, and the next flag redraws exactly one of them
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: -1 })) });
+        const afterFlag = cards();
+        ok("after the hand-over a flag changes only the flagged stack's card: all are the same elements, and that one shows the reject", afterFlag.every((n, i) => n === settled[i]) && /✕ 2|2 rejected|✕/.test(afterFlag[1].querySelector(".stack .count")?.textContent || ""), afterFlag[1]?.querySelector(".stack .count")?.textContent);
       } finally {
         lb.innerHTML = saved.html;
         openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
@@ -13127,10 +13209,10 @@
         renderCollection();
         const cardB = lb.querySelector('.grouping[data-key="b"]');
         collapseInto(cardB, lb.querySelector('.grouping[data-key="a"]'));
-        ok("a merged stack's card leaves the grid at once, and a copy (with no key) animates over the page", cardKeys() === "a" && !cardB.parentNode && document.querySelectorAll("body > .collapsing-copy").length === 1 && !document.querySelector("body > .collapsing-copy").dataset.key);
+        ok("a merged stack's card leaves the layout at once, and a copy (with no key) animates over the page", cardKeys() === "a,b" && cardB.style.display === "none" && document.querySelectorAll("body > .collapsing-copy").length === 1 && !document.querySelector("body > .collapsing-copy").dataset.key);
         groupings = [mkc("a", 3), mkc("b", 3)]; // Ctrl+Z inside the hold: the stack is back
         renderCollection();
-        ok("...the undo brings the stack back with a fresh card of its own", cardKeys() === "a,b" && lb.querySelector('.grouping[data-key="b"]') !== cardB);
+        ok("...the undo brings the stack back, on show again", cardKeys() === "a,b" && lb.querySelector('.grouping[data-key="b"]').style.display !== "none");
         await wait(STACK_HIGHLIGHT_MS + 500);
         ok("...and after the copy's timers have fired the stack is still in the grid, and the copy is gone", cardKeys() === "a,b" && document.querySelectorAll("body > .collapsing-copy").length === 0, `${cardKeys()} ${document.querySelectorAll("body > .collapsing-copy").length}`);
       } finally {
@@ -13141,6 +13223,60 @@
       }
     } catch (e) {
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the card as a lit template draws the same markup as the string builder (VS5): held to each other on stacks of every kind ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      if (!lit) skip("the card template draws the markup of the string builder", "lit did not load");
+      else {
+        const canon = (n) => {
+          if (n.nodeType === 8) return "";
+          if (n.nodeType === 3) return n.textContent.replace(/\s+/g, " ").trim();
+          const attrs = [...n.attributes].map((a) => `${a.name}=${a.value}`).sort().join(" ");
+          const kids = [];
+          for (const k of n.childNodes) {
+            if (k.nodeType === 8) continue; // lit's markers
+            if (k.nodeType === 3 && kids.length && typeof kids[kids.length - 1] === "string") kids[kids.length - 1] += k.textContent;
+            else kids.push(k.nodeType === 3 ? k.textContent : k);
+          }
+          return `<${n.tagName.toLowerCase()} ${attrs}>${kids.map((k) => (typeof k === "string" ? k.replace(/\s+/g, " ").trim() : canon(k))).filter(Boolean).join("|")}</>`;
+        };
+        const mkg = (key, names, extra) => Object.assign({ key, uuid: `u-${key}`, count: names.length, seed: 7, start: 1000, end: 1900, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/cardT/${n}.cr3`, captured: "10:00" })) }, extra || {});
+        const flagsWas = { ...flagMap };
+        try {
+          const cases = {
+            "a draft stack": mkg("d", ["a", "b", "c", "d", "e", "f"]),
+            "a named stack": mkg("n", ["g", "h", "i"], { name: "Em at the <cauldron> & more" }),
+            "a single, unflagged": mkg("s0", ["j"]),
+            "a single, picked": mkg("s1", ["k"]),
+            "a single, rejected": mkg("s2", ["l"]),
+            "a stack with picks and rejects": mkg("f", ["m", "n", "o", "p"]),
+            "a stack with hidden frames": mkg("h", ["q", "r"], { hidden: 3 }),
+          };
+          flagMap["e:/cardt/k.cr3"] = 1;
+          flagMap["e:/cardt/l.cr3"] = -1;
+          flagMap["e:/cardt/m.cr3"] = 1;
+          flagMap["e:/cardt/n.cr3"] = -1;
+          flagMap["e:/cardt/o.cr3"] = 1;
+          for (const [what, g] of Object.entries(cases)) {
+            const tpl = document.createElement("template");
+            tpl.innerHTML = groupingCardHtml(g);
+            const host = document.createElement("div");
+            lit.render(groupingCardT(g), host);
+            const want = canon(tpl.content.firstElementChild);
+            const got = canon([...host.children][0]);
+            ok(`the card template draws what the string builder does: ${what}`, got === want, `
+  got  ${got.slice(0, 600)}
+  want ${want.slice(0, 600)}`);
+          }
+        } finally {
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, flagsWas);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "card template (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- lit-html is vendored and loads (VS5): window.lit is set before anything draws with it, and `repeat` keeps a keyed list's nodes ---
