@@ -3379,10 +3379,20 @@ mod tests {
     /// slider row's `k: "name"` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
     #[test]
     fn develop_js_sends_only_fields_that_exist() {
-        const JS: &str = include_str!("../../../ui/develop.js");
         let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
         let obj = json.as_object().expect("serialises to an object");
+        for key in develop_js_keys() {
+            assert!(
+                obj.contains_key(&key),
+                "ui/develop.js sends `{key}`, but DevelopEdit has no such field — \
+                 serde(default) drops it silently, so that control would just stop working"
+            );
+        }
+    }
 
+    /// The keys `ui/develop.js` names as develop fields: every slider row's `k:` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
+    fn develop_js_keys() -> Vec<String> {
+        const JS: &str = include_str!("../../../ui/develop.js");
         let mut keys: Vec<String> = Vec::new();
 
         // Slider rows: `{ k: "exposure", label: ... }`.
@@ -3414,13 +3424,78 @@ mod tests {
         assert!(keys.len() > 20, "the scan found only {} keys — develop.js changed shape and this test is now blind", keys.len());
         keys.sort();
         keys.dedup();
-        for key in keys {
-            assert!(
-                obj.contains_key(&key),
-                "ui/develop.js sends `{key}`, but DevelopEdit has no such field — \
-                 serde(default) drops it silently, so that control would just stop working"
-            );
+        keys
+    }
+
+    /// #102, the other direction: the three lists (the struct, the sidecar's `crs:` keys, the page's controls) cannot drift apart
+    /// unnoticed. The two tests above catch a key that the writer or the page names and the struct lacks; this one catches a
+    /// FIELD ADDED to the struct and forgotten in the other two places. Every field must either appear in both lists or be named
+    /// below, with the reason, as deliberately absent from it. A stale entry (a field that is now listed, or no longer exists)
+    /// fails too, so the exemptions cannot rot.
+    #[test]
+    fn every_develop_edit_field_is_in_the_sidecar_and_the_page_or_named_as_absent() {
+        // Not written as a `crs:` property: stored only in our own `storylight:Params` blob, which carries the whole edit.
+        const NOT_IN_CRS: &[(&str, &str)] = &[
+            ("temp", "crs holds absolute Kelvin, ours is relative -100..100: writing one as the other corrupts Lightroom's white balance"),
+            ("tint", "same as temp"),
+            ("texture", "no Lightroom unit match measured"),
+            ("clarity", "no Lightroom unit match measured"),
+            ("dehaze", "no Lightroom unit match measured"),
+            ("encrisp", "ours alone"),
+            ("curve_highlights", "the parametric curve is not mapped"),
+            ("curve_lights", "the parametric curve is not mapped"),
+            ("curve_darks", "the parametric curve is not mapped"),
+            ("curve_shadows", "the parametric curve is not mapped"),
+            ("vignette_amount", "not mapped"),
+            ("vignette_midpoint", "not mapped"),
+            ("vignette_feather", "not mapped"),
+            ("vignette_roundness", "not mapped"),
+            ("flip_h", "the orientation is written as tiff:Orientation with the crop (#332), not as a key"),
+            ("flip_v", "same as flip_h"),
+            ("rotate_quarters", "same as flip_h"),
+            ("profile", "a profile is applied inside the demosaic; it rides in the blob"),
+            ("lens_correction", "a lens profile is given to the viewport on load; it rides in the blob"),
+            ("masks", "local adjustments ride in the blob"),
+            ("auto", "Auto's proposal rides in the blob; the sidecar has no key for it"),
+        ];
+        // Not a control on the page's sliders or its extra-defaults block: set by other code.
+        const NOT_ON_PAGE: &[(&str, &str)] = &[
+            ("auto", "written by Auto in the same change as the sliders"),
+            ("profile", "set by the profile picker through its own command, not a slider"),
+            ("lens_correction", "set by the lens-correction toggle through its own command"),
+            ("masks", "edited by the mask panel (mask commands), not a slider row"),
+        ];
+
+        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
+        let fields: Vec<&str> = json.as_object().expect("an object").keys().map(String::as_str).collect();
+        let mut crs: Vec<&str> =
+            storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
+        crs.extend(["exposure", "crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]);
+        let page = develop_js_keys();
+
+        let mut problems: Vec<String> = Vec::new();
+        for f in &fields {
+            let exempt_crs = NOT_IN_CRS.iter().any(|(k, _)| k == f);
+            let exempt_page = NOT_ON_PAGE.iter().any(|(k, _)| k == f);
+            if !crs.contains(f) && !exempt_crs {
+                problems.push(format!("`{f}` is a DevelopEdit field the sidecar writer has no key for: map it in xmp.rs (CRS_MAPPED / CRS_IMPORT_ONLY) or name it in NOT_IN_CRS with the reason"));
+            }
+            if crs.contains(f) && exempt_crs {
+                problems.push(format!("`{f}` is now written to the sidecar: remove it from NOT_IN_CRS"));
+            }
+            if !page.iter().any(|k| k == f) && !exempt_page {
+                problems.push(format!("`{f}` is a DevelopEdit field ui/develop.js never names: add its control or default, or name it in NOT_ON_PAGE with the reason"));
+            }
+            if page.iter().any(|k| k == f) && exempt_page {
+                problems.push(format!("`{f}` is now on the page: remove it from NOT_ON_PAGE"));
+            }
         }
+        for (k, _) in NOT_IN_CRS.iter().chain(NOT_ON_PAGE) {
+            if !fields.contains(k) {
+                problems.push(format!("`{k}` is in an exemption list but DevelopEdit has no such field any more"));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 }
 
