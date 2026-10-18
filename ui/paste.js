@@ -18,8 +18,7 @@ const SETTINGS_GROUPS = [
 ];
 
 /// What was copied: the photo, the groups, and their values then.
-// loose-state: the copied Develop settings: a clipboard, view.develop, VS8
-let settingsClipboard = null;
+// (settingsClipboard, the copied Develop settings, is data.app.settingsClipboard)
 
 const PASTE_WORDS = {
   copyTitle: "Copy settings",
