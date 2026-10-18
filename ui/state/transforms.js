@@ -74,6 +74,12 @@
       // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
       // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
       app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
+      // The task registry's list as the backend last sent it, the library sync task's id (null when none runs), and task id -> the folder an export writes to
+      tasks: { list: [], sync: null, exports: {} },
+      // Per-photo marks that are about work in progress, keyed by the photo's path key: marked for change by an operation (key -> its name, for the dot's
+      // title), has a render of the photo as it is now (key -> true), and whose render is out of date (key -> false while the redraw is waited for, true
+      // once a render was asked)
+      marks: { change: {}, rendered: {}, stale: {} },
       profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
       analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
       import: { devices: [], groups: [], skipped: [], importing: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
@@ -241,6 +247,21 @@
   def("fact/app.set", (v, d, { path, value, del }) => {
     const app = setIn(d.app, path, value, !!del);
     return same(v, app === d.app ? d : with_(d, { app }));
+  });
+  def("fact/tasks.set", (v, d, { path, value, del }) => {
+    const tasks = setIn(d.tasks, path, value, !!del);
+    return same(v, tasks === d.tasks ? d : with_(d, { tasks }));
+  });
+  def("fact/marks.set", (v, d, { path, value, del }) => {
+    const marks = setIn(d.marks, path, value, !!del);
+    return same(v, marks === d.marks ? d : with_(d, { marks }));
+  });
+  /// Many photos marked as having a render at once (the backend's answer for a whole collection): one change, not one per photo.
+  def("fact/marks.rendered.add", (v, d, { keys }) => {
+    const cur = d.marks.rendered;
+    let next = null;
+    for (const k of keys || []) if (!cur[k]) (next ||= Object.assign({}, cur))[k] = true;
+    return next ? same(v, with_(d, { marks: with_(d.marks, { rendered: next }) })) : same(v, d);
   });
   def("fact/profiles.loaded", (v, d, { model, names }) => {
     const list = Array.isArray(names) ? names : [];
