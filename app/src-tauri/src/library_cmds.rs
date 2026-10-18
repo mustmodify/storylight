@@ -3005,7 +3005,7 @@ mod seed_fact_tests {
         std::fs::write(&media, b"raw").unwrap();
         storylight_catalog::xmp::write_sidecar(
             &media,
-            &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+            &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None },
         )
         .unwrap();
         let dir = shoot.to_string_lossy().into_owned();
@@ -3033,7 +3033,7 @@ mod seed_fact_tests {
             // Lightroom's pick, on disk before the window opened
             storylight_catalog::xmp::write_sidecar(
                 m,
-                &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None },
+                &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None },
             )
             .unwrap();
         }
@@ -3064,7 +3064,7 @@ mod seed_fact_tests {
             std::fs::write(&media, b"raw").unwrap();
             storylight_catalog::xmp::write_sidecar(
                 &media,
-                &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None },
+                &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None },
             )
             .unwrap();
             keys.push(storylight_catalog::canon(&media.to_string_lossy()));
