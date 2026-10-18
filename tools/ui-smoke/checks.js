@@ -12989,6 +12989,31 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- the HDR screen's session is view.hdr in the store; hdrState is a deep proxy over it that behaves like the old object (VS6) ---
+    try {
+      const was = JSON.parse(JSON.stringify(SL.getState().view.hdr));
+      try {
+        const m = hdrState.merge;
+        m.status = "running";
+        m.done = 3;
+        ok("a write through an alias lands in the store", SL.getState().view.hdr.merge.status === "running" && SL.getState().view.hdr.merge.done === 3 && hdrState.merge.status === "running");
+        ok("the same path gives the same object until it is replaced (identity guards keep working)", hdrState.merge === m && hdrState.merge.done === 3);
+        const before = hdrState.merge;
+        hdrState.merge = hdrNewMerge();
+        ok("...and an assignment makes it another object, so a stale holder is told apart", hdrState.merge !== before && hdrState.merge.status === "idle" && before === m);
+        hdrState.sources = [{ path: "a", offset: 0 }, { path: "b", offset: 1 }];
+        hdrState.sources.push({ path: "c", offset: 2 });
+        ok("an array can be read like one and pushed to", Array.isArray(hdrState.sources) && hdrState.sources.length === 3 && hdrState.sources.map((x) => x.path).join("") === "abc" && SL.getState().view.hdr.sources.length === 3);
+        hdrState.sources[1].offset = 5;
+        ok("an element's field is written in place in the store, the others kept", SL.getState().view.hdr.sources[1].offset === 5 && SL.getState().view.hdr.sources[0].offset === 0);
+        ok("a dispatch that changes nothing keeps the store's identity", (() => { const v = SL.getState().view.hdr; hdrState.tab = hdrState.tab; return SL.getState().view.hdr === v; })());
+      } finally {
+        for (const k of Object.keys(was)) hdrState[k] = was[k];
+      }
+    } catch (e) {
+      results.push({ name: "hdr state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Analysis view's state is in the store (VS6): the photo it shows, the shown boxes, the boxes switched on, the subsections opened ---
     try {
       const was = { path: analysisPath, overlay: analysisOverlay, chips: [...SL.getState().view.analysis.chips], subs: [...analysisSubsOpen] };

@@ -34,6 +34,11 @@
       },
       develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
+      // It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
+      hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null,
+        merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
+        preview: { status: "idle", task: null, image: null } },
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       import: { device: null, expanded: [], selected: [] }, // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge
       settings: { section: "import" }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
@@ -194,6 +199,27 @@
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
   const imp = (d, patch) => with_(d, { import: with_(d.import, patch) });
   def("fact/analysis.overlay.loaded", (v, d, { overlay }) => same(v, with_(d, { analysis: with_(d.analysis, { overlay: overlay || null }) })));
+  /// A value in the HDR session set (or, with del, removed) at a path, copying only what lies along the path; the same value changes nothing.
+  const setIn = (obj, path, value, del) => {
+    if (!path.length) return value;
+    const [k, ...rest] = path;
+    const child = obj == null ? undefined : obj[k];
+    if (rest.length === 0 && del) {
+      if (obj == null || !(k in obj)) return obj;
+      const copy = Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
+      delete copy[k];
+      return copy;
+    }
+    const next = setIn(child, rest, value, del);
+    if (obj != null && obj[k] === next && k in obj) return obj;
+    const copy = obj == null ? {} : Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
+    copy[k] = next;
+    return copy;
+  };
+  def("hdr.set", (v, d, { path, value, del }) => {
+    const hdr = setIn(v.hdr, path, value, !!del);
+    return same(hdr === v.hdr ? v : with_(v, { hdr }), d);
+  });
   def("analysis.photo.set", (v, d, { path }) => same(with_(v, { analysis: with_(v.analysis, { photo: path || null }) }), d));
   def("analysis.chips.set", (v, d, { chips }) => same(with_(v, { analysis: with_(v.analysis, { chips: sameList(v.analysis.chips, chips) ? v.analysis.chips : chips.slice() }) }), d));
   def("analysis.subs.set", (v, d, { ids }) => same(with_(v, { analysis: with_(v.analysis, { subsOpen: sameList(v.analysis.subsOpen, ids) ? v.analysis.subsOpen : ids.slice() }) }), d));
