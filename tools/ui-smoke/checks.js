@@ -12986,14 +12986,6 @@
         const moved = cards();
         ok("a new order moves the kept cards, a new stack is added, a gone one is removed", order() === "c,a,d" && moved.get("a") === first.get("a") && moved.get("c") === first.get("c") && !moved.has("b"));
         ok("the kept cards still answer their handlers (a click on a stack opens it)", typeof moved.get("c").querySelector(".stack").onclick === "function" || !!moved.get("c").querySelector('[data-act="rename"]').onclick);
-        // a card on its way out (a merge's collapse) is never reused: Ctrl+Z inside the hold brings the stack back, and it must stay in the grid
-        const going = cards().get("c");
-        going.__collapsing = true;
-        setTimeout(() => going.remove(), 5); // what collapseInto does at the end of its animation
-        groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
-        renderCollection();
-        const back = cards();
-        ok("a stack whose card was collapsing gets a fresh card, in its place, and no second card with its key", back.get("c") && back.get("c") !== going && !back.get("c").__collapsing && [...lb.querySelectorAll(":scope > .groupings > .grouping")].filter((n) => n.dataset.key === "c").length === 1 && order() === "c,a,d", order());
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));
@@ -13051,6 +13043,36 @@
       }
     } catch (e) {
       results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a merged stack leaves as a COPY of its card (Tech Lead 1377): merge, Ctrl+Z inside the hold, and the stack is back and stays after the timers ---
+    try {
+      const lb = $("library-body");
+      const saved = { html: lb.innerHTML, coll: openCollection, groupings: groupings, screen: SL.getState().view.screen, scan: scanActive, kids: childCollections };
+      const mkc = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, start: 0, end: 0, is_stack: n > 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/mg/${key}-${i}.cr3`, captured: `10:0${i}` })) });
+      const cardKeys = () => [...lb.querySelectorAll(":scope > .groupings > .grouping")].map((n) => n.dataset.key).join();
+      try {
+        setScreen("library");
+        openCollection = { path: "E:/mg", name: "mg", count: 6, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        scanActive = false; childCollections = [];
+        groupings = [mkc("a", 3), mkc("b", 3)];
+        renderCollection();
+        const cardB = lb.querySelector('.grouping[data-key="b"]');
+        collapseInto(cardB, lb.querySelector('.grouping[data-key="a"]'));
+        ok("a merged stack's card leaves the grid at once, and a copy (with no key) animates over the page", cardKeys() === "a" && !cardB.parentNode && document.querySelectorAll("body > .collapsing-copy").length === 1 && !document.querySelector("body > .collapsing-copy").dataset.key);
+        groupings = [mkc("a", 3), mkc("b", 3)]; // Ctrl+Z inside the hold: the stack is back
+        renderCollection();
+        ok("...the undo brings the stack back with a fresh card of its own", cardKeys() === "a,b" && lb.querySelector('.grouping[data-key="b"]') !== cardB);
+        await wait(STACK_HIGHLIGHT_MS + 500);
+        ok("...and after the copy's timers have fired the stack is still in the grid, and the copy is gone", cardKeys() === "a,b" && document.querySelectorAll("body > .collapsing-copy").length === 0, `${cardKeys()} ${document.querySelectorAll("body > .collapsing-copy").length}`);
+      } finally {
+        document.querySelectorAll("body > .collapsing-copy").forEach((n) => n.remove());
+        lb.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    } catch (e) {
+      results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- lit-html is vendored and loads (VS5): window.lit is set before anything draws with it, and `repeat` keeps a keyed list's nodes ---
