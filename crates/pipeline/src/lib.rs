@@ -992,7 +992,7 @@ struct DemosaicUniform {
     pp_to_srgb: [[f32; 4]; 3],
     hsm_dims: [u32; 4],  // hue, sat, value, offset into the look buffer
     look_dims: [u32; 4],
-    curve: [u32; 4],     // point count, offset, has_look, unused
+    curve: [u32; 4],     // point count, offset, has_look, table encodings (bit 0: hue/sat map, bit 1: look table; 1 = sRGB value axis)
     window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
 }
 
@@ -1187,10 +1187,12 @@ fn pack_look(profile: &color::ColorProfile) -> (Vec<f32>, DemosaicUniform) {
     let mut data: Vec<f32> = Vec::new();
     if let Some(t) = &look.hue_sat_map {
         u.hsm_dims = [t.dims[0] as u32, t.dims[1] as u32, t.dims[2] as u32, data.len() as u32];
+        u.curve[3] |= t.srgb_value as u32;
         data.extend_from_slice(&t.data);
     }
     if let Some(t) = &look.look_table {
         u.look_dims = [t.dims[0] as u32, t.dims[1] as u32, t.dims[2] as u32, data.len() as u32];
+        u.curve[3] |= (t.srgb_value as u32) << 1;
         data.extend_from_slice(&t.data);
     }
     if let Some(c) = &look.tone_curve {

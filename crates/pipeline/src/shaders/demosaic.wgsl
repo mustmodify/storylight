@@ -121,7 +121,13 @@ fn entry(base: u32, dims: vec4<u32>, h: u32, s: u32, v: u32) -> vec3<f32> {
 // SHIFT is interpolated linearly, deliberately — adjacent entries can sit 180
 // degrees apart, and taking the shortest arc (the obvious-looking choice)
 // diverges from Lightroom exactly where it would be seen.
-fn sample_table(dims: vec4<u32>, hsv: vec3<f32>) -> vec3<f32> {
+// The DNG SDK's sRGB encoding of a linear value, for a table whose value axis is sRGB-encoded (#361).
+fn srgb_encode(x: f32) -> f32 {
+    if (x <= 0.0031308) { return x * 12.92; }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn sample_table(dims: vec4<u32>, hsv: vec3<f32>, srgb_value: bool) -> vec3<f32> {
     let hd = dims.x;
     let sd = dims.y;
     let vd = dims.z;
@@ -141,7 +147,8 @@ fn sample_table(dims: vec4<u32>, hsv: vec3<f32>) -> vec3<f32> {
     var v1 = 0u;
     var vt = 0.0;
     if (vd > 1u) {
-        let vf = clamp(hsv.z, 0.0, 1.0) * f32(vd - 1u);
+        let vv = select(hsv.z, srgb_encode(max(hsv.z, 0.0)), srgb_value);
+        let vf = clamp(vv, 0.0, 1.0) * f32(vd - 1u);
         v0 = min(u32(floor(vf)), vd - 1u);
         v1 = min(v0 + 1u, vd - 1u);
         vt = vf - floor(vf);
@@ -161,7 +168,7 @@ fn sample_table(dims: vec4<u32>, hsv: vec3<f32>) -> vec3<f32> {
     return mix(a, b, vt);
 }
 
-fn apply_table(dims: vec4<u32>, rgb: vec3<f32>) -> vec3<f32> {
+fn apply_table(dims: vec4<u32>, rgb: vec3<f32>, srgb_value: bool) -> vec3<f32> {
     if (dims.x == 0u || dims.y == 0u || dims.z == 0u) {
         return rgb;
     }
@@ -171,7 +178,7 @@ fn apply_table(dims: vec4<u32>, rgb: vec3<f32>) -> vec3<f32> {
     if (hsv.y <= 0.0) {
         return rgb;
     }
-    let e = sample_table(dims, hsv);
+    let e = sample_table(dims, hsv, srgb_value);
     var h = hsv.x + e.x / 60.0;
     h = h - 6.0 * floor(h / 6.0);
     return hsv_to_rgb(vec3<f32>(h, clamp(hsv.y * e.y, 0.0, 1.0), max(hsv.z * e.z, 0.0)));
@@ -668,11 +675,11 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
         srgb = mul3(dp.cam_to_srgb0, dp.cam_to_srgb1, dp.cam_to_srgb2, cam);
     } else {
         var pp = mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, cam);
-        pp = apply_table(dp.hsm_dims, pp);
+        pp = apply_table(dp.hsm_dims, pp, (dp.curve.w & 1u) != 0u);
         if (dp.curve.x >= 2u) {
             pp = vec3<f32>(curve_at(pp.r), curve_at(pp.g), curve_at(pp.b));
         }
-        pp = apply_table(dp.look_dims, pp);
+        pp = apply_table(dp.look_dims, pp, (dp.curve.w & 2u) != 0u);
         srgb = mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, pp);
     }
     return srgb;
