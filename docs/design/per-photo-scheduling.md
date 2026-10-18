@@ -225,7 +225,7 @@ normal priority (≈0.8 s cold, 0 warm), never "behind the chore". Recommended
 
 **Why direct `push` and not a bus request.** JW's order of preference for how
 work is sent is (a) send and forget, (b) direct message and forget, (c)
-anything that waits (docs/DECISIONS-TO-REVIEW.md; CONTRIBUTING §6b). `push` is
+anything that waits (docs/old/decisions-2026-10.md; CONTRIBUTING §6b). `push` is
 (b): an in-process, non-blocking call that drops a job on a queue and returns;
 no thread waits on it, and the result arrives later as the per-stack broadcast,
 which is (a). It is not a bus `request` because the queue is a single in-process

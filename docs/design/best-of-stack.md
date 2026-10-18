@@ -82,7 +82,7 @@ retune (later, per expert-spread #119, could be learned).
 
 JW (2026-08-30): the rank of a frame with a judged face must reflect the
 face's sharpness, whether the eyes are open, and blown pixels. Built with no
-new weight (an AI proposal recorded in docs/DECISIONS-TO-REVIEW.md, 2026-08-30
+new weight (an AI proposal recorded in docs/old/decisions-2026-10.md, 2026-08-30
 face rank; JW said weights aren't due yet):
 
 - **Face sharpness replaces whole-frame sharpness** in the 0.60 sharpness
