@@ -386,7 +386,18 @@ pause pipe was a stopgap for.
   dismissable banner saying background work is on hold. When the disk is
   nearly full (the storage score is free space) and disk or catalog-write work
   is waiting, the same banner says "Disk is nearly full, can't continue" at
-  once (`redReason: "disk"`; JW 2026-08-23). A throttled chore publishes
+  once (`redReason: "disk"`; JW 2026-08-23: "a full disk stops tasks: I'm fine with this").
+  *The numbers:* the storage score (`score_storage`, crates/metrics/src/lib.rs) is the better of a
+  ramp on the free share (3% to 15%) and one on the free GiB (10 to 100), and the stop is its red
+  band (below 0.7 of 4): free space under about 5% AND under about 26 GiB, whichever is more
+  generous. It clears only when the score is back at 1.0 (`DISK_FULL_CLEARS_AT`, tasks.rs): about 6% or
+  32 GiB free. They move when `score_storage`'s knees are refit. *Which chores (Tech Lead, 2026-10-11,
+  #382):* those whose spec says `writes_disk` (grouping, the raw check, EXIF, the tags index, the library
+  walk, drawing pictures, the work queue's per-photo passes); a flag on the task, not a second resource,
+  because the disk's busyness is another thing from its being full. A held chore counts as a catalog-write
+  waiter, which raises the banner; an action is never held (import on a full disk is #424). The message
+  appears at once, not after 15 minutes like the other one, because a full disk won't recover by waiting
+  (`RedClock::notice`, tasks.rs, if that is ever to be reversed). A throttled chore publishes
   `job.throttle.waiting` / `job.throttle.started` so the throttling is visible in the panel. The
   background chores that route through `run_job` — the sharpness pass, the
   EXIF read and image stats — are throttled today. Import is an **action** (JW
