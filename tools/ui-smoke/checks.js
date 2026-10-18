@@ -13101,6 +13101,26 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Import screen's verifies and finished cards are data.import (VS8 batch 4) ---
+    try {
+      const wasV = JSON.parse(JSON.stringify(SL.getState().data.import.verifies)), wasD = JSON.parse(JSON.stringify(SL.getState().data.import.doneCards));
+      try {
+        verifies.set("k1\nD:/out", { done: 0, total: 3, ended: null });
+        verifies.set("k1\nD:/old", { ended: { ok: true } });
+        verifies.set("k2\nD:/out", { done: 1, total: 2, ended: null });
+        ok("the background verifies are data.import.verifies (a Map-like: get, has, set)", verifies.get("k1\nD:/out").total === 3 && verifies.has("k2\nD:/out") && Object.keys(SL.getState().data.import.verifies).length >= 3);
+        for (const [k, v] of verifies) if (v.ended && k.startsWith("k1\n")) verifies.delete(k);
+        ok("...deleting while iterating works (the ended ones of one event are forgotten)", !verifies.has("k1\nD:/old") && verifies.has("k1\nD:/out"));
+        doneCards.set("e1", { outcome: { copied: 2 }, wasCopy: true });
+        ok("the finished-import cards are data.import.doneCards, and clear empties them", doneCards.get("e1").wasCopy === true && (doneCards.clear(), doneCards.size === 0));
+      } finally {
+        SL.dispatch({ type: "fact/import.set", path: ["verifies"], value: wasV });
+        SL.dispatch({ type: "fact/import.set", path: ["doneCards"], value: wasD });
+      }
+    } catch (e) {
+      results.push({ name: "import verifies (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- tasks and the work-in-progress marks are in the store (VS8 batch 3): the task list, the sync task, the exports, change marks, renders ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().data.tasks)), wasM = JSON.parse(JSON.stringify(SL.getState().data.marks));
@@ -13360,7 +13380,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 15; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 13; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;

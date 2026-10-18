@@ -1278,8 +1278,7 @@ function updateMergeBar() {
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An
 /// import's reply starts one when the setting is on and files were copied.
 /// Outlives render().
-// loose-state: the background verify's progress per import: data.import, VS8
-const verifies = new Map();
+// (verifies, the background verify of each import by verifyKey, is data.import.verifies)
 const verifyKey = (key, destination) => `${key}\n${destination}`;
 const verifyRunning = (key, destination) => {
   const v = verifies.get(verifyKey(key, destination));
@@ -1293,8 +1292,7 @@ function forgetEndedVerifies(key) {
 }
 /// The done card on screen for each event, `{ outcome, wasCopy }`: what is put
 /// back when its verify ends.
-// loose-state: the finished-import cards: data.import, VS8
-const doneCards = new Map();
+// (doneCards, the finished-import cards by event key, is data.import.doneCards)
 
 listen("ingest://verify-progress", (e) => {
   const p = e.payload;
