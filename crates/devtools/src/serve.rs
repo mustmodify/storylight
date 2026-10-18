@@ -107,6 +107,21 @@ pub fn respond(msg: &Value, s: &DevSettings) -> Option<Value> {
 mod tests {
     use super::*;
 
+    /// #618: the handshake's sha names the commit the server was built from. It was stale after a commit that changed no file of the crate,
+    /// because build.rs reran only when cargo rescanned the package; it now also watches HEAD, the branch's ref and packed-refs (in a
+    /// linked worktree, the git dir's HEAD). A test binary built before a later commit is rebuilt by it, so this holds without touching
+    /// anything. Skips outside a git checkout. (The app's own stamp has the same test, #401.)
+    #[test]
+    fn the_stamp_names_the_commit_the_server_was_built_from() {
+        let Ok(out) = std::process::Command::new("git").args(["rev-parse", "--short", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR")).output() else { return };
+        if !out.status.success() {
+            return;
+        }
+        let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(env!("DEVMCP_GIT_SHA"), head, "the stamp is from an older commit than HEAD");
+        assert!(server_version().contains(&head), "and the handshake carries it: {}", server_version());
+    }
+
     #[test]
     fn every_tool_name_is_noun_first_and_verb_last() {
         let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
