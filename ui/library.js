@@ -1,22 +1,18 @@
 // Storylight library view — catalog → collection → grouping → image.
 // Loaded after main.js and shares its helpers.
 
-// loose-state: the collections list: data.collections is meant for it (VS8)
-let collections = [];
-// loose-state: the open collection: view.library.collection holds its path; the object moves in VS8
-let openCollection = null;
+// (collections, the listing, and openCollection, the open collection's object, are data.library.collections and .open: ui/state/page.js. Change the
+// open collection's fields with patchOpenCollection, never by assignment.)
 // Collections that live inside the open one. A collection is a folder, so a
 // folder can hold frames of its own and other collections both (Safari has
 // 4022 frames and twelve children carved out of the same shoot).
-// loose-state: the open collection's sub-collections: data, VS8
-let childCollections = [];
+// (childCollections is data.library.children)
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
-// loose-state: the grouping parameters of the open collection: data, VS8
-let groupingParams = { gap_secs: 120, max_distance: 12 };
+// (groupingParams is data.library.params)
 
 // Files in the open collection the decoder refused: lowercased full canonical
 // PATH -> reason. Populated per collection; empty for everything else. No thumbnail
@@ -1299,7 +1295,7 @@ function finishImporting(path) {
   clearTimeout(st.timer);
   importingColls.delete(path);
   if (openCollection && samePath(openCollection.path, path)) {
-    openCollection.count = groupings.reduce((n, g) => n + g.frames.length, 0);
+    patchOpenCollection({ count: groupings.reduce((n, g) => n + g.frames.length, 0) });
     renderCollection(stackOpen());
     afterGrouping(path); // ranking and the develop-state stats, as after any scan
   }
@@ -1355,7 +1351,7 @@ if (window.Bus) window.Bus.on("collection.changed", () => {
 // in step; the tiles themselves refetch whenever Home / the library root open.
 if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
   if (!p) return;
-  if (openCollection && samePath(p.collection, openCollection.path)) openCollection.cover = p.cover;
+  if (openCollection && samePath(p.collection, openCollection.path)) patchOpenCollection({ cover: p.cover });
   for (const c of collections) if (samePath(c.path, p.collection)) c.cover = p.cover;
 });
 
@@ -1476,8 +1472,7 @@ function reorderGroupings(list, movedKeys, targetKey, after) {
 /// order info in the UI until you're done" — no entry is made for a photo
 /// grouping hasn't handled): per collection path (lowercased), each
 /// grouping's filenames in the order the user left them.
-// loose-state: the hand orders held during a scan: data.order, VS8
-const heldOrders = new Map();
+// (heldOrders, the hand orders held during a scan by collection path key, is data.library.held)
 const heldKey = (path) => pathKey(path);
 
 /// Re-impose a held order on a fresh list of groupings (a partial, or the
@@ -5099,7 +5094,7 @@ function setCoverFromFrame(filename) {
   // has left the collection.
   const setCopies = (cover, expect) => {
     if (openCollection && samePath(openCollection.path, path) && (expect === undefined || openCollection.cover === expect)) {
-      openCollection.cover = cover;
+      patchOpenCollection({ cover });
     }
     for (const c of collections) if (samePath(c.path, path) && (expect === undefined || c.cover === expect)) c.cover = cover;
   };

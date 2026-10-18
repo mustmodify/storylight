@@ -58,6 +58,7 @@
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
       // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
+      titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
       prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, presetStrength: 100, presetPooled: false, autoFixStrength: 100 }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
@@ -74,6 +75,9 @@
       // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
       // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
       app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
+      // The library: the listing of collections, the open collection's object ({ name, path, count, cover, ... }), its sub-collections, the grouping
+      // parameters in force (the Stack menu's slider), and the hand orders held during a scan (collection path key -> a list of filename lists)
+      library: { collections: [], open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {} },
       // The task registry's list as the backend last sent it, the library sync task's id (null when none runs), and task id -> the folder an export writes to
       tasks: { list: [], sync: null, exports: {} },
       // Per-photo marks that are about work in progress, keyed by the photo's path key: marked for change by an operation (key -> its name, for the dot's
@@ -247,6 +251,21 @@
   def("fact/app.set", (v, d, { path, value, del }) => {
     const app = setIn(d.app, path, value, !!del);
     return same(v, app === d.app ? d : with_(d, { app }));
+  });
+  def("fact/library.set", (v, d, { path, value, del }) => {
+    const library = setIn(d.library, path, value, !!del);
+    return same(v, library === d.library ? d : with_(d, { library }));
+  });
+  /// A few fields of the open collection changed (its count after a scan, its cover); the same values change nothing, and no collection open = nothing.
+  def("fact/library.open.patch", (v, d, { patch }) => {
+    const o = d.library.open;
+    if (!o) return same(v, d);
+    const next = with_(o, patch);
+    return same(v, next === o ? d : with_(d, { library: with_(d.library, { open: next }) }));
+  });
+  def("title.set", (v, d, { parts }) => {
+    const list = Array.isArray(parts) ? parts : [];
+    return same(sameList(v.titleParts, list) ? v : with_(v, { titleParts: list.slice() }), d);
   });
   def("fact/tasks.set", (v, d, { path, value, del }) => {
     const tasks = setIn(d.tasks, path, value, !!del);

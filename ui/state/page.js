@@ -241,6 +241,27 @@
   // The Import screen's keyed records (VS8 batch 4): each import's background verify and the finished-import cards, Map-like over data.import.
   const verifiesMap = mapOver(() => SL.getState().data.import.verifies, "fact/import.set", "verifies");
   const doneCardsMap = mapOver(() => SL.getState().data.import.doneCards, "fact/import.set", "doneCards");
+  // The library (VS8 batch 5): the listing, the open collection, its sub-collections, the grouping parameters, the hand orders held during a scan,
+  // and the window title's parts. The stored objects come back as they are; the open collection's fields change through patchOpenCollection.
+  const lib = () => SL.getState().data.library;
+  const libProp = (name, field, empty) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => lib()[field],
+      set: (value) => SL.dispatch({ type: "fact/library.set", path: [field], value: value === undefined ? empty : value }),
+    });
+  libProp("collections", "collections", []);
+  libProp("openCollection", "open", null);
+  libProp("childCollections", "children", []);
+  libProp("groupingParams", "params", { gap_secs: 120, max_distance: 12 });
+  const heldMap = mapOver(() => lib().held, "fact/library.set", "held");
+  Object.defineProperty(window, "heldOrders", { configurable: true, get: () => heldMap });
+  window.patchOpenCollection = (patch) => SL.dispatch({ type: "fact/library.open.patch", patch });
+  Object.defineProperty(window, "titleParts", {
+    configurable: true,
+    get: () => SL.getState().view.titleParts,
+    set: (parts) => SL.dispatch({ type: "title.set", parts }),
+  });
   Object.defineProperty(window, "verifies", { configurable: true, get: () => verifiesMap });
   Object.defineProperty(window, "doneCards", { configurable: true, get: () => doneCardsMap });
   Object.defineProperty(window, "changeMarks", { configurable: true, get: () => changeMap });

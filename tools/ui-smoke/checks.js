@@ -13115,6 +13115,36 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the library's own objects are data.library (VS8 batch 5): the listing, the open collection, its children, the grouping parameters, the held orders, the title ---
+    try {
+      const was = { lib: SL.getState().data.library, title: titleParts };
+      try {
+        collections = [{ name: "A", path: "E:/a" }];
+        const c = { name: "B", path: "E:/b", count: 3, cover: null };
+        openCollection = c;
+        childCollections = [{ name: "C", path: "E:/b/c" }];
+        groupingParams = { gap_secs: 60, max_distance: 8 };
+        heldOrders.set("e:/b", [["x.cr3"]]);
+        titleParts = ["B"];
+        const l = SL.getState().data.library;
+        ok("the listing, the open collection, its children, the parameters, the held orders and the title are in the store", l.collections[0].name === "A" && l.open === c && l.children[0].name === "C" && l.params.gap_secs === 60 && l.held["e:/b"][0][0] === "x.cr3" && SL.getState().view.titleParts[0] === "B" && openCollection === c && heldOrders.get("e:/b")[0][0] === "x.cr3");
+        patchOpenCollection({ count: 9 });
+        ok("the open collection's count changes through patchOpenCollection: a new object with the other fields kept, and the old one untouched", openCollection.count === 9 && openCollection.name === "B" && openCollection !== c && c.count === 3);
+        patchOpenCollection({ count: 9 });
+        const same = openCollection;
+        patchOpenCollection({ count: 9 });
+        ok("...and the same value changes nothing", openCollection === same);
+        openCollection = null;
+        patchOpenCollection({ count: 1 });
+        ok("with no collection open a patch does nothing", openCollection === null);
+      } finally {
+        SL.dispatch({ type: "fact/library.set", path: [], value: was.lib });
+        titleParts = was.title;
+      }
+    } catch (e) {
+      results.push({ name: "library objects (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Import screen's verifies and finished cards are data.import (VS8 batch 4) ---
     try {
       const wasV = JSON.parse(JSON.stringify(SL.getState().data.import.verifies)), wasD = JSON.parse(JSON.stringify(SL.getState().data.import.doneCards));
@@ -13208,6 +13238,14 @@
         if (n) found[file] = n;
       }
       ok("no code assigns a field of developContext (patchDevelopContext does)", Object.keys(found).length === 0, JSON.stringify(found));
+      const foundOpen = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html") continue;
+        const n = (sc.textContent.match(/openCollection\.[A-Za-z_]+\s*(=[^=]|\+=|-=|\+\+|--)/g) || []).length;
+        if (n) foundOpen[file] = n;
+      }
+      ok("no code assigns a field of openCollection (patchOpenCollection does)", Object.keys(foundOpen).length === 0, JSON.stringify(foundOpen));
       const was = { ctx: developContext, path: currentDevelopPath, life: { ...SL.getState().view.develop.life } };
       try {
         const frames = [{ path: "E:/c/a.cr3", filename: "a.cr3" }, { path: "E:/c/b.cr3", filename: "b.cr3" }];
@@ -13394,7 +13432,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 13; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 7; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
