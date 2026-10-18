@@ -659,9 +659,47 @@ function stackSheets(paths, seed) {
 // loose: one restore attempt per session (VS7 replaces it)
 let restoredLocation = false;
 
+// loose: the last location blob sent to the catalog, to skip a repeat
+let locationSent = "";
+// loose: the 1 s debounce of the location save
+let locationTimer = null;
+
+/// Save where the user is (the identity only: collection, stack, level, photo, Winnow's page and pass; ui/state/restore.js) to the catalog.
+/// Opening or leaving a collection saves at once; any other change of the view saves after a second without another.
+function sendLocation() {
+  clearTimeout(locationTimer);
+  locationTimer = null;
+  const json = JSON.stringify(SLState.restore.identity(SL.getState().view, openCollection && openCollection.path));
+  if (json === locationSent) return;
+  locationSent = json;
+  Bus.send("ui.location.set", { json });
+}
 function rememberLocation() {
-  const path = openCollection && openCollection.path;
-  Bus.send("ui.location.set", { json: JSON.stringify(path ? { path } : {}) });
+  sendLocation();
+}
+SL.render((next, prev) => {
+  if (next.view.library === prev.view.library) return;
+  if (!restoredLocation) return; // until the saved location has been read (or the user went somewhere), what is on screen is not where they were
+  clearTimeout(locationTimer);
+  locationTimer = setTimeout(sendLocation, 1000);
+});
+
+/// Put back what a saved location says inside the collection that is now open: the stack, its level, the photo, Winnow's page and pass. A piece
+/// that is gone was already dropped by the plan.
+function applyRestorePlan(plan) {
+  if (!plan.stack) return;
+  const g = groupings.find((x) => x.key === plan.stack);
+  if (!g) return;
+  const frame = g.frames.find((f) => pathKey(f.path) === pathKey(plan.photo));
+  expandStack(g, null);
+  if (frame) focusFile = frame.filename;
+  if (plan.level === 3 && frame) {
+    previewViewOpen(frame.path, g);
+  } else if (plan.winnow) {
+    winnowToggle(true);
+    if (plan.winnow.pass === 2) winnowSetPass(2);
+    if (plan.winnow.page > 0) winnowMovePage(plan.winnow.page);
+  }
 }
 
 async function restoreLocationOnce() {
@@ -672,7 +710,7 @@ async function restoreLocationOnce() {
   const wentElsewhere = () => !!openCollection || !onScreen("library");
   let saved = null;
   try {
-    saved = JSON.parse((await invoke("ui_location_get")) || "{}");
+    saved = SLState.restore.parse(await invoke("ui_location_get"));
   } catch (_) {
     return false;
   }
@@ -690,6 +728,15 @@ async function restoreLocationOnce() {
     if (!c.present) return false;
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
+    if (onScreen("library") && openCollection && openCollection.path === c.path) {
+      const plan = SLState.restore.plan(saved, SL.getState().data.stacks);
+      try {
+        applyRestorePlan(plan);
+        if (plan.stack) slog(`restored the stack and ${plan.level === 3 ? "its preview" : "its drawer"}`);
+      } catch (e) {
+        slog(`the saved stack could not be opened again: ${e}`, "warn");
+      }
+    }
     return true;
   } catch (e) {
     slog(`last location no longer available (${saved.path}); showing the library root`);
