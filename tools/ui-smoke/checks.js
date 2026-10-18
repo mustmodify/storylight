@@ -12989,6 +12989,22 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- the Info and Tech cards' state is in the store (VS6 D4): the caption's photo and saved text, the tech rows ---
+    try {
+      const was = { path: captionPath, saved: captionSaved, rows: techRows };
+      try {
+        captionPath = "E:/d4/a.cr3"; captionSaved = "a dog"; techRows = [{ label: "ISO", value: "100" }];
+        const d = SL.getState().view.develop;
+        ok("the caption's photo and saved text and the tech rows are view.develop", d.caption.path === "E:/d4/a.cr3" && d.caption.saved === "a dog" && d.techRows.length === 1 && captionSaved === "a dog" && techRows[0].label === "ISO");
+        captionSaved = null;
+        ok("...and a cleared caption reads as the empty text", captionSaved === "");
+      } finally {
+        captionPath = was.path; captionSaved = was.saved; techRows = was.rows;
+      }
+    } catch (e) {
+      results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Develop's context and the open photo's edit-life are in the store (VS6 D3) ---
     section("Develop's context and edit-life", () => {
       // nothing assigns a field of developContext (a write to the stored object would bypass the store): patchDevelopContext does it

@@ -39,6 +39,10 @@
         // walk its frames (the stack as it was), so it is not derived from live data. `photo` (above) is the photo open; `life` is its edit's life.
         context: null,
         life: { editLoaded: false, pictureReady: true, touched: false, pending: null },
+        // The Info card: the photo whose caption its field shows and what the catalog holds for it (to tell an edit from a blur with nothing new), and
+        // the Tech card's rows for the open photo, as the backend sent them (re-sorted on screen)
+        caption: { path: null, saved: "" },
+        techRows: [],
         // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
         model: "", shown: { profile: null, lensProfile: null, lensOn: false } },

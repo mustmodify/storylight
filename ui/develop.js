@@ -1505,8 +1505,8 @@ function paintInfoQuality() {
 // The Info card's caption field: loaded from the catalog when the card is built, saved on blur through
 // `photo.caption.set` (one undo step, the same command Claude uses), and kept current when the caption
 // changes any other way (an undo, Claude, a sidecar reseed) through `photo.caption.changed`.
-let captionPath = null; // the photo whose caption the Info card's field shows
-let captionSaved = ""; // what the catalog holds for it, to tell an edit from a blur with nothing new
+// (captionPath, the photo whose caption the Info card's field shows, and captionSaved, what the catalog holds for it, to tell an edit from a
+// blur with nothing new, are view.develop.caption)
 
 // The caption's catalog side, one function each for every place that shows or edits it (the Info card here, preview-view's
 // caption in ui/previewview.js): read it, write it (one undo step), and hear when it changed any other way.
@@ -1573,7 +1573,7 @@ onCaptionChanged((p) => {
 // (Settings → Develop). Same collapse memory as the Info card.
 const TECH_CARD_KEY = "sl.techCard.collapsed";
 let techAsk = 0; // which photo a late answer belongs to
-let techRows = []; // the open photo's rows, as Rust sent them, for re-sorting
+// (techRows, the open photo's rows as Rust sent them, for re-sorting, is view.develop.techRows)
 
 // Every row the card can show, by the label Rust gives it (`read_shot_info`),
 // in JW's default order (2026-08-23): "iso, aperture, shutter, focal length,

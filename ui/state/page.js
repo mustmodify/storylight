@@ -183,6 +183,23 @@
   lifeProp("touchedBeforePicture", "touched");
   lifeProp("pendingDevelopEdit", "pending");
 
+  // The Info and Tech cards (D4): the caption's photo and saved text, and the tech rows, as accessors over view.develop.
+  Object.defineProperty(window, "captionPath", {
+    configurable: true,
+    get: () => SL.getState().view.develop.caption.path,
+    set: (path) => SL.dispatch({ type: "develop.set", path: ["caption", "path"], value: path || null }),
+  });
+  Object.defineProperty(window, "captionSaved", {
+    configurable: true,
+    get: () => SL.getState().view.develop.caption.saved,
+    set: (text) => SL.dispatch({ type: "develop.set", path: ["caption", "saved"], value: text == null ? "" : text }),
+  });
+  Object.defineProperty(window, "techRows", {
+    configurable: true,
+    get: () => SL.getState().view.develop.techRows,
+    set: (rows) => SL.dispatch({ type: "develop.set", path: ["techRows"], value: Array.isArray(rows) ? rows : [] }),
+  });
+
   const zoomProxy = () => SL.deepProxy(() => SL.getState().view.develop, (path, value, del) => SL.dispatch({ type: "develop.set", path, value, del }), ["zoomCentres"]);
   let zoomCentresProxy = zoomProxy();
   Object.defineProperty(window, "zoomCentres", {
