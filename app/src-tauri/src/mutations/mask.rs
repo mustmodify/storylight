@@ -76,6 +76,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
         total: 3,
+        writes_disk: false,
     };
     let job_group = group.clone();
     let task = tasks::spawn_job_task(spec, move |task| {

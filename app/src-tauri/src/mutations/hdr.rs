@@ -151,6 +151,7 @@ pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
         total: req.files.len() + STEPS,
+        writes_disk: false,
     };
     let id = tasks::spawn_job_task(spec, move |task| {
         let _running = Running;
@@ -192,6 +193,7 @@ pub fn preview_run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Chore,
         total: req.files.len() + 2,
+        writes_disk: false,
     };
     let id = tasks::spawn_job_task(spec, move |task| {
         struct Done;
@@ -463,6 +465,7 @@ pub fn render(ctx: &crate::commands::Ctx) -> Result<Run, String> {
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
         total: req.files.len() + STEPS,
+        writes_disk: false,
     };
     let id = tasks::spawn_job_task(spec, move |task| {
         let _running = Running;
@@ -679,6 +682,7 @@ pub fn redo_start(by: &str, scope: &str, actor: Actor, label: &str) -> Result<u6
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
         total: req.files.len() + STEPS,
+        writes_disk: false,
     };
     Ok(tasks::spawn_job_task(spec, move |task| {
         let _running = Running;
@@ -1259,7 +1263,7 @@ mod tests {
         let files: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
         let req = Request { collection: collection.clone(), bracket: names[0].into(), files: files.clone(), base: files[0].clone(), actor: Actor::User };
         let task = tasks::spawn_job_task(
-            tasks::Spec { kind: "hdr-merge", label: "test".into(), resource: tasks::Resource::IndexCpu, class: tasks::Class::Action, total: 13 },
+            tasks::Spec { kind: "hdr-merge", label: "test".into(), resource: tasks::Resource::IndexCpu, class: tasks::Class::Action, total: 13, writes_disk: false, },
             move |task| job(task, &req, "test-merge-1", Mode::Record),
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);

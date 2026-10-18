@@ -86,6 +86,7 @@ pub fn open(ctx: &Ctx) -> Result<Run, String> {
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
         total: req.files.len() + 9,
+        writes_disk: false,
     };
     let id = tasks::spawn_job_task(spec, move |task| {
         struct Done;

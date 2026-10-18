@@ -3553,6 +3553,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                         resource: crate::tasks::Resource::GpuDecode,
                         class: crate::tasks::Class::Action,
                         total: 0,
+                        writes_disk: false,
                     });
                     crate::tasks::register_cancel(task.id(), flag.clone());
                     task

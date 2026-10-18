@@ -44,7 +44,7 @@ pub fn run(ctx: &Ctx) -> Result<Run, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Synchronize is already running".into());
     }
-    let spec = tasks::Spec { kind: "sync", label: "Synchronize".into(), resource: tasks::Resource::Io, class: tasks::Class::Chore, total: 0 };
+    let spec = tasks::Spec { kind: "sync", label: "Synchronize".into(), resource: tasks::Resource::Io, class: tasks::Class::Chore, total: 0, writes_disk: false, };
     let id = tasks::spawn_job_task(spec, move |task| {
         let _running = Running;
         let cancel = CancelFlag::default();
