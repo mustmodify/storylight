@@ -101,6 +101,7 @@ function importUtilitiesCardHtml() {
 
 /// Close every open card.
 function closeHeaderMenus() {
+  SL.dispatch({ type: "library.menu.set", id: null });
   document.querySelectorAll(".hmenu .hcard:not([hidden])").forEach((c) => {
     c.hidden = true;
     c.parentElement.querySelector(".hbtn")?.setAttribute("aria-expanded", "false");
@@ -108,7 +109,7 @@ function closeHeaderMenus() {
 }
 
 /// Is a card open? (Esc closes it before it goes back a level.)
-const headerMenuOpen = () => !!document.querySelector(".hmenu .hcard:not([hidden])");
+const headerMenuOpen = () => !!SL.getState().view.library.menu;
 
 /// Make the buttons under `root` open their cards: one at a time, closed by a click outside.
 function wireHeaderMenus(root) {
@@ -121,6 +122,7 @@ function wireHeaderMenus(root) {
       if (!wasOpen) {
         card.hidden = false;
         btn.setAttribute("aria-expanded", "true");
+        SL.dispatch({ type: "library.menu.set", id: card.id.replace(/^card-/, "") });
       }
     };
   });
