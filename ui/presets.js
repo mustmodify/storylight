@@ -12,10 +12,8 @@
 // loose-state: the presets list: data, VS8
 let presetList = [];
 /// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
-// loose-state: the preset strength control: view.develop, VS8
-let presetStrength = 100;
-// loose-state: the preset pooled control: view.develop, VS8
-let presetPooled = false;
+// (presetStrength is view.prefs.presetStrength)
+// (presetPooled is view.prefs.presetPooled)
 
 const PRESET_WORDS = {
   button: "Presets",
@@ -55,8 +53,7 @@ const AUTO_WORDS = {
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
 /// Develop's Utilities row; it is a convenience, so it comes back next time.
-// loose-state: the Auto fix strength control: view.develop, VS8
-let autoFixStrength = 100;
+// (autoFixStrength is view.prefs.autoFixStrength)
 try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
 if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
 function setAutoFixStrength(pct) {

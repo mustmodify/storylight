@@ -1917,8 +1917,7 @@ function wireDevelopUtilities(card) {
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
 /// panel is rebuilt on every group switch, so the choice lives here rather than
 /// on the DOM; a section never toggled falls back to its own default.
-// loose-state: which Develop sections are collapsed: a view option, per viewer
-const sectionCollapsed = new Map();
+// (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
 function buildDevelopPanel() {
   const host = $("develop-controls");

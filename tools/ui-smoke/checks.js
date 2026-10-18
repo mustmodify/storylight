@@ -13101,6 +13101,24 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the per-viewer options are view.prefs (VS8 batch 1): the notices dismissed, the sections collapsed, the Presets and Auto fix controls ---
+    try {
+      const was = JSON.parse(JSON.stringify(SL.getState().view.prefs));
+      try {
+        redNoticeDismissed = "disk"; sidecarNoticeDismissed = 4; lrWarningDismissed = true; presetStrength = 55; presetPooled = true; autoFixStrength = 70;
+        const p = SL.getState().view.prefs;
+        ok("the dismissed notices and the Presets and Auto fix controls are view.prefs", p.redNoticeDismissed === "disk" && p.sidecarNoticeDismissed === 4 && p.lrWarningDismissed === true && p.presetStrength === 55 && p.presetPooled === true && p.autoFixStrength === 70 && presetStrength === 55);
+        sectionCollapsed.set(2, true);
+        sectionCollapsed.set(5, false);
+        ok("sectionCollapsed still answers like a Map (has, get, set, delete) over view.prefs", sectionCollapsed.has(2) && sectionCollapsed.get(2) === true && sectionCollapsed.get(5) === false && !sectionCollapsed.has(9) && SL.getState().view.prefs.sectionCollapsed["2"] === true);
+        ok("...and a delete removes it", sectionCollapsed.delete(2) === true && !sectionCollapsed.has(2) && sectionCollapsed.delete(2) === false);
+      } finally {
+        SL.dispatch({ type: "prefs.set", path: [], value: was });
+      }
+    } catch (e) {
+      results.push({ name: "prefs (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Develop's context and the open photo's edit-life are in the store (VS6 D3) ---
     section("Develop's context and edit-life", () => {
       // nothing assigns a field of developContext (a write to the stored object would bypass the store): patchDevelopContext does it
@@ -13298,7 +13316,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 36; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 29; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;

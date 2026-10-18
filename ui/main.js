@@ -485,8 +485,7 @@ const RED_NOTICE_TEXT = {
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
 };
 const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
-// loose-state: the red notice's dismissal: a view option, per viewer
-let redNoticeDismissed = null; // the reason the user dismissed, if any
+// (redNoticeDismissed, the reason the user dismissed, if any, is view.prefs.redNoticeDismissed)
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let redNoticeClearSince = null; // when the notice last went clear, while dismissed
 function updateRedNotice(h, now = Date.now()) {
@@ -512,8 +511,7 @@ $("red-notice-close")?.addEventListener("click", () => {
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
 // folders; 0 clears it. Dismissable until more fail.
-// loose-state: the sidecar notice's dismissal: a view option, per viewer
-let sidecarNoticeDismissed = 0; // the count the user dismissed
+// (sidecarNoticeDismissed, the count the user dismissed, is view.prefs.sidecarNoticeDismissed)
 function updateSidecarNotice(p) {
   const el = $("sidecar-notice");
   if (!el) return;
@@ -2337,8 +2335,7 @@ window.addEventListener("keydown", (e) => {
 // written first. Checked on every focus rather than once at startup: Lightroom
 // is usually launched *after* Storylight is already open, and focus is exactly
 // the moment the user came back from doing something else.
-// loose-state: the Lightroom warning's dismissal: a view option, per viewer
-let lrWarningDismissed = false;
+// (lrWarningDismissed is view.prefs.lrWarningDismissed)
 
 async function checkLightroom() {
   let running = false;
