@@ -2069,7 +2069,10 @@ pub struct GroupingStack {
     pub name: Option<String>,
 }
 
+/// `#[serde(default)]` on the struct: a stored blob that lacks (or cannot give) a field reads that field as its default and keeps the
+/// others, so one new or damaged key does not reset the library root and every other setting with it (CAT-41).
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct Settings {
     /// Root of the photo library, e.g. `E:\Photography`
     pub library_root: String,

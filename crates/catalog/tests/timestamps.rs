@@ -251,8 +251,7 @@ fn a_legacy_catalog_is_backfilled_from_the_stamps_it_already_had() {
         .unwrap();
     assert_eq!(viewed, 12345, "recents.created_at comes from viewed_at");
 
-    // An existing updated_at is never overwritten — including the one that is
-    // in milliseconds and would be mangled by a seconds stamp.
+    // photos.updated_at keeps its value; develop_edits.updated_at, the one column that held milliseconds, becomes seconds (asserted below).
     let photo: i64 =
         conn.query_row("SELECT updated_at FROM photos WHERE id=1", [], |r| r.get(0)).unwrap();
     assert_eq!(photo, 777, "photos.updated_at is left as it was");
