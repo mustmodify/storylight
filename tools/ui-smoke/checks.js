@@ -10,9 +10,10 @@
   const results = [];
   // The run fails, naming it, on anything uncaught: a throw inside a check's setTimeout, an unhandled rejection, an error in a handler. (A throw in
   // the async part would otherwise end the suite silently, with the count so far still printed in green.)
-  // One kind of uncaught error is known and counted instead: the checks dispatch key events AT the document, whose target has no .matches (a real key event
-  // always targets an element), so the handlers that begin with `e.target.matches(...)` throw there. KNOWN_DOCUMENT_KEY_THROWS may only go down.
-  const KNOWN_DOCUMENT_KEY_THROWS = 28;
+  // A key event dispatched AT the document or window has no .matches on its target (a real key event always targets an element), so the handlers
+  // that begin with `e.target.matches(...)` throw there. The checks send their keys at document.body; none may throw this (#778: it was 28, and
+  // hid a real bug: Esc closing the Copy/Presets card also left Develop).
+  const KNOWN_DOCUMENT_KEY_THROWS = 0;
   let documentKeyThrows = 0;
   window.addEventListener("error", (ev) => {
     if (/e\.target\.matches is not a function/.test(String(ev.message))) {
@@ -1811,7 +1812,7 @@
       const items = () => [...menu().querySelectorAll("[data-flag]")].map((b) => `${b.children[0].textContent} ${b.children[1].textContent}`);
       ok("a click opens it: Pick, Reject and Unflag with P, X and U", !menu().hidden && items().join("|") === "Pick P|Reject X|Unflag U", items().join("|"));
       ok("...the current state is highlighted", menu().querySelector(".current").dataset.flag === "-1");
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       ok("Esc closes the menu and stays in preview-view", menu().hidden && previewViewIsOpen());
       btn().click();
       document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
@@ -3167,7 +3168,7 @@
       close();
       ok(`${id}: closing it brings the photo back`, !has(who) && !hidden() && !document.getElementById(id), JSON.stringify(last()));
       open();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       ok(`${id}: Esc closes it and brings the photo back`, !document.getElementById(id) && !has(who) && !hidden());
       open();
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -5542,7 +5543,7 @@
       ok("there is no Save button", !document.getElementById("settings-save") && !document.getElementById("settings-cancel"));
       // Ctrl+, opens the tab
       showView("home");
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true, cancelable: true }));
       ok("Ctrl+, opens the Settings tab", activeViewName() === "settings", String(activeViewName()));
       ok("...and the command is in the keymap, rebindable", KEYMAP.openSettings && KEYMAP.openSettings[0] === "ctrl+,");
       // the request fact opens it at the section named
@@ -5957,7 +5958,7 @@
       const rowOf = (topic) => rows.find((r) => r.textContent.includes(topic));
       ok("opening it shows a recent message's payload", !!rowOf("test.log.late") && rowOf("test.log.late").textContent.includes('"big":"late"'), String(rowOf("test.log.late") && rowOf("test.log.late").textContent));
       ok("...and an old message is still listed, its payload not kept", !!rowOf("test.log.early") && !rowOf("test.log.early").textContent.includes('"big":"early"') && early === 0, `early ${early}`);
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     } catch (e) {
       results.push({ name: "message log is lazy (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -5972,7 +5973,7 @@
       ok("a request the UI sends shows in the message panel", !!mine, rows.length + " rows");
       ok("...as a frontend row, with the request's id", !!mine && mine.querySelector(".bus-origin-frontend") && mine.querySelector(".bus-id") && mine.querySelector(".bus-id").title === req.id);
       ok("...and its payload", !!mine && mine.textContent.includes('"n":1'));
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     } catch (e) {
       results.push({ name: "message panel requests (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -5987,7 +5988,7 @@
       let reachedMain = false;
       const probe = () => { reachedMain = true; };
       document.addEventListener("keydown", probe);
-      document.dispatchEvent(esc);
+      document.body.dispatchEvent(esc);
       document.removeEventListener("keydown", probe);
       ok("Escape closes the panel and brings the photo back", !viewportOverlays.has("messages") && document.getElementById("bus-log").hidden);
       ok("...and is not also heard as an Escape that leaves Develop", esc.defaultPrevented && !reachedMain, `prevented ${esc.defaultPrevented}, reached ${reachedMain}`);
@@ -7444,7 +7445,7 @@
         setScreen("develop");
         currentDevelopPath = "E:/x/a.jpg";
         Object.assign(developState, { exposure: 0.5 });
-        window.dispatchEvent(ev("C", { ctrlKey: true, shiftKey: true }));
+        document.body.dispatchEvent(ev("C", { ctrlKey: true, shiftKey: true }));
         ok("Ctrl+Shift+C in Develop opens the Copy settings card", !!document.getElementById("copy-card"));
         closeCopyCard();
         // the palette and a rebound key reach the same code: the command's fact
@@ -9152,10 +9153,10 @@
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       ok("a pointerdown outside closes the health dropdown", dd.hidden);
       $("health-pill").click();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       ok("Esc closes the health dropdown", dd.hidden);
       panel.hidden = false;
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       ok("Esc closes the Tasks panel too", panel.hidden);
       panel.hidden = false;
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -9919,15 +9920,15 @@
         ok("they are named in the keymap editor and the palette", KEYMAP_LABELS.crop === "Crop tool" && KEYMAP_LABELS.eyedropper === "White balance eyedropper" && PALETTE_WORDS.some((w) => w.command === "develop.crop.toggle") && PALETTE_WORDS.some((w) => w.command === "develop.eyedropper.toggle"));
         setScreen("develop");
         const eyeBefore = wbEyedropperOn;
-        window.dispatchEvent(ev("i"));
+        document.body.dispatchEvent(ev("i"));
         ok("I arms the eyedropper, as before", wbEyedropperOn === !eyeBefore);
-        window.dispatchEvent(ev("Escape"));
+        document.body.dispatchEvent(ev("Escape"));
         ok("Esc disarms it (back closes the innermost tool)", wbEyedropperOn === false);
         // Rebound: the new key works, the old one does not.
         setKeyBinding("eyedropper", ["q"]);
-        window.dispatchEvent(ev("q"));
+        document.body.dispatchEvent(ev("q"));
         ok("rebound to Q, Q arms the eyedropper", wbEyedropperOn === true);
-        window.dispatchEvent(ev("i"));
+        document.body.dispatchEvent(ev("i"));
         ok("...and I no longer does", wbEyedropperOn === true);
         setWbEyedropper(false);
         // The commands' facts reach the same code (the palette runs them).
@@ -11801,7 +11802,7 @@
       // A request a key press caused is stamped from the key, not from the send.
       const tn3 = window.__SL_CALLS.length;
       const keyAt = Bus.timing.now();
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F24" }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F24", bubbles: true }));
       await new Promise((r) => setTimeout(r, 40));
       await Bus.request("test/echo", { x: 4 });
       const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
@@ -11812,10 +11813,10 @@
       // stamp is when the listener ran, so the tab shows the wait as "input delay" apart from "send".
       {
         const tn4 = window.__SL_CALLS.length;
-        const ke = new KeyboardEvent("keydown", { key: "F23" });
+        const ke = new KeyboardEvent("keydown", { key: "F23", bubbles: true });
         Object.defineProperty(ke, "timeStamp", { value: performance.now() - 150 });
         const handledAt = Bus.timing.now();
-        window.dispatchEvent(ke);
+        document.body.dispatchEvent(ke);
         const late = Bus.request("test/echo", { x: 5 });
         await late;
         const lreq = window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
@@ -14219,7 +14220,7 @@
     }
 
     WRITE_SETTLE_MS = settleWas;
-    ok("the only uncaught errors during the run are the known key events dispatched at the document, and they may only go down", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
+    ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     window.__SL_DONE = true;
     render();
