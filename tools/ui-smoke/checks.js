@@ -12959,6 +12959,51 @@
     } catch (e) {
       results.push({ name: "utilities overlay (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- the grid's cards are kept by stack key (VS5): a render that changes nothing keeps every card element ---
+    section("the grid's cards are kept by stack key", () => {
+      const lb = $("library-body");
+      const saved = { html: lb.innerHTML, coll: openCollection, groupings: groupings, screen: SL.getState().view.screen, scan: scanActive, kids: childCollections };
+      const mkc = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, start: 0, end: 0, is_stack: n > 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}-${i}.cr3`, path: `E:/kp/${key}-${i}.cr3`, captured: `10:0${i}` })) });
+      const cards = () => new Map([...lb.querySelectorAll(":scope > .groupings > .grouping")].map((n) => [n.dataset.key, n]));
+      const order = () => [...cards().keys()].join();
+      try {
+        setScreen("library");
+        openCollection = { path: "E:/kp", name: "kp", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        scanActive = false; childCollections = [];
+        groupings = [mkc("a", 3), mkc("b", 2), mkc("c", 4)];
+        renderCollection();
+        const first = cards();
+        ok("the first render draws a card per stack, in order", order() === "a,b,c");
+        renderCollection();
+        const again = cards();
+        ok("a render that changes nothing keeps every card element", ["a", "b", "c"].every((k) => again.get(k) === first.get(k)));
+        groupings = [mkc("a", 3), mkc("b", 5), mkc("c", 4)];
+        renderCollection();
+        const changed = cards();
+        ok("a stack that changed gets a new card, the others stay", changed.get("b") !== first.get("b") && changed.get("a") === first.get("a") && changed.get("c") === first.get("c") && order() === "a,b,c");
+        groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
+        renderCollection();
+        const moved = cards();
+        ok("a new order moves the kept cards, a new stack is added, a gone one is removed", order() === "c,a,d" && moved.get("a") === first.get("a") && moved.get("c") === first.get("c") && !moved.has("b"));
+        ok("the kept cards still answer their handlers (a click on a stack opens it)", typeof moved.get("c").querySelector(".stack").onclick === "function" || !!moved.get("c").querySelector('[data-act="rename"]').onclick);
+        // a card on its way out (a merge's collapse) is never reused: Ctrl+Z inside the hold brings the stack back, and it must stay in the grid
+        const going = cards().get("c");
+        going.__collapsing = true;
+        setTimeout(() => going.remove(), 5); // what collapseInto does at the end of its animation
+        groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
+        renderCollection();
+        const back = cards();
+        ok("a stack whose card was collapsing gets a fresh card, in its place, and no second card with its key", back.get("c") && back.get("c") !== going && !back.get("c").__collapsing && [...lb.querySelectorAll(":scope > .groupings > .grouping")].filter((n) => n.dataset.key === "c").length === 1 && order() === "c,a,d", order());
+        openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        renderCollection();
+        ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));
+      } finally {
+        lb.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    });
+
     // --- the Similarity slider is a request that keeps the kept stacks, and the stored value is read on open (#304) ---
     try {
       const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: onScreen("library") };
