@@ -829,8 +829,7 @@ async function renderLibraryRoot() {
 // M" and is Cancel. The report is a toast when the task ends.
 
 /// The running Synchronize's task id, or null.
-// loose-state: the running library sync task: data.tasks, VS8
-let syncTask = null;
+// (syncTask, the running library sync task, is data.tasks.sync)
 const SYNC_LAST_KEY = "sl.sync.last";
 
 function syncLastRun() {

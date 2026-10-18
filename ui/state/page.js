@@ -200,6 +200,63 @@
     set: (rows) => SL.dispatch({ type: "develop.set", path: ["techRows"], value: Array.isArray(rows) ? rows : [] }),
   });
 
+  // Tasks and work-in-progress marks (VS8 batch 3), as accessors over data.tasks and data.marks. The Map- and Set-like ones answer the calls the old
+  // objects did (has, get, set, delete, add, size); a whole list is replaced at once.
+  const tasks = () => SL.getState().data.tasks;
+  const marks = () => SL.getState().data.marks;
+  Object.defineProperty(window, "tasksList", {
+    configurable: true,
+    get: () => tasks().list,
+    set: (list) => SL.dispatch({ type: "fact/tasks.set", path: ["list"], value: Array.isArray(list) ? list : [] }),
+  });
+  Object.defineProperty(window, "syncTask", {
+    configurable: true,
+    get: () => tasks().sync,
+    set: (id) => SL.dispatch({ type: "fact/tasks.set", path: ["sync"], value: id === undefined ? null : id }),
+  });
+  const mapOver = (read, fact, slot) => {
+    const m = {
+      has: (k) => String(k) in read(),
+      get: (k) => read()[String(k)],
+      set(k, v) {
+        SL.dispatch({ type: fact, path: [slot, String(k)], value: v });
+        return m;
+      },
+      delete: (k) => (String(k) in read() ? (SL.dispatch({ type: fact, path: [slot, String(k)], del: true }), true) : false),
+      get size() {
+        return Object.keys(read()).length;
+      },
+      clear: () => (Object.keys(read()).length ? SL.dispatch({ type: fact, path: [slot], value: {} }) : undefined),
+      keys: () => Object.keys(read())[Symbol.iterator](),
+      entries: () => Object.entries(read())[Symbol.iterator](),
+      forEach: (fn) => Object.entries(read()).forEach(([k, v]) => fn(v, k, m)),
+      [Symbol.iterator]: () => Object.entries(read())[Symbol.iterator](),
+    };
+    return m;
+  };
+  const exportsMap = mapOver(() => tasks().exports, "fact/tasks.set", "exports");
+  const changeMap = mapOver(() => marks().change, "fact/marks.set", "change");
+  const staleMap = mapOver(() => marks().stale, "fact/marks.set", "stale");
+  Object.defineProperty(window, "exportsRunning", { configurable: true, get: () => exportsMap });
+  Object.defineProperty(window, "changeMarks", { configurable: true, get: () => changeMap });
+  Object.defineProperty(window, "renderStale", { configurable: true, get: () => staleMap });
+  const renderedSetLike = {
+    has: (k) => String(k) in marks().rendered,
+    add(k) {
+      SL.dispatch({ type: "fact/marks.rendered.add", keys: [String(k)] });
+      return renderedSetLike;
+    },
+    addMany: (keys) => SL.dispatch({ type: "fact/marks.rendered.add", keys: Array.from(keys, String) }),
+    delete: (k) => (String(k) in marks().rendered ? (SL.dispatch({ type: "fact/marks.set", path: ["rendered", String(k)], del: true }), true) : false),
+    clear: () => SL.dispatch({ type: "fact/marks.set", path: ["rendered"], value: {} }),
+    get size() {
+      return Object.keys(marks().rendered).length;
+    },
+    keys: () => Object.keys(marks().rendered)[Symbol.iterator](),
+    [Symbol.iterator]: () => Object.keys(marks().rendered)[Symbol.iterator](),
+  };
+  Object.defineProperty(window, "renderedSet", { configurable: true, get: () => renderedSetLike });
+
   // The app's own facts (VS8 batch 2) as accessors over data.app: the stored object comes back as it is (they are replaced, not changed in
   // place); keymapOverrides is a deep proxy, because the keymap editor writes one action at a time.
   const appOpt = (name) =>

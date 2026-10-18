@@ -2155,8 +2155,7 @@ function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
 // export folder, a setting (settings.export_folder; JW item 143). The first export asks for it
 // when it is not set; "Change folder..." and the Settings screen set the same value. The backend
 // runs the export as a task; the Tasks panel shows it, and when it ends a dialog says what happened.
-// loose-state: the exports running: data.tasks, VS8
-const exportsRunning = new Map(); // task id -> the folder it writes to
+// (exportsRunning, task id -> the folder it writes to, is data.tasks.exports)
 
 // Ask for the export folder and save it as the setting. The folder, or null when the person
 // cancelled or it could not be saved (that is said).
@@ -2218,8 +2217,7 @@ Bus.on("task/", async (payload, msg) => {
 // anything runs, and a dropdown panel listing every queued/running/finished
 // task with live progress. Everything here is fed by `tasks://changed` events.
 
-// loose-state: the task registry's list: data.tasks, VS8
-let tasksList = [];
+// (tasksList, the task registry's list, is data.tasks.list)
 /// Tasks whose Cancel was pressed (ids), so the button says so until the task ends.
 // loose: a queue or set of work in flight: bookkeeping, not state
 const tasksCancelling = new Set();

@@ -38,6 +38,15 @@ pub const END_BYTES: u64 = 256 * 1024;
 pub static HASHED: AtomicUsize = AtomicUsize::new(0);
 
 /// The content key of the file at `path`.
+///
+/// **THE RULE (Tech Lead, 2026-10-18): a cache keyed by this may only hold output that depends on the file's BYTES ALONE.** Two
+/// identical copies of a photo share an entry. Anything whose output depends on per-photo state (the Develop edit, a flag, a crop,
+/// a setting) must NOT be keyed by this alone: it appends a hash of that state, or keeps its own key. Today:
+/// - on this key: the thumbnail cache (`thumbnail_jpeg(path, px)`: the camera's embedded preview or our unedited decode, orientation
+///   from EXIF, nothing of the edit), the signature record (dhash and colour of that thumbnail, plus EXIF facts) and the analysis
+///   record (sharpness, tone, tags and detections measured from the thumbnail and the models);
+/// - NOT on this key: the rendered-picture cache (`rendered::rendered_key`: path, modified time, size AND the stored edit text), and
+///   the multiple-exposure marker, which the thumbnail key still appends beside this key.
 pub fn content_key(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();

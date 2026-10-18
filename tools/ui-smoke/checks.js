@@ -13101,6 +13101,29 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- tasks and the work-in-progress marks are in the store (VS8 batch 3): the task list, the sync task, the exports, change marks, renders ---
+    try {
+      const was = JSON.parse(JSON.stringify(SL.getState().data.tasks)), wasM = JSON.parse(JSON.stringify(SL.getState().data.marks));
+      try {
+        tasksList = [{ id: 7, state: "running" }]; syncTask = 7; exportsRunning.set(9, "E:/Out");
+        const t = SL.getState().data.tasks;
+        ok("the task list, the sync task and the exports are data.tasks", t.list[0].id === 7 && t.sync === 7 && t.exports["9"] === "E:/Out" && exportsRunning.get(9) === "E:/Out" && exportsRunning.has(9) && exportsRunning.delete(9) === true && !exportsRunning.has(9));
+        changeMarks.set("e:/m/a.cr3", "HDR merge"); changeMarks.set("e:/m/b.cr3", "Denoise");
+        ok("the change marks are data.marks.change (a Map-like with size, get, delete, clear)", changeMarks.size === 2 && changeMarks.get("e:/m/a.cr3") === "HDR merge" && changeMarks.delete("e:/m/a.cr3") && changeMarks.size === 1);
+        changeMarks.clear();
+        ok("...clear empties it", changeMarks.size === 0 && Object.keys(SL.getState().data.marks.change).length === 0);
+        renderedSet.clear(); renderedSet.addMany(["e:/m/a.cr3", "e:/m/b.cr3", "e:/m/c.cr3"]); renderedSet.add("e:/m/d.cr3");
+        ok("the photos with a render are data.marks.rendered (a Set-like: has, add, addMany, delete, size, iteration)", renderedSet.size === 4 && renderedSet.has("e:/m/b.cr3") && renderedSet.delete("e:/m/b.cr3") && !renderedSet.has("e:/m/b.cr3") && [...renderedSet].length === 3);
+        renderStale.set("e:/m/a.cr3", false); renderStale.set("e:/m/a.cr3", true);
+        ok("the out-of-date renders are data.marks.stale (false while waiting, true once asked)", renderStale.get("e:/m/a.cr3") === true && renderStale.has("e:/m/a.cr3") && renderStale.delete("e:/m/a.cr3") && !renderStale.has("e:/m/a.cr3"));
+      } finally {
+        SL.dispatch({ type: "fact/tasks.set", path: [], value: was });
+        SL.dispatch({ type: "fact/marks.set", path: [], value: wasM });
+      }
+    } catch (e) {
+      results.push({ name: "tasks and marks (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the app's own facts are data.app (VS8 batch 2): key overrides, bindings, developer settings, build info, the Develop clipboard, presets ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().data.app));
@@ -13337,7 +13360,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 21; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 15; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
