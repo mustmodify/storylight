@@ -13268,6 +13268,14 @@
         if (n) foundDerived[file] = n;
       }
       ok("no code assigns openLoupeG, openDrawerGd or openStackFrames (the open stack is the store's key, read live)", Object.keys(foundDerived).length === 0, JSON.stringify(foundDerived));
+      // whether a stack is open is the store's to say (stackOpen()), never the drawer node's existence (VS8 7d)
+      const foundYesNo = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        const n = (sc.textContent.match(/(if \(|!)\s*document\.querySelector\("\.stack-loupe[^"]*"\)/g) || []).length;
+        if (n) foundYesNo[file] = n;
+      }
+      ok("no code asks the page whether a drawer is open (stackOpen() says)", Object.keys(foundYesNo).length === 0, JSON.stringify(foundYesNo));
       // there is no unseen dispatch: every one runs reconcile and is drawn (VS8 7)
       const foundSilent = {};
       for (const sc of document.querySelectorAll("script[data-from]")) {
