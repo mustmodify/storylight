@@ -32,7 +32,9 @@
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
       },
-      develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
+      // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
+      // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
+      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [] },
       palette: { open: false, query: "", sel: 0, expanded: [] },
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
       // It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
@@ -216,6 +218,11 @@
     copy[k] = next;
     return copy;
   };
+  /// A Develop screen option set at a path of view.develop (the same copy-on-write as hdr.set).
+  def("develop.set", (v, d, { path, value, del }) => {
+    const dev = setIn(v.develop, path, value, !!del);
+    return same(dev === v.develop ? v : with_(v, { develop: dev }), d);
+  });
   def("hdr.set", (v, d, { path, value, del }) => {
     const hdr = setIn(v.hdr, path, value, !!del);
     return same(hdr === v.hdr ? v : with_(v, { hdr }), d);

@@ -105,6 +105,31 @@
     cache.set(key, proxy);
     return proxy;
   };
+  // Develop's screen options (developTab, bypassTab, cropToolOn, cropGuide, cropAspect, wbEyedropperOn) as accessors over view.develop; the zoom
+  // centres as a deep proxy over its array (an assignment gives a fresh one, so the identity rule of deepProxy holds). Writes draw.
+  const devOpt = (name, field) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => SL.getState().view.develop[field],
+      set: (value) => SL.dispatch({ type: "develop.set", path: [field], value }),
+    });
+  devOpt("developTab", "tab");
+  devOpt("bypassTab", "bypassTab");
+  devOpt("cropToolOn", "cropOn");
+  devOpt("cropGuide", "cropGuide");
+  devOpt("cropAspect", "cropAspect");
+  devOpt("wbEyedropperOn", "wbOn");
+  const zoomProxy = () => SL.deepProxy(() => SL.getState().view.develop, (path, value, del) => SL.dispatch({ type: "develop.set", path, value, del }), ["zoomCentres"]);
+  let zoomCentresProxy = zoomProxy();
+  Object.defineProperty(window, "zoomCentres", {
+    configurable: true,
+    get: () => zoomCentresProxy,
+    set: (list) => {
+      SL.dispatch({ type: "develop.set", path: ["zoomCentres"], value: Array.isArray(list) ? Array.from(list, (c) => ({ cx: c.cx, cy: c.cy })) : [] });
+      zoomCentresProxy = zoomProxy();
+    },
+  });
+
   SL.hdrProxy = SL.deepProxy(
     () => SL.getState().view.hdr,
     (path, value, del) => SL.dispatch({ type: "hdr.set", path, value, del })

@@ -12989,6 +12989,32 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- Develop's screen options are view.develop in the store (VS6 D1): the tab, the held-back group, crop, white balance and the zoom ---
+    try {
+      const was = JSON.parse(JSON.stringify(SL.getState().view.develop));
+      try {
+        developTab = "detail"; bypassTab = "detail"; cropToolOn = true; cropGuide = 2; cropAspect = "3:2"; wbEyedropperOn = true;
+        const d = SL.getState().view.develop;
+        ok("the tab, the held-back group, crop and white balance options are view.develop", d.tab === "detail" && d.bypassTab === "detail" && d.cropOn === true && d.cropGuide === 2 && d.cropAspect === "3:2" && d.wbOn === true && developTab === "detail" && cropToolOn === true);
+        zoomCentres = [];
+        zoomCentres.push({ cx: 0.25, cy: 0.5 });
+        zoomCentres.push({ cx: 0.5, cy: 0.5 });
+        const first = zoomCentres[0];
+        first.cx = 0.3;
+        ok("the zoom centres are an array in the store that is pushed to and written in place", zoomCentres.length === 2 && SL.getState().view.develop.zoomCentres[0].cx === 0.3 && SL.getState().view.develop.zoomCentres.length === 2);
+        zoomCentres.length -= 1;
+        ok("...and cut back by its length", zoomCentres.length === 1 && SL.getState().view.develop.zoomCentres.length === 1);
+        const held = zoomCentres;
+        zoomCentres = [];
+        ok("...and an assignment gives another array, so a stale holder is told apart", zoomCentres !== held && zoomCentres.length === 0);
+      } finally {
+        developTab = was.tab; bypassTab = was.bypassTab; cropToolOn = was.cropOn; cropGuide = was.cropGuide; cropAspect = was.cropAspect; wbEyedropperOn = was.wbOn;
+        zoomCentres = was.zoomCentres;
+      }
+    } catch (e) {
+      results.push({ name: "develop options (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the HDR screen's session is view.hdr in the store; hdrState is a deep proxy over it that behaves like the old object (VS6) ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().view.hdr));
