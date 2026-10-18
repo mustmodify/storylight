@@ -12379,6 +12379,18 @@
       results.push({ name: "long frames (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a refused request says so on screen, naming the entry (Tech Lead 1351) ---
+    try {
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "request/refused", payload: { command: "photo.flag.set", error: "\"x.cr3\" is not a full path: a photo is named by its full path, not by the file name a tile shows" }, origin: "backend" });
+      await wait(30);
+      const shown = document.querySelector(".key-hint")?.textContent || "";
+      ok("a request the app refused for a bare file name says so on screen, naming the entry", /"x\.cr3" is not a full path/.test(shown), shown);
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+    } catch (e) {
+      results.push({ name: "refused request notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a library walk's notice (#324) ---
     try {
       const hint = () => document.querySelector(".key-hint")?.textContent || "";
