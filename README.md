@@ -72,6 +72,14 @@ inference would have permanently pinned a new feature to another product's
 parameterisation, for nothing. Nobody decided that; it was assumed, presented as
 a recommendation, and would have become fact.
 
+**When JW is away, decide and log it.** "Recommend, don't rule" is for when he is
+in the conversation. When he is not, JW's own instruction (2026-08-23: "Make
+decisions and list them so I can review later. Better to make a decision and
+then rework later.") is to make the call, log it in @docs/DECISIONS-TO-REVIEW.md
+(who decided, what, why, how to reverse it) and carry on, preferring the choice
+that is cheap to reverse. Do not stall for an answer he cannot give. The things
+the two tests above catch are still logged rather than quietly settled.
+
 **And JW changes his mind.** That's normal, not a problem to engineer against.
 Three consequences: prefer designs that stay cheap to reverse; write down *why*
 a decision was made so it can be re-evaluated rather than re-litigated (see

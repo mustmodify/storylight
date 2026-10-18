@@ -25,10 +25,11 @@ silently redirects its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
 identical in code and in the shell, but they are a **different universe** from
 the one the user's own launches (Start menu, taskbar pin, Explorer) see: a
 different catalog, different logs, different caches. Reads from the agent
-shell (python, `ls`, `tail`) are redirected the same way, so the agent cannot
-even *see* the user's real files at those paths. This cost us a confusing
+shell (python, `ls`, `tail`) see the merged view (see below): a file the container
+has no copy of is read from the user's real files, one it does has the container's
+copy, so a read can be either universe. This cost us a confusing
 "data loss" hunt on 2026-08-08 (two apps open side by side, one full, one
-empty). To operate on the user's real AppData from an agent session, go
+empty). The agreed statement (#453, the same in every doc): **the merged view**: writes from an agent shell go to the container (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Storylight`); a read gets the container's own copy of a file if it has one, and otherwise falls through to JW's real file (seen 2026-10-11: a listing of `%APPDATA%\Storylight` from an agent shell showed `catalog.slcat`, `catalog-backups` and the WAL, which the container does not have, beside container copies of the older backups). So a read can be either universe. Before trusting one, check whether the container holds its own copy of that file and compare its mtime with the running app's. To operate on the user's real AppData from an agent session, go
 through an unpackaged intermediary — e.g. write a `.bat` and launch it with
 `explorer.exe <path-to-bat>` — and use an unvirtualized directory (like the
 user's home root) as the exchange mailbox.

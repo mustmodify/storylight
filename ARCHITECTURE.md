@@ -11,6 +11,8 @@ at a file you can open; follow them down as far as you need.
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
+- Decisions a session made for JW to review, with how to reverse each: @docs/DECISIONS-TO-REVIEW.md
+- The look of the UI (layout, colour, wording, icons): @STYLE.md
 - What's not done yet: the todo list in the dev store (`todo_list`; @TODO.md says how)
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
@@ -98,7 +100,7 @@ worth knowing before touching either:
   @crates/catalog/src/schema.rs. The version is read at open, each step runs in
   its own transaction and is stamped only on success, and a catalog from a
   newer build is refused rather than downgraded. Never edit a migration that
-  has shipped — add the next one.
+  has shipped (run by any real catalog; CONTRIBUTING 4 defines it) — add the next one.
 
 Colour lives in two modules of the pipeline crate, and the order they run in
 matters: @crates/pipeline/src/color.rs turns the camera's own numbers into real

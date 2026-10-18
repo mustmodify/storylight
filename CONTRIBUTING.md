@@ -556,7 +556,17 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
-  (@ARCHITECTURE.md, crate rules).
+  (@ARCHITECTURE.md, crate rules). **"Shipped" means run by any real catalog**,
+  JW's or anyone's: the check is that the main exe is older than the merge and
+  there is no `catalog.slcat.pre-vN` beside the catalog (the app writes that
+  backup before it migrates, `crates/catalog/src/schema.rs`). Until both hold,
+  an arm can still be edited in place. The dev tool's schema claim is stricter
+  on purpose: it refuses any number at or below the running app's
+  `CURRENT_VERSION`.
+- **After you land a migration, post on the board that main's exe must not be
+  rebuilt until the reviewer has cleared it.** An unreviewed migration, once
+  JW's exe is rebuilt from main, upgrades his real catalog and makes it
+  shipped (docs/guides/adversarial-reviewer.md says the same to reviewers).
 
 ## 5. Run the code you changed
 
