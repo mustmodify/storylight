@@ -101,7 +101,8 @@ note echoes)
 1. The three **local fixes** first (#42–#44 below) — they need no scheduler and
    are literally the first files that go in `mutations/`.
 2. Then **run one real Claude collection cycle** (#52) to learn what the
-   scheduler and DataProducts actually need.
+   scheduler and DataProducts actually need. (A read-only cycle ran on 2026-08-23;
+   a full one has not, and whether the first is enough is undecided, #457.)
 3. **Then** build the general machinery (#45–#46).
 
 ### Shader vs export (settled modeling)

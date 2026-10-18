@@ -45,7 +45,7 @@ from earlier in the session, before the incident:
    AppData. All of JW's in-app work that day (flags, stacks, the migration
    itself) landed in the virtual universe, guaranteeing that his own first
    Start-menu launch would look empty.
-2. **Agent-side "verification" reads were also virtualized.** When the agent
+2. **Agent-side "verification" reads were also virtualized.** *(Corrected 2026-10-11, #453: the agent's view is a merge. Writes go to the container; a read gets the container's copy if there is one and otherwise the real file. On the incident day the app had written its own catalog into the container, so the agent's reads of that file were the container's. A file the container lacks is read from the real files, so a read can be either universe; check for a container copy and the mtime.)* When the agent
    listed `%APPDATA%\Storylight`, tailed logs, or reported "migration
    complete, catalog.slcat exists, WAL mode confirmed," it was reading the
    virtual universe while presenting the results as the state of the user's

@@ -84,10 +84,7 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
 
 ## The environment
 
-- **AppData inside Claude's container.** Reads of `%APPDATA%\Storylight\catalog.slcat`
-  reach JW's real file. Check the mtimes against the running app before
-  concluding otherwise; I got this wrong once. Writes may be redirected to
-  `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\...`, so never write JW's
+- **AppData inside Claude's container.** An agent shell sees **the merged view**: writes from an agent shell go to the container (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Storylight`); a read gets the container's own copy of a file if it has one, and otherwise falls through to JW's real file (seen 2026-10-11: a listing of `%APPDATA%\Storylight` from an agent shell showed `catalog.slcat`, `catalog-backups` and the WAL, which the container does not have, beside container copies of the older backups). So a read can be either universe. Before trusting one, check whether the container holds its own copy of that file and compare its mtime with the running app's; I got this wrong once. Never write JW's
   catalog from here.
 - **The permission classifier blocks catalog writes even after JW says yes in
   chat.** Tell him in the first line and give him a one-line command to run in
