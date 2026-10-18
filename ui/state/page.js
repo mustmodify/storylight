@@ -146,6 +146,7 @@
       return this.values();
     }
   }
+  SL.StoreSet = StoreSet;
   SL.selectedStacks = new StoreSet(
     () => SL.getState().view.library.selection.stacks,
     (stacks) => SL.dispatch({ type: "library.select", stacks }, { silent: true })
