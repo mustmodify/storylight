@@ -356,3 +356,16 @@ Where an unchanged renderCollection's 13.1 ms goes (156 stacks, per render, incl
 | the header, sub-collections and the rest | about 2.5 |
 
 So the per-stack inputs are two thirds of the cost; lit's own value checks are under 1 ms.
+
+### 7.7 VS5, the drawer as a lit template (Dev-2, 2026-10-11; one run on a quiet machine, noop dispatch floor 33.4 ms)
+
+| | ms to the second frame | handler (sync) |
+|---|---|---|
+| P on a grid card | 33.0 | 0.5 |
+| P on a photo in the open drawer (a 12-frame stack) | 33.3 | 0.6 |
+| P in preview-view | 33.1 | 0.5 |
+| P in a 200-frame drawer | 33.6 | 1.0 |
+| Ctrl-click in a 200-frame drawer | 33.0 | 7.2 |
+| renderCollection: from nothing / unchanged / one stack changed | 38.8 / 23.1 / 13.9 (a loaded moment; 19-22 / 13-15 / 14-16 on the quieter runs) | |
+
+Every press is at the floor: a frame, with the handler under a millisecond. A selection change draws the drawer's template again from the store (`figureCtx` once per render, then one `figureState` per figure); for 200 figures that is the 7.2 ms in the Ctrl-click handler, inside one frame. The synthetic 200-frame stack is built from the frames of several real stacks of the baseline collection (`tools/ui-smoke/baseline.js`, case 7).
