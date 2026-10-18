@@ -1433,7 +1433,6 @@ async function mergeAndActivate(keys, preferKey) {
   paintGroupingSelection();
   if (inColumn) {
     refreshOpenDrawer();
-    if (previewViewIsOpen()) previewView.g = openLoupeG; // level 3 keeps its photo, now in the survivor
     keepColumnOpenStack();
     return merged;
   }
@@ -2578,7 +2577,10 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     const gd = displayedStack();
     frameSelection = new Set();
     frameAnchor = null;
-    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
+    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) {
+      // the cursor's photo is not in this stack: at level 3 preview-view stays open on the stack's first photo, otherwise there is no cursor
+      focusFile = previewViewIsOpen() && gd.frames.length ? gd.frames[0].filename : null;
+    }
 
     const newPanel = drawerRender(loupe, gd);
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
@@ -2593,6 +2595,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     layoutDrawer();
     paintQualityBadges();
     paintTrophy(newPanel);
+    previewViewFollow(); // an open preview-view shows the photo the cursor is on
 
     newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
       const old = before.get(fig.dataset.file);

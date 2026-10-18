@@ -1375,10 +1375,11 @@
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
 
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
-      const savedPv = previewView;
+      const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
       const pvEl = previewViewEl();
       const pvPic = pvEl.querySelector(".pv-pic");
-      previewView = { g, path: "E:/x/rf-c.cr3" };
+      SL.dispatch({ type: "library.photo.move", path: "E:/x/rf-c.cr3" });
+      SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view is level 3 of the open stack, on the cursor's photo
       pvPic.setAttribute("src", "http://rendered.localhost/?path=E%3A%2Fx%2Frf-c.cr3&px=2560");
       pvPic.classList.add("shown");
       scheduleRenderRefresh("E:/x/rf-c.cr3");
@@ -1394,7 +1395,8 @@
       ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
       pvPic.classList.remove("shown");
       pvPic.removeAttribute("src");
-      previewView = savedPv;
+      SL.dispatch({ type: "library.level.set", level: savedPv.level });
+      SL.dispatch({ type: "library.photo.move", path: savedPv.photo });
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
@@ -13262,7 +13264,7 @@
       for (const sc of document.querySelectorAll("script[data-from]")) {
         const file = sc.getAttribute("data-from");
         if (file.startsWith("state/") || file === "index.html") continue;
-        const n = (sc.textContent.match(/(^|[^.\w])(openLoupeG|openDrawerGd|openStackFrames|loupeFrames)\s*=[^=]/gm) || []).length;
+        const n = (sc.textContent.match(/(^|[^.\w])(openLoupeG|openDrawerGd|openStackFrames|loupeFrames|previewView)\s*=[^=]/gm) || []).length;
         if (n) foundDerived[file] = n;
       }
       ok("no code assigns openLoupeG, openDrawerGd or openStackFrames (the open stack is the store's key, read live)", Object.keys(foundDerived).length === 0, JSON.stringify(foundDerived));
@@ -13449,6 +13451,36 @@
       results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- preview-view is level 3 of the open stack on the cursor's photo, derived (VS8 6c) ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/pv/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/pv", name: "pv", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("pv1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        ok("with a stack open at level 2 preview-view is not open", previewView === null && !previewViewIsOpen());
+        SL.dispatch({ type: "library.photo.move", path: "E:/pv/b.cr3" });
+        SL.dispatch({ type: "library.level.set", level: 3 });
+        const pv = previewView;
+        ok("level 3 with a photo is preview-view: the open stack and the cursor's photo", !!pv && pv.g === openLoupeG && pv.path === "E:/pv/b.cr3" && previewView === pv, JSON.stringify(pv && pv.path));
+        SL.dispatch({ type: "library.photo.move", path: "E:/pv/c.cr3" });
+        ok("...the photo follows the cursor, in a new object", previewView.path === "E:/pv/c.cr3" && previewView !== pv);
+        SL.dispatch({ type: "library.level.set", level: 2 });
+        ok("back to level 2 it is closed again", previewView === null);
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "derived preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
     try {
       const body = document.getElementById("library-body");
@@ -13498,8 +13530,8 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 134; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 3; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_MAX = 135; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_STATE_MAX = 2; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;

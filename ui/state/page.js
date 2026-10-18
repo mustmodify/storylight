@@ -261,6 +261,21 @@
       SL.dispatch({ type: "library.drawerOrder.set", names: (g.frames || []).map((f) => f.filename) }); // the order a check hands it is the order shown
     },
   });
+  // previewView, { g, path } while preview-view shows: level 3 of the open stack, on the photo the cursor is on. Derived and live (a merge that moves the
+  // open stack leaves it on the same photo, in the survivor, by reconcile). The object is kept while g and path are the same.
+  let pvCache = { g: null, path: null, obj: null };
+  Object.defineProperty(window, "previewView", {
+    configurable: true,
+    get: () => {
+      const st = SL.getState();
+      const lib = st.view.library;
+      const g = lib.level === 3 && lib.stack ? st.data.stacks[lib.stack] : null;
+      if (!g || !lib.photo) return null;
+      if (pvCache.g !== g || pvCache.path !== lib.photo) pvCache = { g, path: lib.photo, obj: { g, path: lib.photo } };
+      return pvCache.obj;
+    },
+    set: () => {},
+  });
   Object.defineProperty(window, "openDrawerGd", {
     configurable: true,
     get: () => (typeof displayedStack === "function" ? displayedStack() : null),
