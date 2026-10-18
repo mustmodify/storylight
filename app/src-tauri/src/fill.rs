@@ -151,6 +151,12 @@ fn ensure_worker(cat: Arc<Catalog>) {
     });
 }
 
+/// Whether the drawing worker waits before the next picture: at red the machine has no room for a chore, a nearly-full disk has no room for
+/// the cache it writes (#382), and in Develop the decoder and the GPU are the photo being edited's, except for a photo whose edit just settled.
+fn hold_fill(band: Band, disk_full: bool, in_develop: bool, edited: bool) -> bool {
+    band == Band::Red || disk_full || (in_develop && !edited)
+}
+
 fn worker(cat: Arc<Catalog>) {
     loop {
         let item = {
@@ -169,7 +175,7 @@ fn worker(cat: Arc<Catalog>) {
                 // the exception (#699): its tile is stale while the user is looking at the edit, so it is
                 // drawn now, at the fill's low thread priority, not parked until Develop closes.
                 let edited = s.todo.iter().any(|i| i.urgent);
-                if tasks::band_for(tasks::Resource::IndexCpu) == Band::Red || (work::user_in_develop() && !edited) {
+                if hold_fill(tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full(), work::user_in_develop(), edited) {
                     s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
@@ -274,6 +280,18 @@ pub fn rendered_refresh(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #382: a nearly-full disk holds the drawing worker like red does (it writes the picture cache), including a just-edited photo; a disk
+    /// with room, a green machine and no Develop do not.
+    #[test]
+    fn drawing_waits_on_a_full_disk_as_it_does_at_red() {
+        assert!(!hold_fill(Band::Green, false, false, false));
+        assert!(hold_fill(Band::Green, true, false, false), "a full disk holds it with the processor green");
+        assert!(hold_fill(Band::Green, true, true, true), "even a photo whose edit just settled: the cache cannot be written");
+        assert!(hold_fill(Band::Red, false, false, false), "red still does");
+        assert!(hold_fill(Band::Green, false, true, false), "Develop still does");
+        assert!(!hold_fill(Band::Green, false, true, true), "and the edited photo is still the exception to Develop");
+    }
 
     fn item(photo: &str, order: u64) -> Item {
         Item { photo: photo.into(), collection: "c".into(), order, urgent: false, queued: Instant::now() }

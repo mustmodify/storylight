@@ -699,7 +699,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
                     },
                     |i| {
                         crate::tasks::progress(task, i);
-                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task);
+                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, false); // verify only reads
                     },
                 );
                 crate::tasks::progress(task, total);

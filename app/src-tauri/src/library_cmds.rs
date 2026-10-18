@@ -3270,13 +3270,16 @@ mod walk_tests {
             v.sort();
             v
         };
+        // Until the rows are what is expected, not until there are three: the walk adds a collection and marks it walked in two statements,
+        // and the last row can be read between them.
+        let expected = vec![("Birds".to_string(), true), ("Safari".to_string(), true), ("Trips".to_string(), false)];
         let start = std::time::Instant::now();
-        while rows().len() < 3 && start.elapsed() < std::time::Duration::from_secs(10) {
+        while rows() != expected && start.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(
             rows(),
-            vec![("Birds".to_string(), true), ("Safari".to_string(), true), ("Trips".to_string(), false)],
+            expected,
             "the folder itself is the user's own add; the folders below it are walked; _exports is skipped"
         );
         let _ = std::fs::remove_dir_all(&root);
