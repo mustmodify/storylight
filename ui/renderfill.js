@@ -12,8 +12,7 @@
 //   - when an edit settles in Develop (`develop.saved`), the photo is drawn again at once; its old
 //     render stays on the tile until then.
 
-// loose-state: which photos have a render as they are now: data.photos, VS8
-const renderedSet = new Set(); // renderTickKey of the photos that have a render of their photo as it is now
+// (renderedSet, the renderTickKey of the photos that have a render of their photo as it is now, is data.marks.rendered)
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let renderKnown = false;       // rendered_have has answered for this collection: dots are meaningful
 // loose: a tuning constant that a test shortens
@@ -111,7 +110,7 @@ async function startRenderFill(collectionPath) {
   if (!paths.length) return;
   try {
     const have = await invoke("rendered_have", { paths });
-    for (const p of have || []) renderedSet.add(renderTickKey(p));
+    renderedSet.addMany((have || []).map((p) => renderTickKey(p))); // one change for the whole answer
     renderKnown = true;
     paintStandins();
     await invoke("rendered_fill_start", { collection: collectionPath, paths });
@@ -126,8 +125,7 @@ const renderRefreshTimers = new Map();
 /// An edit adds a key; the render landing (`rendered/ready`, after the ask) removes it. Every tile reads this to show a
 /// small spinner, so a tile that is waiting for its new picture says so. An edit after the ask puts it back to unasked,
 /// so an older render that lands first does not clear the spinner.
-// loose-state: photos whose render is out of date: data.photos, VS8
-const renderStale = new Map();
+// (renderStale, the photos whose render is out of date, is data.marks.stale)
 
 function setTileSpin(host, on) {
   let spin = host.querySelector(":scope > .tile-spin");
