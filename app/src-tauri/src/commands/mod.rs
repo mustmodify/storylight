@@ -879,9 +879,10 @@ fn is_full_path(p: &str) -> bool {
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')) || p.starts_with("\\\\") || p.starts_with('/')
 }
 
-/// A request that names photos (`paths`, and the `from` of a paste or a look match) names each by its full path, and each is a photo the
-/// catalog knows. A bare file name (`x.cr3`, what a tile shows) is refused naming the entry: it would otherwise be flagged, edited or
-/// exported as a file nobody has, or silently as nothing.
+/// A request that names photos (`paths`, and the `from` of a paste or a look match) names each by its full path. A bare file name
+/// (`x.cr3`, what a tile shows) is always refused, naming the entry: it would otherwise be flagged, edited or exported as a file nobody
+/// has, or silently as nothing. A full path the catalog does not know yet is accepted if it is a photo file that exists (its row is
+/// created, as before) and refused by name if the file is missing or is not a photo.
 fn check_photo_paths(cat: &Catalog, payload: &Value) -> Result<(), String> {
     let mut named: Vec<&str> = Vec::new();
     match payload.get("paths") {
@@ -901,8 +902,16 @@ fn check_photo_paths(cat: &Catalog, payload: &Value) -> Result<(), String> {
         if !is_full_path(p) {
             return Err(format!("{p:?} is not a full path: a photo is named by its full path, not by the file name a tile shows"));
         }
+        // A photo the catalog does not have yet is fine when it is a photo file that exists (the change creates its row, as it always did);
+        // a file that is not there, or is not a photo, is refused by name.
         if !cat.photo_exists(p).map_err(|e| e.to_string())? {
-            return Err(format!("{p} is not a photo in the catalog (open its collection first)"));
+            let file = std::path::Path::new(p);
+            if !file.exists() {
+                return Err(format!("{p} does not exist: no photo there, and none in the catalog"));
+            }
+            if !file.is_file() || !storylight_ingest::is_media_path(file) {
+                return Err(format!("{p} is not a photo file, so no photo can be named by it"));
+            }
         }
     }
     Ok(())
@@ -1514,9 +1523,15 @@ mod tests {
         let err = send(flag, json!({"paths": ["c:/shoot/a.cr3", "x.cr3"], "flag": "pick"})).unwrap_err();
         assert!(err.contains("x.cr3"), "the entry is named: {err}");
         assert_eq!(history(&cat), 0, "nothing was flagged, not even the good entry");
-        // a full path to a photo the catalog does not have
-        let err = send(flag, json!({"paths": ["c:/shoot/nobody.cr3"], "flag": "pick"})).unwrap_err();
-        assert!(err.contains("c:/shoot/nobody.cr3") && err.contains("not a photo in the catalog"), "{err}");
+        // a full path to a file that is not there, and to a file that is not a photo: refused by name, nothing flagged
+        let missing = d.join("nobody.cr3").to_string_lossy().replace('\\', "/");
+        let err = send(flag, json!({"paths": [missing], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("nobody.cr3") && err.contains("does not exist"), "{err}");
+        std::fs::write(d.join("notes.txt"), b"not a photo").unwrap();
+        let notes = d.join("notes.txt").to_string_lossy().replace('\\', "/");
+        let err = send(flag, json!({"paths": [notes], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("notes.txt") && err.contains("not a photo file"), "{err}");
+        assert_eq!(history(&cat), 0, "still nothing flagged");
         // every command that takes paths is held to it, and a paste's source photo too
         for id in ["photo.label.set", "photo.score.set", "develop.set", "photo.tag.set"] {
             let spec = find(id).unwrap();
@@ -1528,6 +1543,12 @@ mod tests {
         // the same request with the full path of a known photo goes through
         assert_eq!(send(flag, json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"})).unwrap()["count"], 1);
         assert_eq!(history(&cat), 1);
+        // a photo file that exists but the catalog has not met yet is accepted: its row is created, as before
+        std::fs::write(d.join("new.cr3"), b"raw").unwrap();
+        let fresh = d.join("new.cr3").to_string_lossy().replace('\\', "/");
+        assert!(!cat.photo_exists(&fresh).unwrap());
+        assert_eq!(send(flag, json!({"paths": [fresh.clone()], "flag": "reject"})).unwrap()["count"], 1);
+        assert!(cat.photo_exists(&fresh).unwrap(), "the change created its row");
     }
 
     #[test]
