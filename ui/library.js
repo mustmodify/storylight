@@ -2136,21 +2136,31 @@ function autoScrollToEdge(container) {
 /// and remove it. Over the concurrency cap, or off-screen, it collapses at once
 /// without the hold — nobody is watching those, and a flood of merges must not
 /// stall behind a queue of 2-second holds.
+/// A stack that merged into another leaves the grid at once, and a COPY of its card does the leaving: it is put over the page where the card was,
+/// highlights, flies its picture to the target and fades. No timer ever touches a node the grid owns: the real card's fate is decided by the
+/// data alone (gone from the list: removed now; back inside the hold, an undo: a fresh card).
 function collapseInto(source, target) {
-  if (source.__collapsing) return;
-  source.__collapsing = true;
-  const stack = source.querySelector(".stack");
+  if (!source.parentNode) return; // already gone from the grid
+  const rect = source.getBoundingClientRect();
+  const inView = isInViewport(source);
+  const clone = source.cloneNode(true);
+  clone.classList.add("collapsing-copy");
+  clone.removeAttribute("data-key"); // it is not the stack's card, and nothing may look it up by key
+  Object.assign(clone.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0", pointerEvents: "none", zIndex: "40" });
+  document.body.appendChild(clone);
+  source.remove();
+  const stack = clone.querySelector(".stack");
   const finish = () => {
-    const from = source.getBoundingClientRect();
-    const img = source.querySelector(".sheet:last-child img");
+    const from = clone.getBoundingClientRect();
+    const img = clone.querySelector(".sheet:last-child img");
     const to = target.getBoundingClientRect();
     if (to.width) flyGhost(from, to, img && !img.classList.contains("ph") ? img.src : "");
-    source.style.transition = "opacity .25s ease, transform .25s ease";
-    source.style.opacity = "0";
-    source.style.transform = "scale(.72)";
-    setTimeout(() => source.remove(), 260);
+    clone.style.transition = "opacity .25s ease, transform .25s ease";
+    clone.style.opacity = "0";
+    clone.style.transform = "scale(.72)";
+    setTimeout(() => clone.remove(), 260);
   };
-  if (stack && isInViewport(source) && liveHighlights < MAX_LIVE_HIGHLIGHTS) {
+  if (stack && inView && liveHighlights < MAX_LIVE_HIGHLIGHTS) {
     liveHighlights++;
     stack.classList.add("stacking");
     setTimeout(() => {
@@ -2191,7 +2201,7 @@ function applyPartialLive(next0) {
     return;
   }
   const nodes = [...container.children].filter(
-    (n) => n.classList && n.classList.contains("grouping") && !n.__collapsing
+    (n) => n.classList && n.classList.contains("grouping")
   );
   const frameToNode = new Map();
   for (const n of nodes) if (n.__frames) for (const f of n.__frames) frameToNode.set(f, n);
@@ -2244,7 +2254,7 @@ function applyPartialLive(next0) {
 
   // A node that matched nothing was absorbed somewhere — find its new home.
   for (const n of nodes) {
-    if (used.has(n) || n.__collapsing) continue;
+    if (used.has(n)) continue;
     const host = next.find((g) => g.frames.some((f) => n.__frames && n.__frames.has(f.filename)));
     const target = host && container.querySelector(`.grouping[data-key="${CSS.escape(host.key)}"]`);
     if (target && target !== n) merges.push({ source: n, target });
@@ -2275,7 +2285,7 @@ function applyPartialLive(next0) {
     let before = null;
     for (let j = position.get(g) + 1; j < next.length && !before; j++) {
       const n = homeOf.get(next[j]);
-      if (n && n.parentNode === container && !n.__collapsing) before = n;
+      if (n && n.parentNode === container) before = n;
     }
     if (before) {
       container.insertBefore(el, before);
@@ -2438,11 +2448,9 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 /// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
 /// stacks whose cards are new, which are the ones that need their handlers wired.
 function patchGroupingCards(container, shown) {
-  // A card that is collapsing into another (a merge: it fades out and removes itself) is on its way out and is never reused. If its stack is
-  // back in `shown` (an undo inside the hold), it is removed now and the stack gets a fresh card, so its own timer cannot take the new one.
-  const wanted = new Set(shown.map((g) => g.key));
-  for (const n of [...container.children]) if (n.__collapsing && wanted.has(n.dataset.key)) n.remove();
-  const have = new Map([...container.children].filter((n) => !n.__collapsing).map((n) => [n.dataset.key, n]));
+  // No node in the container is on its way out: a merged stack's card is taken out of the grid at once and a copy of it does the leaving
+  // (collapseInto), so no timer ever removes a node this function owns.
+  const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
   const fresh = [];
   const tpl = document.createElement("template");
   let prev = null;
