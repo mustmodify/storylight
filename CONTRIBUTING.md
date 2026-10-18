@@ -766,9 +766,9 @@ So:
   receiver publishes at least every couple of seconds while it works; the
   waiter logs a timeout after a few seconds of silence, checks directly
   whether the work is still alive (e.g. `tasks_list`), re-sends if it isn't,
-  and after repeated timeouts tells the user and logs an error. TODO #168
-  (grouping by message) is the planned worked example; it is not built yet, and
-  the UI still awaits `library_scan_progress`.
+  and after repeated timeouts tells the user and logs an error. Grouping
+  (#168) is the worked example: `grouping/alive` every 2 s from the job,
+  `checkGroupingAlive` in ui/library.js, docs/async.md.
 - **GPU work can run on another thread.** With the window thread deliberately
   blocked (not pumping messages), these ran from another thread with 0 hangs
   over three runs: present, swapchain resize, the histogram readback, an
