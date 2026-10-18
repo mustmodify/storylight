@@ -214,3 +214,26 @@ fn kept_stacks_all_is_the_users_stacks_not_the_newest_drafts() {
     assert_eq!(kept[0].collection, old);
     assert_eq!(kept[1].collection, new);
 }
+
+/// LIB-90: a stack with no members is not kept. Setting an existing stack's members to nothing deletes it (its frames become
+/// loose), and creating a stack from no files is refused.
+#[test]
+fn an_empty_membership_deletes_the_stack_and_a_stack_is_never_created_empty() {
+    let (cat, _) = Catalog::open_at(&tmp("empty-stack"), None, None).unwrap();
+    let coll = "e:/photography/shoot";
+    cat.collection_add(coll, "Shoot", "import").unwrap();
+    cat.replace_draft_stacks(
+        coll,
+        &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3"]) }, NewDraftStack { name: None, files: files(&["c.cr3", "d.cr3"]) }],
+    )
+    .unwrap();
+    let before = cat.stacks_of(coll).unwrap();
+    let x = before[0].uuid.clone();
+    cat.update_stack_images(&[(x.clone(), Some(Vec::new()))]).unwrap();
+    let after = cat.stacks_of(coll).unwrap();
+    assert_eq!(after.len(), 1, "the emptied stack is gone: {after:?}");
+    assert_ne!(after[0].uuid, x);
+    let created = cat.update_stack(None, Some(&[]), storylight_catalog::Actor::User, Some(coll));
+    assert!(created.is_err(), "no stack from no files");
+    assert_eq!(cat.stacks_of(coll).unwrap().len(), 1);
+}
