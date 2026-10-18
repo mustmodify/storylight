@@ -1,10 +1,7 @@
 //! The numbered migration ladder.
 //!
-//! Replaces the arrangement CODE-REVIEW-FINDINGS.md #12 called "decorative and
-//! self-clobbering": `meta.schema_version` was stamped `"1"` unconditionally at
-//! the end of every open and never read, so a catalog written by a newer build
-//! was silently downgraded in place, and upgrades were ad-hoc
-//! `pragma_table_info` probes scattered through `open_at`.
+//! `meta.schema_version` records how far the catalog has been migrated. It is read at every open, and every structural change is
+//! a numbered step of this ladder; nothing else probes the schema to decide what to alter.
 //!
 //! The rules here:
 //!
@@ -184,9 +181,9 @@ fn v3_portable_paths(tx: &Transaction) -> Result<()> {
         ("names", "key"),
         ("splits", "key"),
     ] {
-        // UNIQUE constraints can collide if two rows differed only by
-        // separator or case; keep the first and drop the rest rather than
-        // failing the whole migration on a duplicate that was already broken.
+        // UNIQUE constraints can collide if two rows differed only by separator or case. `OR IGNORE` skips the row that would
+        // collide, so it keeps its backslashes (it is NOT dropped and not converted): the migration does not fail on a duplicate
+        // that was already broken.
         tx.execute(
             &format!("UPDATE OR IGNORE {table} SET {column} = replace({column}, '\\', '/')"),
             [],
