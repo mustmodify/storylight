@@ -290,3 +290,26 @@ and stack stay right through ten undos. The frame-bound numbers are no better th
 it: P on a grid card to the second frame is within 14 ms of the no-op in the best run, and the worst run is the load. A quiet-machine
 re-run is the number to quote; I will repeat it when the machine is idle. The target (a flag within one frame, 16 ms) is met in the
 handler and is limited by the frame loop in the harness; the remaining per-frame work (the grid's all-card stale check) goes with VS5.
+
+### 7.4 The baseline after VS3, next to VS0 (Dev-2, 2026-10-11, three runs; the first two on a quiet machine)
+
+Navigation (screen, level, stack, cursor, winnow, full-view) is in the store; the machine was quiet for two of three runs (the no-op floor
+is 33 ms: two frames), which is the first time the frame-bound lines can be read as they are.
+
+| Case | VS0 | VS3: quiet runs | VS3: the busy run |
+|---|---|---|---|
+| The floor: a no-op dispatch to the second frame | not measured | 33.2 / 33.4 ms | 46 ms |
+| P on a grid card: key to handler done | 7.6-12 ms | 0.3-0.4 ms | 0.3 ms |
+| ...to the second frame | 33-60 ms | **33.3 ms (the floor)** | 49 ms |
+| ...key to the end of the draw | not measured | 19.6-19.9 ms | 25.5 ms |
+| P in an open stack: handler / second frame | 2.4-3 ms / 33 ms | 0.3-0.4 ms / 33.4-33.5 ms | 0.3 ms / 50 ms |
+| P in preview-view: handler / second frame | 2.6-3.7 ms / 34 ms | 0.2-0.3 ms / 33.4-33.5 ms | 0.3 ms / 51 ms |
+| 20 P in 2 s, grid: handler / draws per s / worst gap | 5.3-6.6 ms / 60 / 33 ms | 0.3 ms / 60.7 / 16.8 ms | 0.3 ms / 39 / 217 ms |
+| 10 quick undos: handler / last correct paint after the last fact | 6.6 ms / 49 ms | 0.1 ms / 58 ms | 0.1 ms / 69 ms |
+| Level and stack right after each undo | 10/10 | 10/10 | 10/10 |
+| One full renderCollection | 20-36 ms | 14-19 ms | 14 ms |
+
+Reading: on a quiet machine a P on a grid card is painted at the floor of this harness (two frames) and the key reaches the end of the draw
+in 20 ms, about one frame; the burst holds 60 draws a second with no frame over 17 ms. The 217 ms gap in the busy run is another build on the
+machine. renderCollection is 14-19 ms, which VS5 is meant to move; the quiet-machine number to compare it with is this one. Undo's last paint
+after the last fact is 58 ms (a request-reply round plus a frame or two).
