@@ -8,6 +8,20 @@
 // Results land in window.__SL_RESULTS and are rendered into the page.
 (function () {
   const results = [];
+  // The run fails, naming it, on anything uncaught: a throw inside a check's setTimeout, an unhandled rejection, an error in a handler. (A throw in
+  // the async part would otherwise end the suite silently, with the count so far still printed in green.)
+  // One kind of uncaught error is known and counted instead: the checks dispatch key events AT the document, whose target has no .matches (a real key event
+  // always targets an element), so the handlers that begin with `e.target.matches(...)` throw there. KNOWN_DOCUMENT_KEY_THROWS may only go down.
+  const KNOWN_DOCUMENT_KEY_THROWS = 28;
+  let documentKeyThrows = 0;
+  window.addEventListener("error", (ev) => {
+    if (/e\.target\.matches is not a function/.test(String(ev.message))) {
+      documentKeyThrows++;
+      return;
+    }
+    results.push({ name: "uncaught error during the run", pass: false, detail: String((ev.error && ev.error.stack) || ev.message) });
+  });
+  window.addEventListener("unhandledrejection", (ev) => results.push({ name: "unhandled rejection during the run", pass: false, detail: String((ev.reason && ev.reason.stack) || ev.reason) }));
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
@@ -5626,7 +5640,7 @@
     el.textContent =
       `${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed` +
       (skipped.length ? `, ${skipped.length} skipped` : "") +
-      `${window.__SL_DONE ? "" : " (async checks still running…)"}\n\n` +
+      `${window.__SL_DONE ? "" : " (async checks still running…)"}${window.__SL_STOPPED ? ` (THE SUITE STOPPED after ${window.__SL_STOPPED} checks)` : ""}\n\n` +
       results
         .map((r) => `${r.skipped ? "SKIP" : r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`)
         .join("\n");
@@ -14164,7 +14178,15 @@
     }
 
     WRITE_SETTLE_MS = settleWas;
+    ok("the only uncaught errors during the run are the known key events dispatched at the document, and they may only go down", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
+    window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     window.__SL_DONE = true;
     render();
-  })();
+  })().catch((e) => {
+    // the async part threw outside any check's own try: the suite stopped here, and says so
+    results.push({ name: `the suite stopped after ${results.length} checks`, pass: false, detail: String((e && e.stack) || e) });
+    window.__SL_STOPPED = results.length;
+    window.__SL_DONE = true;
+    render();
+  });
 })();

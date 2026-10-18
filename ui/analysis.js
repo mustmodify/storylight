@@ -203,7 +203,7 @@ function analysisTagAddField(chip) {
       list.id = "an-tag-words";
       document.body.appendChild(list);
     }
-    list.innerHTML = words.map((w) => `<option value="${esc(w)}"></option>`).join("");
+    list.innerHTML = (words || []).map((w) => `<option value="${esc(w)}"></option>`).join("");
   });
   let done = false;
   const finish = (commit) => {

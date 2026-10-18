@@ -59,16 +59,20 @@ let code = 1;
     await call("Page.addScriptToEvaluateOnNewDocument", { source: "window.__SL_REAL_FRAMES = true;" });
     await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
     let results = null;
+    let endMark;
     for (let i = 0; i < 600; i++) {
       await sleep(500);
-      const r = await call("Runtime.evaluate", { expression: "window.__SL_DONE ? JSON.stringify(window.__SL_RESULTS) : null", returnByValue: true });
+      const r = await call("Runtime.evaluate", { expression: "window.__SL_DONE ? JSON.stringify({ results: window.__SL_RESULTS, end: window.__SL_END, stopped: window.__SL_STOPPED }) : null", returnByValue: true });
       if (r.result && r.result.result && r.result.result.value) {
-        results = JSON.parse(r.result.result.value);
+        const got = JSON.parse(r.result.result.value);
+        results = got.results || [];
+        endMark = got.end;
         break;
       }
     }
     if (!results) {
       console.log("the suite did not finish in 300 s");
+      code = 1;
       return;
     }
     const failed = results.filter((x) => !x.pass);
@@ -78,7 +82,11 @@ let code = 1;
     for (const x of skipped) console.log(`SKIP  ${x.name}${x.detail ? "\n        " + x.detail : ""}`);
     const bad = bootMode ? scriptErrors : [];
     for (const e of bad) console.log(`ERROR  uncaught ${e}`);
-    code = failed.length || skipped.length || bad.length ? 1 : 0;
+    // The suite's last statement records an end mark (window.__SL_END = the number of checks): without it the run stopped part-way (a throw in the
+    // async part), whatever the count printed above says.
+    const stopped = !bootMode && typeof endMark !== "number";
+    if (stopped) console.log(`FAIL  the suite stopped after ${results.length} checks: its end mark is missing`);
+    code = failed.length || skipped.length || bad.length || stopped ? 1 : 0;
   } finally {
     chrome.kill();
     setTimeout(() => process.exit(code), 300);
