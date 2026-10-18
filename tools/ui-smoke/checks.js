@@ -1700,6 +1700,9 @@
       ok("opens on a frame of the open stack", previewViewOpen("E:/x/b.cr3", g) === true && previewViewIsOpen());
       const el = document.getElementById("preview-view");
       ok("...showing that photo's rendered picture over its thumbnail", !el.hidden && el.querySelector(".pv-pic").src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".pv-thumb").src.includes("thumb.localhost"));
+      loupe().classList.remove("entering"); // the slide-in is over: the drawer is where it ends up (mid-slide it is painted a drawer-width to the right)
+      loupe().getAnimations().forEach((a) => { if (a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.finish(); });
+      placePreviewView(); // as the observer does when the drawer's box changes
       const r = loupe().getBoundingClientRect(), p = el.getBoundingClientRect();
       ok("...the picture takes the rest of the screen, right of the drawer, which is now the frame column",
         Math.abs(p.left - r.right) <= 1 && p.width > 0 && Math.abs(p.right - views.library.getBoundingClientRect().right) <= 1, `${JSON.stringify(p)} ${JSON.stringify(r)}`);
@@ -9528,6 +9531,23 @@
         groupings = [g];
         backToGrouping();
         ok("Back from Develop returns to preview-view, on the photo being developed", previewViewIsOpen() && previewView.path === frames[1].path, String(previewViewIsOpen() && previewView.path));
+        // JW's bug (1399): after Develop -> Back the picture landed outside the pane, at the window's right edge, because the pane was placed while
+        // the drawer was still opening and nothing placed it again. Once the drawer has finished, the pane starts where the drawer ends and the
+        // picture is inside the pane.
+        const paneInside = () => {
+          const pane = $("preview-view").getBoundingClientRect();
+          const photo = $("preview-view").querySelector(".pv-photo").getBoundingClientRect();
+          const dl = document.querySelector(".stack-loupe:not(.leaving)");
+          const drawer = { right: dl.getBoundingClientRect().right - new DOMMatrixReadOnly(getComputedStyle(dl).transform).m41 }; // where it ends (a drawer still sliding in is painted a width to the right)
+          return { ok: Math.abs(pane.left - drawer.right) <= 1 && photo.left >= pane.left - 1 && photo.right <= pane.right + 1 && photo.top >= pane.top - 1 && photo.bottom <= pane.bottom + 1 && photo.width > 0, pane: [pane.left, pane.right], photo: [photo.left, photo.right], drawerRight: drawer.right };
+        };
+        const framed2 = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed2) skip("after Back the picture is inside the pane", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+        else {
+          await wait(900); // the drawer's slide-in and its layout settle
+          const where = paneInside();
+          ok("after Develop -> Back the pane starts where the drawer ends and the picture is inside the pane", where.ok, JSON.stringify(where));
+        }
         previewViewClose();
         removeLoupe();
         await openInDevelop(frames[0].path, g);
