@@ -39,7 +39,7 @@ fn a_seed_reports_the_flags_it_really_changed() {
         std::fs::write(m, b"raw").unwrap();
     }
     let sidecar = |m: &std::path::Path, flag: i8| {
-        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None }).unwrap()
+        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap()
     };
     sidecar(&a, 1);
     sidecar(&b, 0); // a sidecar that says "no flag" for a photo the catalog has never flagged: no change
@@ -88,7 +88,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     xmp::write_sidecar(
         &media,
-        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5,"lens_correction":true}"#.into()), params_version: 1, caption: None },
+        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":0.5,"lens_correction":true}"#.into()), params_version: 1, caption: None, exif_orientation: None },
     )
     .unwrap();
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
@@ -100,7 +100,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     xmp::write_sidecar(
         &media,
-        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":1.5}"#.into()), params_version: 1, caption: None },
+        &xmp::SidecarState { flag: -1, label: None, params_json: Some(r#"{"exposure":1.5}"#.into()), params_version: 1, caption: None, exif_orientation: None },
     )
     .unwrap();
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
@@ -245,7 +245,7 @@ fn an_unchanged_folder_is_not_parsed_again_but_every_change_is_seen() {
         std::fs::write(m, b"raw").unwrap();
     }
     let sidecar = |m: &std::path::Path, flag: i8| {
-        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None }).unwrap()
+        xmp::write_sidecar(m, &xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap()
     };
     sidecar(&a, 1);
 
@@ -276,5 +276,114 @@ fn an_unchanged_folder_is_not_parsed_again_but_every_change_is_seen() {
     let forgotten = cat.seed_dir_from_sidecars(&shoot).unwrap();
     assert_eq!(forgotten.parsed, 2);
     assert_eq!(forgotten.rows, 1, "its flag came back from the sidecar");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #329: a folder Lightroom has cropped and rotated opens in Storylight cropped and rotated, not as if nothing was done. Only the
+/// geometry comes across (Lightroom's slider values were chosen against Adobe's rendering), and only for a photo that has no
+/// edit of ours: the crop is in the camera's frame, and the user's own edit is never replaced.
+#[test]
+fn a_seed_takes_in_lightrooms_crop_and_rotation_for_a_photo_with_no_edit_of_ours() {
+    let dir = scratch("lrgeometry");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    // The file is not a real raw, so its own orientation reads as 1: Lightroom's Orientation 6 is then a quarter-turn the user made.
+    let (turned, untouched) = (shoot.join("IMG_0001.CR3"), shoot.join("IMG_0002.CR3"));
+    for m in [&turned, &untouched] {
+        std::fs::write(m, b"raw").unwrap();
+    }
+    let lr = |orientation: u32, left: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+   tiff:Orientation="{orientation}" crs:HasCrop="True" crs:CropTop="0" crs:CropLeft="{left}" crs:CropBottom="0.8" crs:CropRight="0.8" crs:CropAngle="1.5" crs:Exposure2012="+0.5"/>
+</rdf:RDF></x:xmpmeta>"#
+        )
+    };
+    std::fs::write(xmp::sidecar_path(&turned), lr(6, "0.2")).unwrap();
+    std::fs::write(xmp::sidecar_path(&untouched), lr(1, "0.2")).unwrap();
+
+    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
+    assert_eq!(edits, 2, "both photos got an edit");
+    let edit = |m: &std::path::Path| -> serde_json::Value {
+        let (json, _) = cat.develop_get(&storylight_catalog::canon(&m.to_string_lossy())).unwrap().expect("an edit");
+        serde_json::from_str(&json).unwrap()
+    };
+    let (t, u) = (edit(&turned), edit(&untouched));
+    assert_eq!(u["rotate_quarters"], serde_json::Value::Null, "{u}");
+    assert!((u["crop_left"].as_f64().unwrap() - 0.2).abs() < 1e-6 && (u["crop_right"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{u}");
+    assert!((u["straighten"].as_f64().unwrap() - 1.5).abs() < 1e-9, "{u}");
+    assert!(u.get("exposure").is_none(), "Lightroom's sliders are not imported: {u}");
+    // Orientation 6 on a file whose own orientation is 1: one quarter-turn clockwise. The camera-frame rectangle x 0.2..0.8, y 0..0.8
+    // lands, turned, at x 0.2..1, y 0.2..0.8: insets left 0.2, top 0.2, right 0, bottom 0.2.
+    assert_eq!(t["rotate_quarters"], 1, "{t}");
+    assert!((t["crop_left"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{t}");
+    assert!((t["crop_top"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{t}");
+    assert!(t["crop_right"].as_f64().unwrap().abs() < 1e-6 && (t["crop_bottom"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{t}");
+
+    // The user's own edit is never replaced by a newer Lightroom sidecar's geometry.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let key = storylight_catalog::canon(&untouched.to_string_lossy());
+    cat.develop_set(&key, r#"{"exposure":1.0}"#).unwrap();
+    std::fs::write(xmp::sidecar_path(&untouched), lr(1, "0.3")).unwrap();
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!(edit(&untouched).get("crop_left").is_none(), "an edit of ours stays as it is");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #333: a crop made in Lightroom after our write wins over our `storylight:Params`, but only when the sidecar is not as we left it AND its
+/// crop is not what our params project to. Our own write-behind makes the sidecar newer, which proves nothing.
+#[test]
+fn lightrooms_later_crop_wins_but_our_own_write_never_counts_as_an_outside_edit() {
+    let dir = scratch("lrlater");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap(); // not a real raw: its own orientation reads as 1
+    let key = storylight_catalog::canon(&media.to_string_lossy());
+    let crop_left = |cat: &Catalog| -> f64 {
+        let (json, _) = cat.develop_get(&key).unwrap().expect("an edit");
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["crop_left"].as_f64().unwrap_or(f64::NAN)
+    };
+    // What Lightroom does: rewrite the sidecar, keeping our namespace (the untested assumption, #333/#92), with another crop.
+    let lightroom_edits = |from: &str, to: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let side = xmp::sidecar_path(&media);
+        let text = std::fs::read_to_string(&side).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&side, text.replace(from, to)).unwrap();
+    };
+
+    cat.develop_set(&key, r#"{"exposure":0.5,"crop_left":0.1,"crop_right":0.1}"#).unwrap();
+    drain(&cat, &media);
+    // We wrote it a moment ago: not an outside edit.
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts().1, 0, "no edit taken in");
+    assert!((crop_left(&cat) - 0.1).abs() < 1e-9);
+
+    // Lightroom changes the crop afterwards: its geometry wins, our sliders stay.
+    lightroom_edits(r#"crs:CropLeft="0.100000""#, r#"crs:CropLeft="0.300000""#);
+    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
+    assert_eq!(edits, 1);
+    assert!((crop_left(&cat) - 0.3).abs() < 1e-6, "Lightroom's crop is taken in");
+    let (json, _) = cat.develop_get(&key).unwrap().unwrap();
+    assert!(json.contains(r#""exposure":0.5"#), "our sliders are untouched: {json}");
+    // And it is not news the second time.
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts().1, 0, "no edit taken in");
+
+    // Our next drain writes Lightroom's crop back out as ours, and stamps the sidecar again.
+    drain(&cat, &media);
+
+    // A sidecar with no recorded stamp (written before stamps were kept): the current one becomes the baseline, nothing is imported.
+    for (k, _) in cat.meta_prefixed("sidecar_stamp:").unwrap() {
+        cat.meta_take(&k).unwrap();
+    }
+    lightroom_edits(r#"crs:CropLeft="0.300000""#, r#"crs:CropLeft="0.350000""#);
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!((crop_left(&cat) - 0.3).abs() < 1e-6, "no baseline: not imported");
+    lightroom_edits(r#"crs:CropLeft="0.350000""#, r#"crs:CropLeft="0.450000""#);
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!((crop_left(&cat) - 0.45).abs() < 1e-6, "with the baseline taken, the next outside change is");
     let _ = std::fs::remove_dir_all(&dir);
 }
