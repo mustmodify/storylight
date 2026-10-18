@@ -38,7 +38,6 @@ mod work;
 #[cfg(test)]
 mod window_thread_commands;
 #[cfg(test)]
-mod ui_dialogs;
 mod uistate;
 
 // Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
@@ -3318,198 +3317,58 @@ mod tests {
         assert_eq!(noise_color_for(&old, true), DEFAULT_RAW_COLOR_NR);
     }
 
-    /// #407: until the page paints, the window shows its own background, white by default: the same dark colour as
-    /// the splash (`#sl-loading` in ui/index.html) takes the white flash out of every launch.
-    #[test]
-    fn the_window_starts_in_the_splash_colour() {
-        const CONF: &str = include_str!("../tauri.conf.json");
-        const HTML: &str = include_str!("../../../ui/index.html");
-        let conf: serde_json::Value = serde_json::from_str(CONF).unwrap();
-        let colour = conf["app"]["windows"][0]["backgroundColor"].as_str().expect("the main window sets backgroundColor");
-        let at = HTML.find("#sl-loading {").expect("the splash rule");
-        let rule = &HTML[at..][..HTML[at..].find('}').unwrap()];
-        assert!(rule.to_lowercase().contains(&format!("background: {}", colour.to_lowercase())), "{colour} is not the splash background in {rule}");
+    /// What the UI-side contract checks (tools/ui-smoke/contract-values.js) need from the compiled program: the keymap registry's default
+    /// bindings, DevelopEdit's serde field names, the sidecar's crs keys, `range_of`, the setting groups, and a few constants. The checks
+    /// that compare the UI with these live in node, where they run on every UI change (#779); this test keeps the file they read in step
+    /// with the Rust side. Out of date, it fails and says how to write it: `SL_WRITE_UI_FACTS=1` and run this test.
+    fn ui_facts() -> serde_json::Value {
+        use serde_json::json;
+        let edit = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
+        let mut fields: Vec<String> = edit.as_object().expect("an object").keys().cloned().collect();
+        fields.sort();
+        let ranges: serde_json::Map<String, serde_json::Value> = crate::mutations::develop::normalize(&serde_json::Value::Null)
+            .keys()
+            .filter_map(|k| crate::mutations::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
+            .collect();
+        let bindings: Vec<serde_json::Value> = crate::commands::COMMANDS
+            .iter()
+            .flat_map(|c| c.bindings.iter())
+            .map(|b| json!({ "action": b.action, "label": b.label, "keys": b.keys }))
+            .collect();
+        let groups: Vec<serde_json::Value> = crate::mutations::develop::GROUPS
+            .iter()
+            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
+            .collect();
+        let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
+        let grouping = storylight_library::GroupingParams::default();
+        json!({
+            "bindings": bindings,
+            "crs_keys": crs,
+            "develop_fields": fields,
+            "grouping_params": { "gap_secs": grouping.gap_secs, "max_distance": grouping.max_distance },
+            "raw_color_nr_default": super::DEFAULT_RAW_COLOR_NR,
+            "raw_exts": storylight_ingest::RAW_EXTS,
+            "raw_sharpen_default": super::DEFAULT_RAW_SHARPEN,
+            "setting_groups": groups,
+            "slider_ranges": ranges,
+        })
     }
 
-    /// The number `const <name> = <n>;` declares in develop.js.
-    fn develop_js_const(name: &str) -> f32 {
-        const JS: &str = include_str!("../../../ui/develop.js");
-        let decl = format!("const {name} = ");
-        let at = JS.find(&decl).unwrap_or_else(|| panic!("develop.js declares {name}")) + decl.len();
-        JS[at..][..JS[at..].find(';').expect("declaration ends")].trim().parse().expect("a number")
-    }
-
-    /// The UI shows the same defaults the backend renders with, or a raw would
-    /// open showing one value and rendering another.
     #[test]
-    fn develop_js_raw_sharpening_default_matches() {
-        assert_eq!(develop_js_const("RAW_SHARPEN_DEFAULT"), super::DEFAULT_RAW_SHARPEN);
-        assert_eq!(develop_js_const("RAW_COLOR_NR_DEFAULT"), super::DEFAULT_RAW_COLOR_NR);
-    }
-
-    /// The UI's copy of the raw extensions (`ui/library.js`; Develop's
-    /// sharpening default and the can't-open message use it) must list
-    /// exactly ingest's `RAW_EXTS`.
-    #[test]
-    fn library_js_raw_exts_match_ingest() {
-        const JS: &str = include_str!("../../../ui/library.js");
-        let decl = "const RAW_EXTS = [";
-        let at = JS.find(decl).expect("library.js declares RAW_EXTS") + decl.len();
-        let list = &JS[at..][..JS[at..].find(']').expect("array ends")];
-        let js: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).collect();
-        assert_eq!(js, storylight_ingest::RAW_EXTS);
-    }
-
-    /// The UI sends its own grouping parameters with every scan and reset
-    /// (`groupingParams` in `ui/library.js`, the Similarity slider's start), so the
-    /// library's default only matters when it equals them: #580 changed the
-    /// default and the app kept grouping at the old one.
-    #[test]
-    fn library_js_grouping_params_match_the_librarys_default() {
-        const JS: &str = include_str!("../../../ui/library.js");
-        let decl = "let groupingParams = {";
-        let at = JS.find(decl).expect("library.js declares groupingParams") + decl.len();
-        let body = &JS[at..][..JS[at..].find('}').expect("object ends")];
-        let field = |name: &str| -> i64 {
-            let from = body.find(name).unwrap_or_else(|| panic!("groupingParams has {name}")) + name.len();
-            body[from..].trim_start_matches([':', ' ']).split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
-        };
-        let default = storylight_library::GroupingParams::default();
-        assert_eq!(field("gap_secs"), default.gap_secs, "gap_secs");
-        assert_eq!(field("max_distance"), i64::from(default.max_distance), "max_distance");
-    }
-
-    /// The THIRD copy (#102): the front end names these fields too, and that
-    /// copy was the one nothing checked.
-    ///
-    /// `DevelopEdit` is `#[serde(default)]`, so a key the UI sends that the
-    /// struct does not have is **silently dropped** — no error, no warning, the
-    /// slider just stops doing anything. That is the same class of bug as the
-    /// XMP one above, with an even quieter failure, and today's crop work
-    /// widened the surface by seven fields.
-    ///
-    /// Scanned rather than parsed: the UI is a plain script with no build step,
-    /// so there is nothing to import. Both shapes it uses are covered — a
-    /// slider row's `k: "name"` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
-    #[test]
-    fn develop_js_sends_only_fields_that_exist() {
-        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
-        let obj = json.as_object().expect("serialises to an object");
-        for key in develop_js_keys() {
-            assert!(
-                obj.contains_key(&key),
-                "ui/develop.js sends `{key}`, but DevelopEdit has no such field — \
-                 serde(default) drops it silently, so that control would just stop working"
-            );
+    fn ui_facts_are_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ui-smoke/rust-facts.json");
+        let want = format!("{}\n", serde_json::to_string_pretty(&ui_facts()).expect("facts serialise"));
+        if std::env::var_os("SL_WRITE_UI_FACTS").is_some() {
+            std::fs::write(&path, &want).expect("write rust-facts.json");
+            return;
         }
-    }
-
-    /// The keys `ui/develop.js` names as develop fields: every slider row's `k:` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
-    fn develop_js_keys() -> Vec<String> {
-        const JS: &str = include_str!("../../../ui/develop.js");
-        let mut keys: Vec<String> = Vec::new();
-
-        // Slider rows: `{ k: "exposure", label: ... }`.
-        for (i, _) in JS.match_indices("k: \"") {
-            let rest = &JS[i + 4..];
-            if let Some(end) = rest.find('"') {
-                keys.push(rest[..end].to_string());
-            }
-        }
-
-        // The non-slider block: `const DEVELOP_EXTRA_DEFAULTS = { crop_left: 0, ... };`
-        let start = JS
-            .find("const DEVELOP_EXTRA_DEFAULTS = {")
-            .expect("DEVELOP_EXTRA_DEFAULTS is where develop.js keeps its non-slider fields");
-        let block = &JS[start..];
-        let end = block.find("};").expect("DEVELOP_EXTRA_DEFAULTS is not closed");
-        for line in block[..end].lines().skip(1) {
-            let t = line.trim();
-            if let Some(name) = t.split(':').next() {
-                let name = name.trim();
-                if !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
-                {
-                    keys.push(name.to_string());
-                }
-            }
-        }
-
-        assert!(keys.len() > 20, "the scan found only {} keys — develop.js changed shape and this test is now blind", keys.len());
-        keys.sort();
-        keys.dedup();
-        keys
-    }
-
-    /// #102, the other direction: the three lists (the struct, the sidecar's `crs:` keys, the page's controls) cannot drift apart
-    /// unnoticed. The two tests above catch a key that the writer or the page names and the struct lacks; this one catches a
-    /// FIELD ADDED to the struct and forgotten in the other two places. Every field must either appear in both lists or be named
-    /// below, with the reason, as deliberately absent from it. A stale entry (a field that is now listed, or no longer exists)
-    /// fails too, so the exemptions cannot rot.
-    #[test]
-    fn every_develop_edit_field_is_in_the_sidecar_and_the_page_or_named_as_absent() {
-        // Not written as a `crs:` property: stored only in our own `storylight:Params` blob, which carries the whole edit.
-        const NOT_IN_CRS: &[(&str, &str)] = &[
-            ("temp", "crs holds absolute Kelvin, ours is relative -100..100: writing one as the other corrupts Lightroom's white balance"),
-            ("tint", "same as temp"),
-            ("texture", "no Lightroom unit match measured"),
-            ("clarity", "no Lightroom unit match measured"),
-            ("dehaze", "no Lightroom unit match measured"),
-            ("encrisp", "ours alone"),
-            ("curve_highlights", "the parametric curve is not mapped"),
-            ("curve_lights", "the parametric curve is not mapped"),
-            ("curve_darks", "the parametric curve is not mapped"),
-            ("curve_shadows", "the parametric curve is not mapped"),
-            ("vignette_amount", "not mapped"),
-            ("vignette_midpoint", "not mapped"),
-            ("vignette_feather", "not mapped"),
-            ("vignette_roundness", "not mapped"),
-            ("flip_h", "the orientation is written as tiff:Orientation with the crop (#332), not as a key"),
-            ("flip_v", "same as flip_h"),
-            ("rotate_quarters", "same as flip_h"),
-            ("profile", "a profile is applied inside the demosaic; it rides in the blob"),
-            ("lens_correction", "a lens profile is given to the viewport on load; it rides in the blob"),
-            ("masks", "local adjustments ride in the blob"),
-            ("auto", "Auto's proposal rides in the blob; the sidecar has no key for it"),
-        ];
-        // Not a control on the page's sliders or its extra-defaults block: set by other code.
-        const NOT_ON_PAGE: &[(&str, &str)] = &[
-            ("auto", "written by Auto in the same change as the sliders"),
-            ("profile", "set by the profile picker through its own command, not a slider"),
-            ("lens_correction", "set by the lens-correction toggle through its own command"),
-            ("masks", "edited by the mask panel (mask commands), not a slider row"),
-        ];
-
-        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
-        let fields: Vec<&str> = json.as_object().expect("an object").keys().map(String::as_str).collect();
-        let mut crs: Vec<&str> =
-            storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
-        crs.extend(["exposure", "crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]);
-        let page = develop_js_keys();
-
-        let mut problems: Vec<String> = Vec::new();
-        for f in &fields {
-            let exempt_crs = NOT_IN_CRS.iter().any(|(k, _)| k == f);
-            let exempt_page = NOT_ON_PAGE.iter().any(|(k, _)| k == f);
-            if !crs.contains(f) && !exempt_crs {
-                problems.push(format!("`{f}` is a DevelopEdit field the sidecar writer has no key for: map it in xmp.rs (CRS_MAPPED / CRS_IMPORT_ONLY) or name it in NOT_IN_CRS with the reason"));
-            }
-            if crs.contains(f) && exempt_crs {
-                problems.push(format!("`{f}` is now written to the sidecar: remove it from NOT_IN_CRS"));
-            }
-            if !page.iter().any(|k| k == f) && !exempt_page {
-                problems.push(format!("`{f}` is a DevelopEdit field ui/develop.js never names: add its control or default, or name it in NOT_ON_PAGE with the reason"));
-            }
-            if page.iter().any(|k| k == f) && exempt_page {
-                problems.push(format!("`{f}` is now on the page: remove it from NOT_ON_PAGE"));
-            }
-        }
-        for (k, _) in NOT_IN_CRS.iter().chain(NOT_ON_PAGE) {
-            if !fields.contains(k) {
-                problems.push(format!("`{k}` is in an exemption list but DevelopEdit has no such field any more"));
-            }
-        }
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(
+            have == want,
+            "tools/ui-smoke/rust-facts.json is out of date: the UI checks in tools/ui-smoke/contract-values.js read it. Write it with \
+             `SL_WRITE_UI_FACTS=1 scripts\\test.ps1 -p storylight --bin storylight ui_facts_are_current`, then run `node tools/ui-smoke/build.js out.html` \
+             to see whether the UI still agrees."
+        );
     }
 }
 

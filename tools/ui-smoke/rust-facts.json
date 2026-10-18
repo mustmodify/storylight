@@ -1,0 +1,414 @@
+{
+  "bindings": [
+    {
+      "action": "pick",
+      "keys": [
+        "p"
+      ],
+      "label": "Pick"
+    },
+    {
+      "action": "reject",
+      "keys": [
+        "x"
+      ],
+      "label": "Reject"
+    },
+    {
+      "action": "unflag",
+      "keys": [
+        "u"
+      ],
+      "label": "Clear flag"
+    },
+    {
+      "action": "red",
+      "keys": [
+        "6"
+      ],
+      "label": "Red label"
+    },
+    {
+      "action": "yellow",
+      "keys": [
+        "7"
+      ],
+      "label": "Yellow label"
+    },
+    {
+      "action": "green",
+      "keys": [
+        "8"
+      ],
+      "label": "Green label"
+    },
+    {
+      "action": "blue",
+      "keys": [
+        "9"
+      ],
+      "label": "Blue label"
+    },
+    {
+      "action": "purple",
+      "keys": [],
+      "label": "Purple label"
+    },
+    {
+      "action": "unlabel",
+      "keys": [],
+      "label": "Clear color label"
+    },
+    {
+      "action": "score0",
+      "keys": [
+        "0"
+      ],
+      "label": "Score 0"
+    },
+    {
+      "action": "score1",
+      "keys": [
+        "1"
+      ],
+      "label": "Score 1"
+    },
+    {
+      "action": "score2",
+      "keys": [
+        "2"
+      ],
+      "label": "Score 2"
+    },
+    {
+      "action": "score3",
+      "keys": [
+        "3"
+      ],
+      "label": "Score 3"
+    },
+    {
+      "action": "score4",
+      "keys": [
+        "4"
+      ],
+      "label": "Score 4"
+    },
+    {
+      "action": "cover",
+      "keys": [
+        "c"
+      ],
+      "label": "Set as collection cover"
+    },
+    {
+      "action": "openSettings",
+      "keys": [
+        "ctrl+,"
+      ],
+      "label": "Open Settings"
+    },
+    {
+      "action": "copySettings",
+      "keys": [
+        "ctrl+shift+c"
+      ],
+      "label": "Copy settings"
+    },
+    {
+      "action": "crop",
+      "keys": [
+        "r"
+      ],
+      "label": "Crop tool"
+    },
+    {
+      "action": "eyedropper",
+      "keys": [
+        "i"
+      ],
+      "label": "White balance eyedropper"
+    },
+    {
+      "action": "pasteSettings",
+      "keys": [
+        "ctrl+shift+v"
+      ],
+      "label": "Paste settings"
+    }
+  ],
+  "crs_keys": [
+    "contrast",
+    "highlights",
+    "shadows",
+    "whites",
+    "blacks",
+    "vibrance",
+    "saturation",
+    "sharpen_amount",
+    "sharpen_radius",
+    "sharpen_masking",
+    "noise_luminance",
+    "noise_color"
+  ],
+  "develop_fields": [
+    "auto",
+    "blacks",
+    "clarity",
+    "contrast",
+    "crop_bottom",
+    "crop_left",
+    "crop_right",
+    "crop_top",
+    "curve_darks",
+    "curve_highlights",
+    "curve_lights",
+    "curve_shadows",
+    "dehaze",
+    "encrisp",
+    "exposure",
+    "flip_h",
+    "flip_v",
+    "highlights",
+    "lens_correction",
+    "masks",
+    "noise_color",
+    "noise_luminance",
+    "profile",
+    "rotate_quarters",
+    "saturation",
+    "shadows",
+    "sharpen_amount",
+    "sharpen_masking",
+    "sharpen_radius",
+    "straighten",
+    "temp",
+    "texture",
+    "tint",
+    "vibrance",
+    "vignette_amount",
+    "vignette_feather",
+    "vignette_midpoint",
+    "vignette_roundness",
+    "whites"
+  ],
+  "grouping_params": {
+    "gap_secs": 120,
+    "max_distance": 12
+  },
+  "raw_color_nr_default": 25.0,
+  "raw_exts": [
+    "cr2",
+    "cr3",
+    "nef",
+    "nrw",
+    "arw",
+    "srf",
+    "sr2",
+    "raf",
+    "orf",
+    "rw2",
+    "dng",
+    "pef",
+    "srw",
+    "3fr",
+    "iiq"
+  ],
+  "raw_sharpen_default": 40.0,
+  "setting_groups": [
+    {
+      "id": "light",
+      "keys": [
+        "exposure",
+        "contrast",
+        "highlights",
+        "shadows",
+        "whites",
+        "blacks",
+        "curve_highlights",
+        "curve_lights",
+        "curve_darks",
+        "curve_shadows"
+      ],
+      "name": "Light",
+      "on": true
+    },
+    {
+      "id": "colour",
+      "keys": [
+        "temp",
+        "tint",
+        "vibrance",
+        "saturation",
+        "profile"
+      ],
+      "name": "Color",
+      "on": true
+    },
+    {
+      "id": "detail",
+      "keys": [
+        "sharpen_amount",
+        "sharpen_radius",
+        "sharpen_masking",
+        "noise_luminance",
+        "noise_color"
+      ],
+      "name": "Detail",
+      "on": true
+    },
+    {
+      "id": "effects",
+      "keys": [
+        "texture",
+        "clarity",
+        "dehaze",
+        "encrisp",
+        "vignette_amount",
+        "vignette_midpoint",
+        "vignette_feather",
+        "vignette_roundness"
+      ],
+      "name": "Effects",
+      "on": true
+    },
+    {
+      "id": "geometry",
+      "keys": [
+        "crop_left",
+        "crop_top",
+        "crop_right",
+        "crop_bottom",
+        "straighten",
+        "rotate_quarters",
+        "flip_h",
+        "flip_v",
+        "lens_correction"
+      ],
+      "name": "Geometry",
+      "on": false
+    },
+    {
+      "id": "masks",
+      "keys": [
+        "masks"
+      ],
+      "name": "Masks",
+      "on": false
+    }
+  ],
+  "slider_ranges": {
+    "blacks": [
+      -100.0,
+      100.0
+    ],
+    "clarity": [
+      -100.0,
+      100.0
+    ],
+    "contrast": [
+      -100.0,
+      100.0
+    ],
+    "curve_darks": [
+      -100.0,
+      100.0
+    ],
+    "curve_highlights": [
+      -100.0,
+      100.0
+    ],
+    "curve_lights": [
+      -100.0,
+      100.0
+    ],
+    "curve_shadows": [
+      -100.0,
+      100.0
+    ],
+    "dehaze": [
+      -100.0,
+      100.0
+    ],
+    "encrisp": [
+      -100.0,
+      100.0
+    ],
+    "exposure": [
+      -5.0,
+      5.0
+    ],
+    "highlights": [
+      -100.0,
+      100.0
+    ],
+    "noise_color": [
+      0.0,
+      100.0
+    ],
+    "noise_luminance": [
+      0.0,
+      100.0
+    ],
+    "saturation": [
+      -100.0,
+      100.0
+    ],
+    "shadows": [
+      -100.0,
+      100.0
+    ],
+    "sharpen_amount": [
+      0.0,
+      150.0
+    ],
+    "sharpen_masking": [
+      0.0,
+      100.0
+    ],
+    "sharpen_radius": [
+      0.5,
+      3.0
+    ],
+    "straighten": [
+      -45.0,
+      45.0
+    ],
+    "temp": [
+      -100.0,
+      100.0
+    ],
+    "texture": [
+      -100.0,
+      100.0
+    ],
+    "tint": [
+      -100.0,
+      100.0
+    ],
+    "vibrance": [
+      -100.0,
+      100.0
+    ],
+    "vignette_amount": [
+      -100.0,
+      100.0
+    ],
+    "vignette_feather": [
+      0.0,
+      100.0
+    ],
+    "vignette_midpoint": [
+      0.0,
+      100.0
+    ],
+    "vignette_roundness": [
+      -100.0,
+      100.0
+    ],
+    "whites": [
+      -100.0,
+      100.0
+    ]
+  }
+}
