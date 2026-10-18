@@ -54,7 +54,11 @@
         preview: { status: "idle", task: null, image: null } },
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       import: { device: null, expanded: [], selected: [] }, // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge
-      settings: { section: "import" }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
+      settings: { section: "import" },
+      // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
+      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
+      // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, presetStrength: 100, presetPooled: false, autoFixStrength: 100 }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -270,6 +274,10 @@
   def("develop.set", (v, d, { path, value, del }) => {
     const dev = setIn(v.develop, path, value, !!del);
     return same(dev === v.develop ? v : with_(v, { develop: dev }), d);
+  });
+  def("prefs.set", (v, d, { path, value, del }) => {
+    const prefs = setIn(v.prefs, path, value, !!del);
+    return same(prefs === v.prefs ? v : with_(v, { prefs }), d);
   });
   def("hdr.set", (v, d, { path, value, del }) => {
     const hdr = setIn(v.hdr, path, value, !!del);
