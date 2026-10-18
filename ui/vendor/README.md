@@ -14,6 +14,7 @@ relayed on the dev board, 1214).
 | Source | https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz |
 | Tarball sha256 | `ae004138a6327c362fee8e48db2a8ee9619a6ca3014c802857395e6ac447a0eb` (314,503 bytes) |
 | npm integrity | `sha512-el8M6jK2o3RXBnrSHX3ZKrsN8zEV63pSExTO1wYJz7QndGYZ8353e2a5PPX+qHe2aGayfnchQmkAojaWAREOIA==` |
+| Integrity check | the tarball's sha512, computed here, equals the registry's `dist.integrity` above (checked 2026-10-11) |
 | Fetched | 2026-10-11 with `npm pack lit-html@3.3.3` into an empty folder, unpacked there, and only the files below copied |
 
 The package's own production build, as separate ES modules (they import each other by relative path, so they are four files and not one):
