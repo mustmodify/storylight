@@ -13225,6 +13225,43 @@
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- /numbers: each photo's place in its stack, big and faded over it, taking no clicks ---
+    try {
+      const g = { key: "num", uuid: "u-num", count: 4, seed: 1, start: 0, end: 0, is_stack: true, frames: ["w", "x", "y", "z"].map((n) => ({ filename: `${n}.cr3`, path: `E:/num/${n}.cr3`, captured: "10:00" })) };
+      const host = document.createElement("div");
+      host.className = "stack-loupe";
+      host.style.cssText = "position:fixed;left:0;top:0;width:600px;height:300px;z-index:-1";
+      host.innerHTML = framePanel(g);
+      document.body.appendChild(host);
+      try {
+        const nums = () => [...host.querySelectorAll("figure")].map((f) => f.querySelector(".photo-num text")?.textContent).join();
+        ok("each figure carries its place in the stack's order", nums() === "1,2,3,4", nums());
+        const svg = host.querySelector(".photo-num");
+        ok("the numbers are hidden until /numbers is on", getComputedStyle(svg).display === "none");
+        ok("preview-view's picture carries a number too", !!previewViewEl().querySelector(".pv-photo > .photo-num"));
+        ok("the palette has the word /numbers", PALETTE_WORDS.some((w) => w.view === "numbers" && w.words.includes("numbers")));
+        const was = SL.getState().view.library.numbers;
+        SL.dispatch({ type: "library.numbers.set", on: true });
+        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed) skip("/numbers shows the numbers", "no frames were drawn: the page is probably not visible");
+        else {
+          const cs = getComputedStyle(svg);
+          ok("/numbers on: the number shows, faded, taking no clicks, over the whole figure", cs.display === "block" && +cs.opacity === 0.4 && cs.pointerEvents === "none" && svg.getBoundingClientRect().width > 0 && Math.abs(svg.getBoundingClientRect().width - svg.parentNode.getBoundingClientRect().width) < 2, `${cs.display} ${cs.opacity} ${cs.pointerEvents}`);
+          const fig = svg.parentNode.getBoundingClientRect();
+          const hit = document.elementFromPoint(fig.left + fig.width / 2, fig.top + fig.height / 2);
+          ok("a click on the number goes to the photo under it", !hit || !hit.closest(".photo-num"), hit && hit.tagName);
+          SL.dispatch({ type: "library.numbers.set", on: false });
+          await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000)]);
+          ok("...and off again hides them", getComputedStyle(svg).display === "none");
+        }
+        SL.dispatch({ type: "library.numbers.set", on: was });
+      } finally {
+        host.remove();
+      }
+    } catch (e) {
+      results.push({ name: "numbers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the card as a lit template draws the same markup as the string builder (VS5): held to each other on stacks of every kind ---
     try {
       const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);

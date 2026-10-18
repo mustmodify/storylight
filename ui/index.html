@@ -1606,6 +1606,10 @@
 
     /* pick/reject flags */
     .frame-grid figure.reject img { opacity: .42; }
+    /* the /numbers overlay: a photo's place in its stack, centred, white with a dark outline, faded, taking no clicks */
+    .photo-num { display: none; position: absolute; inset: 0; width: 100%; height: 100%; opacity: .4; pointer-events: none; z-index: 2; }
+    body.show-numbers .photo-num { display: block; }
+    .photo-num text { fill: #fff; stroke: rgba(0, 0, 0, .9); stroke-width: 2.5; paint-order: stroke; font-weight: 700; font-family: inherit; }
     /* Color labels (#111): a coloured edge on a drawer frame, a grid tile, and the full-view photo. */
     :root { --label-red: #e0554f; --label-yellow: #e4c14a; --label-green: #5fb36a; --label-blue: #4f8fe0; --label-purple: #a566d6; }
     .frame-grid figure[data-label]::after, .stack[data-label]::after, #fullview[data-label]::after {

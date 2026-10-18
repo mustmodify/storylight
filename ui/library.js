@@ -2986,15 +2986,27 @@ function badgeRow(f) {
   return dng || hdr ? `<span class="badge-row">${dng}${hdr}</span>` : "";
 }
 
+/// The number over a photo (the palette's /numbers): its place in the stack's order, drawn as an SVG so it scales with the tile (40 units of a
+/// 100 x 100 box that fits the tile's shorter side). Hidden unless body.show-numbers.
+function photoNumberHtml(n) {
+  return `<svg class="photo-num" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><text x="50" y="50" text-anchor="middle" dominant-baseline="central" font-size="40">${n}</text></svg>`;
+}
+
+// The screen follows the numbers switch.
+SL.render((next, prev) => {
+  if (next.view.library.numbers === prev.view.library.numbers) return;
+  document.body.classList.toggle("show-numbers", next.view.library.numbers);
+});
+
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
       <div class="frame-grid" data-grid="${esc(g.key)}">
         ${g.frames
           .map(
-            (f) =>
+            (f, i) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
-                 ${badgeRow(f)}
+                 ${photoNumberHtml(i + 1)}${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
                  <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>

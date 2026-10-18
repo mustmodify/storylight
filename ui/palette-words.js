@@ -39,6 +39,7 @@ const PALETTE_WORDS = [
   { words: ["closepreview", "unpreview"], view: "previewClose", label: "Close preview-view (Esc)", takes: "none" },
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" },
+  { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },
 ];
 
