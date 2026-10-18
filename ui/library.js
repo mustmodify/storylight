@@ -6043,7 +6043,11 @@ let heldPumpBusy = false;
 let heldPumpFrame = 0;
 function pumpHeldPreview() {
   if (heldPumpBusy || heldPumpFrame) return;
-  heldPumpFrame = requestAnimationFrame(async () => {
+  // A frame, or 50 ms if none comes (a hidden or occluded page gets no animation frames): the pump never stalls on that.
+  let fired = false;
+  const turn = async () => {
+    if (fired) return;
+    fired = true;
     heldPumpFrame = 0;
     if (!developContext || heldStepTimer === null) return; // the key is up: the full open took over
     const i = developContext.index;
@@ -6064,7 +6068,9 @@ function pumpHeldPreview() {
       heldPumpBusy = false;
     }
     if (developContext && heldStepTimer !== null && developContext.shown !== developContext.index) pumpHeldPreview();
-  });
+  };
+  heldPumpFrame = requestAnimationFrame(turn);
+  setTimeout(turn, 50);
 }
 
 /// The position the Develop label names: the photo the viewport shows (see `stepDevelopHeld`).

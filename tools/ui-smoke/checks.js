@@ -8972,7 +8972,8 @@
         collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
         frames: ["a", "b", "c", "d", "e"].map((n) => ({ path: `E:/held/${n}.cr3` })), index: 0,
       };
-      const frameWait = () => new Promise((r) => requestAnimationFrame(() => r()));
+      // A frame, or 60 ms if the runner draws none (a virtual-time run): the check must not wait on an animation frame forever.
+      const frameWait = () => new Promise((r) => { requestAnimationFrame(() => r()); setTimeout(r, 60); });
       const n0 = window.__SL_CALLS.filter((c) => c.cmd === "open_preview").length;
       const opens0 = window.__SL_CALLS.filter((c) => c.cmd === "open_image").length;
       for (let k = 0; k < 4; k++) stepDevelopHeld(1);
@@ -10298,7 +10299,7 @@
       for (let i = 0; i < 10; i++) key(true); // the key is held
       ok("a held key moves the position at once", developContext.index === 11, String(developContext.index));
       ok("...and the nav still names the photo on screen, not the one asked for (#508)", ($("info-card").textContent || "").includes("2 of 30"), ($("info-card").textContent || "").slice(0, 160));
-      await wait(40);
+      await wait(90); // the pump's frame, or its 50 ms fallback where the runner draws none
       ok("...and follows it once the viewport has that photo's preview", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
       ok("...but opens nothing while the key is still repeating", opens() === n1, String(opens() - n1));
       await wait(260);
