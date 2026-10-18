@@ -383,5 +383,9 @@
     },
   };
 
+  // lit-html comes in through ui/vendor/lit-shim.js, a module script, which runs after the classic ones: `SL.litReady` resolves with window.lit
+  // once it is there (at once if it already is). A renderer that draws with lit waits for it once.
+  SL.litReady = window.lit ? Promise.resolve(window.lit) : new Promise((res) => window.addEventListener("lit-ready", () => res(window.lit), { once: true }));
+
   window.SL = SL;
 })();

@@ -13008,6 +13008,28 @@
       results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- lit-html is vendored and loads (VS5): window.lit is set before anything draws with it, and `repeat` keeps a keyed list's nodes ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      ok("lit-html is there: window.lit has html, render, nothing and repeat, and SL.litReady resolved with it", !!lit && lit === window.lit && ["html", "render", "nothing", "repeat"].every((k) => typeof lit[k] === "function" || k === "nothing"), String(lit && Object.keys(lit)));
+      if (lit) {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        try {
+          const draw = (keys) => lit.render(lit.html`<ul>${lit.repeat(keys, (k) => k, (k) => lit.html`<li data-k=${k}>${k}</li>`)}</ul>`, host);
+          draw(["a", "b", "c"]);
+          const before = Object.fromEntries([...host.querySelectorAll("li")].map((li) => [li.dataset.k, li]));
+          draw(["c", "a", "d"]);
+          const after = Object.fromEntries([...host.querySelectorAll("li")].map((li) => [li.dataset.k, li]));
+          ok("render draws a keyed list, and a redraw in another order keeps the nodes of the keys that stay, drops the others and adds the new", [...host.querySelectorAll("li")].map((li) => li.dataset.k).join() === "c,a,d" && after.a === before.a && after.c === before.c && !after.b && !!after.d, host.innerHTML);
+        } finally {
+          host.remove();
+        }
+      }
+    } catch (e) {
+      results.push({ name: "lit-html (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the store's batching on the real next-frame path (VS2): the page's own store draws synchronously under this suite, so a
     // second one, scheduled exactly as the app schedules it (requestAnimationFrame), is the one that shows the batching ---
     try {
