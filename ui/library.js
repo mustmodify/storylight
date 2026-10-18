@@ -1107,11 +1107,12 @@ async function onStackFact(p) {
   const path = openCollection.path;
   try {
     const persisted = await invoke("library_open", { path });
+    const wasOpen = stackOpen();
     if (adoptStacks(path, persisted)) {
       if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: refreshOpenDrawer finds the stack that holds the frames)
       else {
         // the facts closed the open stack (no stack holds its frames any more): the drawer that showed it goes with it
-        if (document.querySelector(".stack-loupe")) {
+        if (wasOpen) {
           closeLoupe();
           renderCollectionLive();
         } else renderCollection(true);
