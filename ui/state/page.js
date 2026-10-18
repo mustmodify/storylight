@@ -45,6 +45,71 @@
     }
   );
 
+  // A deep proxy over a tree in the store: a read gives the value (an object or array comes back as a proxy over its path, so aliases such as
+  // `const m = state.merge; m.status = ...` still write through), a write goes to `write(path, value, del)`. For the old module objects whose
+  // code changes them in place (hdrState). Plain objects and arrays only; anything else (a typed array, a Map) is stored and returned as it is.
+  SL.deepProxy = (read, write, path = [], cache = new Map()) => {
+    // The same path gives the same proxy until a value is ASSIGNED at that path or above it, so the identity checks the old code makes
+    // (`if (state.elig !== mine) return` after an await) still tell "replaced" from "changed in place".
+    const key = path.join("\u0000");
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const here = () => path.reduce((o, k) => (o == null ? undefined : o[k]), read());
+    const plain = (v) => v !== null && typeof v === "object" && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype);
+    const raw = (v) => {
+      if (v && v.__slDeepPath) return v.__slDeepPath.reduce((o, k) => (o == null ? undefined : o[k]), read());
+      if (Array.isArray(v)) return v.some((x) => x && typeof x === "object") ? v.map(raw) : v;
+      if (plain(v)) {
+        let out = null;
+        for (const k of Object.keys(v)) {
+          const r = v[k] && typeof v[k] === "object" ? raw(v[k]) : v[k];
+          if (r !== v[k]) (out ||= Object.assign({}, v))[k] = r;
+        }
+        return out || v;
+      }
+      return v;
+    };
+    const evict = (p) => {
+      const prefix = p.join("\u0000");
+      for (const k of [...cache.keys()]) if (k === prefix || k.startsWith(prefix + "\u0000")) cache.delete(k);
+    };
+    const start = here();
+    const proxy = new Proxy(Array.isArray(start) ? [] : {}, {
+      get: (_, k) => {
+        if (k === "__slDeepPath") return path;
+        const o = here();
+        if (o == null) return undefined;
+        const v = o[k];
+        return plain(v) ? SL.deepProxy(read, write, path.concat([k]), cache) : v;
+      },
+      set: (_, k, v) => {
+        evict(path.concat([k]));
+        write(path.concat([k]), raw(v), false);
+        return true;
+      },
+      deleteProperty: (_, k) => {
+        evict(path.concat([k]));
+        write(path.concat([k]), undefined, true);
+        return true;
+      },
+      has: (_, k) => (here() != null && k in here()),
+      ownKeys: () => (here() == null ? [] : Reflect.ownKeys(here())),
+      getOwnPropertyDescriptor: (_, k) => {
+        const o = here();
+        if (o == null || !(k in Object(o))) return undefined;
+        const d = Object.getOwnPropertyDescriptor(o, k);
+        if (!d) return undefined;
+        return Array.isArray(o) && k === "length" ? { value: o.length, writable: true, enumerable: false, configurable: false } : { value: o[k], writable: true, enumerable: d.enumerable, configurable: true };
+      },
+    });
+    cache.set(key, proxy);
+    return proxy;
+  };
+  SL.hdrProxy = SL.deepProxy(
+    () => SL.getState().view.hdr,
+    (path, value, del) => SL.dispatch({ type: "hdr.set", path, value, del })
+  );
+
   // The Analysis view's loose variables, as accessors over the store (until VS8): the photo it shows, the shown report's boxes, the
   // subsections opened (a Set over a view array, made on first use as StoreSet is defined further down). Writes draw.
   Object.defineProperty(window, "analysisPath", {
