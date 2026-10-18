@@ -2142,6 +2142,44 @@
     }
   });
 
+  // --- a faded card keeps its all-picked and all-rejected marks at full strength (#771) ------------------------------------
+  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The fade is
+  // on the card's parts, not the card: a child cannot be more opaque than its parent. Effective opacity = its own times its ancestors'.
+  section("a faded card's marks", () => {
+    const effective = (el) => { let o = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+    const card = (cls, mark) => `<div class="grouping ${cls}"><div class="stack" style="width:100px;height:80px"><span class="count ${mark}">${mark === "done" ? "✓" : mark === "rejected" ? "✕" : "3"}</span><div class="sheet"></div></div><div class="flag-bar"></div><div class="grouping-cap"><small>x</small></div></div>`;
+    const read = (bodyClass, cards) => {
+      document.body.classList.toggle("loupe-open", bodyClass);
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+      host.innerHTML = cards;
+      document.body.appendChild(host);
+      const r = [...host.children].map((c) => ({ mark: effective(c.querySelector(".count")), pic: effective(c.querySelector(".sheet")), bar: effective(c.querySelector(".flag-bar")), cap: effective(c.querySelector(".grouping-cap")), card: effective(c) }));
+      host.remove();
+      return r;
+    };
+    const was = document.body.classList.contains("loupe-open");
+    const near = (a, b) => Math.abs(a - b) < 0.01;
+    try {
+      // a stack is open: the others are faded to .45, their marks are not; the open one is all at 1
+      const open = read(true, card("", "done") + card("", "rejected") + card("", "unflagged") + card("open-stack", "done"));
+      ok("with a stack open, another stack's all-picked check is at full strength while its picture is at .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
+      ok("...and its all-rejected cross too", near(open[1].mark, 1) && near(open[1].pic, 0.45), JSON.stringify(open[1]));
+      ok("...a plain count fades with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
+      ok("...the open stack is all at 1", [open[3].mark, open[3].pic, open[3].bar, open[3].cap].every((v) => near(v, 1)), JSON.stringify(open[3]));
+      ok("...and the card itself is not faded: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
+      // nothing open: an all-rejected stack is faded to .4, its cross is not
+      const rej = read(false, card("all-rejected", "rejected") + card("", "done"));
+      ok("an all-rejected stack's cross is at full strength and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
+      ok("a stack that is not faded is all at 1", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)), JSON.stringify(rej[1]));
+      // both at once: an all-rejected stack beside an open one is faded to .45 as before (the open-stack rule's number), the cross at 1
+      const both = read(true, card("all-rejected", "rejected"));
+      ok("an all-rejected stack while another is open: faded once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
+    } finally {
+      document.body.classList.toggle("loupe-open", was);
+    }
+  });
+
   // --- the drawer's S/M/L sizes (#513 WP0) ------------
   // Review finding on the stack-view work: for a small stack the fit
   // height already exceeded the "large" tile edge, so S, M and L laid out
@@ -7416,7 +7454,8 @@
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
         await wait(60);
-        const opacity = (k) => parseFloat(getComputedStyle(card(k)).opacity);
+        // the fade is on the card's parts (#771), so what is read is the picture's effective opacity: its own times its ancestors'
+        const opacity = (k) => { let o = 1; for (let e = card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack"); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
         ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
         ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
         ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
