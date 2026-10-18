@@ -262,7 +262,10 @@ const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
 let bracketMap = {};
-const expandedBrackets = new Set(); // bracket ids the user opened
+const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: view.library.expandedBrackets in the store, with the Set calls this file makes
+  () => SL.getState().view.library.expandedBrackets,
+  (ids) => SL.dispatch({ type: "library.brackets.set", ids }, { silent: true })
+);
 const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
