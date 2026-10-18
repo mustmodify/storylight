@@ -117,3 +117,53 @@ function groupingCardT(g) {
   const { html } = cardLit();
   return html`<div class="grouping" data-key=${g.key} data-sig=${stackSig(g)}>${groupingInnerT(g)}</div>`;
 }
+
+// ------------------------------------------------------------------------------------------------ the drawer's frame panel
+
+/// The number over a photo (see photoNumberHtml): a template.
+function photoNumberT(n) {
+  const { html } = cardLit();
+  return html`<svg class="photo-num" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><text x="50" y="50" text-anchor="middle" dominant-baseline="central" font-size="40">${n}</text></svg>`;
+}
+
+/// The HDR badge (and the Merge button beside it) on the base frame of a bracket, or nothing: bracketBadge as a template.
+function bracketBadgeT(f) {
+  const { html, nothing } = cardLit();
+  const info = bracketBadgeInfo(f);
+  if (!info) return nothing;
+  const merge = info.mergeable
+    ? html`<button class="bracket-badge merge-open" data-merge-open=${info.id} title=${HDR_WORDS.openTitle}>${HDR_WORDS.open}</button>`
+    : nothing;
+  return html`<button class=${"bracket-badge" + (info.open ? " open" : "")} data-bracket-toggle=${info.id}
+            title=${`HDR bracket: ${info.raws} raws${info.extra ? ` + ${info.extra} finished` : ""}. Click to ${info.open ? "tuck away" : "show"} the other frames.`}>HDR ${info.raws}${info.extra ? `+${info.extra}` : ""}</button>${merge}`;
+}
+
+/// The labels on a frame's tile: DNG and the bracket badge side by side, or nothing.
+function badgeRowT(f) {
+  const { html, nothing } = cardLit();
+  const dng = isDngPath(f.filename || f.path) ? html`<span class="dng-badge" title="Adobe DNG file">DNG</span>` : nothing;
+  const hdr = bracketBadgeT(f);
+  return dng === nothing && hdr === nothing ? nothing : html`<span class="badge-row">${dng}${hdr}</span>`;
+}
+
+/// One frame's tile in the drawer: what the figure in framePanel draws. Its class is not bound (code adds selected, focus, pick, reject);
+/// the bracket-member class is set by markBracketMembers after the render.
+function figureT(f, i) {
+  const { html, nothing } = cardLit();
+  const b = bracketOf(f);
+  return html`<figure data-path=${f.path} data-file=${f.filename} data-ar="1.5" data-bracket=${b ? b.id : nothing}>
+                 ${photoNumberT(i + 1)}${badgeRowT(f)}
+                 <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(f.path)} draggable="false" data-path=${f.path} alt="">
+                 ${decodeBadgeT(f.path)}${verifyBadgeT(f.path)}
+                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>
+               </figure>`;
+}
+
+/// The drawer's frame panel as a template, its figures kept by file name.
+function framePanelT(g) {
+  const { html, repeat } = cardLit();
+  return html`
+    <div class="frame-panel" data-panel=${g.key}>
+      <div class="frame-grid" data-grid=${g.key}>${repeat(g.frames, (f) => f.filename, figureT)}</div>
+    </div>`;
+}
