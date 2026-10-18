@@ -2827,6 +2827,7 @@ function paintQualityBadges() {
       badge.remove();
     }
   });
+  if (typeof paintInfoQuality === "function") paintInfoQuality(); // the Info card's Quality row follows the scores
 }
 
 // Best-of-stack ranking (docs/design/best-of-stack.md). Order a stack's frames

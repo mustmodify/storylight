@@ -13225,6 +13225,31 @@
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Info card says why a photo's quality is below a clean 4 (the same words as the badge's tooltip) ---
+    try {
+      const savedCtx = developContext;
+      const savedQ = { ...qualityScores };
+      try {
+        developContext = { collection: { name: "Shoot", path: "E:/Photography/Shoot" }, key: "k", title: "t", frames: [{ path: "E:/iq/a.cr3", filename: "a.cr3" }], index: 0 };
+        setQuality({ "a.cr3": { score: 3.2, rank_score: 3.2, issues: [{ kind: "soft", score: 3.2, detail: "slightly soft" }] } });
+        renderInfoCard(developContext);
+        const row = $("info-quality-row"), v = $("info-quality");
+        ok("a photo with an issue shows it in the Info card, with its score", !row.hidden && /slightly soft/.test(v.textContent) && /3\.2\/4/.test(v.textContent), v.textContent);
+        setQuality({ "a.cr3": { score: 4, rank_score: 4, issues: [] } });
+        paintQualityBadges();
+        ok("...and the row follows when the scores change: a clean photo has none", $("info-quality-row").hidden);
+        setQuality({});
+        paintQualityBadges();
+        ok("...and a photo not measured has none", $("info-quality-row").hidden);
+      } finally {
+        setQuality(savedQ);
+        developContext = savedCtx;
+        renderInfoCard(savedCtx);
+      }
+    } catch (e) {
+      results.push({ name: "info quality (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- /numbers: each photo's place in its stack, big and faded over it, taking no clicks ---
     try {
       const g = { key: "num", uuid: "u-num", count: 4, seed: 1, start: 0, end: 0, is_stack: true, frames: ["w", "x", "y", "z"].map((n) => ({ filename: `${n}.cr3`, path: `E:/num/${n}.cr3`, captured: "10:00" })) };
