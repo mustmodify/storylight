@@ -69,6 +69,7 @@ pub(crate) fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Action,
         total: 0,
+        writes_disk: true,
     };
     crate::tasks::run_registered(
         &spec,

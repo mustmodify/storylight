@@ -456,6 +456,7 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
             total: distinct,
+            writes_disk: false,
         };
         let task = crate::tasks::spawn_job_task(spec, move |task| {
             let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;

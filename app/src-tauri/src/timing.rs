@@ -550,6 +550,7 @@ fn timing_job(kind: &'static str, label: &str) -> crate::tasks::Spec {
         resource: crate::tasks::Resource::Io,
         class: crate::tasks::Class::Action,
         total: 1,
+        writes_disk: false,
     }
 }
 

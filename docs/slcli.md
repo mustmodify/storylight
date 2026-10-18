@@ -5,7 +5,7 @@ core crates, so anything it does the app can do later, and vice versa.
 
 - **Binary:** `C:\Users\jw\storylight\target\debug\slcli.exe`
 - **Source:** `crates/cli/src/main.rs`
-- **Build:** `cargo build -p storylight-cli` (from the repo root; add `--release` for speed)
+- **Build:** through the build script under a build lease (CONTRIBUTING sections 0 to 2; `-j 2` is set in `.cargo/config.toml`), package `storylight-cli`; add `--release` for speed
 
 Requires the Rust toolchain (`~/.cargo/bin` on PATH). No GPU needed — `slcli` is
 pure CPU and does not touch the wgpu pipeline.

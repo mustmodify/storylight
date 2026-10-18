@@ -932,6 +932,13 @@ of here — this list is what's built but incomplete or approximate.
   machine, but haven't seen real-world mileage. The LR-import interop test
   (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
   against a real LR install yet.
+- **The display is plain SDR sRGB.** The viewport takes the first non-sRGB
+  swapchain format with no HDR colour space, nothing reads the monitor's ICC
+  profile, and there is no 10-bit or HDR output. The demosaic works in linear
+  sRGB, so wide-gamut camera colour outside sRGB can clip. Display fidelity is
+  the argument for the hybrid architecture, so where HDR, 10-bit and monitor
+  profiles sit in the roadmap is JW's call (suggested: schedule with the HDR
+  merge).
 - **Demosaic is simple**: the whole image is a 2×2 quad collapse at half
   resolution (~950 ms CPU → a few ms GPU); zoomed in, the visible area is
   demosaiced at full resolution with the setting's method: Malvar-He-Cutler,

@@ -33,8 +33,8 @@ unusable, and an action is never implemented by waiting on one.
 Storylight is a **hybrid desktop app**: a Rust core doing all the image and
 catalog work, in one process with a WebView2 UI, **plus a native GPU viewport**
 for the one rectangle that shows the photo. The web UI is where configurability
-and iteration speed live; the native DirectX surface is where colour fidelity
-and latency live. The seam between them — a native child window composited
+and iteration speed live; the native DirectX surface is where latency lives and where colour fidelity
+is meant to live (the goal: today it is a plain SDR sRGB surface, with no monitor profile and no 10-bit or HDR output). The seam between them — a native child window composited
 inside the webview — is the hardest and most important piece of the shell, and
 it is proven working (a slider-drag render ~3 ms vs a 50 ms budget). The reasoning
 behind choosing this over a pure browser app or a pure native app is in
@@ -189,14 +189,15 @@ The old JSON ledger migrates automatically on first run.
   data-safety discipline; two-pass similarity grouping (tuned against a real
   shoot); the sharpness metric (validated against hand-labelled frames); the
   background-work model (isolated index pool, live partial grouping, task
-  registry + Tasks button — @docs/async.md); the catalog's crash-safety paths
-  (migration retry, corruption rebuild, a `catch_unwind` boundary around every
-  third-party raw/thumbnail decode, since `rawler` can *panic*, not return
-  `Err`, on an unusual real file) — all verified against real
-  user data, not just tests, after a real incident (@docs/concerns.md).
+  registry + Tasks button — @docs/async.md); and the `catch_unwind` boundary
+  around every third-party raw/thumbnail decode, since `rawler` can *panic*, not
+  return `Err`, on an unusual real file (an in-camera HDR-merged DNG did).
+  The catalog's migration retry and corruption rebuild are NOT in this list:
+  they work in tests and on this machine, and have no real-world mileage yet
+  (below, and @docs/app.md "Known gaps").
 - **Scaffolding / placeholder:** the demosaic is a WGSL compute pass, simple-quad
   at half resolution for the whole image and Malvar-He-Cutler at full
-  resolution for a zoomed-in view (RCD-grade interpolation is ahead); the catalog is new and lightly travelled; Texture/Clarity/Dehaze
+  resolution for a zoomed-in view (RCD-grade interpolation is ahead); the catalog is new and lightly travelled (its migration retry and corruption rebuild work in tests and on the dev machine, not yet in the field); Texture/Clarity/Dehaze
   work now (a real GPU blur pyramid, not faked) but are approximations of
   their reference algorithms (local-contrast ratio instead of a true Local
   Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp

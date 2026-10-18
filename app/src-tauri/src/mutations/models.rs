@@ -123,6 +123,7 @@ pub fn download(c: &Ctx) -> Result<Run, String> {
         resource: tasks::Resource::Io,
         class: tasks::Class::Action,
         total: total_kb,
+        writes_disk: false,
     };
     let task = tasks::spawn_job_task(spec, move |task| {
         let cancel = storylight_pipeline::CancelFlag::default();

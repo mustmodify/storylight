@@ -13,6 +13,14 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **Awaiting JW (2026-10-11, audit ARC-18, #441): what protects catalog-only user judgment?**
+  Flags and edits mirror to XMP sidecars; stack membership, kept stacks, stack names, grid order
+  and the undo history live only in the catalog, so a corrupt catalog with no usable backup loses
+  them (data.md, "Invariants", now says so). Options: (a) narrow the invariant and rely on the
+  rotating backups (what it is today); (b) also mirror stack identity, position and name outside
+  the database, for example in the `storylight:` XMP namespace. AI recommendation: (a) now, (b) if
+  backups ever prove thin. Reverse: either way is a doc edit plus, for (b), a sidecar writer.
+
 - **The HDR merge as a task (4b), its history entry and its names** (Dev-3, 2026-09-13, #588 WP4;
   the Tech Lead's rulings of the same day). The Merge HDR button sends the command `hdr.merge.run`,
   which answers `{ task }` at once; the merge runs as that task (an Action, on the blocking pool; one
@@ -312,10 +320,15 @@ This is a queue, not a log.
   a ramp on the free share, 3% to 15%, and one on the free GiB, 10 to 100), and the
   stop is the red band, below 0.7 of 4: free space under about 5% AND under about
   26 GiB, whichever is more generous (3% and 10 GiB is where the score reaches 0,
-  not where the stop begins). It holds every disk and catalog-write chore, and
+  not where the stop begins). It holds every chore that writes the catalog or the disk's
+  caches, and
   clears only when the score is back at 1.0 (`DISK_FULL_CLEARS_AT`, tasks.rs): about 6%
   or 32 GiB free. The numbers follow `score_storage`, so they move when its knees are
-  refit. Built by mcp-lhf.
+  refit. Built by mcp-lhf. **Which chores (Tech Lead ruling, 2026-10-11, #382):** the ones whose spec says
+  `writes_disk` (grouping, the raw check, EXIF, the tags index, the library walk, drawing pictures,
+  and the work queue's per-photo passes). The flag is on the task, not a second resource: the disk's
+  busyness is another thing from its being full. A held chore is counted as a catalog-write waiter,
+  which is what raises the banner; an action is never held (import on a full disk is #424).
   **mcp-lhf's choice:** the disk message appears as soon as disk work is
   waiting, not after 15 minutes like the other message, because a full disk
   won't recover by waiting. Reverse: in `RedClock::notice` (tasks.rs), require
@@ -407,7 +420,8 @@ This is a queue, not a log.
   into `get_sheet` as a `crop` argument (mcp.rs + tools.json), or switch the
   source to a raw decode in `preview_crop_jpeg` (crates/ingest).
 - **Image-decoding MCP tools run one at a time across all Claude sessions**
-  (get_sheet, get_crop, rank_stack, get_frame_metrics, render_frames).
+  (sheet_get, crop_get, stack_rank_get, frame_metrics_get, frame_analysis_get, frame_render,
+  histogram_get and the eyedropper and hue reads; the list is `is_heavy` in mcp.rs).
   Catalog-only tools stay concurrent. Why: since the pipe now serves several
   sessions at once (bc8b676), two sessions decoding full-size frames together
   would crowd your machine (principle 2). Before the multi-client fix they were

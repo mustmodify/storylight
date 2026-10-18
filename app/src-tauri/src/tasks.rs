@@ -295,6 +295,10 @@ pub struct Spec {
     pub class: Class,
     /// Progress denominator, or 0 when there isn't a meaningful one.
     pub total: usize,
+    /// The work writes the catalog or the disk's caches (thumbnails, records). A chore that does is held while the disk is nearly full,
+    /// whatever its own resource's band says, and counts as a disk waiter so the banner says so (#382; JW: "a full disk stops tasks").
+    /// An action is never held.
+    pub writes_disk: bool,
 }
 
 /// A registered, running task. Holds the guarantee that a terminal outcome is
@@ -568,6 +572,23 @@ const DISK_FULL_CLEARS_AT: f32 = 1.0;
 
 static RED_CLOCK: Mutex<RedClock> = Mutex::new(RedClock { since: [None; 4], disk_full: false });
 
+/// The disk is nearly full, as the last sample left [`RedClock`]: what holds a chore with `writes_disk`.
+static DISK_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the disk is nearly full now (the storage score went red and has not climbed back to [`DISK_FULL_CLEARS_AT`]).
+pub fn disk_full() -> bool {
+    DISK_FULL.load(Relaxed)
+}
+
+/// Take one health sample into the red clocks and the disk-full state. The health monitor calls this first in each sample, so the
+/// work queue and the chores read the same answer the banner is about to give.
+pub fn observe_health(health: &Health) {
+    if let Ok(mut clock) = RED_CLOCK.lock() {
+        clock.observe(health, Instant::now());
+        DISK_FULL.store(clock.disk_full, Relaxed);
+    }
+}
+
 /// Called by the health monitor on every sample (`health.rs`): advances the
 /// per-resource red clocks and answers "should the UI show the on-hold banner
 /// right now, and why?". Rides the existing `health://tick` payload as
@@ -592,12 +613,21 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// [`RED_NOTICE_AFTER`] while a chore waits, the UI shows a banner saying so
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
-fn throttle_for_job(resource: Resource, class: Class, task: u64) {
-    throttle_with(resource, class, task, &|| match crate::health::latest() {
-        Some(h) => h.score_for(resource).band(),
-        // No sample yet (startup) — don't throttle on missing data (review O5).
-        None => Band::Unknown,
-    }, THROTTLE_STEP, THROTTLE_TRICKLE);
+fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bool) {
+    throttle_with(
+        resource,
+        class,
+        task,
+        writes_disk,
+        &disk_full,
+        &|| match crate::health::latest() {
+            Some(h) => h.score_for(resource).band(),
+            // No sample yet (startup) — don't throttle on missing data (review O5).
+            None => Band::Unknown,
+        },
+        THROTTLE_STEP,
+        THROTTLE_TRICKLE,
+    );
 }
 
 /// The same throttle, **per item**: call it before each frame of a long chore
@@ -608,8 +638,11 @@ fn throttle_for_job(resource: Resource, class: Class, task: u64) {
 /// appears. Runs on the pass's own worker thread (it sleeps): safe on the chore
 /// pool, whose threads nothing else waits on, and not on a pool a grouping scan
 /// shares.
-pub fn throttle_for_item(resource: Resource, task: u64) {
-    throttle_for_job(resource, Class::Chore, task);
+///
+/// `writes_disk`: the pass writes the catalog or the caches item by item, so a disk that fills while it runs holds it at its next item
+/// (#382); a pass that only reads passes `false`.
+pub fn throttle_for_item(resource: Resource, task: u64, writes_disk: bool) {
+    throttle_for_job(resource, Class::Chore, task, writes_disk);
 }
 
 /// The health band `resource` is in now; `Unknown` before the first sample.
@@ -672,23 +705,41 @@ const THROTTLE_TRICKLE: Duration = Duration::from_millis(200);
 
 /// [`throttle_for_job`] with the health band and the two sleeps passed in, so a
 /// test can drive it with a band it controls.
-fn throttle_with(resource: Resource, class: Class, task: u64, band_now: &dyn Fn() -> Band, step: Duration, trickle: Duration) {
+#[allow(clippy::too_many_arguments)]
+fn throttle_with(
+    resource: Resource,
+    class: Class,
+    task: u64,
+    writes_disk: bool,
+    disk_full_now: &dyn Fn() -> bool,
+    band_now: &dyn Fn() -> Band,
+    step: Duration,
+    trickle: Duration,
+) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
     }
     let start = Instant::now();
-    let mut waiter: Option<RedWaiter> = None;
+    // The waiter and the resource it is counted on: a chore held for a full disk is a catalog-write waiter, which is what the banner
+    // looks for (#382), whatever resource the chore itself leans on.
+    let mut waiter: Option<(RedWaiter, Resource)> = None;
     loop {
         let band = band_now();
-        match throttle_strategy(band) {
+        let held_for_disk = writes_disk && disk_full_now();
+        let strategy = if held_for_disk { ThrottleStrategy::Wait } else { throttle_strategy(band) };
+        match strategy {
             ThrottleStrategy::Wait => {
-                if waiter.is_none() {
-                    waiter = Some(RedWaiter::new(resource));
+                let counted_on = if held_for_disk { Resource::CatalogWrite } else { resource };
+                if waiter.as_ref().map(|w| w.1) != Some(counted_on) {
+                    let first = waiter.is_none();
+                    waiter = Some((RedWaiter::new(counted_on), counted_on));
                     set_waiting(task, true);
-                    crate::bus_bridge::publish(
-                        "job.throttle.waiting",
-                        serde_json::json!({ "resource": resource, "band": "red" }),
-                    );
+                    if first {
+                        crate::bus_bridge::publish(
+                            "job.throttle.waiting",
+                            serde_json::json!({ "resource": counted_on, "band": "red" }),
+                        );
+                    }
                 }
                 std::thread::sleep(step);
                 // Re-check: capacity may have returned.
@@ -807,7 +858,7 @@ where
     T: Send + 'static,
     N: FnOnce(&T) -> String,
 {
-    let (resource, class) = (spec.resource, spec.class);
+    let (resource, class, writes_disk) = (spec.resource, spec.class, spec.writes_disk);
     let active = Active::start(&spec);
     let task = active.id();
     // Move `active` into the worker so that a panic there drops it mid-unwind and
@@ -816,7 +867,7 @@ where
         // The throttle runs on the blocking thread (it may sleep), not the
         // async runtime. The task is already registered above; while the throttle
         // holds it at red it is marked `waiting`, so the panel says so.
-        throttle_for_job(resource, class, task);
+        throttle_for_job(resource, class, task, writes_disk);
         // A panic in the work is an error that says what panicked (#760: "panicked" alone hid why every model download failed)
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))).unwrap_or_else(|p| Err(panicked(&spec.label, &*p)));
         (active, r)
@@ -909,12 +960,12 @@ pub fn spawn_job_task<F>(spec: Spec, f: F) -> u64
 where
     F: FnOnce(u64) -> anyhow::Result<String> + Send + 'static,
 {
-    let (resource, class) = (spec.resource, spec.class);
+    let (resource, class, writes_disk) = (spec.resource, spec.class, spec.writes_disk);
     let active = Active::start(&spec);
     let task = active.id();
     let label = spec.label.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        throttle_for_job(resource, class, task);
+        throttle_for_job(resource, class, task, writes_disk);
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))) {
             Ok(Ok(detail)) => active.finish(&detail),
             Ok(Err(e)) if e.downcast_ref::<storylight_pipeline::Cancelled>().is_some() => active.fail("cancelled"),
@@ -945,8 +996,8 @@ mod cancel_tests {
     /// The panel offers Cancel on a task that registered a flag (#588 4b), and on no other.
     #[test]
     fn a_task_with_a_flag_is_listed_as_cancellable_and_a_plain_one_is_not() {
-        let plain = start(&Spec { kind: "test", label: "plain".into(), resource: Resource::Io, class: Class::Action, total: 0 });
-        let stoppable = start(&Spec { kind: "test", label: "stoppable".into(), resource: Resource::Io, class: Class::Action, total: 0 });
+        let plain = start(&Spec { kind: "test", label: "plain".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, });
+        let stoppable = start(&Spec { kind: "test", label: "stoppable".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, });
         register_cancel(stoppable, storylight_pipeline::CancelFlag::default());
         let flag_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| t.cancellable);
         assert_eq!((flag_of(plain), flag_of(stoppable)), (Some(false), Some(true)));
@@ -962,7 +1013,7 @@ mod cancel_tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
-        let spec = Spec { kind: "test", label: "t".into(), resource: Resource::Io, class: Class::Action, total: 0 };
+        let spec = Spec { kind: "test", label: "t".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, };
         let (mine, users) = (start(&spec), start(&spec));
         let (flag_mine, flag_users) = (storylight_pipeline::CancelFlag::default(), storylight_pipeline::CancelFlag::default());
         register_cancel(mine, flag_mine.clone());
@@ -987,7 +1038,7 @@ mod cancel_tests {
     /// an unknown id is `false`, and a task that ended is forgotten.
     #[test]
     fn cancel_sets_a_registered_flag_and_a_finished_task_is_forgotten() {
-        let id = start(&Spec { kind: "test", label: "cancellable".into(), resource: Resource::Io, class: Class::Action, total: 0 });
+        let id = start(&Spec { kind: "test", label: "cancellable".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, });
         let flag = storylight_pipeline::CancelFlag::default();
         register_cancel(id, flag.clone());
         assert!(!cancel(id + 1_000_000), "an id nobody registered");
@@ -1005,7 +1056,7 @@ mod cancel_tests {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let (id_tx, id_rx) = std::sync::mpsc::channel::<u64>();
         let id = spawn_job_task(
-            Spec { kind: "test", label: "spawned".into(), resource: Resource::Io, class: Class::Action, total: 0 },
+            Spec { kind: "test", label: "spawned".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, },
             move |task| {
                 let flag = storylight_pipeline::CancelFlag::default();
                 register_cancel(task, flag.clone());
@@ -1059,7 +1110,7 @@ mod throttle_tests {
         let worker = std::thread::spawn(move || {
             let now = || if b.load(Relaxed) == RED { Band::Red } else { Band::Green };
             for _ in 0..6 {
-                throttle_with(Resource::Io, Class::Chore, u64::MAX, &now, Duration::from_millis(5), Duration::from_millis(1));
+                throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1));
                 n.fetch_add(1, Relaxed);
                 std::thread::sleep(Duration::from_millis(10)); // the item's work
             }
@@ -1082,7 +1133,7 @@ mod throttle_tests {
         assert_eq!(items.load(Relaxed), parked_at, "no item starts while the band is red");
         // An action is never held.
         let t = Instant::now();
-        throttle_with(Resource::Io, Class::Action, u64::MAX, &|| Band::Red, Duration::from_millis(5), Duration::from_millis(1));
+        throttle_with(Resource::Io, Class::Action, u64::MAX, true, &|| true, &|| Band::Red, Duration::from_millis(5), Duration::from_millis(1));
         assert!(t.elapsed() < Duration::from_millis(100));
         // Green again: the rest of the items run.
         band.store(GREEN, Relaxed);
@@ -1240,6 +1291,119 @@ mod throttle_tests {
         assert_eq!(clock.notice(io, t0 + MIN), None);
     }
 
+    /// #382 (Tech Lead's ruling): a chore that writes the disk is held while the disk is nearly full, whatever its own resource's band says, and
+    /// counts as a catalog-write waiter, so the banner says "disk"; a chore that does not write is not held; and a disk that is only low
+    /// on space (orange) is not "full", so it holds nothing. An action is never held.
+    #[test]
+    fn a_writing_chore_is_held_on_a_full_disk_and_counted_so_the_banner_says_so() {
+        use std::sync::atomic::AtomicBool;
+        let _only_one = RED_WAITERS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let waiters = || RED_WAITERS[slot(Resource::CatalogWrite)].load(Relaxed);
+        let at_start = waiters();
+        let step = Duration::from_millis(5);
+        let trickle = Duration::from_millis(1);
+        let run = |writes: bool, class: Class, full: &dyn Fn() -> bool| throttle_with(Resource::IndexCpu, class, u64::MAX, writes, full, &|| Band::Green, step, trickle);
+
+        // The disk is not full: a writing chore, a plain chore and an action all pass at once, with the processor green.
+        let t = Instant::now();
+        run(true, Class::Chore, &|| false);
+        run(false, Class::Chore, &|| false);
+        assert!(t.elapsed() < Duration::from_millis(200) && waiters() == at_start, "nothing is held while the disk is not full");
+
+        // The disk is full: a chore that does not write, and an action, still pass.
+        run(false, Class::Chore, &|| true);
+        run(true, Class::Action, &|| true);
+        assert_eq!(waiters(), at_start, "a chore that writes nothing, and an action, are not held on a full disk");
+
+        // A writing chore is held, counted as a catalog-write waiter, until space is freed.
+        let full = std::sync::Arc::new(AtomicBool::new(true));
+        let f = full.clone();
+        let worker = std::thread::spawn(move || throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, true, &|| f.load(Relaxed), &|| Band::Green, step, trickle));
+        let t = Instant::now();
+        while waiters() == at_start && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(waiters(), at_start + 1, "held for the full disk, and counted where the banner looks");
+        assert!(!worker.is_finished(), "still waiting while the disk is full");
+        // ...which is what makes the banner say "disk"
+        let mut clock = RedClock::default();
+        let mut sample = health(4.0, 4.0);
+        sample.storage = metric("storage", 0.2);
+        clock.observe(&sample, Instant::now());
+        let mut counted = [0; 4];
+        counted[slot(Resource::CatalogWrite)] = waiters();
+        assert_eq!(clock.notice(counted, Instant::now()), Some(RedNotice::DiskFull));
+        full.store(false, Relaxed);
+        worker.join().unwrap();
+        assert_eq!(waiters(), at_start, "space freed: it runs, and is no longer a waiter");
+    }
+
+    /// #382 (Code Reviewer, 1335): a writing pass that was running when the disk went full holds at its next item, and goes on when space
+    /// returns; the same pass flagged as only reading does not stop.
+    #[test]
+    fn a_writing_pass_running_when_the_disk_goes_full_holds_at_its_next_item() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let _only_one = RED_WAITERS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let waiters = || RED_WAITERS[slot(Resource::CatalogWrite)].load(Relaxed);
+        let at_start = waiters();
+        let full = std::sync::Arc::new(AtomicBool::new(false));
+        let items = std::sync::Arc::new(AtomicUsize::new(0));
+        let pass = |writes: bool| {
+            let (f, n) = (full.clone(), items.clone());
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1));
+                    n.fetch_add(1, Relaxed);
+                    std::thread::sleep(Duration::from_millis(10)); // the item's work
+                }
+            })
+        };
+        let wait_until = |f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(f(), "timed out");
+        };
+        // a pass that only reads is not stopped by a full disk
+        full.store(true, Relaxed);
+        pass(false).join().unwrap();
+        assert_eq!(items.load(Relaxed), 8, "a reading pass ran to the end on a full disk");
+        // a writing pass: admitted with room, stops at its next item when the disk fills
+        items.store(0, Relaxed);
+        full.store(false, Relaxed);
+        let worker = pass(true);
+        wait_until(&|| items.load(Relaxed) >= 3);
+        full.store(true, Relaxed);
+        wait_until(&|| waiters() == at_start + 1);
+        std::thread::sleep(Duration::from_millis(60)); // let any item already past the check finish
+        let parked_at = items.load(Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(items.load(Relaxed), parked_at, "no new item starts while the disk is full");
+        assert!(parked_at < 8 && !worker.is_finished(), "it stopped part-way ({parked_at} of 8)");
+        full.store(false, Relaxed);
+        worker.join().unwrap();
+        assert_eq!(items.load(Relaxed), 8, "space returned: it went on to the end");
+        assert_eq!(waiters(), at_start, "and is no longer a waiter");
+    }
+
+    /// #382: the full-disk state follows the storage score only. A disk that is low on space (orange) or busy is not "full".
+    #[test]
+    fn only_a_red_storage_score_makes_the_disk_full() {
+        let t0 = Instant::now();
+        let mut clock = RedClock::default();
+        for points in [4.0f32, 2.5, 1.5, 0.9] {
+            let mut h = health(4.0, 4.0);
+            h.storage = metric("storage", points);
+            clock.observe(&h, t0);
+            assert!(!clock.disk_full, "storage at {points} is not a full disk");
+        }
+        let mut h = health(4.0, 4.0);
+        h.storage = metric("storage", 0.2);
+        clock.observe(&h, t0);
+        assert!(clock.disk_full, "a red storage score is");
+    }
+
     #[test]
     fn a_disk_hovering_at_the_red_line_does_not_flicker_the_notice() {
         let t0 = Instant::now();
@@ -1302,6 +1466,7 @@ mod progress_tests {
             resource: Resource::Io,
             class: Class::Chore,
             total: 10,
+            writes_disk: false,
         });
         let id = task.id();
         for done in [1, 2, 2, 3, 5, 9, 10] {
@@ -1325,7 +1490,7 @@ mod progress_tests {
     /// MSG-26: a task whose work panics is recorded as panicked, not as cancelled.
     #[test]
     fn a_task_that_panics_is_recorded_as_panicked_not_cancelled() {
-        let spec = |label: &str| Spec { kind: "test", label: label.into(), resource: Resource::Io, class: Class::Chore, total: 0 };
+        let spec = |label: &str| Spec { kind: "test", label: label.into(), resource: Resource::Io, class: Class::Chore, total: 0, writes_disk: false, };
         let panicking = Active::start(&spec("panics"));
         let id = panicking.id();
         let _quiet = storylight_ingest::PanicQuiet::new();
@@ -1346,7 +1511,7 @@ mod progress_tests {
     /// detail.
     #[test]
     fn a_registered_run_shows_in_the_task_list_while_it_runs_and_records_how_it_ended() {
-        let spec = Spec { kind: "grouping", label: "Re-grouping a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0 };
+        let spec = Spec { kind: "grouping", label: "Re-grouping a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0, writes_disk: true, };
         let state_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail));
         let mut seen = None;
         let r = run_registered(&spec, |id| {
@@ -1368,7 +1533,7 @@ mod progress_tests {
     /// #760: a job that panics fails its task with the panic's message (and logs it), not with a bare "panicked".
     #[test]
     fn a_job_task_that_panics_says_what_panicked() {
-        let spec = Spec { kind: "test", label: "a job that blows up".into(), resource: Resource::Io, class: Class::Action, total: 0 };
+        let spec = Spec { kind: "test", label: "a job that blows up".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, };
         let _quiet = storylight_ingest::PanicQuiet::new();
         let id = spawn_job_task(spec, |_| -> anyhow::Result<String> { panic!("the TLS provider is not there") });
         let mut detail = String::new();
@@ -1390,6 +1555,7 @@ mod progress_tests {
             resource: Resource::Io,
             class: Class::Chore,
             total: 0,
+            writes_disk: false,
         });
         let id = task.id();
         let total_of = || list().into_iter().find(|t| t.id == id).map(|t| t.total);

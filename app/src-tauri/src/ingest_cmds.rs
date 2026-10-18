@@ -474,6 +474,7 @@ async fn run_import(
             // red like a chore. It slows down instead (pace, below). JW 2026-08-23.
             class: crate::tasks::Class::Action,
             total: total_shots,
+            writes_disk: false,
         },
         move |task| {
             // The job ends once the files are copied and checked; the verify of
@@ -687,6 +688,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
                 resource: crate::tasks::Resource::Io,
                 class: crate::tasks::Class::Chore,
                 total,
+                writes_disk: false,
             },
             move |task| {
                 // The health throttle runs ahead of each file (#381), progress after.
@@ -697,7 +699,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
                     },
                     |i| {
                         crate::tasks::progress(task, i);
-                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task);
+                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, false); // verify only reads
                     },
                 );
                 crate::tasks::progress(task, total);
@@ -808,6 +810,7 @@ pub async fn ingest_delete_from_card(
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total,
+            writes_disk: false,
         },
         move || {
             // The card this event was imported from, found by the volume id in
@@ -1445,6 +1448,7 @@ mod prepare_tests {
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total: 3,
+            writes_disk: false,
         };
         let active = crate::tasks::Active::start(&spec);
         let id = active.id();

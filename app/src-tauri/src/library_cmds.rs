@@ -770,6 +770,7 @@ pub async fn library_scan_progress(
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Chore,
         total,
+        writes_disk: true,
     });
     // The concurrent ticker thread (below) only needs the id to report progress;
     // the handle stays here so its finish/fail — or its Drop, if this scan panics
@@ -1099,6 +1100,7 @@ pub async fn library_brackets(
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total: 0,
+            writes_disk: false,
         },
         move || brackets_of(&catalog, &dir),
     )
@@ -1157,6 +1159,7 @@ pub async fn library_search(
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total: 0,
+            writes_disk: false,
         },
         move || catalog.search(&text, limit.min(50)),
     )
@@ -1520,6 +1523,7 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                 resource: crate::tasks::Resource::IndexCpu,
                 class: crate::tasks::Class::Chore,
                 total: 0,
+                writes_disk: true,
             },
             move || {
                 let ev: std::collections::HashMap<String, f64> = catalog
@@ -1649,6 +1653,7 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
             resource: crate::tasks::Resource::IndexCpu,
             class: crate::tasks::Class::Chore,
             total: 0,
+            writes_disk: true,
         },
         move |task| {
             // Decide by the stored dimensions (v12), not exif: images indexed before
@@ -1826,6 +1831,7 @@ pub fn start_walk(cat: std::sync::Arc<storylight_catalog::Catalog>, root: String
         resource: crate::tasks::Resource::Io,
         class: crate::tasks::Class::Chore,
         total: 0,
+        writes_disk: true,
     };
     crate::tasks::spawn_job_task(spec, move |task| {
         let cancel = storylight_pipeline::CancelFlag::default();
@@ -1879,6 +1885,7 @@ pub(crate) async fn move_in_turn(
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total,
+            writes_disk: false,
         },
         move || {
             let _turn = turn; // released when the move ends: success, error or panic
@@ -3263,13 +3270,16 @@ mod walk_tests {
             v.sort();
             v
         };
+        // Until the rows are what is expected, not until there are three: the walk adds a collection and marks it walked in two statements,
+        // and the last row can be read between them.
+        let expected = vec![("Birds".to_string(), true), ("Safari".to_string(), true), ("Trips".to_string(), false)];
         let start = std::time::Instant::now();
-        while rows().len() < 3 && start.elapsed() < std::time::Duration::from_secs(10) {
+        while rows() != expected && start.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(
             rows(),
-            vec![("Birds".to_string(), true), ("Safari".to_string(), true), ("Trips".to_string(), false)],
+            expected,
             "the folder itself is the user's own add; the folders below it are walked; _exports is skipped"
         );
         let _ = std::fs::remove_dir_all(&root);

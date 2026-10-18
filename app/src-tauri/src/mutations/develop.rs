@@ -3,7 +3,8 @@
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
 //! (this absorbs TODO #81). The UI still saves live during a drag with the
-//! debounced `develop_save`; at the end of each gesture it sends this request
+//! debounced `develop.edit.set` request on the `ui_writes` lane (not a history step);
+//! at the end of each gesture it sends this request
 //! with the state before and after. The receiver writes the "after" edit and
 //! records **only the settings that gesture changed**. Undo puts back just
 //! those. The check is photo-wide: an undo applies only while the photo's last
