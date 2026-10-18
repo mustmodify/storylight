@@ -4,6 +4,7 @@
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
 pub mod capture;
+pub mod contentkey;
 pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
