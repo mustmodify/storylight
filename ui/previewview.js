@@ -6,8 +6,8 @@
 // right of the stack column, and the photo takes the rest of the width. Always called "preview-view" in
 // names: a bare "preview" is the raw's embedded JPEG and the rendered picture.
 
-// loose-state: preview-view's session { g, path }: view.library.level 3 + photo already say it; the object moves in VS8
-let previewView = null; // { g, path } while it is showing
+// (previewView, { g, path } while preview-view shows, is DERIVED: level 3 of the open stack, on the photo the cursor is on; ui/state/page.js. Open it with
+// library.level.set 3 and library.photo.move; nothing assigns it.)
 
 /// The remembered side/bottom flip of the old dock (#656) is gone with the dock (#705): clear what it left behind.
 try {
@@ -21,6 +21,8 @@ try {
 const PV_DOUBLE_CLICK_MS = 260;
 
 const previewViewIsOpen = () => !!previewView;
+// loose: the path the preview-view pane is showing right now (its picture), so a cursor that moves can tell the pane to follow
+let pvShown = null;
 const previewViewStackId = (g) => g.uuid || g.key;
 
 // The picture pane (#731). JW, 2026-10-11: "we have ALL THIS SPACE on the sides... could we put the info on the
@@ -428,7 +430,7 @@ function previewViewOpen(path, g) {
   if (!previewView) {
     const loupe = document.querySelector(".stack-loupe:not(.leaving)");
     const first = loupe ? frameRects(loupe) : null;
-    previewView = { g, path };
+    SL.dispatch({ type: "library.photo.move", path }); // the photo shown is the cursor's
     SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view open is level 3
     previewViewEl();
     applyBodyClasses();
@@ -465,7 +467,8 @@ function frameNameOf(path) {
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.
 function previewViewShow(path) {
   if (!previewView) return;
-  previewView.path = path;
+  SL.dispatch({ type: "library.photo.move", path });
+  pvShown = path;
   const el = previewViewEl();
   const pic = el.querySelector(".pv-pic");
   pic.classList.remove("shown");
@@ -504,7 +507,7 @@ function previewViewPaintFlag() {
 function previewViewFollow() {
   if (!previewView) return;
   const f = loupeFrames.find((x) => x.filename === focusFile);
-  if (f && f.path !== previewView.path) previewViewShow(f.path);
+  if (f && f.path !== pvShown) previewViewShow(f.path);
 }
 
 /// A plain click on a frame. Opening it moves the drawer, so a first click waits out a possible
@@ -539,9 +542,9 @@ function previewViewClose(quiet) {
   pvFlagMenuClose();
   if (pvCap && pvCap.field) pvCaptionEnd(true);
   const shown = previewView.path;
-  previewView = null;
+  pvShown = null;
+  if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1); preview-view is no longer open
   pvUnwatch();
-  if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1)
   const el = document.getElementById("preview-view");
   if (el) {
     el.hidden = true;

@@ -1375,10 +1375,11 @@
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
 
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
-      const savedPv = previewView;
+      const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
       const pvEl = previewViewEl();
       const pvPic = pvEl.querySelector(".pv-pic");
-      previewView = { g, path: "E:/x/rf-c.cr3" };
+      SL.dispatch({ type: "library.photo.move", path: "E:/x/rf-c.cr3" });
+      SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view is level 3 of the open stack, on the cursor's photo
       pvPic.setAttribute("src", "http://rendered.localhost/?path=E%3A%2Fx%2Frf-c.cr3&px=2560");
       pvPic.classList.add("shown");
       scheduleRenderRefresh("E:/x/rf-c.cr3");
@@ -1394,7 +1395,8 @@
       ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
       pvPic.classList.remove("shown");
       pvPic.removeAttribute("src");
-      previewView = savedPv;
+      SL.dispatch({ type: "library.level.set", level: savedPv.level });
+      SL.dispatch({ type: "library.photo.move", path: savedPv.photo });
 
       // A stack's cover (its top sheet) carries the dot too.
       const card = document.createElement("div");
@@ -5396,22 +5398,27 @@
     const sentOpen = () =>
       window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
     lastOpenStack = "";
-    publishOpenStack([{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }]);
-    publishOpenStack([{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }]); // the same again: nothing new to say
+    const wasOpenG = openLoupeG;
+    openLoupeG = { key: "pub1", frames: [{ filename: "a.cr3", path: "E:/x/a.cr3" }, { filename: "b.cr3", path: "E:/x/b.cr3" }] };
+    publishOpenStack();
+    publishOpenStack(); // the same again: nothing new to say
     const first = sentOpen();
     ok("opening a stack says which frames are open, as the library screen with nothing for the decode list",
       first.length === 1 && JSON.stringify(first[0].open) === '["E:/x/a.cr3","E:/x/b.cr3"]' && first[0].screen === "library" && first[0].current === null,
       JSON.stringify(first));
-    publishOpenStack(null);
+    openLoupeG = null;
+    publishOpenStack();
     const all = sentOpen();
     ok("closing it says none is open", all.length === 2 && all[1].open.length === 0, JSON.stringify(all));
     clearScreen("library");
     try {
-      publishOpenStack([{ path: "E:/x/c.cr3" }]);
+      openLoupeG = { key: "pub2", frames: [{ filename: "c.cr3", path: "E:/x/c.cr3" }] };
+      publishOpenStack();
     } finally {
       setScreen("library");
     }
     ok("...and with the library not showing (Develop) nothing is said: its own position stands", sentOpen().length === 2);
+    openLoupeG = wasOpenG;
     lastOpenStack = "";
   });
 
@@ -10304,13 +10311,13 @@
     // the work queue reads from the same message.
     try {
       const positions = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
-      const saved = { view: activeViewName(), coll: openCollection, frames: loupeFrames, open: openStackFrames, focus: focusFile, last: lastOpenStack, groupings };
+      const saved = { view: activeViewName(), coll: openCollection, frames: loupeFrames, og: openLoupeG, focus: focusFile, last: lastOpenStack, groupings };
       showView("library");
       openCollection = { path: "E:/x", name: "x" };
       const F = (n) => ({ filename: n, path: `E:/x/${n}` });
-      loupeFrames = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
-      openStackFrames = loupeFrames;
+      const listed = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
       groupings = [];
+      openLoupeG = { key: "k-focus", frames: listed };
       lastOpenStack = "";
       focusFile = "b.cr3";
       noteStackFocus();
@@ -10329,12 +10336,13 @@
         JSON.stringify(m));
       ok("...with the open and visible lists the work queue reads", Array.isArray(m.open) && m.open.length === 5 && Array.isArray(m.visible) && m.collection === "E:/x", JSON.stringify(m));
       const n1 = positions().length;
-      publishOpenStack(null);
+      openLoupeG = null;
+      publishOpenStack();
       const closed = positions().slice(n1);
       ok("closing the drawer goes back to the library position", closed.length === 1 && closed[0].screen === "library", JSON.stringify(closed.map((c) => c.screen)));
       focusFile = saved.focus;
       loupeFrames = saved.frames;
-      openStackFrames = saved.open;
+      openLoupeG = saved.og;
       openCollection = saved.coll;
       groupings = saved.groupings;
       lastOpenStack = saved.last;
@@ -12996,6 +13004,7 @@
         window.Bus.timing.on = timingWas;
         ok("an unknown name gives null, and in dev mode a warning that says so", SL.getState().view.library.photo === null && focusFile === null && warned, JSON.stringify([SL.getState().view.library.photo, warned]));
         groupings = groupingsWas;
+        openLoupeG = g; // (the check's own stack is among the stacks again: setting the groupings replaced them)
         focusFile = "a.cr3";
         previewViewOpen("E:/x/b.cr3", g);
         ok("preview-view over it is level 3", level() === 3 && previewViewIsOpen(), String(level()));
@@ -13250,6 +13259,15 @@
         if (n) foundOpen[file] = n;
       }
       ok("no code assigns a field of openCollection (patchOpenCollection does)", Object.keys(foundOpen).length === 0, JSON.stringify(foundOpen));
+      // the open stack is derived and live: the app never assigns it (only the checks, which build stacks outside the scan, do)
+      const foundDerived = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html") continue;
+        const n = (sc.textContent.match(/(^|[^.\w])(openLoupeG|openDrawerGd|openStackFrames|loupeFrames|previewView)\s*=[^=]/gm) || []).length;
+        if (n) foundDerived[file] = n;
+      }
+      ok("no code assigns openLoupeG, openDrawerGd or openStackFrames (the open stack is the store's key, read live)", Object.keys(foundDerived).length === 0, JSON.stringify(foundDerived));
       const was = { ctx: developContext, path: currentDevelopPath, life: { ...SL.getState().view.develop.life } };
       try {
         const frames = [{ path: "E:/c/a.cr3", filename: "a.cr3" }, { path: "E:/c/b.cr3", filename: "b.cr3" }];
@@ -13433,10 +13451,118 @@
       results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- preview-view is level 3 of the open stack on the cursor's photo, derived (VS8 6c) ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/pv/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/pv", name: "pv", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("pv1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        ok("with a stack open at level 2 preview-view is not open", previewView === null && !previewViewIsOpen());
+        SL.dispatch({ type: "library.photo.move", path: "E:/pv/b.cr3" });
+        SL.dispatch({ type: "library.level.set", level: 3 });
+        const pv = previewView;
+        ok("level 3 with a photo is preview-view: the open stack and the cursor's photo", !!pv && pv.g === openLoupeG && pv.path === "E:/pv/b.cr3" && previewView === pv, JSON.stringify(pv && pv.path));
+        SL.dispatch({ type: "library.photo.move", path: "E:/pv/c.cr3" });
+        ok("...the photo follows the cursor, in a new object", previewView.path === "E:/pv/c.cr3" && previewView !== pv);
+        SL.dispatch({ type: "library.level.set", level: 2 });
+        ok("back to level 2 it is closed again", previewView === null);
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "derived preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a photo that arrives in the open stack shows after the settle, at its sorted place, and nothing else moves (VS8 6b) ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const fr = (n, t) => ({ filename: n + ".cr3", path: "E:/ar/" + n + ".cr3", captured: t });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/ar", name: "ar", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [{ key: "ar1", uuid: "u-ar1", count: 3, seed: 1, is_stack: true, frames: [fr("a", "10:01"), fr("b", "10:02"), fr("d", "10:04")] }];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const names = () => displayedStack().frames.map((f) => f.filename);
+        const before = names();
+        const arrived = Object.assign({}, groupings[0], { count: 4, frames: [fr("a", "10:01"), fr("b", "10:02"), fr("c", "10:03"), fr("d", "10:04")] });
+        SL.dispatch({ type: "fact/stack.put", stack: arrived });
+        const unsettled = names();
+        ok("before the settle the newcomer waits and nothing moves", unsettled.join() === before.join(), unsettled.join());
+        settleDrawerOrder();
+        const after = names();
+        const expect = drawerFrames(arrived.frames).map((f) => f.filename);
+        ok("after the settle it is there at the place the sort gives it, the others in the order they had", after.join() === expect.join() && after.filter((n) => n !== "c.cr3").join() === before.join(), after.join());
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: names.length > 1, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/dg/" + n + ".cr3", captured: "10:0" + n.length })) });
+      const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 31, bubbles: true });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/dg", name: "dg", count: 4, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("dg1", ["a", "b", "c"]), mk("dg2", ["x", "y"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        tagGroupingFrames();
+        expandStack(groupings[0], null);
+        const fig = document.querySelector('.stack-loupe figure[data-file="a.cr3"]');
+        fig.setPointerCapture = () => {};
+        fig.releasePointerCapture = () => {};
+        frameSelection = new Set(["a.cr3"]);
+        const n0 = window.__SL_CALLS.length;
+        fig.dispatchEvent(pe("pointerdown", 10, 10));
+        fig.dispatchEvent(pe("pointermove", 400, 400)); // the drag starts here
+        // mid-drag: a fact moves c into the other stack, and a rebuild leaves nothing selected
+        groupings = [mk("dg1", ["a", "b"]), mk("dg2", ["x", "y", "c"])];
+        frameSelection = new Set();
+        const destStack = body.querySelector('.grouping[data-key="dg2"] .stack');
+        ok("(the check is set up: the drag is live, the other stack is on the grid)", !!frameDragLive && !!destStack);
+        if (frameDragLive && destStack) {
+          frameDragLive.target = destStack;
+          const was = window.alert;
+          window.alert = () => {};
+          fig.dispatchEvent(pe("pointerup", 5, 5));
+          await wait(80);
+          window.alert = was;
+          const req = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
+          const images = req ? [...req.args.payload.images].sort().join() : "no stack.set request";
+          ok("the drop moves what was being dragged when the drag began (a), with the other stack's frames as they are now (x, y, c)", images === "a.cr3,c.cr3,x.cr3,y.cr3", images);
+        }
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        frameDragLive = null;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "gesture keeps its captured frames (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 7; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_MAX = 135; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_STATE_MAX = 2; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
@@ -13995,6 +14121,7 @@
           loupe.innerHTML = `<div class="loupe-scroll"></div>`;
           document.body.appendChild(loupe);
           const str = document.createElement("div");
+          const sortWas = sortKeys.stack;
           try {
             str.innerHTML = framePanel(gd);
             const panel = drawerRender(loupe, gd);
@@ -14005,18 +14132,22 @@
             wireFrameFigures(gd, panel);
             const figs = () => new Map([...loupe.querySelectorAll("figure")].map((f) => [f.dataset.file, f]));
             const before = figs();
-            const gd2 = { ...gd, frames: [frames[4], frames[3], frames[2], frames[1], frames[0]] };
-            loupeFrames = gd2.frames;
-            const panel2 = drawerRender(loupe, gd2);
-            wireFrameFigures(gd2, panel2);
+            // a real re-sort: the stack is the open one in the store, and a pick goes first under the flag sort; the drawer draws the live order
+            openLoupeG = gd;
+            expandedBrackets.add("x"); // the bracket's other frames are shown (they are tucked behind the base otherwise)
+            sortKeys.stack = "flag";
+            flagMap["e:/dt/e.dng"] = 1;
+            settleDrawerOrder(); // the sort is applied when the drawer is sorted again, not on every flag
+            const panel2 = drawerRender(loupe, displayedStack());
+            wireFrameFigures(displayedStack(), panel2);
             const after = figs();
             ok("a re-sort keeps the same panel and the same figure elements", panel2 === panel && [...before.keys()].every((k) => after.get(k) === before.get(k)));
-            ok("...in the new order, renumbered", [...loupe.querySelectorAll("figure")].map((f) => f.dataset.file).join() === "e.dng,d.cr3,c.cr3,b.cr3,a.cr3" && [...loupe.querySelectorAll("figure .photo-num text")].map((t) => t.textContent).join() === "1,2,3,4,5");
+            ok("...in the new order, renumbered", [...loupe.querySelectorAll("figure")].map((f) => f.dataset.file).join() === "e.dng,a.cr3,b.cr3,c.cr3,d.cr3" && [...loupe.querySelectorAll("figure .photo-num text")].map((t) => t.textContent).join() === "1,2,3,4,5");
             frameSelection = new Set(); frameAnchor = "e.dng";
             const shiftClick = new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true });
             const savedPV = previewViewClick;
             try { after.get("c.cr3").dispatchEvent(shiftClick); } finally { /* nothing to restore */ }
-            ok("a handler wired before the re-sort ranges over the order NOW shown (shift-click e..c = 3 frames)", frameSelection.size === 3 && frameSelection.has("d.cr3"), [...frameSelection].join());
+            ok("a handler wired before the re-sort ranges over the order NOW shown (shift-click e..c = 4 frames: e, a, b, c)", frameSelection.size === 4 && frameSelection.has("a.cr3") && !frameSelection.has("d.cr3"), [...frameSelection].join());
             {
               // the figure's state classes are the template's: after a selection and a flag change a figure's classes equal what the store says,
               // and a class somebody else added (winnow's) is left alone
@@ -14046,6 +14177,9 @@
             ok("a bracket's members keep their class through the re-sort", after.get("b.cr3").classList.contains("bracket-member") && !after.get("a.cr3").classList.contains("bracket-member"));
           } finally {
             frameSelection = new Set(); frameAnchor = null;
+            delete flagMap["e:/dt/e.dng"];
+            expandedBrackets.delete("x");
+            sortKeys.stack = sortWas;
             loupe.remove();
           }
         } finally {

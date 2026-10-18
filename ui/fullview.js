@@ -531,7 +531,7 @@ function fullViewClose(focus = true) {
   // Back to preview-view on the photo full-view ended on (#743)
   if (toPreview) {
     const path = frames[index].path;
-    if (previewView && previewView.path !== path) previewViewShow(path);
+    if (previewView && pvShown !== path) previewViewShow(path);
     const fig = frameFigureOf(path);
     if (fig) scrollFrameNear(fig);
   }

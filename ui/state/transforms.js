@@ -27,6 +27,7 @@
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
+        drawerOrder: [], // the file names of the open stack's drawer in the order it SHOWS them: set when the drawer is built or sorted again, not on every flag (a photo does not jump while it is being flagged)
         expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
@@ -190,6 +191,7 @@
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
+  def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
   def("library.numbers.set", (v, d, { on }) => same(lib(v, { numbers: !!on }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
@@ -228,6 +230,15 @@
       for (const p of S.stackPhotos(s)) stackOf[keyOf(p)] = s.key;
     }
     return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
+  });
+  /// One stack put among the open collection's stacks (replacing the one with its key): for a stack that was built outside the scan (a test's, a lone
+  /// photo's). A stack without a key is given "(open stack)". The open collection's order and list are not touched.
+  def("fact/stack.put", (v, d, { stack }) => {
+    const key = stack.key || "(open stack)";
+    const g = stack.key ? stack : Object.assign({}, stack, { key });
+    const stackOf = Object.assign({}, d.stackOf);
+    for (const p of S.stackPhotos(g)) stackOf[keyOf(p)] = key;
+    return same(v, with_(d, { stacks: Object.assign({}, d.stacks, { [key]: g }), stackOf }));
   });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
   const imp = (d, patch) => with_(d, { import: with_(d.import, patch) });

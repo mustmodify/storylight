@@ -290,8 +290,7 @@ function loadBrackets(dir, still) {
 // keys. Distinct from the multi-frame `frameSelection` used for stacks: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
 // `focusFile`, the cursor's file name, is an accessor over view.library.photo (ui/state/page.js).
-// loose-state: the open stack's frames in display order: derived from data.order, VS8
-let loupeFrames = []; // frame objects of the open stack, in display order
+// (loupeFrames, the frame objects of the open stack in display order, is displayedStack().frames: derived and live; ui/state/page.js)
 
 // Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
 // overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
@@ -1110,7 +1109,7 @@ async function onStackFact(p) {
   try {
     const persisted = await invoke("library_open", { path });
     if (adoptStacks(path, persisted)) {
-      if (openLoupeG && stackOpen()) refreshOpenDrawer();
+      if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: refreshOpenDrawer finds the stack that holds the frames)
       else renderCollection(true);
     }
   } catch (e) {
@@ -1432,9 +1431,8 @@ async function mergeAndActivate(keys, preferKey) {
   }
   selectedGroupings.add(merged.key);
   paintGroupingSelection();
-  if (inColumn && openLoupeG) {
+  if (inColumn) {
     refreshOpenDrawer();
-    if (previewViewIsOpen()) previewView.g = openLoupeG; // level 3 keeps its photo, now in the survivor
     keepColumnOpenStack();
     return merged;
   }
@@ -2524,17 +2522,24 @@ function stackHolding(names) {
 /// out the same is left alone, so a change elsewhere does not clear the user's
 /// selection in it (#584).
 function refreshOpenDrawer() {
-  const g = stackHolding(openLoupeG.frames.map((f) => f.filename));
-  const same = g && g.frames.length === openLoupeG.frames.length && g.frames.every((f) => openLoupeG.frames.some((o) => o.filename === f.filename));
-  if (same) {
-    openLoupeG = g;
-    openGrouping = g.key;
-    renderCollection(true);
-  } else if (g) {
-    refreshLoupeAfterMove(g.frames.map((f) => f.filename), [], null);
-  } else {
+  // What is on the drawer's screen, against the live stack: the open stack is read from the store, which has already taken the change, so the
+  // comparison is with the figures the drawer is showing.
+  const loupe = document.querySelector(".stack-loupe");
+  const drawn = loupe ? [...loupe.querySelectorAll(".frame-grid figure[data-file]")].map((f) => f.dataset.file) : [];
+  const live = openLoupeG;
+  const g = live && live.frames.length >= 2 ? live : stackHolding(drawn); // its key may have changed (a re-cluster): then the stack holding its frames
+  if (!g) {
     closeLoupe();
     renderCollectionLive();
+    return;
+  }
+  const want = drawerFrames(g.frames).map((f) => f.filename);
+  const same = want.length === drawn.length && want.every((f) => drawn.includes(f));
+  if (same) {
+    openGrouping = g.key;
+    renderCollection(true);
+  } else {
+    refreshLoupeAfterMove(g.frames.map((f) => f.filename), [], null);
   }
 }
 
@@ -2566,16 +2571,16 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     });
     const scrollTop = scroll.scrollTop;
 
-    openGrouping = g.key;
-    // The open stack is now this one. reorderOpenDrawer rebuilds the drawer from
-    // openLoupeG whenever scores arrive, so leaving the old stack there put the
-    // dragged-out frames back (#316).
-    openLoupeG = g;
-    const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-    loupeFrames = gd.frames;
+    openGrouping = g.key; // the open stack is now this one (openLoupeG follows the key; #316)
+    if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
+    settleDrawerOrder();
+    const gd = displayedStack();
     frameSelection = new Set();
     frameAnchor = null;
-    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
+    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) {
+      // the cursor's photo is not in this stack: at level 3 preview-view stays open on the stack's first photo, otherwise there is no cursor
+      focusFile = previewViewIsOpen() && gd.frames.length ? gd.frames[0].filename : null;
+    }
 
     const newPanel = drawerRender(loupe, gd);
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
@@ -2590,6 +2595,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     layoutDrawer();
     paintQualityBadges();
     paintTrophy(newPanel);
+    previewViewFollow(); // an open preview-view shows the photo the cursor is on
 
     newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
       const old = before.get(fig.dataset.file);
@@ -3058,6 +3064,28 @@ function setSortKey(which, key) {
     renderCollectionLive(stackOpen());
   }
 }
+// loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until the stack or the order shown changes
+let displayedMemo = { g: null, order: null, gd: null };
+/// The open stack as the drawer shows it: the LIVE stack's frames in the order the drawer was last sorted into (view.library.drawerOrder), or null when
+/// no stack is open. The frames are live (a frame that left the stack is gone from it); the ORDER changes only when the drawer is built or sorted again
+/// (settleDrawerOrder), so a flag does not move a photo under the user's hand.
+function displayedStack() {
+  const g = openLoupeG;
+  if (!g) return null;
+  const order = SL.getState().view.library.drawerOrder;
+  const m = displayedMemo;
+  if (m.gd && m.g === g && m.order === order) return m.gd;
+  const byName = new Map(g.frames.map((f) => [f.filename, f]));
+  const gd = Object.assign({}, g, { frames: order.map((n) => byName.get(n)).filter(Boolean) });
+  displayedMemo = { g, order, gd };
+  return gd;
+}
+/// Sort the open stack's frames afresh (the sort, the flag filter, tucked brackets, the ranks) and keep that as the order the drawer shows. Called where the
+/// drawer is built, sorted again or rebuilt; the drawer is drawn from displayedStack() after it.
+function settleDrawerOrder() {
+  const g = openLoupeG;
+  SL.dispatch({ type: "library.drawerOrder.set", names: g ? drawerFrames(g.frames).map((f) => f.filename) : [] });
+}
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
@@ -3198,7 +3226,6 @@ try {
 /// Returns the panel. Without lit the markup of framePanel is used.
 function drawerRender(loupe, gd) {
   const scroll = loupe.querySelector(".loupe-scroll");
-  openDrawerGd = gd;
   if (!window.lit) scroll.innerHTML = framePanel(gd);
   else window.lit.render(framePanelT(gd), scroll);
   return scroll.querySelector(".frame-panel");
@@ -3296,14 +3323,12 @@ function wireGrouping(g) {
 const wiredFigures = new WeakSet();
 /// The stack the drawer shows now (its frames in the order shown): what a figure's handler acts on. The drawer's figures are lit's and are kept
 /// across a re-sort, a re-rank or a filter, so a handler reads this when it runs, not the stack it was wired with.
-// loose-state: the drawer's stack as drawn: derived from data.order and the open stack, VS8
-let openDrawerGd = null;
+// (openDrawerGd, the drawer's stack with its frames in the order shown, is displayedStack(); derived and live)
 function drawerG() {
   return openDrawerGd;
 }
 
 function wireFrameFigures(g0, panel) {
-  openDrawerGd = g0;
   panel.querySelectorAll("figure").forEach((fig) => {
     if (wiredFigures.has(fig)) return;
     wiredFigures.add(fig);
@@ -3469,12 +3494,10 @@ function noteStackFocus() {
     publishLibraryAttention();
   }, STACK_FOCUS_PAUSE_MS);
 }
-// loose-state: the open stack's frames for the attention message: derived, VS8
-let openStackFrames = [];
+// (openStackFrames, the open stack's frames in the order shown, is displayedStack().frames)
 
 /// The open stack changed (opened, closed, or the collection left): say so at once.
-function publishOpenStack(frames) {
-  openStackFrames = frames || [];
+function publishOpenStack() {
   if (!openStackFrames.length) {
     clearTimeout(stackFocusTimer);
     stackFocusTimer = null;
@@ -3543,11 +3566,8 @@ function removeLoupe(keepColumn) {
   // the stack column goes, unless another stack is about to be put in the drawer
   if (!keepColumn) leaveStackColumn();
   applyBodyClasses();
-  openLoupeG = null;
-  openDrawerGd = null;
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
 }
 
 /// Mark the card of the open stack (outline and full brightness; the rest are dimmed by `body.loupe-open`), or clear
@@ -3754,8 +3774,7 @@ function closeLoupe() {
   openGrouping = null;
   applyBodyClasses();
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
   leaveStackColumn(); // the cards grow back as the drawer leaves
   // Restore the two-level crumb.
   if (openCollection) {
@@ -4118,8 +4137,7 @@ window.addEventListener("resize", () => {
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
 // reorder it. Set on open, cleared on close.
-// loose-state: the open stack object: derived from view.library.stack and data.stacks, VS8
-let openLoupeG = null;
+// (openLoupeG, the open stack, is data.stacks[view.library.stack]: ui/state/page.js. It is derived and live; nothing assigns it.)
 
 // React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
 // If it's the collection we're showing, repaint winner covers on the grid and
@@ -4178,11 +4196,11 @@ function reorderOpenDrawer() {
   }
   const panel = loupe.querySelector(".frame-panel");
   if (!panel) return;
-  const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
+  settleDrawerOrder(); // ranks arrived, a filter or a sort changed: sort afresh
+  const gd = displayedStack();
   const scrollEl = loupe.querySelector(".loupe-scroll");
   const st = scrollEl ? scrollEl.scrollTop : 0;
   const newPanel = drawerRender(loupe, gd);
-  loupeFrames = gd.frames;
   wireFrameFigures(gd, newPanel);
   probeDrawerAspects(newPanel);
   layoutDrawer();
@@ -4406,14 +4424,15 @@ function expandStack(g0, stackEl, keep) {
   }
   removeLoupe(true);
   openGrouping = g.key;
-  openLoupeG = g;
+  // A stack that is not among the open collection's (one built outside the scan: a lone photo's) is put there, so the open stack is always the store's.
+  if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
   sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
-  publishOpenStack(g.frames);
+  publishOpenStack();
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
-  const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-  loupeFrames = gd.frames;
+  settleDrawerOrder();
+  const gd = displayedStack();
   frameSelection = new Set();
   frameAnchor = null;
   // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
@@ -5414,6 +5433,7 @@ function wireFrameDrag(fig, g0, panel) {
         frameAnchor = fig.dataset.file;
         paintFrameSelection(panel);
       }
+      st.files = [...frameSelection]; // the gesture keeps what it is dragging: a fact that changes the stack, or the selection, mid-drag does not change it
       try {
         fig.setPointerCapture(st.pid);
       } catch (_) {}
@@ -5453,7 +5473,7 @@ function wireFrameDrag(fig, g0, panel) {
     drawerRepaintWaiting = false; // a drop rebuilds the drawer itself
 
     const path = openCollection.path; // the collection this drop was made in, kept across the awaits (#303)
-    const files = [...frameSelection];
+    const files = s.files || [...frameSelection];
     // Dropped on a different stack from inside the open drawer: capture what
     // we need to keep the drawer open and fly the moved frame(s) into place,
     // BEFORE the invoke — positions are only valid pre-move.
