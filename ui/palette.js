@@ -155,7 +155,7 @@ function paletteCompute(text) {
     // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
     const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
     const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
-    const cmdRows = cands.slice(0, palette.expanded.has("commands") ? cands.length : PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    const cmdRows = cands.slice(0, palette.expanded.has("commands") ? cands.length : PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.view === "border" ? borderSettingsSummary() : entry.label, hint: paletteUsage(entry) }));
     if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
       const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
@@ -392,6 +392,21 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: ok ? "turn Winnow on or off for the open stack" : "open a stack first" }],
       plan: ok ? { run: () => winnowToggle(), what: "winnow", word } : need("open a stack first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "border") {
+    const parsed = paletteParseBorder(rest);
+    return {
+      p,
+      rows: [{ kind: parsed.error ? "note" : "selection", label: parsed.error ? parsed.error : parsed.show ? borderSettingsSummary() : parsed.label }],
+      plan: parsed.error
+        ? need(parsed.error)
+        : parsed.show
+        ? need("add flagged, selected or active and 1-4, or wash and 0-60")
+        : { run: () => setBorderSetting(parsed.key, parsed.value), what: "border", word },
       entry,
       stage: "target",
       marks: [],

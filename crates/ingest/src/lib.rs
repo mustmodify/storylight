@@ -2130,6 +2130,28 @@ pub struct Settings {
     /// The same in a full-size export, and in exports larger than full size.
     #[serde(default = "yes")]
     pub rcd_export: bool,
+    /// Photo border widths in pixels (Settings > Culling and the palette's `/border`, #773; JW: "does config allow me to specify border
+    /// size for flagged / current photos? it should"): a photo that is only flagged (1..=4, default 1), a selected one (default 2),
+    /// and the active one, the focus cursor (default 2: JW's word is "active", #719). They drive the CSS variables of #772.
+    #[serde(default = "border_flagged")]
+    pub border_flagged: u8,
+    #[serde(default = "border_selected")]
+    pub border_selected: u8,
+    #[serde(default = "border_selected")]
+    pub border_active: u8,
+    /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
+    #[serde(default = "select_wash")]
+    pub select_wash: u8,
+}
+
+fn border_flagged() -> u8 {
+    1
+}
+fn border_selected() -> u8 {
+    2
+}
+fn select_wash() -> u8 {
+    32
 }
 
 /// `serde(default)` for a bool is `false`; these want `true` when absent from
@@ -2155,6 +2177,10 @@ impl Default for Settings {
             rcd_preview_view: true,
             rcd_develop: true,
             rcd_export: true,
+            border_flagged: border_flagged(),
+            border_selected: border_selected(),
+            border_active: border_selected(),
+            select_wash: select_wash(),
         }
     }
 }
@@ -2418,6 +2444,7 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
         assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
+        assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (1, 2, 2, 32), "...and one from before the border settings has the default widths and wash (#773)");
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");

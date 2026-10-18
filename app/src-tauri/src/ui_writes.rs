@@ -96,6 +96,15 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     if !(30..=172_800).contains(&s.gap_secs) {
         return Err("gap_secs: between 30 seconds and 2 days".into());
     }
+    // The photo borders (#773): the widths are 1-4 px and the wash 0-60 percent; the range is in the message, for the field and the palette.
+    for (field, v) in [("border_flagged", s.border_flagged), ("border_selected", s.border_selected), ("border_active", s.border_active)] {
+        if !(1..=4).contains(&v) {
+            return Err(format!("{field}: 1-4 px"));
+        }
+    }
+    if s.select_wash > 60 {
+        return Err("select_wash: 0-60 percent".into());
+    }
     Ok(())
 }
 
@@ -184,6 +193,14 @@ mod tests {
         assert!(refused(&|s| s.folder_template = "{name}?".into()).starts_with("folder_template:"));
         assert!(refused(&|s| s.folder_template = "../{name}".into()).starts_with("folder_template:"));
         assert!(refused(&|s| s.gap_secs = 5).starts_with("gap_secs:"));
+        // the photo borders (#773): 1-4 px and a wash of 0-60 percent, the range in the message
+        for field in ["border_flagged", "border_selected", "border_active"] {
+            let low = refused(&|s| match field { "border_flagged" => s.border_flagged = 0, "border_selected" => s.border_selected = 0, _ => s.border_active = 0 });
+            let high = refused(&|s| match field { "border_flagged" => s.border_flagged = 5, "border_selected" => s.border_selected = 5, _ => s.border_active = 5 });
+            assert!(low.starts_with(&format!("{field}:")) && low.contains("1-4"), "{low}");
+            assert!(high.starts_with(&format!("{field}:")) && high.contains("1-4"), "{high}");
+        }
+        assert!(refused(&|s| s.select_wash = 61).contains("0-60"));
         assert_eq!(cat.settings().library_root, here, "the settings in force are as they were");
         assert_eq!(cat.settings().gap_secs, 3600);
         // empty folders are allowed (nothing chosen yet), and so is a folder pattern with subfolders
