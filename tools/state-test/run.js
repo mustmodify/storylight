@@ -143,24 +143,26 @@ record("flush draws what is waiting at once and the scheduled frame then finds n
   store.flush();
   eq(draws, ["l"]);
 });
-record("a silent dispatch changes the state and draws nothing", () => {
+record("every dispatch is drawn at the next frame: there is no unseen change", () => {
   let queued = null;
   const store = S.createStore({ schedule: (fn) => (queued = fn), now: () => 0 });
   const draws = [];
   store.render((next) => draws.push(next.view.library.size));
-  store.dispatch({ type: "library.size.set", size: "l" }, { silent: true });
+  store.dispatch({ type: "library.size.set", size: "l" });
   eq(store.getState().view.library.size, "l");
-  is(queued === null, "nothing was scheduled");
+  is(queued !== null, "a frame was scheduled");
+  queued();
+  eq(draws, ["l"]);
   eq(store.drawn().view.library.size, "l");
-  eq(draws, []);
 });
-record("a silent dispatch does not run reconcile (the view is not moved to follow the data)", () => {
+record("every dispatch runs reconcile (the view is moved to follow the data)", () => {
   const store = S.createStore({ schedule: () => {}, now: () => 0 });
-  store.dispatch({ type: "library.stack.set", key: "gone" }, { silent: true });
-  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("a", ["e:/x/a1.cr3"])] }, { silent: true });
-  eq(store.getState().view.library.stack, "gone"); // reconcile would have closed it: that stack is not in the list
-  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("a", ["e:/x/a1.cr3"]), stack("b", ["e:/x/b1.cr3"])] });
-  eq(store.getState().view.library.stack, null); // a normal dispatch does
+  store.dispatch({ type: "library.stack.set", key: "gone" });
+  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("a", ["e:/x/a1.cr3"])] });
+  eq(store.getState().view.library.stack, null); // that stack is not in the list: reconcile closed it
+  store.dispatch({ type: "library.stack.set", key: "a" });
+  store.dispatch({ type: "fact/stacks.loaded", collection: "c", stacks: [stack("b", ["e:/x/b1.cr3"])] });
+  eq(store.getState().view.library.stack, null); // a stack that left the data is closed by the dispatch that removed it
 });
 record("a dispatch of an unknown type throws", () => {
   const store = S.createStore({ schedule: () => {}, now: () => 0 });

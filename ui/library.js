@@ -264,7 +264,7 @@ const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in
 // (bracketMap, a photo's bracket role, is data.photos[path].bracket)
 const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: view.library.expandedBrackets in the store, with the Set calls this file makes
   () => SL.getState().view.library.expandedBrackets,
-  (ids) => SL.dispatch({ type: "library.brackets.set", ids }, { silent: true })
+  (ids) => SL.dispatch({ type: "library.brackets.set", ids })
 );
 const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
@@ -1109,7 +1109,13 @@ async function onStackFact(p) {
     const persisted = await invoke("library_open", { path });
     if (adoptStacks(path, persisted)) {
       if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: refreshOpenDrawer finds the stack that holds the frames)
-      else renderCollection(true);
+      else {
+        // the facts closed the open stack (no stack holds its frames any more): the drawer that showed it goes with it
+        if (document.querySelector(".stack-loupe")) {
+          closeLoupe();
+          renderCollectionLive();
+        } else renderCollection(true);
+      }
     }
   } catch (e) {
     slog(`reload after stack change failed: ${e}`, "error");
@@ -2820,7 +2826,7 @@ function renderCollection(keepLoupe = false) {
         groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
         return;
       }
-      SL.dispatch({ type: "fact/stacks.loaded", collection: c.path, stacks: r.groupings }, { silent: true });
+      SL.dispatch({ type: "fact/stacks.loaded", collection: c.path, stacks: r.groupings });
     } catch (e) {
       slog(`similarity change failed: ${e}`, "error");
       paintSimilarity(); // the slider goes back to the value in use
