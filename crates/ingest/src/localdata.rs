@@ -129,10 +129,12 @@ mod tests {
 
     /// Redirects taken at once each show their own folder, on the test's thread
     /// and on the threads its work runs on (a spawned thread, a rayon worker),
-    /// and the real folder is back when they are done.
+    /// and a redirect, once dropped, no longer shows its folder. (It does not
+    /// assert that the REAL folder is back: another test queued for its turn
+    /// takes the redirect the moment this one's ends, and which one is showing
+    /// is theirs, #777.)
     #[test]
     fn redirects_taken_at_once_each_show_their_own_folder_on_every_thread() {
-        let real = real_local_data_dir();
         let base = std::env::temp_dir().join(format!("sl-localdata-redirects-{}", std::process::id()));
         std::thread::scope(|s| {
             for i in 0..6 {
@@ -148,10 +150,11 @@ mod tests {
                         let thumbs = want.join("thumbs");
                         assert!((0..8).into_par_iter().all(|_| crate::thumb_cache_dir() == thumbs), "on a rayon worker");
                     }
+                    drop(_redirect);
+                    assert_ne!(local_data_dir(), want, "after it ends, this test's folder is no longer shown");
                 });
             }
         });
-        assert_eq!(local_data_dir(), real, "with no redirect left, the real folder is back");
     }
 
     /// The leak check passes only for a folder that received files, none of
