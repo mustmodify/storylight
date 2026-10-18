@@ -20,6 +20,7 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod grouping;
 mod pause;
 mod resume;
 mod exif_queue;

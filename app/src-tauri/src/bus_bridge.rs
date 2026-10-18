@@ -91,15 +91,33 @@ impl Outbox {
     }
 }
 
+/// Facts that replace each other PER FOLDER (#168): of these a batch keeps only the newest for each `path`. Safe only because a
+/// `grouping/partial` is a whole snapshot of the stacks so far and a `grouping/progress` a whole count, so the newest says all the
+/// older ones said. If either ever becomes a delta, it must come off this list. `grouping/phase`, `done`, `failed` and `alive` are
+/// never dropped or merged.
+const REPLACEABLE_PER_FOLDER: &[&str] = &["grouping/partial", "grouping/progress"];
+
+/// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
+fn replace_key(m: &Message) -> Option<String> {
+    if REPLACEABLE.contains(&m.topic.as_str()) {
+        Some(m.topic.clone())
+    } else if REPLACEABLE_PER_FOLDER.contains(&m.topic.as_str()) {
+        Some(format!("{}|{}", m.topic, m.payload.get("path").and_then(Value::as_str).unwrap_or("")))
+    } else {
+        None
+    }
+}
+
 /// A batch for the window: the messages in order, with the older of each replaceable fact dropped. A reply is never dropped.
 pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
+    let keys: Vec<Option<String>> = batch.iter().map(replace_key).collect();
     let mut newest: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (i, m) in batch.iter().enumerate() {
-        if REPLACEABLE.contains(&m.topic.as_str()) {
-            newest.insert(m.topic.as_str(), i);
+    for (i, k) in keys.iter().enumerate() {
+        if let Some(k) = k {
+            newest.insert(k.as_str(), i);
         }
     }
-    let keep: Vec<bool> = batch.iter().enumerate().map(|(i, m)| !REPLACEABLE.contains(&m.topic.as_str()) || newest.get(m.topic.as_str()) == Some(&i)).collect();
+    let keep: Vec<bool> = keys.iter().enumerate().map(|(i, k)| k.as_ref().map_or(true, |k| newest.get(k.as_str()) == Some(&i))).collect();
     batch.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
 }
 
@@ -356,6 +374,38 @@ mod tests {
         let out = coalesce(vec![m("health/sample", 1), m("a/done", 2), m("health/sample", 3), m("other", 4), m("bus/warning", 5), m("bus/warning", 6), m("a/done", 7)]);
         let got: Vec<_> = out.iter().map(|x| (x.topic.as_str(), x.payload["n"].as_i64().unwrap())).collect();
         assert_eq!(got, [("a/done", 2), ("health/sample", 3), ("other", 4), ("bus/warning", 6), ("a/done", 7)]);
+    }
+
+    /// #168: 20 partials for one folder inside one batch reach the window as the last one, another folder's partial is its own,
+    /// and a done (or phase, failed, alive) in the same batch still arrives, after it, never merged.
+    #[test]
+    fn twenty_grouping_partials_for_one_folder_reach_the_window_as_the_last_one_and_the_done_still_follows() {
+        let fact = |t: &str, path: &str, n: i64| Message::backend(t, serde_json::json!({ "path": path, "n": n }));
+        let mut batch = vec![fact("grouping/phase", "c:/a", 0)];
+        for n in 1..=20 {
+            batch.push(fact("grouping/partial", "c:/a", n));
+            batch.push(fact("grouping/progress", "c:/a", 100 + n));
+            if n == 10 {
+                batch.push(fact("grouping/partial", "c:/b", 99));
+                batch.push(fact("grouping/alive", "c:/a", 50));
+            }
+        }
+        batch.push(fact("grouping/alive", "c:/a", 51));
+        batch.push(fact("grouping/done", "c:/a", 200));
+        let out = coalesce(batch);
+        let got: Vec<_> = out.iter().map(|x| (x.topic.as_str(), x.payload["path"].as_str().unwrap(), x.payload["n"].as_i64().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                ("grouping/phase", "c:/a", 0),
+                ("grouping/partial", "c:/b", 99),
+                ("grouping/alive", "c:/a", 50),
+                ("grouping/partial", "c:/a", 20),
+                ("grouping/progress", "c:/a", 120),
+                ("grouping/alive", "c:/a", 51),
+                ("grouping/done", "c:/a", 200),
+            ]
+        );
     }
 
     #[test]
