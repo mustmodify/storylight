@@ -17,10 +17,10 @@ let groupingParams = { gap_secs: 120, max_distance: 12 };
 // Files in the open collection the decoder refused: lowercased full canonical
 // PATH -> reason. Populated per collection; empty for everything else. No thumbnail
 // will ever appear for these, and a bare placeholder just looks broken.
-let undecodable = {};
+// (undecodable, the files that cannot be decoded, canonical path -> reason, is data.photos[path].undecodable: ui/state/page.js)
 /// Photos whose copy failed the background verify after an import (#565): canonical path -> reason. A bad
 /// copy is still the best file there is, so nothing is blocked; the badge says so and offers to copy again.
-let verifyFailed = {};
+// (verifyFailed is data.photos[path].verifyFailed)
 
 /// Plain-language explanation for a file we can't open, and an honest guess at
 /// whose fault it is. The stored reason is a decoder message ("thumbnail decode
@@ -261,7 +261,7 @@ const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in
 // Exposure brackets in the open collection: lowercased path -> { id, role, size }
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
-let bracketMap = {};
+// (bracketMap, a photo's bracket role, is data.photos[path].bracket)
 const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: view.library.expandedBrackets in the store, with the Set calls this file makes
   () => SL.getState().view.library.expandedBrackets,
   (ids) => SL.dispatch({ type: "library.brackets.set", ids }, { silent: true })
@@ -2567,6 +2567,29 @@ function releaseGrid(grid) {
   for (const n of [...grid.childNodes]) if (n.nodeType === 8) n.remove();
 }
 
+/// A card's template, remembered while its inputs are the same objects (view-state step VS6): the stack itself, the photos' entries for its frames
+/// (flags, hand scores, brackets, files that cannot be decoded, failed verifies: each a field of data.photos[path], so an entry's identity changes when
+/// any of them does), the quality scores, the opened brackets, the flag filter and the thumbnail versions. An unchanged stack costs those
+/// comparisons and nothing more; lit then sees the very same template object and skips it.
+const cardMemo = new Map();
+function memoCardT(g) {
+  const st = SL.getState();
+  const photos = st.data.photos;
+  const q = st.data.quality;
+  const ex = st.view.library.expandedBrackets;
+  const epoch = thumbVersionsEpoch;
+  const frames = g.frames || [];
+  const m = cardMemo.get(g.key);
+  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.entries.length === frames.length) {
+    let same = true;
+    for (let i = 0; i < frames.length; i++) if (photos[SLState.keyOf(frames[i].path)] !== m.entries[i]) { same = false; break; }
+    if (same) return m.tpl;
+  }
+  const tpl = groupingCardT(g);
+  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
+  return tpl;
+}
+
 function renderGridCards(grid, shown, only = null) {
   const lit = window.lit;
   if (scanActive || !lit) {
@@ -2586,11 +2609,15 @@ function renderGridCards(grid, shown, only = null) {
   const made = new Map();
   const was = grid.__tpl || new Map();
   const card = (g) => {
-    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : groupingCardT(g);
+    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : memoCardT(g);
     made.set(g.key, t);
     return t;
   };
   lit.render(lit.html`${lit.repeat(shown, (g) => g.key, card)}`, grid);
+  if (cardMemo.size > shown.length + 64) {
+    const keep = new Set(shown.map((g) => g.key));
+    for (const k of [...cardMemo.keys()]) if (!keep.has(k)) cardMemo.delete(k);
+  }
   grid.__tpl = made;
   for (const n of grid.children) {
     if (wiredCards.has(n)) continue;

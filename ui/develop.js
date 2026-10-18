@@ -770,7 +770,7 @@ function updateCropPreview() {
   if (box) box.style.aspectRatio = `${A}`;
 
   if (img) {
-    const src = thumbSrc(currentDevelopPath, 200);
+    const src = thumbSrc(currentDevelopPath); // the grid's own size: already cached, where a 200 px one is a cold decode of the raw (DEV-52)
     if (img.getAttribute("src") !== src) img.setAttribute("src", src);
     // The cached thumbnail is EXIF-rotated but knows nothing about the user's
     // quarter-turns, so turn it here. On an odd turn the image's own aspect is

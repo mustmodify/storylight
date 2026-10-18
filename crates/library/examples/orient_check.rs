@@ -2,7 +2,7 @@
 fn main() {
     let path = std::env::args().nth(1).unwrap();
     let p = std::path::Path::new(&path);
-    // 1) RawImage.orientation (what the pipeline currently uses)
+    // 1) RawImage.orientation (rawler's own reading; the pipeline reads the EXIF tag, see 2)
     match rawler::decode_file(p) {
         Ok(raw) => println!("raw.orientation = {:?}", raw.orientation),
         Err(e) => println!("decode_file err: {e:?}"),

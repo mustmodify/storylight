@@ -12989,6 +12989,40 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- a card's template is remembered while its inputs are the same objects (VS6): the inputs are all in the store, so any change shows ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      if (lit) {
+        const mkg = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 3, start: 1000, end: 1900, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/memo/${n}.cr3`, captured: "10:00" })) });
+        const g = mkg("memo1", ["a", "b", "c"]);
+        const other = mkg("memo2", ["d", "e"]);
+        const flagsWas = { ...flagMap }, undWas = JSON.parse(JSON.stringify(undecodable)), brWas = JSON.parse(JSON.stringify(bracketMap));
+        try {
+          const t1 = memoCardT(g), o1 = memoCardT(other);
+          ok("an unchanged stack's card is the very same template object", memoCardT(g) === t1 && memoCardT(other) === o1);
+          flagMap["e:/memo/b.cr3"] = 1;
+          ok("a flag on one of its photos gives it a new template, and leaves the other stack's alone", memoCardT(g) !== t1 && memoCardT(other) === o1);
+          const t2 = memoCardT(g);
+          undecodable["e:/memo/c.cr3"] = "panicked";
+          ok("a file that cannot be decoded gives it a new template", memoCardT(g) !== t2);
+          const t3 = memoCardT(g);
+          bracketMap["e:/memo/a.cr3"] = { id: "x", role: "base", size: 2 };
+          ok("a bracket role gives it a new template", memoCardT(g) !== t3);
+          const t4 = memoCardT(g);
+          SL.dispatch({ type: "fact/quality.loaded", scores: { "a.cr3": { score: 3, rank_score: 3, issues: [] } }, replace: false });
+          ok("new quality scores give it a new template", memoCardT(g) !== t4);
+        } finally {
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, flagsWas);
+          undecodable = undWas; bracketMap = brWas;
+          SL.dispatch({ type: "fact/quality.loaded", scores: {}, replace: true });
+          cardMemo.clear();
+        }
+      }
+    } catch (e) {
+      results.push({ name: "card memo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Info and Tech cards' state is in the store (VS6 D4): the caption's photo and saved text, the tech rows ---
     try {
       const was = { path: captionPath, saved: captionSaved, rows: techRows };

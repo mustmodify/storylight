@@ -563,6 +563,30 @@
     );
   };
   SL.dimsProxy = fieldProxy("dims", "dims");
+  // The card's other inputs (bracket roles, files that cannot be decoded, copies that failed the verify): the same photo fields, as the old objects.
+  // Assigning a whole map replaces the field everywhere; a write to one key sets that photo's. Plain (drawing) dispatches, not silent ones.
+  const loadedProxy = (name, plural, field, argName) => {
+    const at = (k) => (typeof k === "string" ? (photos()[k] || {})[field] : undefined);
+    const proxy = new Proxy(
+      {},
+      {
+        get: (_, k) => at(k),
+        set: (_, k, v) => (SL.dispatch({ type: `fact/${plural}.set`, path: k, value: v }), true),
+        deleteProperty: (_, k) => (SL.dispatch({ type: `fact/${plural}.set`, path: k, value: null }), true),
+        has: (_, k) => at(k) !== undefined,
+        ownKeys: () => Object.keys(photos()).filter((k) => photos()[k][field] !== undefined),
+        getOwnPropertyDescriptor: (_, k) => (at(k) === undefined ? undefined : { value: at(k), enumerable: true, configurable: true, writable: true }),
+      }
+    );
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => proxy,
+      set: (m) => SL.dispatch({ type: `fact/${plural}.loaded`, [argName]: m || {}, replace: true }),
+    });
+  };
+  loadedProxy("bracketMap", "brackets", "bracket", "brackets");
+  loadedProxy("undecodable", "undecodables", "undecodable", "undecodable");
+  loadedProxy("verifyFailed", "verifyfails", "verifyFailed", "verifyFailed");
   SL.labelProxy = fieldProxy("labels", "label");
   SL.scoreProxy = fieldProxy("scores", "score");
   // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (silent: the slider code
