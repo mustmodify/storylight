@@ -97,6 +97,8 @@ const cases = [
     args: { ids: ["b1"] }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "library.brackets.set", name: "opens another", before: state((s) => { s.view.library.expandedBrackets = ["b1"]; }),
     args: { ids: ["b1", "b2"] }, touches: ["view.library"], expect: (o) => { eq(o.view.library.expandedBrackets, ["b1", "b2"]); } },
+  { type: "library.numbers.set", name: "turns the numbers on", before: state(), args: { on: true }, touches: ["view.library"], expect: (o) => { eq(o.view.library.numbers, true); } },
+  { type: "library.numbers.set", name: "on when already on changes nothing", before: state((s) => { s.view.library.numbers = true; }), args: { on: true }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "library.justified.set", name: "turns the justified rows on", before: state(), args: { on: true }, touches: ["view.library"], expect: (o) => { eq(o.view.library.justified, true); } },
   { type: "palette.open", name: "opens with an empty line", before: state(), args: {}, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.open, o.view.palette.query], [true, ""]); } },
   { type: "palette.close", name: "closes", before: state((s) => { s.view.palette.open = true; }), args: {}, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.open, false); } },

@@ -1444,6 +1444,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
+      <div class="info-row" id="info-quality-row" hidden><span class="info-k">Quality</span><span class="info-v info-warn" id="info-quality"></span></div>
       ${row("Color label", `<span id="info-label">${esc(labelOf(frame.path) || "none")}</span>`)}
       ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
@@ -1481,7 +1482,24 @@ function renderInfoCard(ctx) {
   const next = el.querySelector("#info-next");
   if (prev) prev.onclick = () => stepDevelop(-1);
   if (next) next.onclick = () => stepDevelop(1);
+  paintInfoQuality();
   renderTechCard(frame.path || null);
+}
+
+/// The Info card's Quality row: the score and what pulled it below a clean 4 ("slightly soft", "3.1% of the frame is blown ..."), the
+/// same words as the quality badge's tooltip. Hidden when the photo is clean or not measured. Ranks arrive after the card is built, so
+/// paintQualityBadges calls this again.
+function paintInfoQuality() {
+  const row = $("info-quality-row");
+  if (!row) return;
+  const frame = developContext && developContext.frames[developContext.index];
+  const q = frame && typeof qualityOf === "function" ? qualityOf(frame) : null;
+  const issues = ((q && q.issues) || []).filter((i) => i && i.detail);
+  row.hidden = !issues.length;
+  if (!issues.length) return;
+  const s = q.score;
+  const shown = typeof s === "number" ? `${Number.isInteger(s) ? s : s.toFixed(1)}/4 — ` : "";
+  $("info-quality").textContent = shown + issues.map((i) => i.detail).join("; ");
 }
 
 // ---- caption (#529) ---------------------------------------------------------

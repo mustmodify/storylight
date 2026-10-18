@@ -386,6 +386,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "numbers") {
+    const extra = rest.trim();
+    const on = SL.getState().view.library.numbers;
+    return {
+      p,
+      rows: [{ kind: "note", label: on ? "hide the numbers over the photos" : "show each photo's place in its stack, big and faded, over the photo" }],
+      plan: extra ? need("numbers takes nothing after it") : { run: () => SL.dispatch({ type: "library.numbers.set", on: !on }), what: on ? "hide numbers" : "show numbers", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "winnow") {
     const ok = onScreen("library") && !!paletteOpenStack();
     return {

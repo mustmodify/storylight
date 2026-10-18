@@ -40,7 +40,7 @@ function previewViewEl() {
   el.id = "preview-view";
   el.className = "preview-view";
   el.innerHTML =
-    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false"></div>` +
+    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}</div>` +
     `<div class="pv-info">` +
     `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
@@ -466,6 +466,8 @@ function previewViewShow(path) {
   el.querySelector(".pv-thumb").src = thumbSrc(path, 1024);
   pic.src = renderedSrc(path);
   el.querySelector(".pv-name").textContent = frameNameOf(path);
+  const at = typeof openLoupeG !== "undefined" && openLoupeG && openLoupeG.frames ? openLoupeG.frames.findIndex((f) => f.path === path) : -1;
+  el.querySelector(".photo-num text").textContent = at >= 0 ? String(at + 1) : ""; // /numbers: its place in the stack, as on the drawer's tiles
   pvThumbAspect = 0;
   paintChangeDots(); // the picture carries the "marked for change" dot of the photo it shows (#747)
   pvFlagMenuClose();
