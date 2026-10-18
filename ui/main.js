@@ -53,8 +53,11 @@ function windowTitleFor(parts, devMode, info) {
   return `${title} — ${[info.branch, info.hash].filter(Boolean).join("@")}${built}`;
 }
 
+// loose: the title last set, to skip a repeat write
 let lastWindowTitle = "";
+// loose-state: the window title's parts: derived from the screen and the open things, VS8
 let titleParts = [];
+// loose-state: developer mode: a setting (devSettings), VS8
 let devModeOn = false; // set by applyDevMode (ui/devboard.js)
 function setWindowTitle(...parts) {
   titleParts = parts.filter(Boolean);
@@ -74,6 +77,7 @@ function refreshWindowTitle() {
 /// scan carries; a frame read back from the catalog has none and falls back to its
 /// `epoch`. (A scan's epoch is the capture time, which an edit does not change.)
 /// Used only to version the thumbnail URL below; unknown paths simply get no version.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const thumbVersions = new Map();
 
 /// Record the versions of a batch of frames (anything with `path` and `mtime` or `epoch`).
@@ -93,6 +97,7 @@ function noteThumbVersions(frames) {
   }
 }
 /// Counts the changes to thumbVersions, so a drawing that depends on thumbSrc (a stack card's pictures) can tell its URLs are as they were.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let thumbVersionsEpoch = 0;
 
 /// Thumbnail URL on the thumb:// protocol (the webview addresses it as
@@ -160,12 +165,18 @@ function cropFocus(hints, imgAspect, boxAspect) {
   return horizontal ? { x: pct, y: 50 } : { x: 50, y: pct };
 }
 
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const cropHintsOf = new Map(); // path key -> hints, or null when none were stored when last asked (kept for the session)
+// loose: a queue or set of work in flight: bookkeeping, not state
 const cropAsked = new Set(); // path keys whose answer is in or on its way
+// loose: the thumbnails in the page that are cropped: DOM bookkeeping
 const cropImgs = new Set(); // the thumbnails in the page that crop
+// loose: a queue or set of work in flight: bookkeeping, not state
 const cropWaiting = new Set(); // the ones held back (invisible) until their hints arrive or CROP_WAIT_MS pass
 const CROP_WAIT_MS = 150;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropAskQueued = false;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropReleaseTimer = null;
 
 /// The path key a `thumb://` address was made for (`thumbSrc`), or null for any other picture.
@@ -273,6 +284,7 @@ for (const id of ["view-home", "view-library", "palette"]) {
   if (el) cropObserver.observe(el, { childList: true, subtree: true });
 }
 // the box changes shape with the window: the window slides again
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropResizeTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(cropResizeTimer);
@@ -297,6 +309,7 @@ if (window.Bus) window.Bus.on("quality/ranked", (p) => {
 
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
 /// a new render is a new address and the webview's per-address image cache cannot hold the old one.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const renderTicks = new Map();
 /// The key a path has everywhere in the app: the backend's `pathkey::canon` (slashes forward, no trailing slash,
 /// ASCII capitals lowercased and nothing else). JavaScript's toLowerCase also lowercases É, Ö, Å, so a key made
@@ -350,7 +363,9 @@ function fitTileImg(img, path, cssW, cssH) {
 // waits `flyAnimationDelayMs` past the screen-drawn mark before animating
 // (flyAnimationsReady below, used by renderCollectionLive in library.js). Tunable at
 // runtime (e.g. from devtools); there is no settings UI for it.
+// loose: a tuning constant that a test shortens
 let flyAnimationDelayMs = 500;
+// loose: when the screen was first drawn: a timing report
 let screenDrawnAt = document.readyState === "complete" ? performance.now() : null;
 if (screenDrawnAt == null) {
   window.addEventListener("load", () => (screenDrawnAt = performance.now()), { once: true });
@@ -424,6 +439,7 @@ function formatScore(s) {
   return Number(s).toPrecision(3);
 }
 
+// loose: the last health report heard: a timing report
 let lastHealthTick = null;
 function updateHealthPill(h) {
   lastHealthTick = h;
@@ -469,7 +485,9 @@ const RED_NOTICE_TEXT = {
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
 };
 const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
+// loose-state: the red notice's dismissal: a view option, per viewer
 let redNoticeDismissed = null; // the reason the user dismissed, if any
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let redNoticeClearSince = null; // when the notice last went clear, while dismissed
 function updateRedNotice(h, now = Date.now()) {
   const el = $("red-notice");
@@ -494,6 +512,7 @@ $("red-notice-close")?.addEventListener("click", () => {
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
 // folders; 0 clears it. Dismissable until more fail.
+// loose-state: the sidecar notice's dismissal: a view option, per viewer
 let sidecarNoticeDismissed = 0; // the count the user dismissed
 function updateSidecarNotice(p) {
   const el = $("sidecar-notice");
@@ -530,6 +549,7 @@ const HEALTH_ROWS = [
 // built, so a worktree build and the main-checkout build (same name, different
 // binaries) are obvious. Fetched once; an older build without the command just
 // leaves it null and the footer is skipped.
+// loose-state: the build's version info: data, VS8
 let buildInfo = null;
 async function startBuildInfo() {
   try { buildInfo = await invoke("build_info"); } catch { return; }
@@ -707,6 +727,7 @@ for (const type of ["mousedown", "mouseup"]) {
 // many places. Reading them costs nothing, and we only
 // invoke when the answer actually changes — the backend holds the value in
 // memory, so there is nothing to keep warm.
+// loose: the screen before this one, for a transition
 let lastScreen = null;
 
 function deriveScreen() {
@@ -1182,6 +1203,7 @@ Has this collection moved? Choose its new folder to relink it.`,
 // The latest ingest_destination question per event (by group key). The command
 // is async, so two answers for one event can arrive in either order; only the
 // answer to the latest question is shown.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const destinationAsked = new Map();
 function askDestination(g, destEl) {
   const n = (destinationAsked.get(g.key) || 0) + 1;
@@ -1260,6 +1282,7 @@ function updateMergeBar() {
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An
 /// import's reply starts one when the setting is on and files were copied.
 /// Outlives render().
+// loose-state: the background verify's progress per import: data.import, VS8
 const verifies = new Map();
 const verifyKey = (key, destination) => `${key}\n${destination}`;
 const verifyRunning = (key, destination) => {
@@ -1274,6 +1297,7 @@ function forgetEndedVerifies(key) {
 }
 /// The done card on screen for each event, `{ outcome, wasCopy }`: what is put
 /// back when its verify ends.
+// loose-state: the finished-import cards: data.import, VS8
 const doneCards = new Map();
 
 listen("ingest://verify-progress", (e) => {
@@ -1581,6 +1605,7 @@ async function confirmDelete(g) {
 }
 
 /// Events whose delete is running (one at a time per event; another event may go).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const deletingFromCard = new Set();
 
 // ------------------------------------------------------------------ settings
@@ -1785,6 +1810,7 @@ $("claude-setup").onclick = async () => {
 
 /// The dev settings as last read, or null when they could not be read, in
 /// which case Save leaves them alone rather than overwrite them with blanks.
+// loose-state: the developer settings in force: data.settings, VS8
 let devSettings = null;
 
 async function loadDevSettings() {
@@ -1797,6 +1823,7 @@ async function loadDevSettings() {
 }
 
 // Where the dev-tools MCP server stands on this machine (SettingsView.server).
+// loose-state: the dev server's status: data, VS8
 let devServer = null;
 
 /// The reminder under "Developer mode" (JW, 2026-09-06): Claude Code needs the
@@ -1943,6 +1970,7 @@ function showSettingsProblem(e) {
 
 // Each setting saves when it changes (#674): no Save button. A refusal is said next to the field, the field keeps
 // what was typed, and the settings in force stay as they were (SHL-32: they are the app's only once the save succeeded).
+// loose: the settings save queue: a promise chain
 let settingsSaving = Promise.resolve();
 function saveSettings() {
   settingsSaving = settingsSaving.then(async () => {
@@ -1997,7 +2025,9 @@ const statsEl = $("stats");
 
 // Overlays currently open over Develop, by name (and the element each draws in, when it gave one) — see
 // suspendViewportForOverlay.
+// loose: overlay elements of the viewport: DOM bookkeeping
 const viewportOverlays = new Map();
+// loose: a framework handle (observer, directive, animation frame): not state
 const overlayWatchers = new Map(); // name -> the ResizeObserver on its element
 
 /// Whether two boxes (anything with left, top, right and bottom) share any area: boxes that only touch do not (#718).
@@ -2020,6 +2050,7 @@ function overlayOverPhoto(r) {
 /// The still of the picture that stands where the native photo was, while an overlay is over it (#718): the photo is a
 /// native window that paints above every HTML element, so it is taken out of the way, and this picture of it (one fit
 /// draw and readback on the render thread) is shown in its place so the photo seems to stay.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stillSeq = 0;
 function showViewportStill(r) {
   const img = $("viewport-still");
@@ -2130,6 +2161,7 @@ function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
 // export folder, a setting (settings.export_folder; JW item 143). The first export asks for it
 // when it is not set; "Change folder..." and the Settings screen set the same value. The backend
 // runs the export as a task; the Tasks panel shows it, and when it ends a dialog says what happened.
+// loose-state: the exports running: data.tasks, VS8
 const exportsRunning = new Map(); // task id -> the folder it writes to
 
 // Ask for the export folder and save it as the setting. The folder, or null when the person
@@ -2192,8 +2224,10 @@ Bus.on("task/", async (payload, msg) => {
 // anything runs, and a dropdown panel listing every queued/running/finished
 // task with live progress. Everything here is fed by `tasks://changed` events.
 
+// loose-state: the task registry's list: data.tasks, VS8
 let tasksList = [];
 /// Tasks whose Cancel was pressed (ids), so the button says so until the task ends.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const tasksCancelling = new Set();
 
 /// Ask the backend to stop task `id` (the generic task.cancel).
@@ -2303,6 +2337,7 @@ window.addEventListener("keydown", (e) => {
 // written first. Checked on every focus rather than once at startup: Lightroom
 // is usually launched *after* Storylight is already open, and focus is exactly
 // the moment the user came back from doing something else.
+// loose-state: the Lightroom warning's dismissal: a view option, per viewer
 let lrWarningDismissed = false;
 
 async function checkLightroom() {

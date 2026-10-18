@@ -6,6 +6,7 @@
 // right of the stack column, and the photo takes the rest of the width. Always called "preview-view" in
 // names: a bare "preview" is the raw's embedded JPEG and the rendered picture.
 
+// loose-state: preview-view's session { g, path }: view.library.level 3 + photo already say it; the object moves in VS8
 let previewView = null; // { g, path } while it is showing
 
 /// The remembered side/bottom flip of the old dock (#656) is gone with the dock (#705): clear what it left behind.
@@ -81,6 +82,7 @@ function previewViewEl() {
   return el;
 }
 
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let pvThumbAspect = 0; // the shown photo's shape from its thumbnail, only when nothing better is known
 
 /// The shown photo's width / height from the catalog's dimensions, or from the drawer's frame; 0 when neither knows.
@@ -129,6 +131,7 @@ function pvPlaceInside(el) {
 // ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
 // JW: "the caption should look like normalish text maybe with an underline or something. Click on it and you can edit.
 // Not 'hey this is a text box'". The catalog side is develop.js's captionFetch / captionWrite / onCaptionChanged.
+// loose: the caption field in preview-view: DOM bookkeeping
 let pvCap = null; // { host, path, saved, field }
 
 function pvCaptionInit(host) {
@@ -261,7 +264,9 @@ function pvCaptionEnd(keep) {
 }
 
 // ---- the details: when it was taken and how (the Technical card's rows) --------------------------------------------
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let pvShotAsk = 0;
 function pvDetailsShow(path) {
   const ask = ++pvShotAsk;
@@ -345,6 +350,7 @@ function pvFlagMenuOutside(e) {
 // The pane starts where the drawer ends and the picture is placed inside the pane, so both depend on the sizes of two boxes that change after
 // preview-view opens (the drawer slides in and settles its layout; Back from Develop opens the drawer and the preview in one go, #1399).
 // Placing once at open measured them too early. So the pane is placed again whenever either box changes size.
+// loose: a framework handle (observer, directive, animation frame): not state
 let pvObserver = null;
 function pvWatch(loupe, el) {
   if (typeof ResizeObserver !== "function") return;
@@ -504,6 +510,7 @@ function previewViewFollow() {
 /// A plain click on a frame. Opening it moves the drawer, so a first click waits out a possible
 /// second (a double click opens full-view and must not have moved anything); once it is open,
 /// clicking another frame shows it at once.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let pvOpenTimer = null;
 function previewViewClick(path, g) {
   clearTimeout(pvOpenTimer);

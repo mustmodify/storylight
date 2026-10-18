@@ -13261,6 +13261,37 @@
       results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
+    section("loose state in ui/", () => {
+      const LOOSE_MAX = 131; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_STATE_MAX = 36; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
+      let loose = 0, looseState = 0;
+      const untagged = [];
+      const keys = new Set();
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html" || file.startsWith("vendor/")) continue;
+        const lines = sc.textContent.split("\n");
+        lines.forEach((l, i) => {
+          const m = DECL.exec(l);
+          if (m) {
+            const prev = i > 0 ? lines[i - 1] : "";
+            if (/^\/\/ loose-state: \S/.test(prev)) looseState++;
+            else if (/^\/\/ loose: \S/.test(prev)) loose++;
+            else untagged.push(`${file}:${m[2] || m[3]}`);
+          }
+          for (const k of l.matchAll(/localStorage\.setItem\(\s*("?)([\w.]+)\1/g)) keys.add(k[2]);
+        });
+      }
+      ok("every top-level let/var and every top-level mutable const in ui/ has a `// loose: reason` or `// loose-state: reason` line above it", untagged.length === 0, untagged.join(", "));
+      ok("the loose tags may only go down (a new one needs the Code Reviewer's yes, said in the sha's message)", loose <= LOOSE_MAX, `${loose} > ${LOOSE_MAX}`);
+      ok("the loose-state tags may only go down (this is state still to move into the store)", looseState <= LOOSE_STATE_MAX, `${looseState} > ${LOOSE_STATE_MAX}`);
+      const bad = [...keys].filter((k) => !STORAGE_KEYS.includes(k));
+      ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
+    });
+
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
     section("the body's open-state classes", () => {
       const names = ["loupe-open", "stack-col", "sc-one-wide", "preview-view-open", "fullview-open", "winnow-view"];
