@@ -8,8 +8,9 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const bootMode = process.argv.includes("--boot"); // the boot page: also fail on an uncaught ReferenceError or TypeError from load to the first idle frame
 const page = path.resolve(process.argv[2] || "");
-const chromePath = process.argv[3] || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const chromePath = process.argv.slice(3).find((a) => !a.startsWith("--")) || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 if (!fs.existsSync(page)) {
   console.error("usage: node tools/ui-smoke/realframe-run.js <ui-smoke.html> [chrome.exe]");
   process.exit(2);
@@ -34,15 +35,22 @@ let code = 1;
     await new Promise((r) => (ws.onopen = r));
     let id = 0;
     const pending = new Map();
+    const scriptErrors = []; // an uncaught ReferenceError or TypeError from load on: a call into a script that had not run yet, or into nothing
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
       if (d.id && pending.has(d.id)) pending.get(d.id)(d);
+      if (d.method === "Runtime.exceptionThrown") {
+        const x = d.params.exceptionDetails || {};
+        const text = String((x.exception && (x.exception.description || x.exception.className)) || x.text || "");
+        if (/(ReferenceError|TypeError)/.test(text)) scriptErrors.push(text.split("\n")[0].slice(0, 240));
+      }
     };
     const call = (method, params = {}) => new Promise((r) => {
       const n = ++id;
       pending.set(n, r);
       ws.send(JSON.stringify({ id: n, method, params }));
     });
+    await call("Runtime.enable");
     await call("Page.enable");
     // JW's window, 2194 x 1234, unless SL_WINDOW=WxH says otherwise (the checks that measure layout depend on the size)
     const win = /^(\d+)x(\d+)$/.exec(process.env.SL_WINDOW || "2194x1234");
@@ -66,7 +74,9 @@ let code = 1;
     console.log(`real-frame run: ${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed, ${skipped.length} skipped (each counts as a failure here)`);
     for (const x of failed) console.log(`FAIL  ${x.name}${x.detail ? "\n        " + x.detail : ""}`);
     for (const x of skipped) console.log(`SKIP  ${x.name}${x.detail ? "\n        " + x.detail : ""}`);
-    code = failed.length || skipped.length ? 1 : 0;
+    const bad = bootMode ? scriptErrors : [];
+    for (const e of bad) console.log(`ERROR  uncaught ${e}`);
+    code = failed.length || skipped.length || bad.length ? 1 : 0;
   } finally {
     chrome.kill();
     setTimeout(() => process.exit(code), 300);

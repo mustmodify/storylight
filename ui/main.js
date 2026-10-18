@@ -520,11 +520,11 @@ const HEALTH_ROWS = [
 // binaries) are obvious. Fetched once; an older build without the command just
 // leaves it null and the footer is skipped.
 let buildInfo = null;
-(async () => {
+async function startBuildInfo() {
   try { buildInfo = await invoke("build_info"); } catch { return; }
   refreshWindowTitle(); // in developer mode the title names the build
   if (!$("health-dropdown").hidden) renderHealthDropdown();
-})();
+}
 function renderHealthDropdown() {
   const dd = $("health-dropdown");
   if (!dd) return;
@@ -634,27 +634,21 @@ function showView(name) {
   // says the Develop position again.
   const wasDevelop = onScreen("develop");
   // The Copy settings and Presets cards belong to Develop (#681).
-  if (name !== "develop" && typeof closeCopyCard === "function") {
+  if (name !== "develop") {
     closeCopyCard();
     closePresetCard();
-    if (typeof closeHeaderMenus === "function") closeHeaderMenus(); // Develop's Utilities card
+    closeHeaderMenus(); // Develop's Utilities card
   }
   SL.dispatch({ type: "screen.set", screen: name });
   SL.flush(); // what follows measures the screen that was just shown
-  if (typeof publishAttention === "function") {
-    try {
-      publishAttention(name, wasDevelop);
-    } catch {
-      // library.js is still loading: its bindings are not there yet, and nothing is open.
-    }
-  }
+  publishAttention(name, wasDevelop);
   // The GPU viewport is a native window: hide it when we leave Develop,
   // otherwise it floats above the import screen.
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
   // Develop always opens on a full easel — coming back by the tab, without
   // reopening the photo, included (JW 2026-08-23).
-  if (typeof resetZoom === "function") resetZoom();
+  resetZoom();
   // The title tracks where you are. Library and Develop name the collection and
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.
@@ -669,11 +663,11 @@ function showView(name) {
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
   // The analysis view draws the open photo's report each time it is shown.
-  if (name === "analysis" && typeof renderAnalysis === "function") renderAnalysis();
+  if (name === "analysis") renderAnalysis();
   // The dev tab reads the dev store each time it is shown (ui/devboard.js).
   if (name === "dev") {
     setWindowTitle("Dev");
-    if (typeof devBoardRefresh === "function") devBoardRefresh();
+    devBoardRefresh();
   }
 }
 
@@ -708,28 +702,23 @@ function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
   if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null };
-  // library.js loads after this file, so until it has run these names are not
-  // declared yet and reading them throws a ReferenceError.
-  let coll, grouping;
-  try {
-    coll = openCollection;
-    grouping = openGrouping;
-  } catch {
-    return { screen: "collections", detail: null };
-  }
+  const coll = openCollection;
+  const grouping = openGrouping;
   if (grouping) return { screen: "stack", detail: coll ? coll.name : null };
   if (coll) return { screen: "collection", detail: coll.name };
   return { screen: "collections", detail: null };
 }
 
-setInterval(() => {
-  const now = deriveScreen();
-  if (!now) return;
-  const key = JSON.stringify([now.screen, now.detail]);
-  if (key === lastScreen) return;
-  lastScreen = key;
-  invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {});
-}, 500);
+function startScreenReports() {
+  setInterval(() => {
+    const now = deriveScreen();
+    if (!now) return;
+    const key = JSON.stringify([now.screen, now.detail]);
+    if (key === lastScreen) return;
+    lastScreen = key;
+    invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {});
+  }, 500);
+}
 
 tabs.import.onclick = () => showView("import");
 // The one handler of the Develop tab (analysis.js and library.js define what it calls, at click time).
@@ -1464,7 +1453,7 @@ async function importFinished(g, res, extraCopy) {
 async function openImportingCollection(destination, key, total) {
   try {
     const c = await invoke("library_describe", { path: destination });
-    if (typeof markImporting === "function") markImporting(c.path, key, total);
+    markImporting(c.path, key, total);
     await enterCollection(c);
     showView("library");
   } catch (e) {
@@ -1476,7 +1465,7 @@ async function openImportingCollection(destination, key, total) {
 listen("ingest://done", async (e) => {
   const d = e.payload;
   importing.delete(d.key);
-  if (typeof importEnded === "function") importEnded(d.destination, d.key);
+  importEnded(d.destination, d.key);
   const g = groups.find((x) => x.key === d.key);
   if (!g) return; // this screen was reloaded meanwhile: the next scan shows the record
   const root = document.querySelector(`.event[data-key="${CSS.escape(d.key)}"]`);
@@ -1672,9 +1661,9 @@ function openSettings(section) {
   refreshClaudeStatus();
   loadDevSettings();
   // Bindings save the moment they are pressed. Defined in library.js, which loads after this file.
-  if (typeof renderKeymapEditor === "function") renderKeymapEditor();
+  renderKeymapEditor();
   // develop.js, likewise loaded after this file.
-  if (typeof renderTechOrderEditor === "function") renderTechOrderEditor();
+  renderTechOrderEditor();
   showView("settings");
 }
 // Ctrl+, (the keymap's openSettings, rebindable) and the openSettings command open the tab.
@@ -1799,7 +1788,7 @@ function paintDevServerNote() {
 function paintDevSettings(view) {
   const s = view.settings;
   devSettings = s;
-  if (typeof applyDevMode === "function") applyDevMode(!!s.dev_mode);
+  applyDevMode(!!s.dev_mode);
   $("dev-mode").checked = !!s.dev_mode;
   devServer = view.server || null;
   $("dev-mode").onchange = paintDevServerNote;
@@ -1936,7 +1925,7 @@ async function saveDevSettings() {
     const view = await invoke("dev_settings_save", { settings: devSettingsFromForm() });
     devSettings = view.settings;
     devServer = view.server || null;
-    if (typeof applyDevMode === "function") applyDevMode(!!view.settings.dev_mode);
+    applyDevMode(!!view.settings.dev_mode);
     paintDevServerNote();
     $("dev-paths").textContent = view.problem || `Dev data is kept in ${view.paths.db}`;
   } catch (e) {
@@ -2034,7 +2023,7 @@ function syncViewportRect() {
     (e) => (statsEl.textContent = `viewport error: ${e}`)
   );
 }
-new ResizeObserver(syncViewportRect).observe(viewportEl);
+const startViewportObserver = () => new ResizeObserver(syncViewportRect).observe(viewportEl);
 
 // Moving the window to a monitor of another scale changes `devicePixelRatio` but not #viewport's size in CSS pixels, so
 // the observer above stays quiet and the native photo window would keep its old pixel size and place (#359). The
@@ -2298,7 +2287,7 @@ function showStartupError(msg) {
   }
 }
 
-(async () => {
+async function startApp() {
   // A fatal backend startup error (most likely: the catalog is a newer schema
   // than this build understands) means the catalog never came up, so normal init
   // would fail. Show the error over the intro screen and stop.
@@ -2315,4 +2304,17 @@ function showStartupError(msg) {
   // Land on Home; scan for cards in the background so the Import tab is ready.
   showHome();
   loadDevices();
-})();
+}
+
+// Everything that starts work of its own (timers, observers, the first requests) starts here, once, when the page has finished loading:
+// by then every classic script has run, so what a timer or an IPC reply asks for is defined. (Started from main.js's own top level these
+// ran between two script tags, and a call into a later file threw a ReferenceError that the code then had to guard against.)
+function startMain() {
+  buildDevelopPanel();
+  startBuildInfo();
+  startScreenReports();
+  startViewportObserver();
+  startApp();
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startMain);
+else startMain();

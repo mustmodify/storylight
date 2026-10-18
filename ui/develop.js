@@ -2553,4 +2553,5 @@ try {
 } catch (_) {
   /* private window / blocked storage — the default stands */
 }
-buildDevelopPanel();
+// buildDevelopPanel() is called from startMain() (ui/main.js), once every script has run: it draws the Utilities card, which asks paste.js and
+// presets.js for words and values that are defined after this file.
