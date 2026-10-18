@@ -71,6 +71,9 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
+      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
+      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
       profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
       analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
       import: { devices: [], groups: [], skipped: [], importing: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
@@ -235,6 +238,10 @@
     return copy;
   };
   /// A Develop screen option set at a path of view.develop (the same copy-on-write as hdr.set).
+  def("fact/app.set", (v, d, { path, value, del }) => {
+    const app = setIn(d.app, path, value, !!del);
+    return same(v, app === d.app ? d : with_(d, { app }));
+  });
   def("fact/profiles.loaded", (v, d, { model, names }) => {
     const list = Array.isArray(names) ? names : [];
     const had = d.profiles[model];

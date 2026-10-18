@@ -9,8 +9,7 @@
 // this screen see the same ones. Saving from the screen sends the values the sliders show.
 
 /// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
-// loose-state: the presets list: data, VS8
-let presetList = [];
+// (presetList is data.app.presetList)
 /// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
 // (presetStrength is view.prefs.presetStrength)
 // (presetPooled is view.prefs.presetPooled)

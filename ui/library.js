@@ -379,10 +379,7 @@ function rankingAfterFlag(paths) {
 // (Rust, `command_list`) is its source: when its reply arrives it overlays the
 // defaults and labels, then the user's own rebinds go back on top. If the call
 // fails or is slow the table stays as it is; the keyboard never waits on it.
-// loose-state: the user's key overrides: a setting, moves with the keymap editor
-let keymapOverrides = {};
-// loose-state: the registry's key bindings: a setting
-let registryBindings = [];
+// (keymapOverrides, the user's key overrides by action, and registryBindings are data.app: ui/state/page.js)
 function applyKeymap() {
   for (const b of registryBindings) {
     KEYMAP[b.action] = b.keys;
