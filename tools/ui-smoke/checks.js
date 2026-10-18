@@ -13481,6 +13481,37 @@
       results.push({ name: "derived preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a photo that arrives in the open stack shows after the settle, at its sorted place, and nothing else moves (VS8 6b) ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const fr = (n, t) => ({ filename: n + ".cr3", path: "E:/ar/" + n + ".cr3", captured: t });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/ar", name: "ar", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [{ key: "ar1", uuid: "u-ar1", count: 3, seed: 1, is_stack: true, frames: [fr("a", "10:01"), fr("b", "10:02"), fr("d", "10:04")] }];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const names = () => displayedStack().frames.map((f) => f.filename);
+        const before = names();
+        const arrived = Object.assign({}, groupings[0], { count: 4, frames: [fr("a", "10:01"), fr("b", "10:02"), fr("c", "10:03"), fr("d", "10:04")] });
+        SL.dispatch({ type: "fact/stack.put", stack: arrived });
+        const unsettled = names();
+        ok("before the settle the newcomer waits and nothing moves", unsettled.join() === before.join(), unsettled.join());
+        settleDrawerOrder();
+        const after = names();
+        const expect = drawerFrames(arrived.frames).map((f) => f.filename);
+        ok("after the settle it is there at the place the sort gives it, the others in the order they had", after.join() === expect.join() && after.filter((n) => n !== "c.cr3").join() === before.join(), after.join());
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
     try {
       const body = document.getElementById("library-body");
