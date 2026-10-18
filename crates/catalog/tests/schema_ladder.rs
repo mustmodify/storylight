@@ -367,10 +367,15 @@ fn a_catalog_migrated_from_v1_has_the_shape_of_a_fresh_one() {
     }
     drop(Catalog::open_at(&old_db, None, None).unwrap());
     assert_eq!(version_of(&old_db), schema::CURRENT_VERSION);
-    // The known difference (measured 2026-10-11, still open in #386): the base text gave every table `created_at` and
-    // `updated_at` as NOT NULL with a `unixepoch()` default (and photos `edited_at`), which the v1 shape never had and no
-    // migration adds, because SQLite cannot add such a column in place. Everything else must match, so a new column or
-    // index that only the base text gets fails here.
+    // The known difference (measured 2026-10-11; #386 closed on it 2026-10-11, Tech Lead and Code Reviewer): the base text gave every
+    // table `created_at` and `updated_at` as NOT NULL with a `unixepoch()` default (and photos `edited_at`), which the v1 shape never had
+    // and no migration adds, because SQLite cannot add such a column in place; removing the difference would rebuild about a dozen tables
+    // for a catalog nobody has (pre-release, no back-compat). Accepted. Everything else must match, so a new column or index that only
+    // the base text gets fails here.
+    //
+    // Also accepted, and not a difference in the result: the base text still creates `pile_members`, which v14 drops again, so a fresh
+    // catalog makes the table and drops it. Taking it out of the text needs a guard in v14 (an existing arm, which is never edited), for
+    // no change in what either catalog ends up with.
     let known = |l: &&String| l.contains(".created_at ") || l.contains(".updated_at ") || l.contains(".edited_at ");
     let (fresh, old) = (shape_of(&fresh_db), shape_of(&old_db));
     let only_fresh: Vec<&String> = fresh.iter().filter(|l| !old.contains(l)).filter(|l| !known(l)).collect();
