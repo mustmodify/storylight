@@ -1933,8 +1933,10 @@ impl Catalog {
     // ------------------------------------------------------------------ meta
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
+        // A reader, not the write lock: the keymap, the last location and the MCP tools list read meta, and none should wait behind a
+        // long write transaction (CAT-17).
         Ok(self
-            .writer()
+            .reader()
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
             .optional()?)
     }
@@ -5464,8 +5466,8 @@ mod tests {
         };
         held_rx.recv().unwrap();
         super::timing::begin();
-        let _ = cat.meta_get("x"); // takes the writer, waits for the holder
-        let _ = cat.meta_get("y"); // a second acquisition: not the first
+        let _ = cat.meta_take("x"); // takes the writer, waits for the holder
+        let _ = cat.meta_take("y"); // a second acquisition: not the first
         let e = super::timing::take();
         holder.join().unwrap();
         let names: Vec<&str> = e.iter().map(|x| x.0).collect();
@@ -5476,7 +5478,7 @@ mod tests {
         assert!(super::timing::take().is_empty(), "take closes the slot");
 
         // No slot open: nothing is stamped, and nothing fails.
-        let _ = cat.meta_get("z");
+        let _ = cat.meta_take("z");
         assert!(super::timing::take().is_empty());
     }
 }
