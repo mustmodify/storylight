@@ -1079,7 +1079,14 @@
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
     .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
-    .grouping.all-rejected { opacity: .4; }
+    /* A faded card (#771, JW 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be
+       faded"): the fade is on the card's PARTS, not the card, because a child cannot be more opaque than its parent. One variable,
+       --card-fade, set by the two things that fade a card (an all-rejected stack, and the other stacks while one is open, below), is
+       what every part reads, so the two cannot drift apart. The all-picked check and all-rejected cross are the parts left out.
+       The arriving, landing and dragging opacity animations stay on the whole card: they are not "faded". */
+    .grouping { --card-fade: 1; }
+    .grouping.all-rejected { --card-fade: .4; }
+    .grouping > .stack > :not(.count.done):not(.count.rejected), .grouping > .flag-bar, .grouping > .grouping-cap { opacity: var(--card-fade); transition: opacity .32s ease; }
     .flag-toggle { cursor: pointer; margin-left: 8px; padding: 5px 10px; font-size: 12px; color: var(--dim);
       background: transparent; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; }
     .flag-toggle:hover { background: rgba(255,255,255,.08); color: var(--text); }
@@ -1313,8 +1320,8 @@
     .groupings { transition: opacity .22s ease; }
     /* With a stack open the others are dimmed, not the whole grid, and the open one is outlined (#655); the rule
        naming the open stack is written by markOpenStack (library.js) so it survives the grid being drawn again. */
-    body.loupe-open .grouping { opacity: .45; }
-    body.loupe-open .grouping.open-stack { opacity: 1; }
+    body.loupe-open .grouping { --card-fade: .45; }
+    body.loupe-open .grouping.open-stack { --card-fade: 1; }
     .grouping.open-stack .stack { outline: var(--photo-border-w-active) solid var(--accent); outline-offset: 1px; border-radius: 4px; }
 
     /* Live streaming feel (see applyPartialLive in library.js). A stack updates
