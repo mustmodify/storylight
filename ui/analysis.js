@@ -361,7 +361,7 @@ function stepAnalysis(delta) {
   if (typeof developContext === "undefined" || !developContext) return;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
-  developContext.index = next;
+  patchDevelopContext({ index: next });
   Bus.send("recent.photo.add", { path: developContext.frames[next].path });
   renderAnalysis();
 }

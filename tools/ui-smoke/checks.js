@@ -12989,6 +12989,52 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- the Info and Tech cards' state is in the store (VS6 D4): the caption's photo and saved text, the tech rows ---
+    try {
+      const was = { path: captionPath, saved: captionSaved, rows: techRows };
+      try {
+        captionPath = "E:/d4/a.cr3"; captionSaved = "a dog"; techRows = [{ label: "ISO", value: "100" }];
+        const d = SL.getState().view.develop;
+        ok("the caption's photo and saved text and the tech rows are view.develop", d.caption.path === "E:/d4/a.cr3" && d.caption.saved === "a dog" && d.techRows.length === 1 && captionSaved === "a dog" && techRows[0].label === "ISO");
+        captionSaved = null;
+        ok("...and a cleared caption reads as the empty text", captionSaved === "");
+      } finally {
+        captionPath = was.path; captionSaved = was.saved; techRows = was.rows;
+      }
+    } catch (e) {
+      results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Develop's context and the open photo's edit-life are in the store (VS6 D3) ---
+    section("Develop's context and edit-life", () => {
+      // nothing assigns a field of developContext (a write to the stored object would bypass the store): patchDevelopContext does it
+      const found = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html") continue;
+        const n = (sc.textContent.match(/developContext\.[A-Za-z_]+\s*(=[^=]|\+=|-=|\+\+|--)/g) || []).length;
+        if (n) found[file] = n;
+      }
+      ok("no code assigns a field of developContext (patchDevelopContext does)", Object.keys(found).length === 0, JSON.stringify(found));
+      const was = { ctx: developContext, path: currentDevelopPath, life: { ...SL.getState().view.develop.life } };
+      try {
+        const frames = [{ path: "E:/c/a.cr3", filename: "a.cr3" }, { path: "E:/c/b.cr3", filename: "b.cr3" }];
+        developContext = { collection: null, key: "k", title: "t", frames, index: 0 };
+        ok("the context is view.develop.context, read back as the same object", SL.getState().view.develop.context.key === "k" && developContext.frames === frames);
+        patchDevelopContext({ index: 1 });
+        ok("patching the position keeps the frames list and changes only the position", developContext.index === 1 && developContext.frames === frames && frames.length === 2);
+        patchDevelopContext({ shown: 1 });
+        ok("...and the shown position is a field of it", developContext.shown === 1);
+        currentDevelopPath = "E:/c/b.cr3";
+        developEditLoaded = true; developPictureReady = false; touchedBeforePicture = true; pendingDevelopEdit = { exposure: 1 };
+        const life = SL.getState().view.develop.life;
+        ok("the photo open and its edit's life are view.develop.photo and .life", SL.getState().view.develop.photo === "E:/c/b.cr3" && life.editLoaded === true && life.pictureReady === false && life.touched === true && life.pending.exposure === 1);
+      } finally {
+        developContext = was.ctx; currentDevelopPath = was.path;
+        developEditLoaded = was.life.editLoaded; developPictureReady = was.life.pictureReady; touchedBeforePicture = was.life.touched; pendingDevelopEdit = was.life.pending;
+      }
+    });
+
     // --- Develop's reply facts are in the store (VS6 D2): the profile list by camera model, what the viewport shows, the photo's shape ---
     try {
       const wasPath = currentDevelopPath, wasModel = SL.getState().view.develop.model, wasShown = { ...SL.getState().view.develop.shown };

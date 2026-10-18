@@ -5840,7 +5840,7 @@ function updateGroupingMergeBar() {
 // --- opening an image, with a way back to its grouping -----------------
 // Where Develop was opened from, so there is a back-link and prev/next through
 // the stack without returning to the grid each time.
-let developContext = null;
+// (developContext is view.develop.context in the store: ui/state/page.js. Change its fields with patchDevelopContext, never by assignment.)
 
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
@@ -6074,10 +6074,10 @@ async function stepDevelop(delta) {
   if (!developContext) return;
   clearTimeout(heldStepTimer); // a step now supersedes a held key's pending open
   heldStepTimer = null;
-  developContext.shown = null;
+  patchDevelopContext({ shown: null });
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
-  developContext.index = next;
+  patchDevelopContext({ index: next });
   const frame = developContext.frames[next];
   Bus.send("recent.photo.add", { path: frame.path });
   renderDevelopNav();
@@ -6094,8 +6094,8 @@ function stepDevelopHeld(delta) {
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
   // Until a preview lands the viewport still shows the photo it showed when the hold began (#508).
-  if (developContext.shown == null) developContext.shown = developContext.index;
-  developContext.index = next;
+  if (developContext.shown == null) patchDevelopContext({ shown: developContext.index });
+  patchDevelopContext({ index: next });
   heldSteps++;
   pumpHeldPreview();
   clearTimeout(heldStepTimer);
@@ -6105,7 +6105,7 @@ function stepDevelopHeld(delta) {
     const frame = developContext.frames[developContext.index];
     // The viewport may be showing another photo's preview even when the asked one is the open photo (held away and back).
     const previewing = developContext.shown != null && developContext.shown !== developContext.index;
-    developContext.shown = null;
+    patchDevelopContext({ shown: null });
     if (!frame || (frame.path === currentDevelopPath && !previewing && !heldPreviewed)) { renderDevelopNav(); return; }
     slog(`held key: ${heldPreviews} previews shown over ${heldSteps} steps`);
     heldSteps = 0;
@@ -6142,7 +6142,7 @@ function pumpHeldPreview() {
     try {
       await invoke("open_preview", { path: frame.path });
       if (developContext && heldStepTimer !== null) {
-        developContext.shown = i;
+        patchDevelopContext({ shown: i });
         heldPreviews++;
         heldPreviewed = true;
         renderDevelopNav();
