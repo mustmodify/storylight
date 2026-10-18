@@ -1001,6 +1001,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         },
     });
     let reset = find("stack.reset").expect("stack.reset is a command");
+    receivers.push(crate::grouping::init(bus, cat.clone()));
     receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
     receivers
 }
