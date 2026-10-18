@@ -766,15 +766,9 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Rotate `img` upright for EXIF orientation `o` (1, 3, 6, 8; the rare 5/7
-/// transposes are left as stored, matching the thumbnail path).
+/// Rotate `img` upright for EXIF orientation `o` (all 8, the one helper in the ingest crate that the thumbnails use too).
 pub(crate) fn upright(img: RgbImage, o: u32) -> RgbImage {
-    match o {
-        3 => imageops::rotate180(&img),
-        6 => imageops::rotate90(&img),
-        8 => imageops::rotate270(&img),
-        _ => img,
-    }
+    storylight_ingest::orient(img, o)
 }
 
 /// `img` shrunk by the whole factor `k`: each output pixel the mean of a k x k
@@ -949,7 +943,7 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
     // The downscale's linear brightness, once, for every face's "rest of the
     // frame".
     let small_lin = Lin::of(&small);
-    let (pw, ph) = if matches!(o, 6 | 8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
+    let (pw, ph) = if matches!(o, 5..=8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
     let mut out_faces: Vec<Face> = faces
         .iter()
         .map(|d| (d, false))
