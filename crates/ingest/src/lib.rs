@@ -964,7 +964,27 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
 /// Mixed into a DNG thumbnail's cache key (#723): the copies made when the thumbnail route returned the small reduced image.
 const DNG_PREVIEW_MARKER: &[u8] = b"dng-preview-1";
 
+/// The thumbnail cache key for `path` at `max_px` (#50): the file's CONTENT key ([`contentkey`]: its size and a hash of its first and
+/// last 256 KB), the size asked for and the markers, not the path, so a copy of a photo finds the thumbnails its original has. An entry
+/// that exists only under the older, path+mtime+size key ([`thumb_cache_key_stamped`]) is linked under this one the first time it is
+/// asked for ([`adopt_thumb`]), so the switch decodes nothing again.
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
+    let content = contentkey::resolve(Path::new(path))?;
+    let mut h = blake3::Hasher::new();
+    h.update(b"content-key-1");
+    h.update(content.as_bytes());
+    h.update(&max_px.to_le_bytes());
+    if let Some(m) = multiexp::marker(path) {
+        h.update(&m);
+    }
+    if ext_of(Path::new(path)).as_deref() == Some("dng") {
+        h.update(DNG_PREVIEW_MARKER);
+    }
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// The key a thumbnail had before #50: the path, the modified time, the size and the size asked for. Kept to adopt what is cached.
+fn thumb_cache_key_stamped(path: &str, max_px: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut h = blake3::Hasher::new();
@@ -989,11 +1009,29 @@ fn read_thumb_cache(key: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
+/// [`read_thumb_cache`], and on a miss the entry the file had under its older path+mtime+size key is hard-linked (a copy where a link is
+/// not possible) under `key` first: nothing already cached is decoded again (#50). The old entry stays; it ages out in the sweep.
+fn read_thumb_cache_adopting(path: &str, max_px: u32, key: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = read_thumb_cache(key) {
+        return Some(bytes);
+    }
+    let dir = thumb_cache_dir();
+    let old = dir.join(format!("{}.jpg", thumb_cache_key_stamped(path, max_px)?));
+    let new = dir.join(format!("{key}.jpg"));
+    if old == new || !old.exists() {
+        return None;
+    }
+    if fs::hard_link(&old, &new).is_err() {
+        fs::copy(&old, &new).ok()?;
+    }
+    read_thumb_cache(key)
+}
+
 /// Cache-read-only half of `thumbnail_cached`: the bytes if they are already
 /// on disk, no generation. Lets the thumb protocol serve warm tiles without
 /// queueing behind cold decodes.
 pub fn thumbnail_cache_try(path: &str, max_px: u32) -> Option<Vec<u8>> {
-    read_thumb_cache(&thumb_cache_key(path, max_px)?)
+    read_thumb_cache_adopting(path, max_px, &thumb_cache_key(path, max_px)?)
 }
 
 /// Thumbnail bytes, from cache when possible.
@@ -1002,7 +1040,7 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
     // and the write, instead of recomputing it on a miss (finding #28).
     let key = thumb_cache_key(path, max_px);
     if let Some(k) = &key {
-        if let Some(bytes) = read_thumb_cache(k) {
+        if let Some(bytes) = read_thumb_cache_adopting(path, max_px, k) {
             return Ok(bytes);
         }
     }
@@ -2382,7 +2420,7 @@ mod thumb_key_tests {
         let b = thumb_cache_key(&forward, 320).unwrap();
         assert_eq!(a, b, "the same file spelled two ways must share a key");
 
-        // The old formula, for a forward-slash path: unchanged.
+        // The key before #50, for a forward-slash path: unchanged, so that what is cached under it can be adopted.
         let md = fs::metadata(&forward).unwrap();
         let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
         let mut h = blake3::Hasher::new();
@@ -2390,7 +2428,7 @@ mod thumb_key_tests {
         h.update(&mtime.as_secs().to_le_bytes());
         h.update(&md.len().to_le_bytes());
         h.update(&320u32.to_le_bytes());
-        assert_eq!(b, h.finalize().to_hex().to_string(), "existing forward-slash keys must not move");
+        assert_eq!(thumb_cache_key_stamped(&forward, 320).unwrap(), h.finalize().to_hex().to_string(), "the older key must not move");
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -2661,8 +2699,8 @@ mod cr3_prvw_tests {
         let (dng, jpg) = (dir.join("a-SL-HDR.dng"), dir.join("b.jpg"));
         fs::write(&dng, b"x").unwrap();
         fs::write(&jpg, b"y").unwrap();
-        assert_ne!(thumb_cache_key(&dng.to_string_lossy(), 1024).unwrap(), old_key(&dng, 1024), "a DNG's cached 120 px copy misses");
-        assert_eq!(thumb_cache_key(&jpg.to_string_lossy(), 1024).unwrap(), old_key(&jpg, 1024), "another photo's key is unchanged");
+        assert_ne!(thumb_cache_key_stamped(&dng.to_string_lossy(), 1024).unwrap(), old_key(&dng, 1024), "a DNG's cached 120 px copy misses (and is not adopted)");
+        assert_eq!(thumb_cache_key_stamped(&jpg.to_string_lossy(), 1024).unwrap(), old_key(&jpg, 1024), "another photo's older key is unchanged, so what is cached under it is adopted");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3863,7 +3901,6 @@ mod cache_carry_tests {
         thumbnail_cache_put(&s(&from), 320, b"grid");
         thumbnail_cache_put(&s(&from), 1024, b"big");
         copy_verified(&from, &to).unwrap();
-        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "a new path starts cold");
         thumbnail_cache_carry(&from, &to);
         assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"grid"[..]));
         assert_eq!(thumbnail_cache_try(&s(&to), 1024).as_deref(), Some(&b"big"[..]));
@@ -3880,6 +3917,7 @@ mod cache_carry_tests {
         copy_verified(&from, &to).unwrap();
         thumbnail_cache_put(&s(&to), 320, b"fresh");
         thumbnail_cache_carry(&from, &to);
+        // (the entry is keyed by content now: `to` has the same bytes as `from`, so the "fresh" bytes replaced the shared entry)
         assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"fresh"[..]));
         let _ = fs::remove_dir_all(&root);
     }
@@ -3890,7 +3928,7 @@ mod cache_carry_tests {
         let _cache = localdata::redirect_local_data(root.join("cache"));
         copy_verified(&from, &to).unwrap();
         thumbnail_cache_carry(&from, &to);
-        assert!(thumbnail_cache_try(&s(&to), 320).is_none());
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "nothing cached, nothing found");
         thumbnail_cache_carry(&root.join("shoot").join("gone.jpg"), &root.join("moved").join("gone.jpg"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -4126,5 +4164,62 @@ mod raw_header_tests {
         assert!(!is_raw_header(b"FUJIFILM"));
         assert!(!is_raw_header(b"II"));
         assert!(!is_raw_header(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01"));
+    }
+}
+
+/// #50: the thumbnail cache is keyed by content; what was cached under the older key is adopted, not decoded again.
+#[cfg(test)]
+mod thumb_content_key_tests {
+    use super::*;
+
+    fn shoot(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-thumbcontent-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        let from = root.join("a").join("IMG_1.jpg");
+        let data: Vec<u8> = (0..4000u32).map(|i| (i % 253) as u8).collect();
+        fs::write(&from, &data).unwrap();
+        fs::File::options().write(true).open(&from).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400)).unwrap();
+        (root.clone(), from)
+    }
+
+    /// A cache filled under the older keys serves every entry after the switch, with nothing decoded: the entry is adopted (linked
+    /// under the content key) by the first ask, and the second ask finds it there.
+    #[test]
+    fn a_cache_filled_under_the_older_keys_serves_after_the_switch_without_a_decode() {
+        let (root, file) = shoot("adopt");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        let path = pathkey::from_path(&file);
+        // what the app had stored before #50
+        let old = thumb_cache_key_stamped(&path, 320).unwrap();
+        fs::create_dir_all(thumb_cache_dir()).unwrap();
+        fs::write(thumb_cache_dir().join(format!("{old}.jpg")), b"cached-before").unwrap();
+        // `thumbnail_cached` would decode the (not-a-jpeg) file and fail if it did not find the entry
+        assert_eq!(thumbnail_cached(&path, 320).unwrap(), b"cached-before", "served from the older entry, no decode");
+        let new = thumb_cache_key(&path, 320).unwrap();
+        assert!(thumb_cache_dir().join(format!("{new}.jpg")).exists(), "and now also under the content key");
+        assert!(thumb_cache_dir().join(format!("{old}.jpg")).exists(), "the older entry is never deleted by the switch (it ages out in the sweep)");
+        assert_eq!(thumbnail_cache_try(&path, 320).as_deref(), Some(&b"cached-before"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A copy of the file (another folder, a newer modified time, the same bytes) hits the original's thumbnail by content.
+    #[test]
+    fn a_copy_with_a_new_modified_time_hits_the_cache_by_content() {
+        let (root, file) = shoot("copy");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&pathkey::from_path(&file), 320, b"original's tile");
+        let copy = root.join("b").join("IMG_1 copy.jpg");
+        fs::copy(&file, &copy).unwrap();
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(SystemTime::now()).unwrap();
+        assert_eq!(thumbnail_cache_try(&pathkey::from_path(&copy), 320).as_deref(), Some(&b"original's tile"[..]));
+        // another size is its own entry
+        assert!(thumbnail_cache_try(&pathkey::from_path(&copy), 200).is_none());
+        // and a file with other bytes does not
+        let other = root.join("b").join("other.jpg");
+        fs::write(&other, b"different bytes").unwrap();
+        assert!(thumbnail_cache_try(&pathkey::from_path(&other), 320).is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }

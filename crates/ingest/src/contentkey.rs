@@ -14,6 +14,23 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Who answers [`resolve`]: the app gives it the catalog's remembered keys, so a lookup is not a read of the file.
+type Provider = Box<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+static PROVIDER: std::sync::OnceLock<Provider> = std::sync::OnceLock::new();
+
+/// Install the provider (once; later calls are ignored). Without one, [`resolve`] hashes the file's ends every time.
+pub fn set_provider(f: impl Fn(&Path) -> Option<String> + Send + Sync + 'static) {
+    let _ = PROVIDER.set(Box::new(f));
+}
+
+/// The content key of `path` as the caches use it: the provider's (remembered), else computed. `None` when the file cannot be read.
+pub fn resolve(path: &Path) -> Option<String> {
+    match PROVIDER.get() {
+        Some(p) => p(path),
+        None => content_key(path).ok(),
+    }
+}
+
 /// How much of each end of the file is hashed.
 pub const END_BYTES: u64 = 256 * 1024;
 
