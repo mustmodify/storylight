@@ -1,9 +1,10 @@
 //! Storylight image pipeline.
 //!
-//! Scope: decode a raw file (rawler), upload the Bayer plane, half-size WGSL
-//! compute demosaic into a linear-light f16 texture, then GPU exposure/contrast
-//! + display on a native window surface. The proven seam is
-//! raw → texture → compute → shader → HWND; the full op graph comes later.
+//! The photo path from file to screen, on the GPU (wgpu): decode a raw (rawler) or a JPEG/TIFF/PNG, upload the Bayer plane, demosaic
+//! it with the camera profile into a linear-light f16 working image (`demosaic.wgsl`, `color`, `dcp`), then the develop passes
+//! (`pipeline_common.wgsl`: tone, colour, local contrast; `DenoisePass`; the default look in `base_tone`) and the display pass
+//! (`display.wgsl`: crop, rotation, zoom panes) onto a native window surface, or into an image for export and the analysis.
+//! `Viewport` is the window; `PipelineParams` is what an edit becomes.
 
 pub mod acr3_curve;
 pub mod auto;
@@ -72,12 +73,10 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
-/// The Basic-panel edit state. All fields are the UI's own units (mostly
-/// -100..100 or -1..1); the shader does the scaling. Texture/Clarity/Dehaze
-/// are the local-contrast ops: they read the working image's GPU mip chain
-/// (built once per `load_image`) as a real neighbour-pixel blur, not a
-/// per-pixel fake. Noise reduction and sharpening read the pixel's neighbours
-/// directly (`denoise` and `sharpen_ratio` in display.wgsl).
+/// An edit as the passes read it: the Develop sliders' values, mapped from the UI's units by `apply_edit` (the app) to the
+/// ranges the shaders use. Texture/Clarity/Dehaze are the local-contrast ops: they read the working image's GPU mip chain (built
+/// once per `load_image`) as a real neighbour-pixel blur, not a per-pixel fake. Noise reduction is `DenoisePass`, a pass of its
+/// own before the display; sharpening reads the pixel's neighbours in display.wgsl.
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
     pub exposure_ev: f32, // EV, roughly -5..5
