@@ -4,8 +4,10 @@ Up: @ARCHITECTURE.md · Source: @crates/library/src/lib.rs, commands
 @app/src-tauri/src/library_cmds.rs, UI @ui/library.js · Intent: @docs/SPEC.md §5, §L-5.9b
 
 The `library` crate turns a folder of photos into a browsable, cullable
-collection. It never moves or edits files except the one explicit "new
-collection" operation.
+collection. It never moves, deletes or edits originals except two explicit,
+user-invoked operations: "new collection" (below) and sending an undecodable file to
+the Recycle Bin (`library_recycle_file`; see the end of the next section).
+It writes XMP sidecars next to originals, never into them.
 
 ## Grouping: two passes, and why
 
@@ -181,7 +183,7 @@ view says why.
 ## "New collection" moves files — safely
 
 `library_new_collection` (@app/src-tauri/src/library_cmds.rs) is the only
-file-moving operation, and it was rewritten after an adversarial review found 11
+file-*moving* operation, and it was rewritten after an adversarial review found 11
 data-loss bugs in the first version. The order guarantees the worst case is a
 harmless duplicate, never a loss:
 
@@ -196,6 +198,15 @@ harmless duplicate, never a loss:
 If you touch this function, keep that order and re-read the review findings
 first. The general lesson — verify before you delete — is the same discipline as
 @docs/architecture/ingest.md.
+
+**The other operation that removes an original: `library_recycle_file`.** It sends
+one undecodable file (and the XMP sidecar it owns) to the Recycle Bin, at the user's
+request, through `SHFileOperationW` with `FOF_ALLOWUNDO`: never a hard delete, because
+a decoder that cannot read a file today may read it tomorrow. A card, a USB stick or a
+network share has no Recycle Bin, and the shell would delete there for good, so
+`recycle_refusal` refuses any drive that is not a fixed disk up front (SPEC N-4), and
+`FOF_WANTNUKEWARNING` makes the shell warn where a fixed drive's bin is off or full
+(#253). Only after the file is gone does the catalog forget the photo.
 
 ## Background execution
 
