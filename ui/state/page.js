@@ -241,6 +241,36 @@
   // The Import screen's keyed records (VS8 batch 4): each import's background verify and the finished-import cards, Map-like over data.import.
   const verifiesMap = mapOver(() => SL.getState().data.import.verifies, "fact/import.set", "verifies");
   const doneCardsMap = mapOver(() => SL.getState().data.import.doneCards, "fact/import.set", "doneCards");
+  // The open stack (VS8 batch 6a), DERIVED from the store and not kept: the stack is data.stacks[view.library.stack], the drawer's stack is that stack
+  // with its frames in the order shown, and the frames of the open stack are those. The setters are for code that builds a stack outside the scan
+  // (the checks): they put the stack among the open collection's stacks and name it open.
+  Object.defineProperty(window, "openLoupeG", {
+    configurable: true,
+    get: () => {
+      const st = SL.getState();
+      const k = st.view.library.stack;
+      return k ? st.data.stacks[k] || null : null;
+    },
+    set: (g) => {
+      if (!g) {
+        SL.dispatch({ type: "library.stack.set", key: null });
+        return;
+      }
+      SL.dispatch({ type: "fact/stack.put", stack: g });
+      SL.dispatch({ type: "library.stack.set", key: g.key || "(open stack)" });
+    },
+  });
+  Object.defineProperty(window, "openDrawerGd", {
+    configurable: true,
+    get: () => (typeof displayedStack === "function" ? displayedStack() : null),
+    set: () => {},
+  });
+  Object.defineProperty(window, "openStackFrames", {
+    configurable: true,
+    get: () => (typeof displayedStack === "function" && displayedStack() ? displayedStack().frames : []),
+    set: () => {},
+  });
+
   // The library (VS8 batch 5): the listing, the open collection, its sub-collections, the grouping parameters, the hand orders held during a scan,
   // and the window title's parts. The stored objects come back as they are; the open collection's fields change through patchOpenCollection.
   const lib = () => SL.getState().data.library;

@@ -229,6 +229,15 @@
     }
     return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
   });
+  /// One stack put among the open collection's stacks (replacing the one with its key): for a stack that was built outside the scan (a test's, a lone
+  /// photo's). A stack without a key is given "(open stack)". The open collection's order and list are not touched.
+  def("fact/stack.put", (v, d, { stack }) => {
+    const key = stack.key || "(open stack)";
+    const g = stack.key ? stack : Object.assign({}, stack, { key });
+    const stackOf = Object.assign({}, d.stackOf);
+    for (const p of S.stackPhotos(g)) stackOf[keyOf(p)] = key;
+    return same(v, with_(d, { stacks: Object.assign({}, d.stacks, { [key]: g }), stackOf }));
+  });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
   const imp = (d, patch) => with_(d, { import: with_(d.import, patch) });
   def("fact/analysis.overlay.loaded", (v, d, { overlay }) => same(v, with_(d, { analysis: with_(d.analysis, { overlay: overlay || null }) })));
