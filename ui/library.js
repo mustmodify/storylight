@@ -6385,7 +6385,32 @@ document.addEventListener(
 // ====================================================================== home
 // Larger-tile landing: Import, recent collections, random stacks, recent photos.
 
-let homeData = null;
+/// Home's state is in the store: data.home.data is what home_data answered, data.home.counts the image count of every collection. A fact
+/// changes it and a store renderer draws Home from it (below); nothing about Home is kept in a variable.
+const homeNow = () => SL.getState().data.home;
+SL.render((next, prev) => {
+  if (next.data.home === prev.data.home) return;
+  if (onScreen("home") && next.data.home.data) {
+    renderHome();
+    // First real screen is up — dismiss the startup light-field (idempotent).
+    try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
+  }
+});
+
+/// The population the tile sizes come from, derived from the held counts (once per set of counts).
+let homeDerived = { counts: null, byPath: new Map(), hist: null };
+function homeCountsDerived() {
+  const counts = homeNow().counts;
+  if (homeDerived.counts !== counts) {
+    const byPath = new Map();
+    for (const [p, n] of counts) {
+      byPath.set(p, n);
+      byPath.set(pathKey(p), n);
+    }
+    homeDerived = { counts, byPath, hist: counts.length ? buildCountHistogram(counts.map((r) => r[1])) : null };
+  }
+  return homeDerived;
+}
 
 /// One flowing grid of square tiles, filling the screen with no scroll:
 /// Import first, then recent collections, then stacks, then recent photos, in
@@ -6396,7 +6421,7 @@ async function showHome() {
   const host = $("home-body");
   // Render whatever we have instantly (no flash), but always refetch so a stack
   // or collection just created in the library shows up without a manual refresh.
-  if (homeData) renderHome();
+  if (homeNow().data) renderHome();
   else host.innerHTML = '<div class="home-empty">Loading…</div>';
   // Home shows tiles from every collection, so it needs the whole catalog's
   // undecodable list — not the per-collection slice the library view uses.
@@ -6410,27 +6435,15 @@ async function showHome() {
   // Fetched, not awaited, so the screen paints immediately; the tiles re-size to
   // their real bins when it lands. Cached across visits (only recomputed here).
   invoke("collection_image_counts")
-    .then((rows) => {
-      homeCounts = rows || [];
-      homeCountByPath = new Map();
-      for (const [p, n] of homeCounts) {
-        homeCountByPath.set(p, n);
-        homeCountByPath.set(pathKey(p), n);
-      }
-      homeHist = buildCountHistogram(homeCounts.map((r) => r[1]));
-      if (onScreen("home")) renderHome();
-    })
+    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
     .catch(() => {});
   try {
-    homeData = await invoke("home_data");
+    SL.dispatch({ type: "fact/home.loaded", home: await invoke("home_data") });
   } catch (e) {
-    if (!homeData) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
+    if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
     return;
   }
-  renderHome();
-  // First real screen is up — dismiss the startup light-field (idempotent).
-  try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
 }
 
 // Rebuild on resize so the column count and fillers match the window — but
@@ -6548,9 +6561,6 @@ const HOME_BINS = 10;
 const HOME_UNIT_TARGET = 112; // preferred px per cell; the real cell stretches to fill width
 const HOME_GAP = 12; // px gap between cells
 
-let homeCounts = []; // [[canonPath, count], ...] for every collection in the catalog
-let homeCountByPath = new Map();
-let homeHist = null; // { bin(count)->0..9, lo, hi, width, tally, n } or null until fetched
 
 // Filler thumbnails are verified to load BEFORE they're drawn, so a broken or
 // missing thumbnail never lands in the grid (and there's no flash-then-remove).
@@ -6629,15 +6639,17 @@ function tierForBin(b) {
 /// on-disk count the card already carries if the catalog has no row yet.
 function countForCollection(c) {
   const key = pathKey(c.path);
-  const n = homeCountByPath.get(c.path);
-  return n != null ? n : homeCountByPath.get(key) != null ? homeCountByPath.get(key) : c.count || 0;
+  const byPath = homeCountsDerived().byPath;
+  const n = byPath.get(c.path);
+  return n != null ? n : byPath.get(key) != null ? byPath.get(key) : c.count || 0;
 }
 
 /// The size descriptor for one collection tile, from its image count: the tier
 /// name plus its landscape/portrait cell spans and nominee count. Falls back to
 /// the medium tier until the histogram has been fetched.
 function collectionTileSize(c) {
-  const tier = homeHist ? tierForBin(homeHist.bin(countForCollection(c))) : "medium";
+  const hist = homeCountsDerived().hist;
+  const tier = hist ? tierForBin(hist.bin(countForCollection(c))) : "medium";
   return { tier, ...TILE_TIERS[tier] };
 }
 
@@ -6816,7 +6828,7 @@ function wireSlideshow(tile, samplePaths) {
 }
 
 function renderHome() {
-  const d = homeData;
+  const d = homeNow().data;
   const host = $("home-body");
   if (!d) return;
 
@@ -6935,7 +6947,7 @@ function renderHome() {
         if (t.type === "import") {
           // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
           // one-click Finish (it needs the card), and nothing is copied unasked (#551)
-          const cut = (homeData && homeData.unfinished_imports) || 0;
+          const cut = (homeNow().data && homeNow().data.unfinished_imports) || 0;
           return `<div class="home-tile home-import" data-t="import"${cut ? ` title="${cut === 1 ? "An import didn't finish" : `${cut} imports didn't finish`}: open Import to finish ${cut === 1 ? "it" : "them"} (the card is needed)"` : ""}>
             <div class="art"><span class="big">+</span></div>
             <div class="cap">Import photos${cut ? `<br><small class="home-unfinished">${cut === 1 ? "1 import didn't finish" : `${cut} imports didn't finish`}</small>` : ""}</div></div>`;
