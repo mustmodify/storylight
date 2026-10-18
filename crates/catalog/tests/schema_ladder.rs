@@ -1,8 +1,5 @@
-//! Tests for the migration ladder (CODE-REVIEW-FINDINGS.md #12).
-//!
-//! The properties here are the ones whose absence caused the original bug: a
-//! version that is actually read, stamped only on success, never lowered, and
-//! never applied twice.
+//! Tests for the migration ladder. The properties: the version is read at open, stamped only on success, never lowered, never applied
+//! twice, and a catalog from a newer build is refused untouched.
 
 mod common;
 use common::{tmpdir, version_of};
