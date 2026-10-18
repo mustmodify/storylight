@@ -2578,8 +2578,8 @@ function renderCollection(keepLoupe = false) {
 }
 
 // Selection lives within the currently open grouping's frame grid.
-let frameSelection = new Set(); // filenames
-let frameAnchor = null; // filename of the last plain click, for shift-range
+// `frameSelection` (a Set of file names) and `frameAnchor` (the last plain click's name, for shift-range) are view.library.selection.photos and
+// .anchor in the store, as paths (ui/state/page.js).
 // `gridAnchor` is an accessor over view.library.selection.stackAnchor (ui/state/page.js): the key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
 
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
@@ -4104,7 +4104,7 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="auto-selected"]').onclick = () => {
     closeHeaderMenus();
     if (!frameSelection.size) return showKeyHint("Select some frames of the stack to run Auto fix on, or use Auto fix: whole stack.");
-    autoRun([...frameSelection], false);
+    autoRun(selectedFramePaths(), false); // the paths: the Set holds file names, and the request wants paths
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
   if (dissolve) {                   // a kept stack and an automatic one both have a uuid

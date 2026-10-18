@@ -4778,14 +4778,14 @@
       // Details: bare photos or the stack view's tiles, keeping the page and the selection, remembered
       winnowState.page = 0;
       focusFile = "a3.cr3";
-      frameSelection = new Set(["E:/x/a3.cr3"]);
+      frameSelection = new Set(["a3.cr3"]); // a set of file names, as the code holds it
       loupe.querySelector(".winnow-details").click();
       const tiles = shown();
       ok("Details switches to the stack view's tiles: each shows its name line", winnowState.details && tiles.length === 5 && tiles.every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 1 && vis(f.querySelector(".tl-name"))), String(winnowState.details));
       ok("...each tile's box is the photo plus its margins and name line, to 2 px", tiles.every((f) => { const r = f.getBoundingClientRect(); return Math.abs((r.width - 8) - (r.height - 8 - TILE_LINE) * 0.6667) <= 2.5; }), tiles.map((f) => { const r = f.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; }).join(" "));
       ok("...with the flag mark of the picked one, and no empty band", /⚑|pick/i.test(tiles.find((f) => f.dataset.file === "a1.cr3").innerHTML), "");
       ok("...and the tiles fill the window as the bare photos did", union(tiles).h >= 0.8 * innerHeight || union(tiles).w >= 0.8 * innerWidth, `${Math.round(union(tiles).w)}x${Math.round(union(tiles).h)}`);
-      ok("...it keeps the page and the selection", winnowState.page === 0 && frameSelection.has("E:/x/a3.cr3") && focusFile === "a3.cr3");
+      ok("...it keeps the page and the selection", winnowState.page === 0 && frameSelection.has("a3.cr3") && focusFile === "a3.cr3");
       let stored = null;
       try { stored = localStorage.getItem("storylight.winnowDetails"); } catch (e) {}
       ok("...is remembered, and after closing and reopening it is still on", stored === "1" && (press("Escape"), press("w"), winnowOn() && winnowState.details && !document.querySelector(".stack-loupe").classList.contains("wv-bare")), String(stored));
@@ -12599,6 +12599,17 @@
         previewViewClose();
         ok("closing the preview goes back to level 2 with the stack still open", level() === 2 && SL.getState().view.library.stack === "lv");
         previewViewOpen("E:/x/a.cr3", g);
+        // the selected photos are paths in the store, names in the Set (VS4); the stack is open (a second expandStack would close it)
+        frameSelection = new Set(["a.cr3", "c.cr3"]);
+        frameAnchor = "a.cr3";
+        ok("frameSelection holds names for the code and paths in the store; the anchor too", JSON.stringify(SL.getState().view.library.selection.photos) === '["E:/x/a.cr3","E:/x/c.cr3"]' && SL.getState().view.library.selection.anchor === "E:/x/a.cr3" && [...frameSelection].join() === "a.cr3,c.cr3" && frameAnchor === "a.cr3" && frameSelection.size === 2 && frameSelection.has("c.cr3"), JSON.stringify(SL.getState().view.library.selection));
+        ok("a request about the selected photos gets their paths, not the names", JSON.stringify(selectedFramePaths()) === '["E:/x/a.cr3","E:/x/c.cr3"]');
+        frameSelection.delete("a.cr3");
+        frameSelection.add("b.cr3");
+        frameSelection.add("nobody.cr3");
+        ok("delete and add change the store; a name no frame has is left out", JSON.stringify(SL.getState().view.library.selection.photos) === '["E:/x/c.cr3","E:/x/b.cr3"]', JSON.stringify(SL.getState().view.library.selection.photos));
+        frameSelection.clear();
+        ok("clear empties it", SL.getState().view.library.selection.photos.length === 0 && frameSelection.size === 0);
         removeLoupe();
         ok("closing the stack from level 3 is level 1 and no stack", level() === 1 && SL.getState().view.library.stack === null);
       } finally {
