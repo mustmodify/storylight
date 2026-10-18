@@ -1998,13 +1998,20 @@ impl Catalog {
     // -------------------------------------------------------------- settings
 
     pub fn settings(&self) -> ing::Settings {
-        self.reader()
-            .query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        // Defaults when there is nothing stored; and when something is stored but cannot be read, the defaults AND a line in the
+        // log, so a reset library root is not a mystery (CAT-41).
+        let stored = match self.reader().query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0)).optional() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("settings: could not read the stored settings ({e}); using the defaults");
+                return ing::Settings::default();
+            }
+        };
+        let Some(json) = stored else { return ing::Settings::default() };
+        serde_json::from_str(&json).unwrap_or_else(|e| {
+            eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
+            ing::Settings::default()
+        })
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
@@ -2018,7 +2025,12 @@ impl Catalog {
         // library lives (it's what a corruption rebuild starts from).
         if !s.library_root.trim().is_empty() {
             if let Some(dir) = self.db_path.parent() {
-                let _ = std::fs::write(dir.join("library-root.txt"), &s.library_root);
+                // Whole or not at all: a temp file renamed into place, so a crash cannot leave half a path that a rebuild would
+                // then walk (CAT-23). A failure is logged, not fatal: the breadcrumb is a backup of the setting, not the setting.
+                let (tmp, to) = (dir.join("library-root.txt.tmp"), dir.join("library-root.txt"));
+                if let Err(e) = std::fs::write(&tmp, &s.library_root).and_then(|_| std::fs::rename(&tmp, &to)) {
+                    eprintln!("settings: could not write the library-root breadcrumb {}: {e}", to.display());
+                }
             }
         }
         Ok(())
