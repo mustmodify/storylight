@@ -918,8 +918,7 @@ let scanGen = 0;
 // and that scan's events would then paint into the new collection (#306).
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let nextScanId = 0;
-// loose-state: a scan is running: #769 moves it into the store
-let scanActive = false;
+// scanActive (a scan of the open collection is running) is data.library.scanning, read and written through page.js
 
 /// What an open collection with nothing to group says, in one place to reword.
 const EMPTY_COLLECTION_TEXT = {

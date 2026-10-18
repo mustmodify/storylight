@@ -13481,6 +13481,16 @@
       results.push({ name: "derived preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- "a scan is running" is the store's (data.library.scanning), no loose copy (VS8 6e) ---
+    {
+      const was = scanActive;
+      scanActive = true;
+      ok("scanActive reads and writes data.library.scanning", SL.getState().data.library.scanning === true && scanActive === true);
+      scanActive = false;
+      ok("...and false again", SL.getState().data.library.scanning === false && scanActive === false);
+      scanActive = was;
+    }
+
     // --- a photo that arrives in the open stack shows after the settle, at its sorted place, and nothing else moves (VS8 6b) ---
     try {
       const body = document.getElementById("library-body");
@@ -13562,7 +13572,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 136; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 1; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
