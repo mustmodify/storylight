@@ -638,8 +638,11 @@ fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bo
 /// appears. Runs on the pass's own worker thread (it sleeps): safe on the chore
 /// pool, whose threads nothing else waits on, and not on a pool a grouping scan
 /// shares.
-pub fn throttle_for_item(resource: Resource, task: u64) {
-    throttle_for_job(resource, Class::Chore, task, false);
+///
+/// `writes_disk`: the pass writes the catalog or the caches item by item, so a disk that fills while it runs holds it at its next item
+/// (#382); a pass that only reads passes `false`.
+pub fn throttle_for_item(resource: Resource, task: u64, writes_disk: bool) {
+    throttle_for_job(resource, Class::Chore, task, writes_disk);
 }
 
 /// The health band `resource` is in now; `Unknown` before the first sample.
@@ -1333,6 +1336,55 @@ mod throttle_tests {
         full.store(false, Relaxed);
         worker.join().unwrap();
         assert_eq!(waiters(), at_start, "space freed: it runs, and is no longer a waiter");
+    }
+
+    /// #382 (Code Reviewer, 1335): a writing pass that was running when the disk went full holds at its next item, and goes on when space
+    /// returns; the same pass flagged as only reading does not stop.
+    #[test]
+    fn a_writing_pass_running_when_the_disk_goes_full_holds_at_its_next_item() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let _only_one = RED_WAITERS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let waiters = || RED_WAITERS[slot(Resource::CatalogWrite)].load(Relaxed);
+        let at_start = waiters();
+        let full = std::sync::Arc::new(AtomicBool::new(false));
+        let items = std::sync::Arc::new(AtomicUsize::new(0));
+        let pass = |writes: bool| {
+            let (f, n) = (full.clone(), items.clone());
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1));
+                    n.fetch_add(1, Relaxed);
+                    std::thread::sleep(Duration::from_millis(10)); // the item's work
+                }
+            })
+        };
+        let wait_until = |f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(f(), "timed out");
+        };
+        // a pass that only reads is not stopped by a full disk
+        full.store(true, Relaxed);
+        pass(false).join().unwrap();
+        assert_eq!(items.load(Relaxed), 8, "a reading pass ran to the end on a full disk");
+        // a writing pass: admitted with room, stops at its next item when the disk fills
+        items.store(0, Relaxed);
+        full.store(false, Relaxed);
+        let worker = pass(true);
+        wait_until(&|| items.load(Relaxed) >= 3);
+        full.store(true, Relaxed);
+        wait_until(&|| waiters() == at_start + 1);
+        std::thread::sleep(Duration::from_millis(60)); // let any item already past the check finish
+        let parked_at = items.load(Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(items.load(Relaxed), parked_at, "no new item starts while the disk is full");
+        assert!(parked_at < 8 && !worker.is_finished(), "it stopped part-way ({parked_at} of 8)");
+        full.store(false, Relaxed);
+        worker.join().unwrap();
+        assert_eq!(items.load(Relaxed), 8, "space returned: it went on to the end");
+        assert_eq!(waiters(), at_start, "and is no longer a waiter");
     }
 
     /// #382: the full-disk state follows the storage score only. A disk that is low on space (orange) or busy is not "full".
