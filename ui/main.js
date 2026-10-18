@@ -84,9 +84,16 @@ function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
     const v = f && (f.mtime || f.epoch);
-    if (v != null && f.path) thumbVersions.set(pathKey(f.path), v);
+    if (v == null || !f.path) continue;
+    const k = pathKey(f.path);
+    if (thumbVersions.get(k) !== v) {
+      thumbVersions.set(k, v);
+      thumbVersionsEpoch++;
+    }
   }
 }
+/// Counts the changes to thumbVersions, so a drawing that depends on thumbSrc (a stack card's pictures) can tell its URLs are as they were.
+let thumbVersionsEpoch = 0;
 
 /// Thumbnail URL on the thumb:// protocol (the webview addresses it as
 /// http://thumb.localhost/). The on-disk JPEG cache serves it; the browser's

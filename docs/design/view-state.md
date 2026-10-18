@@ -369,3 +369,15 @@ So the per-stack inputs are two thirds of the cost; lit's own value checks are u
 | renderCollection: from nothing / unchanged / one stack changed | 38.8 / 23.1 / 13.9 (a loaded moment; 19-22 / 13-15 / 14-16 on the quieter runs) | |
 
 Every press is at the floor: a frame, with the handler under a millisecond. A selection change draws the drawer's template again from the store (`figureCtx` once per render, then one `figureState` per figure); for 200 figures that is the 7.2 ms in the Ctrl-click handler, inside one frame. The synthetic 200-frame stack is built from the frames of several real stacks of the baseline collection (`tools/ui-smoke/baseline.js`, case 7).
+
+### 7.8 VS6, the card's inputs in the store and the card memoized (Dev-2, 2026-10-18; two runs, noop floor 48-63 ms: a loaded machine)
+
+The grid card's cover and marks read the flags and hand scores (already in `data.photos`), the quality scores (`data.quality`), and three things that were still loose objects: a photo's bracket role (`bracketMap`), the files that cannot be decoded (`undecodable`) and the copies that failed the verify (`verifyFailed`). They are now `data.photos[path].bracket|undecodable|verifyFailed`. A card's template is remembered while the stack object, the `data.photos` entry of each of its frames, `data.quality`, the opened brackets, the flag filter and the thumbnail versions are the same objects; an unchanged stack costs those comparisons.
+
+| renderCollection, 156 stacks | before (7.6) | now |
+|---|---|---|
+| from nothing | 19-22 ms | 16-21 ms |
+| unchanged | 13.1 ms | 6.4-6.8 ms |
+| one stack changed | 14-16 ms | 5.8-8.6 ms |
+
+What is left of the unchanged 6.5 ms: lit's `repeat` over 156 items with the comparisons (3.0-3.4 ms), `tagGroupingFrames` (0.4-0.6), `visibleStacks` (0.3-0.4), the header (0.3). With a flag filter on, `filterStacks` makes new stack objects each time, so the memo misses; that case costs what it did.

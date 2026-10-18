@@ -367,6 +367,11 @@
   };
   defField("dims", "dims", "dims");
   defField("labels", "label", "labels");
+  // What the grid card's cover and marks depend on besides the flags and scores: a photo's bracket role (the map of Lightroom's HDR sets; an
+  // "ignored" role hides a file Storylight cannot read), a file that cannot be decoded (the reason), and a copy that failed the verify (the reason)
+  defField("brackets", "bracket", "brackets");
+  defField("undecodables", "undecodable", "undecodable");
+  defField("verifyfails", "verifyFailed", "verifyFailed");
   defField("scores", "score", "scores");
   // The quality scores of the open collection, keyed by filename (not path: a collection's files are unique by name): filename -> the
   // record the scorer returned. `replace` as for the fields above.
