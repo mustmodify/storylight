@@ -290,8 +290,7 @@ function loadBrackets(dir, still) {
 // keys. Distinct from the multi-frame `frameSelection` used for stacks: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
 // `focusFile`, the cursor's file name, is an accessor over view.library.photo (ui/state/page.js).
-// loose-state: the open stack's frames in display order: derived from data.order, VS8
-let loupeFrames = []; // frame objects of the open stack, in display order
+// (loupeFrames, the frame objects of the open stack in display order, is displayedStack().frames: derived and live; ui/state/page.js)
 
 // Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
 // overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
@@ -2574,8 +2573,9 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     const scrollTop = scroll.scrollTop;
 
     openGrouping = g.key; // the open stack is now this one (openLoupeG follows the key; #316)
-    const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-    loupeFrames = gd.frames;
+    if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
+    settleDrawerOrder();
+    const gd = displayedStack();
     frameSelection = new Set();
     frameAnchor = null;
     if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
@@ -3061,19 +3061,27 @@ function setSortKey(which, key) {
     renderCollectionLive(stackOpen());
   }
 }
-// loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until a flag, a score, the sort, the filter or the stack changes
-let displayedMemo = { g: null, photos: null, quality: null, sort: null, filter: null, brackets: null, gd: null };
-/// The open stack as the drawer shows it: the stack with its frames in the order shown (the sort, the flag filter, tucked brackets), or null when no
-/// stack is open. Live: it follows the data. Recomputed only when one of its inputs is a different object.
+// loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until the stack or the order shown changes
+let displayedMemo = { g: null, order: null, gd: null };
+/// The open stack as the drawer shows it: the LIVE stack's frames in the order the drawer was last sorted into (view.library.drawerOrder), or null when
+/// no stack is open. The frames are live (a frame that left the stack is gone from it); the ORDER changes only when the drawer is built or sorted again
+/// (settleDrawerOrder), so a flag does not move a photo under the user's hand.
 function displayedStack() {
   const g = openLoupeG;
   if (!g) return null;
-  const st = SL.getState();
+  const order = SL.getState().view.library.drawerOrder;
   const m = displayedMemo;
-  if (m.gd && m.g === g && m.photos === st.data.photos && m.quality === st.data.quality && m.sort === st.view.library.sort.stack && m.filter === flagFilter && m.brackets === st.view.library.expandedBrackets) return m.gd;
-  const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-  displayedMemo = { g, photos: st.data.photos, quality: st.data.quality, sort: st.view.library.sort.stack, filter: flagFilter, brackets: st.view.library.expandedBrackets, gd };
+  if (m.gd && m.g === g && m.order === order) return m.gd;
+  const byName = new Map(g.frames.map((f) => [f.filename, f]));
+  const gd = Object.assign({}, g, { frames: order.map((n) => byName.get(n)).filter(Boolean) });
+  displayedMemo = { g, order, gd };
   return gd;
+}
+/// Sort the open stack's frames afresh (the sort, the flag filter, tucked brackets, the ranks) and keep that as the order the drawer shows. Called where the
+/// drawer is built, sorted again or rebuilt; the drawer is drawn from displayedStack() after it.
+function settleDrawerOrder() {
+  const g = openLoupeG;
+  SL.dispatch({ type: "library.drawerOrder.set", names: g ? drawerFrames(g.frames).map((f) => f.filename) : [] });
 }
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
@@ -3556,8 +3564,7 @@ function removeLoupe(keepColumn) {
   if (!keepColumn) leaveStackColumn();
   applyBodyClasses();
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
 }
 
 /// Mark the card of the open stack (outline and full brightness; the rest are dimmed by `body.loupe-open`), or clear
@@ -3764,8 +3771,7 @@ function closeLoupe() {
   openGrouping = null;
   applyBodyClasses();
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
   leaveStackColumn(); // the cards grow back as the drawer leaves
   // Restore the two-level crumb.
   if (openCollection) {
@@ -4187,11 +4193,11 @@ function reorderOpenDrawer() {
   }
   const panel = loupe.querySelector(".frame-panel");
   if (!panel) return;
-  const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
+  settleDrawerOrder(); // ranks arrived, a filter or a sort changed: sort afresh
+  const gd = displayedStack();
   const scrollEl = loupe.querySelector(".loupe-scroll");
   const st = scrollEl ? scrollEl.scrollTop : 0;
   const newPanel = drawerRender(loupe, gd);
-  loupeFrames = gd.frames;
   wireFrameFigures(gd, newPanel);
   probeDrawerAspects(newPanel);
   layoutDrawer();
@@ -4415,13 +4421,15 @@ function expandStack(g0, stackEl, keep) {
   }
   removeLoupe(true);
   openGrouping = g.key;
+  // A stack that is not among the open collection's (one built outside the scan: a lone photo's) is put there, so the open stack is always the store's.
+  if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
   sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
-  publishOpenStack(g.frames);
+  publishOpenStack();
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
-  const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-  loupeFrames = gd.frames;
+  settleDrawerOrder();
+  const gd = displayedStack();
   frameSelection = new Set();
   frameAnchor = null;
   // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
@@ -5422,6 +5430,7 @@ function wireFrameDrag(fig, g0, panel) {
         frameAnchor = fig.dataset.file;
         paintFrameSelection(panel);
       }
+      st.files = [...frameSelection]; // the gesture keeps what it is dragging: a fact that changes the stack, or the selection, mid-drag does not change it
       try {
         fig.setPointerCapture(st.pid);
       } catch (_) {}
@@ -5461,7 +5470,7 @@ function wireFrameDrag(fig, g0, panel) {
     drawerRepaintWaiting = false; // a drop rebuilds the drawer itself
 
     const path = openCollection.path; // the collection this drop was made in, kept across the awaits (#303)
-    const files = [...frameSelection];
+    const files = s.files || [...frameSelection];
     // Dropped on a different stack from inside the open drawer: capture what
     // we need to keep the drawer open and fly the moved frame(s) into place,
     // BEFORE the invoke — positions are only valid pre-move.

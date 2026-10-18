@@ -10313,9 +10313,9 @@
       showView("library");
       openCollection = { path: "E:/x", name: "x" };
       const F = (n) => ({ filename: n, path: `E:/x/${n}` });
-      loupeFrames = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
+      const listed = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
       groupings = [];
-      openLoupeG = { key: "k-focus", frames: loupeFrames.slice() };
+      openLoupeG = { key: "k-focus", frames: listed };
       lastOpenStack = "";
       focusFile = "b.cr3";
       noteStackFocus();
@@ -13002,6 +13002,7 @@
         window.Bus.timing.on = timingWas;
         ok("an unknown name gives null, and in dev mode a warning that says so", SL.getState().view.library.photo === null && focusFile === null && warned, JSON.stringify([SL.getState().view.library.photo, warned]));
         groupings = groupingsWas;
+        openLoupeG = g; // (the check's own stack is among the stacks again: setting the groupings replaced them)
         focusFile = "a.cr3";
         previewViewOpen("E:/x/b.cr3", g);
         ok("preview-view over it is level 3", level() === 3 && previewViewIsOpen(), String(level()));
@@ -13261,7 +13262,7 @@
       for (const sc of document.querySelectorAll("script[data-from]")) {
         const file = sc.getAttribute("data-from");
         if (file.startsWith("state/") || file === "index.html") continue;
-        const n = (sc.textContent.match(/(^|[^.\w])(openLoupeG|openDrawerGd|openStackFrames)\s*=[^=]/gm) || []).length;
+        const n = (sc.textContent.match(/(^|[^.\w])(openLoupeG|openDrawerGd|openStackFrames|loupeFrames)\s*=[^=]/gm) || []).length;
         if (n) foundDerived[file] = n;
       }
       ok("no code assigns openLoupeG, openDrawerGd or openStackFrames (the open stack is the store's key, read live)", Object.keys(foundDerived).length === 0, JSON.stringify(foundDerived));
@@ -13448,10 +13449,57 @@
       results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: names.length > 1, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/dg/" + n + ".cr3", captured: "10:0" + n.length })) });
+      const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 31, bubbles: true });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/dg", name: "dg", count: 4, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("dg1", ["a", "b", "c"]), mk("dg2", ["x", "y"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        tagGroupingFrames();
+        expandStack(groupings[0], null);
+        const fig = document.querySelector('.stack-loupe figure[data-file="a.cr3"]');
+        fig.setPointerCapture = () => {};
+        fig.releasePointerCapture = () => {};
+        frameSelection = new Set(["a.cr3"]);
+        const n0 = window.__SL_CALLS.length;
+        fig.dispatchEvent(pe("pointerdown", 10, 10));
+        fig.dispatchEvent(pe("pointermove", 400, 400)); // the drag starts here
+        // mid-drag: a fact moves c into the other stack, and a rebuild leaves nothing selected
+        groupings = [mk("dg1", ["a", "b"]), mk("dg2", ["x", "y", "c"])];
+        frameSelection = new Set();
+        const destStack = body.querySelector('.grouping[data-key="dg2"] .stack');
+        ok("(the check is set up: the drag is live, the other stack is on the grid)", !!frameDragLive && !!destStack);
+        if (frameDragLive && destStack) {
+          frameDragLive.target = destStack;
+          const was = window.alert;
+          window.alert = () => {};
+          fig.dispatchEvent(pe("pointerup", 5, 5));
+          await wait(80);
+          window.alert = was;
+          const req = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").pop();
+          const images = req ? [...req.args.payload.images].sort().join() : "no stack.set request";
+          ok("the drop moves what was being dragged when the drag began (a), with the other stack's frames as they are now (x, y, c)", images === "a.cr3,c.cr3,x.cr3,y.cr3", images);
+        }
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        frameDragLive = null;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "gesture keeps its captured frames (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 134; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 4; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 3; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
@@ -14026,7 +14074,7 @@
             expandedBrackets.add("x"); // the bracket's other frames are shown (they are tucked behind the base otherwise)
             sortKeys.stack = "flag";
             flagMap["e:/dt/e.dng"] = 1;
-            loupeFrames = displayedStack().frames;
+            settleDrawerOrder(); // the sort is applied when the drawer is sorted again, not on every flag
             const panel2 = drawerRender(loupe, displayedStack());
             wireFrameFigures(displayedStack(), panel2);
             const after = figs();

@@ -258,12 +258,29 @@
       }
       SL.dispatch({ type: "fact/stack.put", stack: g });
       SL.dispatch({ type: "library.stack.set", key: g.key || "(open stack)" });
+      SL.dispatch({ type: "library.drawerOrder.set", names: (g.frames || []).map((f) => f.filename) }); // the order a check hands it is the order shown
     },
   });
   Object.defineProperty(window, "openDrawerGd", {
     configurable: true,
     get: () => (typeof displayedStack === "function" ? displayedStack() : null),
     set: () => {},
+  });
+  // loupeFrames, the open stack's frames in the order shown: the same selector. Its setter is for the checks, which hand the drawer a list: it puts the
+  // list as the open stack's frames (a stack is made if none is open).
+  Object.defineProperty(window, "loupeFrames", {
+    configurable: true,
+    get: () => (typeof displayedStack === "function" && displayedStack() ? displayedStack().frames : []),
+    set: (list) => {
+      const g = window.openLoupeG;
+      const frames = Array.isArray(list) ? list : [];
+      if (!g && !frames.length) return;
+      if (g && !frames.length) {
+        SL.dispatch({ type: "library.stack.set", key: null }); // no frames open = no stack open
+        return;
+      }
+      window.openLoupeG = Object.assign({}, g || {}, { key: g ? g.key : "(open stack)", frames });
+    },
   });
   Object.defineProperty(window, "openStackFrames", {
     configurable: true,

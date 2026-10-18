@@ -27,6 +27,7 @@
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
+        drawerOrder: [], // the file names of the open stack's drawer in the order it SHOWS them: set when the drawer is built or sorted again, not on every flag (a photo does not jump while it is being flagged)
         expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
@@ -190,6 +191,7 @@
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
+  def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
   def("library.numbers.set", (v, d, { on }) => same(lib(v, { numbers: !!on }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
