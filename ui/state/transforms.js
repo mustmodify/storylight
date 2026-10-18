@@ -75,9 +75,11 @@
       // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
       // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
       app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
-      // The library: the listing of collections, the open collection's object ({ name, path, count, cover, ... }), its sub-collections, the grouping
-      // parameters in force (the Stack menu's slider), and the hand orders held during a scan (collection path key -> a list of filename lists)
-      library: { collections: [], open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {} },
+      // The library. ONE copy of each collection: byPath holds the objects ({ name, path, count, cover, ... }) by path key, `order` is the listing as a
+      // list of keys, and `open` is the key of the open collection (it may be a collection the listing does not hold, opened from Home before the
+      // listing loaded: it is kept in byPath all the same). Also its sub-collections, the grouping parameters in force (the Stack menu's slider), and
+      // the hand orders held during a scan (collection path key -> a list of filename lists)
+      library: { order: [], byPath: {}, open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {} },
       // The task registry's list as the backend last sent it, the library sync task's id (null when none runs), and task id -> the folder an export writes to
       tasks: { list: [], sync: null, exports: {} },
       // Per-photo marks that are about work in progress, keyed by the photo's path key: marked for change by an operation (key -> its name, for the dot's
@@ -256,12 +258,34 @@
     const library = setIn(d.library, path, value, !!del);
     return same(v, library === d.library ? d : with_(d, { library }));
   });
-  /// A few fields of the open collection changed (its count after a scan, its cover); the same values change nothing, and no collection open = nothing.
+  /// The listing of collections, in its order: each is kept by its path key (the one copy); the open collection stays even if the listing lacks it.
+  def("fact/library.collections.loaded", (v, d, { list }) => {
+    const lib = d.library;
+    const items = Array.isArray(list) ? list : [];
+    const order = items.map((c) => keyOf(c.path));
+    const byPath = {};
+    items.forEach((c, i) => (byPath[order[i]] = lib.byPath[order[i]] === c ? lib.byPath[order[i]] : c));
+    if (lib.open && lib.byPath[lib.open] && !(lib.open in byPath)) byPath[lib.open] = lib.byPath[lib.open];
+    const sameOrder = sameList(lib.order, order);
+    const sameMap = Object.keys(byPath).length === Object.keys(lib.byPath).length && Object.keys(byPath).every((k) => lib.byPath[k] === byPath[k]);
+    return sameOrder && sameMap ? same(v, d) : same(v, with_(d, { library: with_(lib, { order: sameOrder ? lib.order : order, byPath: sameMap ? lib.byPath : byPath }) }));
+  });
+  /// A collection is opened (null: none is). Its object replaces the one held under its key, so the listing's tile and the open one are the same copy.
+  def("fact/library.open.set", (v, d, { collection }) => {
+    const lib = d.library;
+    if (!collection) return same(v, lib.open === null ? d : with_(d, { library: with_(lib, { open: null }) }));
+    const k = keyOf(collection.path);
+    const byPath = lib.byPath[k] === collection ? lib.byPath : Object.assign({}, lib.byPath, { [k]: collection });
+    return same(v, with_(d, { library: with_(lib, { open: k, byPath }) }));
+  });
+  /// A few fields of the open collection changed (its count after a scan, its cover): the one copy changes, so the listing sees it too; the same values
+  /// change nothing, and no collection open = nothing.
   def("fact/library.open.patch", (v, d, { patch }) => {
-    const o = d.library.open;
+    const lib = d.library;
+    const o = lib.open && lib.byPath[lib.open];
     if (!o) return same(v, d);
     const next = with_(o, patch);
-    return same(v, next === o ? d : with_(d, { library: with_(d.library, { open: next }) }));
+    return same(v, next === o ? d : with_(d, { library: with_(lib, { byPath: Object.assign({}, lib.byPath, { [lib.open]: next }) }) }));
   });
   def("title.set", (v, d, { parts }) => {
     const list = Array.isArray(parts) ? parts : [];

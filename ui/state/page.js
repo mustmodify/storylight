@@ -250,8 +250,25 @@
       get: () => lib()[field],
       set: (value) => SL.dispatch({ type: "fact/library.set", path: [field], value: value === undefined ? empty : value }),
     });
-  libProp("collections", "collections", []);
-  libProp("openCollection", "open", null);
+  // `collections` is the listing as a list of the collections, built from the one copy of each (byPath) in the listing's order, once per change of either
+  let listingCache = { order: null, byPath: null, list: [] };
+  Object.defineProperty(window, "collections", {
+    configurable: true,
+    get: () => {
+      const l = lib();
+      if (listingCache.order !== l.order || listingCache.byPath !== l.byPath) listingCache = { order: l.order, byPath: l.byPath, list: l.order.map((k) => l.byPath[k]) };
+      return listingCache.list;
+    },
+    set: (list) => SL.dispatch({ type: "fact/library.collections.loaded", list: Array.isArray(list) ? list : [] }),
+  });
+  Object.defineProperty(window, "openCollection", {
+    configurable: true,
+    get: () => {
+      const l = lib();
+      return l.open ? l.byPath[l.open] || null : null;
+    },
+    set: (c) => SL.dispatch({ type: "fact/library.open.set", collection: c || null }),
+  });
   libProp("childCollections", "children", []);
   libProp("groupingParams", "params", { gap_secs: 120, max_distance: 12 });
   const heldMap = mapOver(() => lib().held, "fact/library.set", "held");

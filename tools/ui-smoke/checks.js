@@ -13127,7 +13127,10 @@
         heldOrders.set("e:/b", [["x.cr3"]]);
         titleParts = ["B"];
         const l = SL.getState().data.library;
-        ok("the listing, the open collection, its children, the parameters, the held orders and the title are in the store", l.collections[0].name === "A" && l.open === c && l.children[0].name === "C" && l.params.gap_secs === 60 && l.held["e:/b"][0][0] === "x.cr3" && SL.getState().view.titleParts[0] === "B" && openCollection === c && heldOrders.get("e:/b")[0][0] === "x.cr3");
+        ok("the listing, the open collection, its children, the parameters, the held orders and the title are in the store", l.order[0] === "e:/a" && l.byPath["e:/a"].name === "A" && l.open === "e:/b" && l.byPath["e:/b"] === c && l.children[0].name === "C" && l.params.gap_secs === 60 && l.held["e:/b"][0][0] === "x.cr3" && SL.getState().view.titleParts[0] === "B" && openCollection === c && collections[0].name === "A" && heldOrders.get("e:/b")[0][0] === "x.cr3");
+        collections = [{ name: "A", path: "E:/a" }, c];
+        patchOpenCollection({ cover: "E:/b/z.cr3" });
+        ok("the open collection and its tile in the listing are ONE copy: a patch shows in the listing too", openCollection.cover === "E:/b/z.cr3" && collections[1] === openCollection && collections[1].cover === "E:/b/z.cr3");
         patchOpenCollection({ count: 9 });
         ok("the open collection's count changes through patchOpenCollection: a new object with the other fields kept, and the old one untouched", openCollection.count === 9 && openCollection.name === "B" && openCollection !== c && c.count === 3);
         patchOpenCollection({ count: 9 });
