@@ -34,6 +34,7 @@
       },
       develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       import: { device: null, expanded: [], selected: [] }, // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge
       settings: { section: "import" }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
@@ -48,6 +49,7 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
       import: { devices: [], groups: [], skipped: [], importing: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
       settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
       home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
@@ -191,6 +193,10 @@
   });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
   const imp = (d, patch) => with_(d, { import: with_(d.import, patch) });
+  def("fact/analysis.overlay.loaded", (v, d, { overlay }) => same(v, with_(d, { analysis: with_(d.analysis, { overlay: overlay || null }) })));
+  def("analysis.photo.set", (v, d, { path }) => same(with_(v, { analysis: with_(v.analysis, { photo: path || null }) }), d));
+  def("analysis.chips.set", (v, d, { chips }) => same(with_(v, { analysis: with_(v.analysis, { chips: sameList(v.analysis.chips, chips) ? v.analysis.chips : chips.slice() }) }), d));
+  def("analysis.subs.set", (v, d, { ids }) => same(with_(v, { analysis: with_(v.analysis, { subsOpen: sameList(v.analysis.subsOpen, ids) ? v.analysis.subsOpen : ids.slice() }) }), d));
   def("fact/import.devices.loaded", (v, d, { devices }) => same(v, imp(d, { devices: devices || [] })));
   def("fact/import.groups.loaded", (v, d, { groups }) => same(v, imp(d, { groups: groups || [] })));
   def("fact/import.skipped.loaded", (v, d, { skipped }) => same(v, imp(d, { skipped: skipped || [] })));

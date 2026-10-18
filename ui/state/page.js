@@ -45,6 +45,24 @@
     }
   );
 
+  // The Analysis view's loose variables, as accessors over the store (until VS8): the photo it shows, the shown report's boxes, the
+  // subsections opened (a Set over a view array, made on first use as StoreSet is defined further down). Writes draw.
+  Object.defineProperty(window, "analysisPath", {
+    configurable: true,
+    get: () => SL.getState().view.analysis.photo,
+    set: (p) => SL.dispatch({ type: "analysis.photo.set", path: p }),
+  });
+  Object.defineProperty(window, "analysisOverlay", {
+    configurable: true,
+    get: () => SL.getState().data.analysis.overlay,
+    set: (o) => SL.dispatch({ type: "fact/analysis.overlay.loaded", overlay: o }),
+  });
+  let anSubs = null;
+  Object.defineProperty(window, "analysisSubsOpen", {
+    configurable: true,
+    get: () => (anSubs ||= new SL.StoreSet(() => SL.getState().view.analysis.subsOpen, (ids) => SL.dispatch({ type: "analysis.subs.set", ids }))),
+  });
+
   // The Import screen's loose variables, as accessors over the store (until VS8): the cards found (devices), the card showing (device, by its
   // volume id in the view), the events on it (groups), the files an import leaves behind (cardSkipped), the events opened and ticked
   // (expanded, selected: Sets over view arrays) and the events importing (importing: a Map over data.import.importing). Writes draw.
