@@ -3361,14 +3361,15 @@ mod tests {
     }
 
     /// The UI sends its own grouping parameters with every scan and reset
-    /// (`groupingParams` in `ui/library.js`, the Similarity slider's start), so the
-    /// library's default only matters when it equals them: #580 changed the
-    /// default and the app kept grouping at the old one.
+    /// (`groupingParams`: `data.library.params` in the store, whose start value is in
+    /// `ui/state/transforms.js`, the Similarity slider's start), so the library's
+    /// default only matters when it equals them: #580 changed the default and the
+    /// app kept grouping at the old one.
     #[test]
     fn library_js_grouping_params_match_the_librarys_default() {
-        const JS: &str = include_str!("../../../ui/library.js");
-        let decl = "let groupingParams = {";
-        let at = JS.find(decl).expect("library.js declares groupingParams") + decl.len();
+        const JS: &str = include_str!("../../../ui/state/transforms.js");
+        let decl = "children: [], params: {";
+        let at = JS.find(decl).expect("transforms.js declares the grouping parameters (data.library.params)") + decl.len();
         let body = &JS[at..][..JS[at..].find('}').expect("object ends")];
         let field = |name: &str| -> i64 {
             let from = body.find(name).unwrap_or_else(|| panic!("groupingParams has {name}")) + name.len();
