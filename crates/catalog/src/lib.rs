@@ -4044,6 +4044,12 @@ impl Catalog {
             None if cleared => Some(String::new()),
             other => other,
         };
+        // The file's own orientation, read from its header, only for an edit that has geometry to write (#332): a crop and a
+        // rotation are written in the camera's frame. A file that is not there (a card out) leaves it unknown.
+        let exif_orientation = dev
+            .as_ref()
+            .filter(|(j, _)| ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"].iter().any(|k| j.contains(k)))
+            .and_then(|_| Some(Path::new(path)).filter(|p| p.is_file()).map(|p| ing::orientation_of(p)));
         Ok((
             xmp::SidecarState {
                 flag,
@@ -4051,6 +4057,7 @@ impl Catalog {
                 params_json: dev.as_ref().map(|(j, _)| j.clone()),
                 params_version: dev.map(|(_, v)| v).unwrap_or(1),
                 caption,
+                exif_orientation,
             },
             SidecarStamps { photo_edited_at, develop_edited_at },
         ))
@@ -4244,6 +4251,30 @@ impl Catalog {
                         params![key, coll, filename, read.caption.as_deref().unwrap_or("")],
                     )?;
                     flags += 1;
+                }
+            }
+            // Lightroom's crop, straighten, rotation and flips (#329), for a photo that has no edit of ours at all. Only the
+            // geometry: Lightroom's slider values were chosen against Adobe's rendering and stay unimported (xmp.rs, `crs_params`).
+            // The crop is in the camera's frame, so the file's own orientation is needed to put it where the user sees it.
+            if read.params_json.is_none() {
+                if let Some(crs) = &read.crs_params {
+                    let has_edit: bool = tx
+                        .query_row("SELECT 1 FROM develop_edits WHERE path=?1", [&key], |_| Ok(true))
+                        .optional()?
+                        .is_some();
+                    if !has_edit && media.is_file() {
+                        let geometry = xmp::geometry_from_sidecar(crs, read.orientation, ing::orientation_of(&media));
+                        if !geometry.is_empty() {
+                            let json = serde_json::Value::Object(geometry).to_string();
+                            tx.execute(
+                                "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
+                                 VALUES(?1, ?2, 1, unixepoch('subsec'), 0)
+                                 ON CONFLICT(path) DO NOTHING",
+                                params![key, json],
+                            )?;
+                            edits += 1;
+                        }
+                    }
                 }
             }
             if let Some(json) = read.params_json {
@@ -4890,7 +4921,7 @@ mod tests {
         for i in 1..=3 {
             let media = shoot.join(format!("IMG_000{i}.CR3"));
             std::fs::write(&media, b"raw").unwrap();
-            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None }).unwrap();
+            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap();
         }
         LOCK_HELD_AT_READ.store(0, Ordering::SeqCst);
         LOCK_FREE_AT_READ.store(0, Ordering::SeqCst);

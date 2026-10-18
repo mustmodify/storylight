@@ -33,6 +33,9 @@ const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const NS_XMPDM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
 const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+/// `tiff:Orientation`: the orientation the picture is shown with. Lightroom writes it into every sidecar and changes it
+/// when the photo is rotated or flipped there; its crop rectangle is in the camera's own frame (see [`orient_forward`]).
+const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 const NS_STORYLIGHT: &str = "http://storylight.app/xmp/1.0/";
 /// Dublin Core: `dc:description` carries a photo's caption, as Lightroom writes and reads it.
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
@@ -52,6 +55,137 @@ pub struct SidecarState {
     /// Lightroom is never lost to a drain that never saw it), `Some("")` removes it (the caption was
     /// cleared here), `Some(text)` replaces it.
     pub caption: Option<String>,
+    /// The file's own EXIF orientation (1..8). Lightroom's crop is in the camera's frame and its rotation is the sidecar's
+    /// `tiff:Orientation`, so the display-space crop and the user's quarter-turns and flips can only be written once
+    /// this is known. None (unknown, or the file is not there): no geometry is written, and the sidecar's is left alone.
+    pub exif_orientation: Option<u32>,
+}
+
+// ---- orientation (#332) ---------------------------------------------------------------------------------------
+//
+// Lightroom's crop rectangle (`crs:CropLeft/Top/Right/Bottom`) is in the CAMERA's frame (the sensor's own, unrotated),
+// and a rotation or flip made in Lightroom is a different `tiff:Orientation`, not a change to the crop. Checked on
+// Lightroom's own sidecars (2026-10-11, an R5 portrait, Orientation 6, 8192 x 5464: the crop 0.2325 / 0 / 0.7649 / 0.7982
+// is exactly square in the camera's frame, and an odd 0.53 x 0.80 in the upright one). Storylight keeps its crop in the
+// picture the user sees (after the EXIF orientation, the user's quarter-turns and flips), so both directions go through
+// the orientation maps below.
+
+/// Where a point (x right, y down, each 0..1) of the camera's frame lands in the picture shown with EXIF orientation `o`
+/// (1..8). The inverse of [`orient_inverse`].
+pub fn orient_forward(o: u32, (x, y): (f64, f64)) -> (f64, f64) {
+    match o {
+        2 => (1.0 - x, y),
+        3 => (1.0 - x, 1.0 - y),
+        4 => (x, 1.0 - y),
+        5 => (y, x),
+        6 => (1.0 - y, x),
+        7 => (1.0 - y, 1.0 - x),
+        8 => (y, 1.0 - x),
+        _ => (x, y),
+    }
+}
+
+/// Where a point of the picture shown with orientation `o` is in the camera's frame (the pipeline's `oriented`).
+pub fn orient_inverse(o: u32, (x, y): (f64, f64)) -> (f64, f64) {
+    match o {
+        2 => (1.0 - x, y),
+        3 => (1.0 - x, 1.0 - y),
+        4 => (x, 1.0 - y),
+        5 => (y, x),
+        6 => (y, 1.0 - x),
+        7 => (1.0 - y, 1.0 - x),
+        8 => (1.0 - y, x),
+        _ => (x, y),
+    }
+}
+
+/// The EXIF orientation of the picture the user sees: the file's `exif` orientation, then `quarters` clockwise
+/// quarter-turns, then the flips (in the picture, as the pipeline does).
+pub fn final_orientation(exif: u32, quarters: i32, flip_h: bool, flip_v: bool) -> u32 {
+    const PROBE: [(f64, f64); 3] = [(0.2, 0.3), (0.7, 0.1), (0.4, 0.9)];
+    let shown = |p: (f64, f64)| {
+        let mut p = orient_forward(exif, p);
+        for _ in 0..quarters.rem_euclid(4) {
+            p = (1.0 - p.1, p.0);
+        }
+        if flip_h {
+            p.0 = 1.0 - p.0;
+        }
+        if flip_v {
+            p.1 = 1.0 - p.1;
+        }
+        p
+    };
+    (1..=8)
+        .find(|o| PROBE.iter().all(|&p| {
+            let (a, b) = (orient_forward(*o, p), shown(p));
+            (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+        }))
+        .unwrap_or(1)
+}
+
+/// The user's quarter-turns and flips that take the file's `exif` orientation to `shown`, with as few flips as
+/// possible: `(quarters, flip_h, flip_v)`.
+pub fn user_transform(exif: u32, shown: u32) -> (i32, bool, bool) {
+    for (fh, fv) in [(false, false), (true, false), (false, true), (true, true)] {
+        for q in 0..4 {
+            if final_orientation(exif, q, fh, fv) == shown {
+                return (q, fh, fv);
+            }
+        }
+    }
+    (0, false, false)
+}
+
+/// Our crop (insets in the picture the user sees) as Lightroom's rectangle in the camera's frame, as
+/// `(left, top, right, bottom)` coordinates, for the orientation `shown`.
+pub fn insets_to_camera_rect(shown: u32, (l, t, r, b): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let a = orient_inverse(shown, (l, t));
+    let c = orient_inverse(shown, (1.0 - r, 1.0 - b));
+    (a.0.min(c.0), a.1.min(c.1), a.0.max(c.0), a.1.max(c.1))
+}
+
+/// Lightroom's crop rectangle `(left, top, right, bottom)` in the camera's frame as our insets in the picture shown with
+/// `shown`: `(left, top, right, bottom)` insets.
+pub fn camera_rect_to_insets(shown: u32, (l, t, r, b): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let a = orient_forward(shown, (l, t));
+    let c = orient_forward(shown, (r, b));
+    let (x0, y0, x1, y1) = (a.0.min(c.0), a.1.min(c.1), a.0.max(c.0), a.1.max(c.1));
+    (x0, y0, 1.0 - x1, 1.0 - y1)
+}
+
+/// A sidecar's geometry in the picture the user sees, for a file whose EXIF orientation is `exif`: the crop insets,
+/// straighten, and the user's quarter-turns and flips, from what `read_sidecar` collected (`crs_params`, whose crop is
+/// in the camera's frame) and the sidecar's `tiff:Orientation`. Returns a JSON object holding only the geometry keys that
+/// the sidecar had.
+pub fn geometry_from_sidecar(crs_params: &str, tiff_orientation: Option<u32>, exif: u32) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::{json, Value};
+    let mut out = serde_json::Map::new();
+    let Ok(Value::Object(m)) = serde_json::from_str::<Value>(crs_params) else { return out };
+    let shown = tiff_orientation.filter(|o| (1..=8).contains(o)).unwrap_or(exif);
+    let g = |k: &str| m.get(k).and_then(Value::as_f64);
+    if let (Some(l), Some(t), Some(r), Some(b)) = (g("crop_left"), g("crop_top"), g("crop_right"), g("crop_bottom")) {
+        // read_sidecar gives insets of the CAMERA's frame; the rectangle is what maps.
+        let (cl, ct, cr, cb) = (l, t, 1.0 - r, 1.0 - b);
+        let (il, it, ir, ib) = camera_rect_to_insets(shown, (cl, ct, cr, cb));
+        for (k, v) in [("crop_left", il), ("crop_top", it), ("crop_right", ir), ("crop_bottom", ib)] {
+            out.insert(k.into(), json!(v.clamp(0.0, 0.9)));
+        }
+    }
+    if let Some(a) = g("straighten") {
+        out.insert("straighten".into(), json!(a));
+    }
+    let (q, fh, fv) = user_transform(exif, shown);
+    if q != 0 {
+        out.insert("rotate_quarters".into(), json!(q));
+    }
+    if fh {
+        out.insert("flip_h".into(), json!(true));
+    }
+    if fv {
+        out.insert("flip_v".into(), json!(true));
+    }
+    out
 }
 
 pub fn sidecar_path(media: &Path) -> PathBuf {
@@ -163,8 +297,9 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
         }
 
         // Crop and straighten. Lightroom stores the crop as *coordinates* of the
-        // kept rectangle (0..1 of the oriented frame), where ours are insets
-        // from each edge, so Right/Bottom are `1 - inset`.
+        // kept rectangle (0..1 of the CAMERA's frame, #332), where ours are insets
+        // from each edge of the picture the user sees; `insets_to_camera_rect` maps one to the other
+        // through the orientation, and the user's rotation and flips are written as `tiff:Orientation`.
         //
         // Written only when there IS a crop or an angle, which follows the same
         // rule as the sliders above: claiming a property makes
@@ -178,12 +313,20 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
         let (r, b) = (num(v, "crop_right").unwrap_or(0.0), num(v, "crop_bottom").unwrap_or(0.0));
         let angle = num(v, "straighten").unwrap_or(0.0);
         let cropped = l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0;
-        if cropped || angle != 0.0 {
+        let quarters = num(v, "rotate_quarters").unwrap_or(0.0) as i32;
+        let flip = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        let (fh, fv) = (flip("flip_h"), flip("flip_v"));
+        let turned = quarters.rem_euclid(4) != 0 || fh || fv;
+        // The frame it is written in needs the file's own orientation (#332); without it nothing of the geometry is claimed.
+        if let (true, Some(exif)) = (cropped || angle != 0.0 || turned, s.exif_orientation) {
+            let shown = final_orientation(exif, quarters, fh, fv);
+            let (cl, ct, cr, cb) = insets_to_camera_rect(shown, (l, t, r, b));
+            out.push(("tiff", "Orientation", Some(shown.to_string())));
             out.push(("crs", "HasCrop", Some("True".into())));
-            out.push(("crs", "CropLeft", Some(format!("{l:.6}"))));
-            out.push(("crs", "CropTop", Some(format!("{t:.6}"))));
-            out.push(("crs", "CropRight", Some(format!("{:.6}", 1.0 - r))));
-            out.push(("crs", "CropBottom", Some(format!("{:.6}", 1.0 - b))));
+            out.push(("crs", "CropLeft", Some(format!("{cl:.6}"))));
+            out.push(("crs", "CropTop", Some(format!("{ct:.6}"))));
+            out.push(("crs", "CropRight", Some(format!("{cr:.6}"))));
+            out.push(("crs", "CropBottom", Some(format!("{cb:.6}"))));
             // Written as it is: JW compared the two apps (2026-10-11, #738) and
             // Lightroom's Angle +5 turns the picture clockwise, which is what
             // `straighten` +5 does now. (Before then the pipeline turned it the
@@ -207,6 +350,7 @@ fn ns_uri(default_prefix: &str) -> &'static str {
         "xmp" => NS_XMP,
         "xmpDM" => NS_XMPDM,
         "crs" => NS_CRS,
+        "tiff" => NS_TIFF,
         "storylight" => NS_STORYLIGHT,
         _ => unreachable!("unknown xmp prefix"),
     }
@@ -234,6 +378,9 @@ fn fresh_sidecar(s: &SidecarState) -> String {
     desc.push_attribute(("rdf:about", ""));
     for p in ["xmp", "xmpDM", "crs", "storylight"] {
         desc.push_attribute((format!("xmlns:{p}").as_str(), ns_uri(p)));
+    }
+    if our_props(s).iter().any(|(p, ..)| *p == "tiff") {
+        desc.push_attribute(("xmlns:tiff", NS_TIFF));
     }
     if s.caption.as_deref().is_some_and(|c| !c.is_empty()) {
         desc.push_attribute(("xmlns:dc", NS_DC));
@@ -282,7 +429,7 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
     }
     let is_ours = |uri: &str, local: &str| {
         (uri == NS_DC && local == "description" && s.caption.is_some())
-            || (matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
+            || (matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT | NS_TIFF)
                 && props.iter().any(|(p, l, _)| *l == local && ns_uri(p) == uri))
     };
 
@@ -548,6 +695,9 @@ pub struct SidecarRead {
     /// caller can decide what to do about that rather than having imported
     /// values silently masquerade as ours.
     pub crs_params: Option<String>,
+    /// `tiff:Orientation`, the orientation the sidecar says the picture is shown with. Lightroom changes it when the photo
+    /// is rotated or flipped there; the crop in `crs_params` is in the camera's frame ([`geometry_from_sidecar`]).
+    pub orientation: Option<u32>,
 }
 
 /// Lightroom's `crs:` property name to our develop-params key. The inverse of
@@ -733,6 +883,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                         }
                         (NS_XMPDM, "pick") => pick_fallback = val().and_then(|v| v.parse().ok()),
                         (NS_XMP, "Label") => out.label = val(),
+                        (NS_TIFF, "Orientation") => out.orientation = val().and_then(|v| v.trim().parse().ok()),
                         // Lightroom's develop settings. Collected here and
                         // resolved after the parse, since we only use them when
                         // storylight:Params turns out to be absent.
@@ -810,6 +961,7 @@ mod tests {
             params_json: Some(r#"{"exposure":0.5,"contrast":12.0,"vibrance":-3.0}"#.into()),
             params_version: 1,
             caption: None,
+            exif_orientation: None,
         }
     }
 
@@ -1016,6 +1168,7 @@ mod tests {
             ),
             params_version: 1,
             caption: None,
+            exif_orientation: None,
         };
         write_sidecar(&media, &st).unwrap();
         let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
@@ -1114,6 +1267,7 @@ mod tests {
             params_json: Some(r#"{"exposure":0.5,"grain_amount":40,"grain_size":60}"#.into()),
             params_version: 1,
             caption: None,
+            exif_orientation: None,
         };
         let fresh = fresh_sidecar(&st);
         assert!(fresh.contains(r#"crs:Exposure2012="+0.50""#), "{fresh}");
@@ -1339,7 +1493,105 @@ mod crop_interop_tests {
     use super::*;
 
     fn cropped_state(json: &str) -> SidecarState {
-        SidecarState { flag: 0, label: None, params_json: Some(json.into()), params_version: 1, caption: None }
+        SidecarState { flag: 0, label: None, params_json: Some(json.into()), params_version: 1, caption: None, exif_orientation: Some(1) }
+    }
+
+    fn state_for(exif: u32, json: &str) -> SidecarState {
+        SidecarState { params_json: Some(json.into()), exif_orientation: Some(exif), ..Default::default() }
+    }
+
+    /// The numbers are Lightroom's own: a sidecar it wrote for an R5 portrait (8192 x 5464, `tiff:Orientation="6"`) holds the crop
+    /// 0.232453 / 0 / 0.764855 / 0.798214, which is exactly square in the camera's frame (4361 x 4361) and an odd 0.53 x 0.80 of the upright
+    /// picture. So Lightroom's crop is in the camera's frame, and ours (in the picture the user sees) has to be mapped (#332).
+    const LR_PORTRAIT: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+   tiff:Orientation="6" crs:HasCrop="True" crs:CropTop="0" crs:CropLeft="0.232453" crs:CropBottom="0.798214" crs:CropRight="0.764855" crs:CropAngle="0"/>
+</rdf:RDF></x:xmpmeta>"#;
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    /// Our crop on a portrait raw is written in the camera's frame, with the orientation Lightroom shows it with.
+    #[test]
+    fn a_portrait_raws_crop_is_written_in_the_cameras_frame() {
+        // The upright picture's crop that Lightroom's rectangle above is: left 0.2018, top 0.2325, right 0, bottom 0.2351.
+        let x = fresh_sidecar(&state_for(6, r#"{"crop_left":0.201786,"crop_top":0.232453,"crop_right":0.0,"crop_bottom":0.235145}"#));
+        assert!(x.contains(r#"tiff:Orientation="6""#), "{x}");
+        assert!(x.contains(r#"crs:CropLeft="0.232453""#), "{x}");
+        assert!(x.contains(r#"crs:CropTop="0.000000""#), "{x}");
+        assert!(x.contains(r#"crs:CropRight="0.764855""#), "{x}");
+        assert!(x.contains(r#"crs:CropBottom="0.798214""#), "{x}");
+    }
+
+    /// Lightroom's own sidecar reads back as the crop the user sees.
+    #[test]
+    fn lightrooms_portrait_crop_reads_as_the_picture_the_user_sees() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-lrportrait-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("BH1A2818.CR3");
+        std::fs::write(sidecar_path(&media), LR_PORTRAIT).unwrap();
+        let r = read_sidecar(&media).expect("a Lightroom sidecar");
+        assert_eq!(r.orientation, Some(6));
+        let g = geometry_from_sidecar(&r.crs_params.expect("crs"), r.orientation, 6);
+        let get = |k: &str| g.get(k).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        assert!(near(get("crop_left"), 0.201786) && near(get("crop_top"), 0.232453), "{g:?}");
+        assert!(near(get("crop_right"), 0.0) && near(get("crop_bottom"), 0.235145), "{g:?}");
+        assert!(!g.contains_key("rotate_quarters") && !g.contains_key("flip_h"), "no user rotation: the orientation is the camera's: {g:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A quarter-turn the user made is `tiff:Orientation`, and the crop follows it. Written and read back, it is the same crop and the
+    /// same turn (the pair of mappings is each other's inverse, or a round trip would walk the crop).
+    #[test]
+    fn a_rotation_and_flips_round_trip_through_the_sidecar() {
+        for exif in 1..=8u32 {
+            for (q, fh, fv) in [(0, false, false), (1, false, false), (2, false, false), (3, false, false), (0, true, false), (1, true, false), (0, false, true), (3, true, false)] {
+                let json = format!(
+                    r#"{{"crop_left":0.1,"crop_top":0.2,"crop_right":0.3,"crop_bottom":0.05,"rotate_quarters":{q},"flip_h":{fh},"flip_v":{fv}}}"#
+                );
+                let x = fresh_sidecar(&state_for(exif, &json));
+                let shown = final_orientation(exif, q, fh, fv);
+                assert!(x.contains(&format!(r#"tiff:Orientation="{shown}""#)), "exif {exif} q{q} {fh} {fv}: {x}");
+                // read it back the way the seed does
+                let dir = std::env::temp_dir().join(format!("sl-xmp-rot-{}-{exif}-{q}-{fh}-{fv}", std::process::id()));
+                let _ = std::fs::create_dir_all(&dir);
+                let media = dir.join("IMG_1.CR3");
+                // Without our own params, which would win: the crs half is what Lightroom would see.
+                let cut = x.find(" storylight:Params=\"").map(|i| {
+                    let end = x[i + 21..].find('"').unwrap() + i + 21 + 1;
+                    format!("{}{}", &x[..i], &x[end..])
+                });
+                std::fs::write(sidecar_path(&media), cut.as_deref().unwrap_or(&x)).unwrap();
+                let r = read_sidecar(&media).expect("our sidecar");
+                // our own params would win, so read the crs half alone
+                let g = geometry_from_sidecar(&r.crs_params.clone().expect("crs"), r.orientation, exif);
+                let get = |k: &str| g.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                assert!(near(get("crop_left"), 0.1) && near(get("crop_top"), 0.2) && near(get("crop_right"), 0.3) && near(get("crop_bottom"), 0.05), "exif {exif} q{q} {fh} {fv}: {g:?}");
+                let (gq, gfh, gfv) = (get("rotate_quarters") as i32, g.get("flip_h").is_some(), g.get("flip_v").is_some());
+                assert_eq!(final_orientation(exif, gq, gfh, gfv), shown, "exif {exif} q{q} {fh} {fv}: read back as {gq} {gfh} {gfv}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// The composition agrees with the pipeline's `compose_quarter_turns` (1 -> 6 -> 3 -> 8, 2 -> 7 -> 4 -> 5 under a clockwise turn).
+    #[test]
+    fn a_clockwise_quarter_turn_walks_the_exif_cycles_the_pipeline_uses() {
+        for (from, to) in [(1, 6), (6, 3), (3, 8), (8, 1), (2, 7), (7, 4), (4, 5), (5, 2)] {
+            assert_eq!(final_orientation(from, 1, false, false), to, "{from} turned once");
+        }
+        assert_eq!(final_orientation(6, 0, false, false), 6);
+        assert_eq!(user_transform(6, 6), (0, false, false));
+        assert_eq!(user_transform(1, 3), (2, false, false), "a half turn, no flip");
+    }
+
+    /// Without the file's orientation nothing of the geometry is claimed: a wrong frame is worse than none.
+    #[test]
+    fn an_unknown_exif_orientation_writes_no_geometry() {
+        let st = SidecarState { params_json: Some(r#"{"crop_left":0.1,"straighten":2.0}"#.into()), exif_orientation: None, ..Default::default() };
+        let x = fresh_sidecar(&st);
+        assert!(!x.contains("crs:HasCrop") && !x.contains("crs:CropLeft") && !x.contains("tiff:Orientation"), "{x}");
     }
 
     /// An uncropped photo must claim no crop property at all: claiming one makes
@@ -1442,7 +1694,7 @@ mod crop_interop_tests {
         let got = read_sidecar(&media).and_then(|r| r.crs_params).expect("crs settings");
         assert!(got.contains(r#""lens_correction":false"#), "{got}");
 
-        let mut s = SidecarState { flag: 0, label: None, params_json: None, params_version: 1, caption: None };
+        let mut s = SidecarState { flag: 0, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None };
         s.params_json = Some(r#"{"exposure":0.5,"lens_correction":true}"#.into());
         let out = fresh_sidecar(&s);
         assert!(out.contains(r#"crs:LensProfileEnable="1""#), "{out}");
