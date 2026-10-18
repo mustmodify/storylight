@@ -344,8 +344,10 @@ fn sample_window(m: &Map, fw: u32, fh: u32, x0: u32, y0: u32, cw: u32, ch: u32) 
 
 /// The raw mask `m` refined by the guided filter at full resolution over a
 /// window: the window plus a margin (the filter is local, so the result
-/// inside the window is what a whole-frame run would give).
-fn full_res_gf(m: &Map, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32, r: usize, eps: f32, key: Option<(usize, f32)>) -> Map {
+/// inside the window is what a whole-frame run would give). Returns the mask and the megapixels it actually processed (the window
+/// plus the margin, clamped at the frame's edges), which is what a time per megapixel has to be divided by (#375): with the colour
+/// key the margin is much wider than the guided filter's alone, so a divisor from the filter's margin overstated the key's cost.
+fn full_res_gf(m: &Map, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32, r: usize, eps: f32, key: Option<(usize, f32)>) -> (Map, f64) {
     let margin = 2 * r as u32 + 2 + key.map(|k| k.0 as u32).unwrap_or(0);
     let ex0 = x0.saturating_sub(margin);
     let ey0 = y0.saturating_sub(margin);
@@ -359,7 +361,8 @@ fn full_res_gf(m: &Map, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32, r: 
     let q = storylight_vision::refine::guided_filter(&img, &p, r, eps);
     let (ox, oy) = ((x0 - ex0) as usize, (y0 - ey0) as usize);
     let v = (0..ch as usize).flat_map(|y| (0..cw as usize).map(move |x| (x, y))).map(|(x, y)| q.at(ox + x, oy + y)).collect();
-    Map { w: cw as usize, h: ch as usize, v }
+    let processed_mp = (ex1 - ex0) as f64 * (ey1 - ey0) as f64 / 1e6;
+    (Map { w: cw as usize, h: ch as usize, v }, processed_mp)
 }
 
 fn window(v: &Variant, g: usize, guide: &Guide, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32) -> Option<Map> {
@@ -818,8 +821,7 @@ fn main() -> Result<()> {
                         });
                         if let Some(m) = raw {
                             let t = Instant::now();
-                            let q = full_res_gf(m, &full, x0, y0, side, side, a.gff_radius, a.gff_eps, key.map(|_| (a.key_radius, a.key_sigma)));
-                            let mp = (side as f64 + 4.0 * a.gff_radius as f64 + 4.0).powi(2) / 1e6;
+                            let (q, mp) = full_res_gf(m, &full, x0, y0, side, side, a.gff_radius, a.gff_eps, key.map(|_| (a.key_radius, a.key_sigma)));
                             if key.is_some() {
                                 key_ms_per_mp.push(ms(t) / mp);
                             } else {
