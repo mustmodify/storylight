@@ -1,6 +1,6 @@
 # Design — the task system, health metrics, and the 0–4 score
 
-Status: **design, mostly built** (as of 2026-08-23). Built: the 0–4 remap (§10),
+Status: **design, mostly built** (as of 2026-08-23; see §11 for what has been converted to requests since). Built: the 0–4 remap (§10),
 `crates/metrics` + the health monitor and per-resource throttle (§7), the
 message bus (§3), and the MCP pipe host + relay (§8). Still unbuilt: the AIMD cap
 and per-resource queues with an action lane (`TODO.md` #45/#46), real-load
@@ -710,8 +710,15 @@ unified behind `tasks::run_job` — `docs/async.md`).
 > health metrics + throttle (§7), then reassess. The lifecycle/fan-out
 > wrappers and per-resource queues (step 4 proper) are that conversion's later
 > half. In practice the health monitor and throttle landed the same day as
-> the bus (2026-08-16), alongside rather than after the action conversion; the
-> library actions now publish their completions (`docs/async.md`, "Producers").
+> the bus (2026-08-16), alongside rather than after the action conversion.
+> **Announcements are not the conversion.** Publishing a completion after a
+> still-direct call was counted as converting an action on 2026-08-16, and found to
+> be an overclaim on 2026-08-23 (@docs/design/messaging.md "Why this exists"). What
+> IS converted, to requests with one receiver in `app/src-tauri/src/mutations/`:
+> flags, stack edits, names, order, cover, Reset to drafts, Develop edits and more
+> (the list of topics is in messaging.md). What is NOT: grouping by message (#168),
+> import, recycling a file, and the live save of a Develop edit. Do not copy the
+> announcement pattern for a new action; read messaging.md and CONTRIBUTING 6b.
 
 ---
 
