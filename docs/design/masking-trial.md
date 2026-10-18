@@ -202,7 +202,14 @@ before the runs was 2.1-4.4 GB of 6 GB (JW's app and others).
 | Fast guided filter coefficients (`+gf`), all groups of one model | b1 2.5 s, m2f 1.8 s, BiRefNet 0.6-0.8 s (6 / ~5 / 1 groups) |
 | ... applied to one 45 MP frame | 1.06 s |
 | Full-resolution guided filter (`+gff`, r 8) | 202 ms per megapixel, one thread: **~9 s per 45 MP mask** |
-| Colour key + full-res filter (`+key`, radius 128) | 721 ms per megapixel: **~32 s per 45 MP mask** |
+| Colour key + full-res filter (`+key`, radius 128) | ~335 ms per megapixel: **~15 s per 45 MP mask** (corrected, see below) |
+
+*Correction (2026-10-11, #375).* The first run reported 721 ms per megapixel and ~32 s per 45 MP for `+key`. The example divided both rows'
+times by the `+gff` window, (side + 4 x radius + 4) squared, but `+key` pads each side by another key radius (128), so it processed about
+0.646 MP where it divided by 0.300 MP: the figure was overstated by about 2.15x. Re-derived, not re-run (assuming the cost is linear in
+area, 721 x 0.300 / 0.646): about 335 ms per megapixel and about 15 s per 45 MP mask. `+gff` was right (its margin is the divisor's).
+`mask_trial.rs` now divides by the window it processed, so the next run reports the true figure; the masking decision (on hold, #176) should
+use these numbers until then.
 
 The refinement numbers are single-threaded, unoptimised Rust (f32 box
 filters, the colour 3x3 inverse per pixel); they are an upper bound, not a
