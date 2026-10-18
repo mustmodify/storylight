@@ -159,6 +159,30 @@
       SL.dispatch({ type: "fact/shape.set", path: shapeOf().path, patch: { aspect: a } });
     },
   });
+  // Develop's context and the open photo's edit-life (D3), as accessors over view.develop: the context (one snapshot value; its fields change
+  // through patchDevelopContext, a static check bans property writes), the open photo's path, and the four flags/slot of the edit's life.
+  Object.defineProperty(window, "developContext", {
+    configurable: true,
+    get: () => SL.getState().view.develop.context,
+    set: (context) => SL.dispatch({ type: "develop.context.set", context }),
+  });
+  window.patchDevelopContext = (patch) => SL.dispatch({ type: "develop.context.patch", patch });
+  Object.defineProperty(window, "currentDevelopPath", {
+    configurable: true,
+    get: () => SL.getState().view.develop.photo,
+    set: (path) => SL.dispatch({ type: "develop.set", path: ["photo"], value: path || null }),
+  });
+  const lifeProp = (name, field) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => SL.getState().view.develop.life[field],
+      set: (value) => SL.dispatch({ type: "develop.set", path: ["life", field], value }),
+    });
+  lifeProp("developEditLoaded", "editLoaded");
+  lifeProp("developPictureReady", "pictureReady");
+  lifeProp("touchedBeforePicture", "touched");
+  lifeProp("pendingDevelopEdit", "pending");
+
   const zoomProxy = () => SL.deepProxy(() => SL.getState().view.develop, (path, value, del) => SL.dispatch({ type: "develop.set", path, value, del }), ["zoomCentres"]);
   let zoomCentresProxy = zoomProxy();
   Object.defineProperty(window, "zoomCentres", {

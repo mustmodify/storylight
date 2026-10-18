@@ -35,6 +35,10 @@
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
       develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [],
+        // Where Develop was opened from, as it was when it opened: { collection, key, title, frames, index, from*, home, shown }. One value; the arrows
+        // walk its frames (the stack as it was), so it is not derived from live data. `photo` (above) is the photo open; `life` is its edit's life.
+        context: null,
+        life: { editLoaded: false, pictureReady: true, touched: false, pending: null },
         // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
         model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
@@ -250,6 +254,14 @@
     if (Object.keys(next).length) photos[k] = next;
     else delete photos[k];
     return same(v, with_(d, { photos }));
+  });
+  def("develop.context.set", (v, d, { context }) => same(v.develop.context === (context || null) ? v : with_(v, { develop: with_(v.develop, { context: context || null }) }), d));
+  /// A few fields of the open context changed (the position, the shown position); the same values change nothing.
+  def("develop.context.patch", (v, d, { patch }) => {
+    const c = v.develop.context;
+    if (!c) return same(v, d);
+    const next = with_(c, patch);
+    return same(next === c ? v : with_(v, { develop: with_(v.develop, { context: next }) }), d);
   });
   def("develop.set", (v, d, { path, value, del }) => {
     const dev = setIn(v.develop, path, value, !!del);
