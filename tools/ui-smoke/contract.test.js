@@ -65,3 +65,31 @@ window.__SL = CANNED.other_thing;
 `;
 assert.deepStrictEqual(cannedKeys(stub).sort(), ["dev_overview", "health", "late", "settings_get"], "keys of the literal and assignments, not nested keys or reads");
 console.log("contract.test.js: ok");
+
+// --- contract-values.js: the scans that moved from the Rust tests (#779) ---------------------------------------------------------
+const values = require("./contract-values.js");
+
+// SHL-56: a destructure of several dialog names is read name by name.
+assert.deepStrictEqual(
+  values.destructuredDialogNames("const { open, save: pick, message } = window.__TAURI__.dialog;\nconst { ask } = window.__TAURI__.dialog;"),
+  ["open", "save", "message", "ask"]
+);
+assert.deepStrictEqual(values.destructuredDialogNames("const x = window.__TAURI__.dialog.confirm;"), []);
+assert.deepStrictEqual(values.destructuredDialogNames("const { a } = other; const y = window.__TAURI__.dialog"), [], "the brace must belong to this destructure");
+
+// the confirm scan sees a bare confirm( and not the dialog plugin's
+assert.ok(values.callsBareConfirm("  if (!confirm(`Delete?`)) return;"));
+assert.ok(!values.callsBareConfirm("return (await window.__TAURI__.dialog.confirm(message)) === true;"));
+assert.ok(!values.callsBareConfirm("xconfirm(1)"), "a longer name ending in confirm( is not it");
+
+// the develop keys scan reads slider rows and the extra-defaults block, and refuses a page it cannot read
+const developJs = [
+  ...Array.from({ length: 22 }, (_, i) => `  { k: "slider_${i}", label: "x", min: -100, max: 100 },`),
+  "const DEVELOP_EXTRA_DEFAULTS = {",
+  "  crop_left: 0,",
+  "  flip_h: false,",
+  "};",
+].join("\n");
+const keys = values.developJsKeys(developJs);
+assert.ok(keys.includes("slider_21") && keys.includes("crop_left") && keys.includes("flip_h"), "slider rows and extra defaults are both read");
+assert.throws(() => values.developJsKeys("const DEVELOP_EXTRA_DEFAULTS = {\n  a: 0,\n};"), /blind/, "too few keys means the scan went blind");
