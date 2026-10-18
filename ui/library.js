@@ -1210,7 +1210,7 @@ async function regroupImporting(path) {
       const gen = ++nextScanId;
       scanGen = gen;
       inflightScans.set(path, gen);
-      const result = await invoke("library_scan_progress", { path, params: groupingParams, scanId: gen });
+      const result = await ensureGrouping(path, groupingParams);
       if (inflightScans.get(path) === gen) inflightScans.delete(path);
       const next = withLanded(st, result || []);
       groupingsCache.set(path, next);
@@ -1638,11 +1638,7 @@ async function enterCollection(c, focusFrame) {
     refreshVerifyFailed(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     await loadGroupingParams(c.path, here); // the Similarity value this collection was last grouped with (#304), before the scan asks
-    const scanP = invoke("library_scan_progress", {
-      path: c.path,
-      params: groupingParams,
-      scanId: gen,
-    });
+    const scanP = ensureGrouping(c.path, groupingParams);
     const flags = await flagsP;
     if (here()) SL.dispatch({ type: "fact/flags.loaded", flags: flags || {} });
     loadLabels(c.path, here);
@@ -1708,11 +1704,7 @@ function scanProgressHtml(count) {
 // sidecar read — naming a step that had not started (#113). The backend now
 // says which phase it is in; this swaps the wording, and the bar goes
 // indeterminate while there is no count to show.
-listen("library://scan-phase", (ev) => {
-  const [sid, phase] = ev.payload || [0, ""];
-  if (sid !== scanGen) return;
-  showScanPhase(phase);
-});
+// (the grouping facts are heard below, by folder)
 
 /// A bar that has counted nothing after this long is waiting behind other work (the first open of folders just
 /// registered by Synchronize reads camera info first, and the machine-load throttle holds background work), not
@@ -1749,40 +1741,133 @@ function showScanPhase(phase) {
   }
 }
 
-// A scan event whose id is not the one on screen is dropped (a departed collection's ticker). Said once per
-// pair of ids in the log, so a bar stuck at "Grouping 0 of N" with a scan running shows which ids disagreed (#186).
-const droppedScanIds = new Set();
-function noteDroppedScan(what, sid) {
-  const k = `${what}:${sid}:${scanGen}`;
-  if (droppedScanIds.has(k) || droppedScanIds.size > 50) return;
-  droppedScanIds.add(k);
-  try { Bus.send("ui.log.add", { level: "info", msg: `${what} for scan ${sid} dropped: the screen is on scan ${scanGen}` }); } catch (_) {}
+// Grouping by message (#168). One request, `grouping.ensure {path, params}`, asks for a folder's grouping to be made sure of; the
+// owner (grouping.rs) answers with facts keyed by the folder and its job number: grouping/phase, progress, partial (a whole
+// snapshot of the stacks so far), alive (a heartbeat every 2 s while the job runs), and the end, grouping/done or grouping/failed.
+// This screen listens for the folder it shows. Bus.request is not used: it gives up at 60 s and a scan can take minutes.
+const groupingWaits = new PathMap(); // folder -> { resolvers, heard, strikes, timer, params }: asked, no end yet
+const groupingEnded = new PathMap(); // folder -> the number of the last job whose end was heard; anything older is late
+/// A silent job is looked into after this long without a word from it, and the ask is repeated (harmless: the owner joins).
+const GROUPING_SILENCE_MS = 10000;
+/// After this many silent spells in a row the bar says it stalled and the wait ends in an error.
+const GROUPING_STALL_STRIKES = 3;
+
+/// Ask for `path` to be grouped; resolves with its stacks at grouping/done, rejects with grouping/failed's error.
+function ensureGrouping(path, params) {
+  return new Promise((resolve, reject) => {
+    let w = groupingWaits.get(path);
+    if (!w) {
+      w = { resolvers: [], heard: performance.now(), strikes: 0, timer: null, params };
+      w.timer = setInterval(() => checkGroupingAlive(path), GROUPING_SILENCE_MS / 4);
+      groupingWaits.set(path, w);
+    }
+    w.resolvers.push({ resolve, reject });
+    Bus.send("grouping.ensure", { path, params });
+  });
 }
 
-listen("library://scan-progress", (ev) => {
-  const [sid, done, total] = ev.payload || [0, 0, 0];
-  if (sid !== scanGen) return noteDroppedScan("scan-progress", sid); // a departed collection's ticker
-  if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
-  // The big bar (before the first partial) and the slim strip (after) — update
-  // whichever is on screen.
-  for (const [fillId, numId] of [
-    ["scan-fill", "scan-num"],
-    ["scan-strip-fill", "scan-strip-num"],
-    ["scan-compact-fill", "scan-compact-num"],
-  ]) {
-    const fill = document.getElementById(fillId);
-    const num = document.getElementById(numId);
-    if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
-    if (num) num.textContent = done;
+function endGroupingWait(path) {
+  const w = groupingWaits.get(path);
+  if (!w) return null;
+  clearInterval(w.timer);
+  groupingWaits.delete(path);
+  return w;
+}
+
+/// Quiet for GROUPING_SILENCE_MS: say so, ask the task list whether the job is alive, ask again if it is not, and give up after
+/// GROUPING_STALL_STRIKES such spells.
+async function checkGroupingAlive(path) {
+  const w = groupingWaits.get(path);
+  if (!w || performance.now() - w.heard < GROUPING_SILENCE_MS) return;
+  w.heard = performance.now();
+  w.strikes++;
+  const base = String(path).split(/[\\/]/).filter(Boolean).pop() || path;
+  slog(`grouping ${base}: no word from the job for ${GROUPING_SILENCE_MS / 1000} s (${w.strikes} of ${GROUPING_STALL_STRIKES})`, "warn");
+  if (w.strikes >= GROUPING_STALL_STRIKES) {
+    endGroupingWait(path);
+    if (openCollection && samePath(openCollection.path, path)) {
+      const label = $("scan-label");
+      if (label) label.textContent = "Grouping stalled";
+      const fill = $("scan-fill");
+      if (fill) fill.classList.add("indeterminate");
+    }
+    slog(`grouping ${base} stalled: ${GROUPING_STALL_STRIKES} silent spells in a row`, "error");
+    for (const r of w.resolvers) r.reject(`grouping stalled: no word from the job for ${(GROUPING_SILENCE_MS * GROUPING_STALL_STRIKES) / 1000} s`);
+    return;
+  }
+  let running = false;
+  try {
+    const tasks = await invoke("tasks_list");
+    running = (tasks || []).some((t) => t.kind === "grouping" && t.state === "running" && String(t.label || "").includes(base));
+  } catch (_) {}
+  if (!groupingWaits.get(path)) return; // it ended while we asked
+  if (running) {
+    slog(`grouping ${base}: the job is still running, waiting`, "info");
+  } else {
+    slog(`grouping ${base}: no job is running, asking again`, "warn");
+    Bus.send("grouping.ensure", { path, params: w.params });
+  }
+}
+
+// A fact about a folder that is not on screen is for a scan going on in the background: nothing to paint. Said once per folder and
+// kind in the log, so a bar stuck at "Grouping 0 of N" with a job running shows what the screen was listening to (#186).
+const droppedScanIds = new Set();
+function noteDroppedScan(what, path) {
+  const k = `${what}:${path}`;
+  if (droppedScanIds.has(k) || droppedScanIds.size > 50) return;
+  droppedScanIds.add(k);
+  try { Bus.send("ui.log.add", { level: "info", msg: `${what} for ${path} dropped: the screen is on ${openCollection ? openCollection.path : "no collection"}` }); } catch (_) {}
+}
+
+Bus.on("grouping/", (p, m) => {
+  const path = p && p.path;
+  if (!path) return;
+  const w = groupingWaits.get(path);
+  const last = groupingEnded.get(path) || 0;
+  const late = (p.job || 0) <= last;
+  const isEnd = m.topic === "grouping/done" || m.topic === "grouping/failed";
+  if (w && (isEnd || !late)) {
+    w.heard = performance.now();
+    w.strikes = 0;
+  }
+  if (isEnd) {
+    if (!late) groupingEnded.set(path, p.job || 0);
+    const asked = endGroupingWait(path);
+    if (!asked) return; // a job nobody here asked for (a reset, MCP): its own flow shows it
+    for (const r of asked.resolvers) m.topic === "grouping/done" ? r.resolve(p.stacks || []) : r.reject(p.error || "grouping failed");
+    return;
+  }
+  if (late) return; // a job that has already ended: whatever it still says is old
+  const shown = openCollection && samePath(openCollection.path, path);
+  if (m.topic === "grouping/phase") {
+    if (shown) showScanPhase(p.phase);
+  } else if (m.topic === "grouping/progress") {
+    if (!shown) return noteDroppedScan("grouping/progress", path);
+    const done = p.done || 0;
+    const total = p.total || 0;
+    if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
+    // The big bar (before the first partial) and the slim strip (after) — update
+    // whichever is on screen.
+    for (const [fillId, numId] of [
+      ["scan-fill", "scan-num"],
+      ["scan-strip-fill", "scan-strip-num"],
+      ["scan-compact-fill", "scan-compact-num"],
+    ]) {
+      const fill = document.getElementById(fillId);
+      const num = document.getElementById(numId);
+      if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
+      if (num) num.textContent = done;
+    }
+  } else if (m.topic === "grouping/partial") {
+    if (!shown) return noteDroppedScan("grouping/partial", path);
+    applyGroupingPartial(p);
   }
 });
 
 // Partial groupings streamed while the scan runs: stacks appear and merge live,
 // so a 1300-frame import is browsable within seconds. Fully interactive — the
 // user can open a stack and start culling while the rest keeps arriving.
-listen("library://scan-partial", (ev) => {
-  const p = ev.payload || {};
-  if (p.scanId !== scanGen) return noteDroppedScan("scan-partial", p.scanId);
+function applyGroupingPartial(p) {
   if (!scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
@@ -1810,7 +1895,7 @@ listen("library://scan-partial", (ev) => {
   // highlight-then-collapse. (renderCollectionLive still does the full-rebuild
   // FLIP settle for the final render and one-off post-edit re-renders.)
   applyPartialLive(groupings);
-});
+}
 
 /// Above this many stacks the fly-together animation is skipped: it reads two
 /// getBoundingClientRect() per stack (forced layout, twice over) plus a ghost
