@@ -331,3 +331,59 @@ fn a_seed_takes_in_lightrooms_crop_and_rotation_for_a_photo_with_no_edit_of_ours
     assert!(edit(&untouched).get("crop_left").is_none(), "an edit of ours stays as it is");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #333: a crop made in Lightroom after our write wins over our `storylight:Params`, but only when the sidecar is not as we left it AND its
+/// crop is not what our params project to. Our own write-behind makes the sidecar newer, which proves nothing.
+#[test]
+fn lightrooms_later_crop_wins_but_our_own_write_never_counts_as_an_outside_edit() {
+    let dir = scratch("lrlater");
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0001.CR3");
+    std::fs::write(&media, b"raw").unwrap(); // not a real raw: its own orientation reads as 1
+    let key = storylight_catalog::canon(&media.to_string_lossy());
+    let crop_left = |cat: &Catalog| -> f64 {
+        let (json, _) = cat.develop_get(&key).unwrap().expect("an edit");
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["crop_left"].as_f64().unwrap_or(f64::NAN)
+    };
+    // What Lightroom does: rewrite the sidecar, keeping our namespace (the untested assumption, #333/#92), with another crop.
+    let lightroom_edits = |from: &str, to: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let side = xmp::sidecar_path(&media);
+        let text = std::fs::read_to_string(&side).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&side, text.replace(from, to)).unwrap();
+    };
+
+    cat.develop_set(&key, r#"{"exposure":0.5,"crop_left":0.1,"crop_right":0.1}"#).unwrap();
+    drain(&cat, &media);
+    // We wrote it a moment ago: not an outside edit.
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts().1, 0, "no edit taken in");
+    assert!((crop_left(&cat) - 0.1).abs() < 1e-9);
+
+    // Lightroom changes the crop afterwards: its geometry wins, our sliders stay.
+    lightroom_edits(r#"crs:CropLeft="0.100000""#, r#"crs:CropLeft="0.300000""#);
+    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
+    assert_eq!(edits, 1);
+    assert!((crop_left(&cat) - 0.3).abs() < 1e-6, "Lightroom's crop is taken in");
+    let (json, _) = cat.develop_get(&key).unwrap().unwrap();
+    assert!(json.contains(r#""exposure":0.5"#), "our sliders are untouched: {json}");
+    // And it is not news the second time.
+    assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts().1, 0, "no edit taken in");
+
+    // Our next drain writes Lightroom's crop back out as ours, and stamps the sidecar again.
+    drain(&cat, &media);
+
+    // A sidecar with no recorded stamp (written before stamps were kept): the current one becomes the baseline, nothing is imported.
+    for (k, _) in cat.meta_prefixed("sidecar_stamp:").unwrap() {
+        cat.meta_take(&k).unwrap();
+    }
+    lightroom_edits(r#"crs:CropLeft="0.300000""#, r#"crs:CropLeft="0.350000""#);
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!((crop_left(&cat) - 0.3).abs() < 1e-6, "no baseline: not imported");
+    lightroom_edits(r#"crs:CropLeft="0.350000""#, r#"crs:CropLeft="0.450000""#);
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!((crop_left(&cat) - 0.45).abs() < 1e-6, "with the baseline taken, the next outside change is");
+    let _ = std::fs::remove_dir_all(&dir);
+}

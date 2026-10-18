@@ -154,6 +154,51 @@ pub fn camera_rect_to_insets(shown: u32, (l, t, r, b): (f64, f64, f64, f64)) -> 
     (x0, y0, 1.0 - x1, 1.0 - y1)
 }
 
+/// Does the crop in a sidecar (`crs_geometry` and its `tiff:Orientation`) say what our own `params_json` project to for a file with EXIF
+/// orientation `exif`? True when they agree, or when either cannot be judged. Used to tell Lightroom's later change from our own write (#333).
+pub fn geometry_matches(params_json: &str, exif: u32, sidecar_orientation: Option<u32>, crs_geometry: &str) -> bool {
+    use serde_json::Value;
+    let (Ok(Value::Object(p)), Ok(Value::Object(g))) = (serde_json::from_str::<Value>(params_json), serde_json::from_str::<Value>(crs_geometry)) else {
+        return true;
+    };
+    let n = |m: &serde_json::Map<String, Value>, k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let shown = final_orientation(exif, n(&p, "rotate_quarters") as i32, flag("flip_h"), flag("flip_v"));
+    let ours = insets_to_camera_rect(shown, (n(&p, "crop_left"), n(&p, "crop_top"), n(&p, "crop_right"), n(&p, "crop_bottom")));
+    let theirs = (n(&g, "crop_left"), n(&g, "crop_top"), 1.0 - n(&g, "crop_right"), 1.0 - n(&g, "crop_bottom"));
+    let close = |a: f64, b: f64, tol: f64| (a - b).abs() < tol;
+    close(ours.0, theirs.0, 1e-4)
+        && close(ours.1, theirs.1, 1e-4)
+        && close(ours.2, theirs.2, 1e-4)
+        && close(ours.3, theirs.3, 1e-4)
+        && close(n(&p, "straighten"), n(&g, "straighten"), 1e-3)
+        && sidecar_orientation.map_or(true, |o| o == shown)
+}
+
+/// `params_json` with its geometry (crop, straighten, rotation, flips) replaced by `geometry` (what [`geometry_from_sidecar`] gave):
+/// everything else of ours is kept.
+pub fn replace_geometry(params_json: &str, geometry: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut m = match serde_json::from_str::<serde_json::Value>(params_json) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    for k in ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v"] {
+        m.remove(k);
+    }
+    for (k, v) in geometry {
+        m.insert(k.clone(), v.clone());
+    }
+    serde_json::Value::Object(m).to_string()
+}
+
+/// What identifies the sidecar of `media` as it is on disk: its modified time (ms) and size. Recorded when WE write it, so a different
+/// stamp later means someone else wrote it since (#333). None when there is no sidecar.
+pub fn sidecar_stamp(media: &Path) -> Option<String> {
+    let md = std::fs::metadata(sidecar_path(media)).ok()?;
+    let ms = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    Some(format!("{ms}:{}", md.len()))
+}
+
 /// A sidecar's geometry in the picture the user sees, for a file whose EXIF orientation is `exif`: the crop insets,
 /// straighten, and the user's quarter-turns and flips, from what `read_sidecar` collected (`crs_params`, whose crop is
 /// in the camera's frame) and the sidecar's `tiff:Orientation`. Returns a JSON object holding only the geometry keys that
@@ -698,6 +743,10 @@ pub struct SidecarRead {
     /// `tiff:Orientation`, the orientation the sidecar says the picture is shown with. Lightroom changes it when the photo
     /// is rotated or flipped there; the crop in `crs_params` is in the camera's frame ([`geometry_from_sidecar`]).
     pub orientation: Option<u32>,
+    /// Lightroom's crop and straighten from `crs:`, as a JSON object (`crop_left` .. `crop_bottom` as insets of the CAMERA's frame,
+    /// `straighten`), whether or not the sidecar also has our `storylight:Params` (#333): the seed needs it to see that someone else
+    /// changed the geometry since our write.
+    pub crs_geometry: Option<String>,
 }
 
 /// Lightroom's `crs:` property name to our develop-params key. The inverse of
@@ -928,6 +977,15 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     }
     out.caption = read_caption(&text);
     convert_crs_crop(&mut crs, has_crop);
+    {
+        let geom: serde_json::Map<String, serde_json::Value> = ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]
+            .iter()
+            .filter_map(|k| crs.get(*k).map(|v| ((*k).to_string(), serde_json::json!(v))))
+            .collect();
+        if !geom.is_empty() {
+            out.crs_geometry = Some(serde_json::Value::Object(geom).to_string());
+        }
+    }
     // Lightroom's settings only matter when we have none of our own: ours are
     // authoritative and lossless, theirs are a lossy projection.
     if out.params_json.is_none() && !crs.is_empty() {

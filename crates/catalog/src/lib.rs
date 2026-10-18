@@ -4085,6 +4085,13 @@ impl Catalog {
                 params![pathkey::canon(path), edited],
             )?;
         }
+        // The sidecar as WE left it (#333): the seed tells a later change by someone else from our own write by this.
+        if let Some(stamp) = xmp::sidecar_stamp(Path::new(path)) {
+            conn.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![sidecar_stamp_key(path), stamp],
+            )?;
+        }
         Ok(())
     }
 
@@ -4104,6 +4111,7 @@ impl Catalog {
             media: PathBuf,
             key: String,
             side_ms: i64,
+            stamp: Option<String>,
             read: xmp::SidecarRead,
         }
         // Stat every sidecar first (cheap), then parse only when the folder is not as the last seed left it (#94).
@@ -4141,7 +4149,8 @@ impl Catalog {
             let Some(read) = xmp::read_sidecar(&media) else { continue };
             let path = pathkey::from_path(&media);
             let key = pathkey::canon(&path);
-            found.push(Found { media, key, side_ms, read });
+            let stamp = xmp::sidecar_stamp(&media);
+            found.push(Found { media, key, side_ms, stamp, read });
         }
         let parsed = found.len();
         // Phase 2: one transaction for the whole directory (findings #21/#86),
@@ -4160,7 +4169,7 @@ impl Catalog {
         let by = format!("sidecar-{}", uuid::Uuid::new_v4());
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
-        for Found { media, key, side_ms, read } in found {
+        for Found { media, key, side_ms, stamp, read } in found {
             // When the row was last edited, before this photo's flag or label is seeded (which
             // re-stamps it): the caption below asks the same freshness question.
             let edited_before: Option<(f64, Option<String>)> = tx
@@ -4251,6 +4260,48 @@ impl Catalog {
                         params![key, coll, filename, read.caption.as_deref().unwrap_or("")],
                     )?;
                     flags += 1;
+                }
+            }
+            // Someone else changed the crop since our write (#333). Our `storylight:Params` is in the sidecar, so the reader prefers it
+            // over `crs:`, and a crop made in Lightroom afterwards was ignored and then written over. It counts as an outside edit
+            // only when BOTH hold: the sidecar is not as we left it (its time and size are not the stamp recorded when we wrote it:
+            // our own write-behind always makes the sidecar newer, so newer proves nothing), and its crop is not what our params
+            // project to. Then Lightroom's geometry wins; its sliders are not looked at. With no stamp of ours (a sidecar from before
+            // this was recorded) the current one is taken as the baseline and nothing is imported.
+            if let (Some(ours), Some(crs_geo), Some(now)) = (&read.params_json, &read.crs_geometry, &stamp) {
+                let skey = sidecar_stamp_key(&key);
+                let recorded: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?1", [&skey], |r| r.get(0)).optional()?;
+                let remember = |tx: &rusqlite::Transaction| -> Result<()> {
+                    tx.execute(
+                        "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        params![skey, now],
+                    )?;
+                    Ok(())
+                };
+                match recorded {
+                    None => remember(&tx)?,
+                    Some(r) if &r == now => {}
+                    Some(_) => {
+                        let pending: Option<i64> = tx
+                            .query_row("SELECT xmp_dirty FROM develop_edits WHERE path=?1", [&key], |r| r.get(0))
+                            .optional()?;
+                        // An edit of ours not yet written to the sidecar stands: the next drain overwrites the sidecar and re-stamps it.
+                        if let Some(0) = pending {
+                            if media.is_file() {
+                                let exif = ing::orientation_of(&media);
+                                if !xmp::geometry_matches(ours, exif, read.orientation, crs_geo) {
+                                    let geometry = xmp::geometry_from_sidecar(crs_geo, read.orientation, exif);
+                                    let merged = xmp::replace_geometry(ours, &geometry);
+                                    tx.execute(
+                                        "UPDATE develop_edits SET params=?2, edited_at=unixepoch('subsec'), xmp_dirty=0 WHERE path=?1",
+                                        params![key, merged],
+                                    )?;
+                                    edits += 1;
+                                }
+                            }
+                            remember(&tx)?;
+                        }
+                    }
                 }
             }
             // Lightroom's crop, straighten, rotation and flips (#329), for a photo that has no edit of ours at all. Only the
@@ -4849,6 +4900,11 @@ fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
 /// column `col` (`ExifFacts.captured_at`, unix seconds), or NULL. `json_valid`
 /// first, so one malformed blob reads as "no EXIF time" instead of failing the
 /// whole statement (and the transaction around it).
+/// The `meta` key that holds the stamp (modified time and size) our own last write left on the sidecar of `media_key`.
+fn sidecar_stamp_key(media_key: &str) -> String {
+    format!("sidecar_stamp:{}", pathkey::canon(&xmp::sidecar_path(Path::new(media_key)).to_string_lossy()))
+}
+
 fn exif_captured_at(col: &str) -> String {
     format!("(CASE WHEN json_valid({col}) THEN json_extract({col}, '$.captured_at') END)")
 }
