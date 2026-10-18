@@ -16,7 +16,7 @@ use crate::CatalogState;
 /// Scope tag for event-level names / merges / splits in the catalog.
 const SCOPE: &str = "event";
 
-/// Held while a merge / unmerge / split / forget reads and rewrites the event
+/// Held while a merge / split / forget reads and rewrites the event
 /// edits. Those commands are async (they rescan the card, too slow for the
 /// main thread), so two quick ones could otherwise interleave and lose one.
 static EVENT_EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -93,24 +93,6 @@ pub async fn ingest_merge(
         let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
         let mut merges = cat.merges(SCOPE).map_err(err)?;
         ing::record_merge(&mut merges, &keys);
-        cat.set_merges(SCOPE, &merges).map_err(err)?;
-        ingest_scan_now(&cat, &root, &volume_id)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn ingest_unmerge(
-    cat: tauri::State<'_, CatalogState>,
-    root: String,
-    volume_id: String,
-    key: String,
-) -> Result<Vec<ing::Group>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merges = cat.merges(SCOPE).map_err(err)?;
-        ing::forget_merge(&mut merges, &key);
         cat.set_merges(SCOPE, &merges).map_err(err)?;
         ingest_scan_now(&cat, &root, &volume_id)
     })
