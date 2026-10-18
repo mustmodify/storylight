@@ -342,6 +342,20 @@ function pvFlagMenuOutside(e) {
 
 /// Put the picture in the room right of the frame column (the drawer, narrowed to one column at level 3). Called
 /// whenever the drawer changes size: layoutDrawer runs it.
+// The pane starts where the drawer ends and the picture is placed inside the pane, so both depend on the sizes of two boxes that change after
+// preview-view opens (the drawer slides in and settles its layout; Back from Develop opens the drawer and the preview in one go, #1399).
+// Placing once at open measured them too early. So the pane is placed again whenever either box changes size.
+let pvObserver = null;
+function pvWatch(loupe, el) {
+  if (typeof ResizeObserver !== "function") return;
+  if (!pvObserver) pvObserver = new ResizeObserver(() => placePreviewView());
+  pvObserver.observe(el);
+  pvObserver.observe(loupe);
+}
+function pvUnwatch() {
+  if (pvObserver) pvObserver.disconnect();
+}
+
 function placePreviewView() {
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   const el = document.getElementById("preview-view");
@@ -350,10 +364,15 @@ function placePreviewView() {
     el.hidden = true;
     return;
   }
+  pvWatch(loupe, el);
   const wasHidden = el.hidden;
   el.hidden = false;
   const r = loupe.getBoundingClientRect();
-  el.style.cssText = `left:${Math.round(r.right)}px;right:0;top:${stackColumnTop()}px;bottom:0`;
+  // Where the drawer ENDS is its layout box, not its painted rect: while it slides in (.entering is translated by its own width) the painted rect
+  // is a drawer-width too far right, and the pane was placed there (JW: the picture at the window's right edge). The painted right edge less the
+  // translation it is drawn with is the layout one.
+  const drawerRight = r.right - new DOMMatrixReadOnly(getComputedStyle(loupe).transform).m41;
+  el.style.cssText = `left:${Math.round(drawerRight)}px;right:0;top:${stackColumnTop()}px;bottom:0`;
   pvPlaceInside(el);
   if (wasHidden && !prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
 }
@@ -512,6 +531,7 @@ function previewViewClose(quiet) {
   if (pvCap && pvCap.field) pvCaptionEnd(true);
   const shown = previewView.path;
   previewView = null;
+  pvUnwatch();
   if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1)
   const el = document.getElementById("preview-view");
   if (el) {
