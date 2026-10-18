@@ -416,7 +416,21 @@ const RECORD_V1: usize = 56;
 const RECORD_V2: usize = 73;
 const RECORD_V3: usize = 77;
 
+/// Where a frame's signature record lives (#50): by the file's content key, so a copy finds its original's signature; a record that
+/// exists only under the older path+mtime+size key ([`stamped_record_file`]) is linked under it on first ask (never deleted).
 fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
+    let stamped = stamped_record_file(dir, path, mtime_secs, size);
+    let Some(content) = storylight_ingest::contentkey::resolve(Path::new(path)) else { return stamped };
+    let mut h = blake3::Hasher::new();
+    h.update(b"signature-content-1");
+    h.update(content.as_bytes());
+    let file = dir.join(format!("{}.sig", h.finalize().to_hex()));
+    analysis::link_or_copy(&stamped, &file);
+    file
+}
+
+/// The record's file before #50: the canonical path, the modified time and the size.
+fn stamped_record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     let mut h = blake3::Hasher::new();
     // Canonical, so any spelling of the path finds the same signature. For the
     // canonical spelling the one caller passes, this is the same bytes as a
@@ -3232,7 +3246,10 @@ mod measure_many_tests {
         let mut out = vec![first];
         for i in 1..n {
             let p = dir.join(format!("copy{i}.jpg"));
-            std::fs::copy(&out[0], &p).unwrap();
+            // Distinct bytes: the caches key on content (#50), and identical copies are one entry (one decode, not four).
+            let mut bytes = std::fs::read(&out[0]).unwrap();
+            bytes.extend_from_slice(format!("copy{i}").as_bytes());
+            std::fs::write(&p, bytes).unwrap();
             out.push(p);
         }
         out
