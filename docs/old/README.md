@@ -18,3 +18,4 @@ only when you are re-opening the specific question it settled.
 | ASYNC-AND-MEM-FOUNDATION-PLAN.md | 2026-08-08 (`93e16c1`…`1d01b8b`) | GPU demosaic, the `thumb://` protocol, the SQLite catalog + develop persistence + XMP sidecars |
 | TODO-2026-08-29.md | imported 2026-08-30 | The todo list as it stood when it moved into the dev store; read-only history, **editing it changes nothing** (the live list is the dev store, @TODO.md) |
 | TODO-done-2026-09.md | archived 2026-08-23 | Finished TODO.md items (#42, #44, #48, #49, #82, #91, #98, #99, #105, #108, #113, #127–#130, #143) and the old 2026-08-15/16/22 status blocks, full text |
+| decisions-2026-10.md | cut out 2026-10-11 (#286) | The October 2026 session decisions with their reasons and how to reverse each, cut whole from `docs/DECISIONS-TO-REVIEW.md`; read-only history, not rules. JW's own rulings from it are in `docs/DECISIONS.md` |

@@ -39,7 +39,7 @@ mod window_thread_commands;
 mod ui_dialogs;
 mod uistate;
 
-// Parallel raw decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+// Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -91,7 +91,7 @@ mod allocator_tests {
     }
 
     /// The app allocates through mimalloc, not the Windows heap: parallel raw
-    /// decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+    /// decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
     #[test]
     fn the_app_allocates_through_mimalloc() {
         let b = Box::new([7u8; 64]);

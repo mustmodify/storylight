@@ -1,7 +1,7 @@
 //! Which blown measure a frame is judged on, and the chore that checks the
 //! raws the preview flagged.
 //!
-//! JW's rulings (2026-08-30, docs/DECISIONS-TO-REVIEW.md): the raw's own
+//! JW's rulings (2026-08-30, docs/old/decisions-2026-10.md): the raw's own
 //! measure ([`crate::rawclip`]) when there is one, otherwise the preview's
 //! ([`crate::blown`]). The camera's JPEG clips before the raw does, so only
 //! frames the preview flagged are checked; a frame the preview shows clean is

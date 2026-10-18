@@ -13,7 +13,7 @@
 //! ends sit above what ordinary sky gaps give (largest 0.25%, total 2%) so a
 //! frame with only sparkle stays an A; the bad ends are where a patch is plainly
 //! a blown subject (2.5% of the frame in one piece, 10% in total). See
-//! docs/DECISIONS-TO-REVIEW.md, 2026-08-29. First-pass, not fitted to labels.
+//! docs/old/decisions-2026-10.md, 2026-08-29. First-pass, not fitted to labels.
 
 use super::{Quantity, Rubric, Score, Unit};
 use crate::blown::BlownArea;
