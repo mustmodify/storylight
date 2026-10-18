@@ -12379,6 +12379,18 @@
       results.push({ name: "long frames (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a refused request says so on screen, naming the entry (Tech Lead 1351) ---
+    try {
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      window.__SL_EMIT("bus://message", { topic: "request/refused", payload: { command: "photo.flag.set", error: "\"x.cr3\" is not a full path: a photo is named by its full path, not by the file name a tile shows" }, origin: "backend" });
+      await wait(30);
+      const shown = document.querySelector(".key-hint")?.textContent || "";
+      ok("a request the app refused for a bare file name says so on screen, naming the entry", /"x\.cr3" is not a full path/.test(shown), shown);
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+    } catch (e) {
+      results.push({ name: "refused request notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a library walk's notice (#324) ---
     try {
       const hint = () => document.querySelector(".key-hint")?.textContent || "";
@@ -12986,6 +12998,15 @@
         const moved = cards();
         ok("a new order moves the kept cards, a new stack is added, a gone one is removed", order() === "c,a,d" && moved.get("a") === first.get("a") && moved.get("c") === first.get("c") && !moved.has("b"));
         ok("the kept cards still answer their handlers (a click on a stack opens it)", typeof moved.get("c").querySelector(".stack").onclick === "function" || !!moved.get("c").querySelector('[data-act="rename"]').onclick);
+        // a flag press on one stack redraws that card only: the others are the same elements, and the pressed one shows the flag
+        groupings = [mkc("a", 3), mkc("b", 3), mkc("c", 4)];
+        renderCollection();
+        const before = cards();
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 1 })) });
+        const flagged = cards();
+        ok("a flag press on one stack: the other cards are the same elements, that one is redrawn and shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") !== before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
+        SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
+        ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));
@@ -13043,6 +13064,53 @@
       }
     } catch (e) {
       results.push({ name: "similarity slider (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a scan's grid: first partial, then arrivals, then a count updated in place (Tech Lead 1388: what the template step is held to) ---
+    try {
+      const lb = $("library-body");
+      const saved = { html: lb.innerHTML, coll: openCollection, groupings: groupings, screen: SL.getState().view.screen, scan: scanActive, kids: childCollections };
+      const mkc = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, start: 0, end: 0, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/sc/${n}.cr3`, captured: "10:00" })) });
+      const cards = () => [...lb.querySelectorAll(":scope > .groupings > .grouping")];
+      const keys = () => cards().map((n) => n.dataset.key).join();
+      try {
+        setScreen("library");
+        openCollection = { path: "E:/sc", name: "sc", count: 12, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        childCollections = [];
+        scanActive = true;
+        // 1. the first partial: no grid yet, so a normal render draws it
+        groupings = [mkc("d1", ["a1", "a2"]), mkc("d3", ["c1"])];
+        applyPartialLive(groupings);
+        const first = cards();
+        ok("the first partial draws the grid", keys() === "d1,d3", keys());
+        // 2. a later partial: the first stack grew (its key changes with it), and a new stack arrives between the two
+        groupings = [mkc("d1x", ["a1", "a2", "a3"]), mkc("d2", ["b1", "b2"]), mkc("d3", ["c1"])];
+        applyPartialLive(groupings);
+        const second = cards();
+        ok("a stack that grew is the SAME element (re-keyed in place, identified by its frames), with the count updated", second[0] === first[0] && second[0].dataset.key === "d1x" && /3/.test(second[0].querySelector(".stack .count")?.textContent || second[0].textContent), `${keys()} ${second[0].querySelector(".stack .count")?.textContent}`);
+        ok("the untouched stack is the same element", second.includes(first[1]));
+        ok("an arrival goes where capture order puts it (between), is new and carries the arriving class for a frame", keys() === "d1x,d2,d3" && !first.includes(second[1]) && second[1].classList.contains("arriving"), `${keys()} ${second[1].className}`);
+        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed) skip("the arriving class is gone a frame later", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+        else ok("...and the class is gone a frame later (it has faded in)", !cards()[1].classList.contains("arriving"), cards()[1].className);
+        // 3. the same partial again: nothing changed, nothing is touched
+        const stable = cards();
+        applyPartialLive(groupings);
+        ok("a partial that changes nothing touches no card", cards().every((n, i) => n === stable[i]));
+        // 4. the scan ends: the final render hands the grid over to the keyed patch, and a flag then redraws only its card
+        scanActive = false;
+        renderCollection();
+        const settled = cards();
+        ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && settled.every((n) => n._html !== undefined));
+        renderCollection();
+        ok("...and a render that changes nothing keeps all of them", cards().every((n, i) => n === settled[i]));
+      } finally {
+        lb.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    } catch (e) {
+      results.push({ name: "scan grid (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a merged stack leaves as a COPY of its card (Tech Lead 1377): merge, Ctrl+Z inside the hold, and the stack is back and stays after the timers ---
