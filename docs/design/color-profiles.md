@@ -177,7 +177,7 @@ parity.
 ## Default look (2026-08-29)
 
 JW found Develop "dull and darker" than Lightroom; the full entry is the
-2026-08-29 default-render entry in @docs/DECISIONS-TO-REVIEW.md.
+2026-08-29 default-render entry in @docs/old/decisions-2026-10.md.
 
 - **Adobe Standard is the default profile** when it is installed
   (`color::DEFAULT_PROFILE`). A photo where "Camera neutral" was picked by name

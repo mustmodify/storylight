@@ -18,7 +18,7 @@ this machine (RTX 2060 6 GB, i5-11600KF 6c/12t, 32 GB, Windows 11), how much
 better large is than small for masking, and at what cost.
 
 The **recommendation at the end is an AI recommendation for JW to rule on**
-(also in @docs/DECISIONS-TO-REVIEW.md).
+(also in @docs/old/decisions-2026-10.md).
 
 ## What was built
 

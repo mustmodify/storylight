@@ -27,6 +27,7 @@
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
+        expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
       },
@@ -143,6 +144,7 @@
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
+  def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
   def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));
 

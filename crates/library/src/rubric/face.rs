@@ -10,7 +10,7 @@
 //! (1688 faces, outdoors in dappled sun) and the Gertrude Award Ceremony (283,
 //! indoors), with the extremes checked by eye on annotated frames; each
 //! constant says where it sits. First-pass, not fitted to labels
-//! (docs/DECISIONS-TO-REVIEW.md, 2026-08-29 people and faces in analysis).
+//! (docs/old/decisions-2026-10.md, 2026-08-29 people and faces in analysis).
 
 use super::{Quantity, Rubric, Score, Unit};
 use crate::subjects::{Eyes, Face, Subjects};

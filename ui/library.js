@@ -262,7 +262,10 @@ const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
 let bracketMap = {};
-const expandedBrackets = new Set(); // bracket ids the user opened
+const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: view.library.expandedBrackets in the store, with the Set calls this file makes
+  () => SL.getState().view.library.expandedBrackets,
+  (ids) => SL.dispatch({ type: "library.brackets.set", ids }, { silent: true })
+);
 const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
@@ -2431,6 +2434,38 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
   for (const rect of movedRects) flyGhost(rect, targetRect, rect.src);
 }
 
+/// The grid's cards by stack key (view-state step VS5): `shown` are the stacks to draw in their order. A card whose markup is the markup it was
+/// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
+/// stacks whose cards are new, which are the ones that need their handlers wired.
+function patchGroupingCards(container, shown) {
+  // A card that is collapsing into another (a merge: it fades out and removes itself) is on its way out and is never reused. If its stack is
+  // back in `shown` (an undo inside the hold), it is removed now and the stack gets a fresh card, so its own timer cannot take the new one.
+  const wanted = new Set(shown.map((g) => g.key));
+  for (const n of [...container.children]) if (n.__collapsing && wanted.has(n.dataset.key)) n.remove();
+  const have = new Map([...container.children].filter((n) => !n.__collapsing).map((n) => [n.dataset.key, n]));
+  const fresh = [];
+  const tpl = document.createElement("template");
+  let prev = null;
+  for (const g of shown) {
+    const html = groupingCardHtml(g);
+    let node = have.get(g.key);
+    have.delete(g.key);
+    if (!node || node._html !== html) {
+      tpl.innerHTML = html;
+      const made = tpl.content.firstElementChild;
+      made._html = html;
+      if (node) node.replaceWith(made);
+      node = made;
+      fresh.push(g);
+    }
+    const want = prev ? prev.nextSibling : container.firstChild;
+    if (node !== want) container.insertBefore(node, want);
+    prev = node;
+  }
+  for (const n of have.values()) n.remove();
+  return fresh;
+}
+
 function renderCollection(keepLoupe = false) {
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
@@ -2484,7 +2519,6 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
-  const body = shown.map(groupingCardHtml).join("");
   // A folder with no photos of its own (the count is the scan's input, so this is no flash before
   // grouping): say so, and the head's frame-only controls go away.
   const noPhotos = c.count === 0 && !scanActive;
@@ -2492,9 +2526,21 @@ function renderCollection(keepLoupe = false) {
     ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
     : "";
 
-  $("library-body").innerHTML =
-    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
-  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
+  // The header, the sub-collections and the note are drawn fresh; the grid of cards is kept and patched by stack key (below), so a card
+  // whose markup has not changed stays the same element: its handlers, its decoded pictures, its place in a running animation.
+  const lb = $("library-body");
+  let grid = lb.querySelector(":scope > .groupings");
+  if (grid && grid.dataset.coll !== c.path) grid = null; // another collection's cards are not this one's, whatever their keys
+  for (const n of [...lb.children]) if (n !== grid) n.remove();
+  lb.insertAdjacentHTML("afterbegin", head + childSection + emptyNote);
+  if (!grid) {
+    grid = document.createElement("div");
+    grid.className = "groupings";
+    grid.dataset.coll = c.path;
+  }
+  if (grid.parentNode !== lb) lb.appendChild(grid);
+  const fresh = patchGroupingCards(grid, shown);
+  lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
@@ -2567,7 +2613,8 @@ function renderCollection(keepLoupe = false) {
     cs.textContent = "Sharpness ✓";
   }
   cs.onclick = () => ensureQuality(c.path);
-  shown.forEach(wireGrouping);
+  fresh.forEach(wireGrouping); // the cards that are new or changed; the others kept their handlers
+  for (const n of grid.children) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.

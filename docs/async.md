@@ -195,7 +195,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   of its own; the next visit runs them, in order. Starting them anyway would run
   a full-priority scan of a collection nobody is looking at ahead of the
   visible one, and could race a second scan of the same folder
-  (docs/DECISIONS-TO-REVIEW.md, render-prep).
+  (docs/old/decisions-2026-10.md, render-prep).
   **Grouping is complete when every photo has an entry** (JW, 2026-08-29;
   schema v14, the entries tree, docs/architecture/data.md). A grouping scan
   writes an entry for every file it handled: in a draft stack, or loose in the

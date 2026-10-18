@@ -11,7 +11,7 @@ at a file you can open; follow them down as far as you need.
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
-- Decisions a session made for JW to review, with how to reverse each: @docs/DECISIONS-TO-REVIEW.md
+- What JW has ruled, in his words with dates: @docs/DECISIONS.md. What still waits on him, and what was decided while he was away: @docs/DECISIONS-TO-REVIEW.md
 - The look of the UI (layout, colour, wording, icons): @STYLE.md
 - What's not done yet: the todo list in the dev store (`todo_list`; @TODO.md says how)
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md

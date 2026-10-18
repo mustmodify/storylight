@@ -63,7 +63,7 @@ pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
 /// 0.30 to 0.45 were nearly all Em in dark clothes against dark woods; the
 /// false ones seen were small boxes on a prop in her hand (a spoon 0.32, a
-/// stick 0.46), which [`SMALL_PERSON`] handles. See docs/DECISIONS-TO-REVIEW.md
+/// stick 0.46), which [`SMALL_PERSON`] handles. See docs/old/decisions-2026-10.md
 /// (2026-08-29, people and faces in analysis).
 pub const PERSON_THRESHOLD: f32 = 0.4;
 /// A person box under this share of the frame is kept only from
@@ -569,7 +569,7 @@ struct Pair {
 /// The open detectors, shared by every chore thread. A run needs its session
 /// exclusively (`ort`'s `Session::run` takes `&mut`), so sessions are lent out
 /// from a small pool: up to `max` pairs, each opened the first time every
-/// existing one is busy, never per frame. See docs/DECISIONS-TO-REVIEW.md
+/// existing one is busy, never per frame. See docs/old/decisions-2026-10.md
 /// (2026-08-29, subjects) for the shapes measured.
 pub(crate) struct Detectors {
     /// Model names + sha256 prefixes + [`RULES_VERSION`].

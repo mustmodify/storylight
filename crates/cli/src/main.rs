@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// Parallel raw decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+// Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

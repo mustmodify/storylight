@@ -54,7 +54,7 @@ commits as JW).
 | §1 principle 4, §10 A-10.1: Claude drives Storylight from outside over MCP, no in-app chat panel | **JW** (2026-09-12) | "no chat panel in storylight" (item 120, todo #444) |
 | §10 and the MCP tools: what the user can do, Claude can do; tools cover culling, editing, measuring, masking | **JW** (2026-09-20) | item 174, quoted in README ("culling and editing", "and measuring", "and probably masking") |
 | §9 the command registry (every action a Command; MCP tools generated from it) | **accepted by JW** (2026-09-05) | "love it. Let's do it" (todo #526, commands-and-ops.md) |
-| §14 Licensing: Storylight stays GPLv3-or-later | **accepted by JW** (2026-08-30) | "gplv3 is fine" (DECISIONS-TO-REVIEW, "licence") |
+| §14 Licensing: Storylight stays GPLv3-or-later | **accepted by JW** (2026-08-30) | "gplv3 is fine" (docs/DECISIONS.md, "The build and the repo") |
 | §9 C-9.1 default keymap that mirrors Lightroom Classic | AI-proposed, not confirmed | no JW quote found |
 | §2 the verdict (Option C, the hybrid shell) and §3's stack table (Tauri, Svelte, wgpu, lcms2, linear Rec.2020, SQLite, ONNX/SAM 2, ...) | AI-proposed, not confirmed | built mostly as proposed, but no yes found; §3's note lists where the build differs |
 | §5 L-5.6 the 500k-image scale target | AI-proposed, not confirmed | no JW quote found |
