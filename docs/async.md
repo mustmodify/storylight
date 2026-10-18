@@ -304,7 +304,7 @@ interface, in `app/src-tauri/src/tasks.rs`:
 `run_job` also feeds them to the throttle (`tasks::throttle_for_job`, built with the
 bus — see "Throttling" below) with no call-site changes. What is
 deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
-#45–#46, held until a real collection cycle: a read-only one ran on 2026-08-23 (#52), a full cull-group-grade-pick cycle has not, and whether the first lifts the hold is undecided, #457): the AIMD cap and per-resource
+#45–#46, held until a real collection cycle: the hold no longer waits for a full Claude cycle: it lifts when "Waiting in line" and the slow-inputs headline in the Efficiency tab show chores queued ahead of JW's actions often enough to matter on his real dev-mode days; Tech Lead, 2026-10-11, #457): the AIMD cap and per-resource
 queues. Long-lived **services** (the sidecar drain
 loop, the MCP pipe server, the health monitor) are intentionally outside this interface — they
 schedule work, they aren't jobs (design §2).

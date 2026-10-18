@@ -791,9 +791,10 @@ unified behind `tasks::run_job` — `docs/async.md`).
   (`sheet_get`, `sheet.rs`) turned out useful for mapping a shoot (about 20 tiles) and
   for judging faces only at 4 to 8 tiles; the scores were weak for people (`rank_stack`
   disagreed with the photographer in 4 of 5 stacks, #69, #450). A full write cycle (cull,
-  group, grade, pick) has not been done. Whether the read-only run satisfies the hold on
-  the scheduler (#45/#46) or the hold needs the full cycle is **undecided** (#457); until
-  it is, the scheduler stays parked. Whether sheets are the right input beyond mapping a
+  group, grade, pick) has not been done. The hold on the scheduler (#45/#46) stays, but it no longer waits for a full
+  Claude cull cycle (Tech Lead, 2026-10-11, #457). It lifts when the new measurements show the
+  need: the Efficiency tab's "Waiting in line" and the slow-inputs headline showing chores queued
+  ahead of JW's actions often enough to matter, on his real dev-mode days. Whether sheets are the right input beyond mapping a
   shoot is still open. The design should stay
   cheap to change until that first real cycle tells us what the workflow wants;
   treat "sheets are the right input" as a hypothesis to test, not a settled
