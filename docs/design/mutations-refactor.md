@@ -1,7 +1,16 @@
-# The mutations / dataproducts refactor (planned, not active)
+# The mutations / dataproducts refactor (partly built)
 
-> Not the current job. Kept because the design is settled and it's still
-> worth doing; its three prerequisite local fixes (#42–#44) already landed.
+> **Status (2026-10-11).** Built: `app/src-tauri/src/mutations/` (one receiver per
+> command: flag, label, caption, name, order, cover, stack, develop, history, the HDR
+> merge, presets and the rest), each running inside `cat.transaction`; `CatalogTx`
+> (crates/catalog/src/lib.rs, the public handle the closure sees); and step 1 of the
+> sequencing below, the three local fixes (#42-#44). The command registry and Ops
+> (#526) went further than this page proposed: see commands-and-ops.md. Not built:
+> DataProducts, the scheduler and AIMD cap (#45, #46), and the Action/DataProduct split
+> pressure test (#54). Read the sections below as the design, not as a plan to start.
+>
+> The rest of this header is the original note. Not the current job. Kept because the design is settled and what is
+> left is still worth doing; its three prerequisite local fixes (#42–#44) already landed.
 > Pick it up deliberately, not by default. This was a section of TODO.md
 > until the todo list moved to the dev store (2026-08-29); the numbered items
 > it mentions are todos there (`todo_list {id}`). Some of it has since
