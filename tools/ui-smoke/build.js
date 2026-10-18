@@ -63,7 +63,12 @@ const invoked = [
 const contract = require("./contract.js");
 const checked = contract.check(root, registered);
 const canned = contract.cannedKeys(fs.readFileSync(path.join(__dirname, "stub.js"), "utf8"));
+// Values and text that both sides state (the keymap, DevelopEdit's fields, the raw extensions, the setting groups, the dialog permissions, ...):
+// tools/ui-smoke/contract-values.js, against tools/ui-smoke/rust-facts.json (written by the Rust test ui_facts_are_current). They live here, not in
+// the Rust app tests, so a UI-only change runs them (#779).
+const valueProblems = require("./contract-values.js").check(root, JSON.parse(fs.readFileSync(path.join(__dirname, "rust-facts.json"), "utf8")));
 const contractProblems = [
+  ...valueProblems,
   ...checked.unreadable.map((n) => `the signature of registered command ${n} was not found under app/src-tauri/src (the scrape needs updating)`),
   ...checked.problems,
   ...canned.filter((k) => !registered.includes(k)).map((k) => `tools/ui-smoke/stub.js has a canned reply for "${k}", which is not a registered command`),
