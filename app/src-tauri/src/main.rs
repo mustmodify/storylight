@@ -220,142 +220,23 @@ static STARTUP_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// the Arc is shared with the XMP sidecar writer thread.
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
 
-/// Serializes sidecar drains: the periodic writer thread and the exit-flush
-/// both call `drain_sidecars`, and two drains at once would write the same
-/// sidecars twice over each other.
-struct DrainLock(std::sync::Arc<Mutex<()>>);
-
 // ------------------------------------------------------------- xmp sidecars
 
-/// The sidecars that could not be written, and when each may be tried again (#331). A failed write used
-/// to be retried by every pass (about every 30 s, and once more at exit) for as long as the session ran,
-/// on a locked card or a read-only share, with nobody told. Now each path waits 1 minute after its first
-/// failure, then twice as long after each next one, up to 30 minutes; a write that works forgets it.
-#[derive(Default)]
-struct SidecarFailures {
-    by_path: std::collections::HashMap<String, (u32, std::time::Instant)>,
-    /// The count last announced on the bus, so only a change is announced.
-    announced: usize,
-}
+/// Where the sidecar drain (the catalog crate's `writer`, #103) reports: the app log, and the bus for the UI's notice.
+struct AppDrainSink;
 
-impl SidecarFailures {
-    const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
-    /// May `path` be tried at `now`?
-    fn due(&self, path: &str, now: std::time::Instant) -> bool {
-        self.by_path.get(path).map_or(true, |(_, next)| now >= *next)
+impl storylight_catalog::writer::DrainSink for AppDrainSink {
+    fn warn(&self, message: &str) {
+        applog::warn("xmp", message);
     }
-
-    /// `path`'s write failed at `now`. True the first time (that is when it is logged).
-    fn failed(&mut self, path: &str, now: std::time::Instant) -> bool {
-        let n = self.by_path.get(path).map_or(0, |f| f.0) + 1;
-        let wait = Self::FIRST_WAIT.saturating_mul(1u32 << (n - 1).min(16)).min(Self::MAX_WAIT);
-        self.by_path.insert(path.to_string(), (n, now + wait));
-        n == 1
-    }
-
-    fn written(&mut self, path: &str) {
-        self.by_path.remove(path);
-    }
-
-    /// Up to three folders holding unwritable sidecars, for the notice.
-    fn folders(&self) -> Vec<String> {
-        let mut dirs: Vec<String> = self
-            .by_path
-            .keys()
-            .map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        dirs.truncate(3);
-        dirs
-    }
-
-    /// Tell the UI when the number of unwritable sidecars changed (0 clears its notice).
-    fn announce(&mut self) {
-        let count = self.by_path.len();
-        if count != self.announced {
-            self.announced = count;
-            crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": self.folders() }));
-        }
+    fn unwritable(&self, count: usize, folders: &[String]) {
+        crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": folders }));
     }
 }
-
-/// The failures of this session's drains, shared by the writer thread and the exit drain (which hold the
-/// drain lock, so the two never use it at once).
-static SIDECAR_FAILURES: Mutex<Option<SidecarFailures>> = Mutex::new(None);
 
 /// The longest the drain at exit may take: it runs on the event loop's thread, and an offline share can
 /// make each file wait for the network's timeout.
 const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// The shared drain: this session's failures table, and the exit's time budget if `budget` is given.
-fn drain_sidecars_shared(cat: &storylight_catalog::Catalog, budget: Option<std::time::Duration>) -> usize {
-    let mut guard = SIDECAR_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    drain_sidecars(cat, guard.get_or_insert_with(SidecarFailures::default), now, budget.map(|b| now + b))
-}
-
-/// Write every stale sidecar (dirty flag or develop edit). Returns how many were written. Missing
-/// media files (unplugged drive) stay dirty and retry on a later drain; a write that fails is logged
-/// once, announced to the UI, and retried only when its backoff is over ([`SidecarFailures`]). Past
-/// `deadline` the rest wait for the next drain.
-fn drain_sidecars(
-    cat: &storylight_catalog::Catalog,
-    failures: &mut SidecarFailures,
-    now: std::time::Instant,
-    deadline: Option<std::time::Instant>,
-) -> usize {
-    // Settings live in the catalog, so this is re-read each drain rather than
-    // captured once — toggling it in Settings takes effect on the next pass,
-    // with no restart and no thread to tear down.
-    if !cat.settings().store_lightroom_sidecars {
-        return 0; // rows stay dirty, and are written if it is switched back on
-    }
-    let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
-    // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
-    let still: std::collections::HashSet<&String> = dirty.iter().collect();
-    failures.by_path.retain(|p, _| still.contains(p));
-    let mut written = 0usize;
-    for path in dirty.iter().cloned() {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            break;
-        }
-        if !failures.due(&path, now) {
-            continue; // it failed lately: not again yet
-        }
-        let media = PathBuf::from(&path);
-        if !media.is_file() {
-            continue; // removable-media path — recover when it comes back
-        }
-        let Ok((state, stamps)) = cat.sidecar_state(&path) else { continue };
-        // Nothing worth a sidecar and none exists: just clear the mark
-        // (an unflag on a photo that never had one).
-        if state.flag == 0
-            && state.label.is_none()
-            && state.params_json.is_none()
-            && !storylight_catalog::xmp::sidecar_path(&media).exists()
-        {
-            let _ = cat.sidecar_mark_clean(&path, &stamps);
-            continue;
-        }
-        match storylight_catalog::xmp::write_sidecar(&media, &state) {
-            Ok(()) => {
-                let _ = cat.sidecar_mark_clean(&path, &stamps);
-                failures.written(&path);
-                written += 1;
-            }
-            Err(e) => {
-                if failures.failed(&path, now) {
-                    applog::warn("xmp", &format!("sidecar write failed for {path}: {e}"));
-                }
-            }
-        }
-    }
-    failures.announce();
-    written
-}
 
 /// The viewport is a native Win32 child window (see module doc), so its mouse
 /// input never reaches the WebView2 DOM — a JS `mouseup` listener for the
@@ -2460,71 +2341,20 @@ fn main() {
                         }
                     });
                 }
-                let drain_lock = std::sync::Arc::new(Mutex::new(()));
-                // XMP sidecar writer. **Woken by the message bus**, not by a
-                // poll: the events that dirty a sidecar announce themselves on
-                // the bus (`photo.flag.`, `develop.`), so the drain subscribes
-                // and sleeps until one arrives (an idle app runs no queries). A
-                // flag or a crop reaches its sidecar once the debounce allows.
-                //
-                // The long timeout is a backstop, not the mechanism: a row stays
-                // dirty when its write could not happen (media missing, a failed
-                // write) and nothing announces its retry, so the loop must still
-                // come round on its own eventually. Missing a wake therefore
-                // costs a late write, never a lost one, and the Exit handler
-                // flushes once more regardless.
+                // XMP sidecar writer (the catalog crate's `SidecarWriter`, #103). **Woken by the message bus**, not by a
+                // poll: the events that dirty a sidecar announce themselves on the bus (`photo.flag.`, `develop.`), so the
+                // drain subscribes and sleeps until one arrives (an idle app runs no queries). A flag or a crop reaches its
+                // sidecar once the debounce allows; the Exit handler flushes once more regardless.
                 {
-                    let cat = catalog.clone();
-                    let drain_lock = drain_lock.clone();
-                    // Pair: the flag says "something happened", the condvar is
-                    // what the thread parks on. Held by both the subscription
-                    // and the loop, so it outlives this scope.
-                    let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                    let writer = storylight_catalog::writer::SidecarWriter::spawn(catalog.clone(), std::sync::Arc::new(AppDrainSink), |n| {
+                        applog::proc(&format!("xmp sidecars written: {n}"));
+                    });
                     for topic in ["photo.flag.", "develop."] {
-                        let wake = wake.clone();
+                        let writer = writer.clone();
                         // The subscription is RAII, so it must be leaked to live
                         // as long as the app: there is nowhere here to own it.
-                        std::mem::forget(storylight_bus::bus().subscribe(
-                            storylight_bus::Filter::prefix(topic),
-                            move |_m| {
-                                let (lock, cv) = &*wake;
-                                *lock.lock().expect("sidecar wake lock poisoned") = true;
-                                cv.notify_all();
-                            },
-                        ));
+                        std::mem::forget(storylight_bus::bus().subscribe(storylight_bus::Filter::prefix(topic), move |_m| writer.wake()));
                     }
-                    std::thread::spawn(move || {
-                        const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
-                        const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
-                        let (lock, cv) = &*wake;
-                        loop {
-                            {
-                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
-                                while !*fired {
-                                    let (g, timeout) =
-                                        cv.wait_timeout(fired, BACKSTOP).expect("sidecar wake poisoned");
-                                    fired = g;
-                                    if timeout.timed_out() {
-                                        break;
-                                    }
-                                }
-                                *fired = false;
-                            }
-                            // Still debounce: a rubber-band flag over 200 frames
-                            // is one message, but a burst of separate gestures
-                            // should still coalesce into one drain.
-                            std::thread::sleep(DEBOUNCE);
-                            {
-                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
-                                *fired = false; // anything during the debounce is covered by this drain
-                            }
-                            let _guard = drain_lock.lock().expect("drain lock poisoned");
-                            let n = drain_sidecars_shared(&cat, None);
-                            if n > 0 {
-                                applog::proc(&format!("xmp sidecars written: {n}"));
-                            }
-                        }
-                    });
                 }
                 // The screen the UI reports, read by the MCP server's `screen_get`
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
@@ -2566,7 +2396,6 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
-                app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
@@ -3047,12 +2876,7 @@ fn exit_work(app: &tauri::AppHandle) {
     run_once(&EXIT_WORK_STARTED, || {
         wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
         if let Some(cat) = app.try_state::<CatalogState>() {
-            if let Some(lock) = app.try_state::<DrainLock>() {
-                let _guard = lock.0.lock().expect("drain lock poisoned");
-                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-            } else {
-                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-            }
+            storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -3094,59 +2918,6 @@ mod exit_work_tests {
 
 #[cfg(test)]
 mod tests {
-    /// #331: a sidecar that cannot be written is tried again when its backoff is over, not on every pass.
-    /// The write fails here because a folder stands where the sidecar goes.
-    #[test]
-    fn an_unwritable_sidecar_waits_out_its_backoff_and_is_written_when_it_can_be() {
-        use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("sl-sidecar-backoff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
-        let media = dir.join("IMG_0001.CR3");
-        std::fs::write(&media, b"raw").unwrap();
-        let key = media.to_string_lossy().into_owned();
-        cat.set_flag(&key, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-        let blocker = storylight_catalog::xmp::sidecar_path(&media);
-        std::fs::create_dir_all(&blocker).unwrap();
-
-        let (t0, mut failures) = (Instant::now(), super::SidecarFailures::default());
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0, None), 0, "the write fails");
-        assert_eq!(failures.by_path.len(), 1);
-        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1, "it stays dirty");
-
-        // The problem goes away, but the path is still inside its minute: not tried.
-        std::fs::remove_dir_all(&blocker).unwrap();
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(10), None), 0, "not retried inside its backoff");
-        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1);
-        assert!(!blocker.exists());
-
-        // Its time comes: written, and forgotten.
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(61), None), 1);
-        assert!(cat.sidecar_dirty().unwrap().is_empty() && blocker.is_file());
-        assert!(failures.by_path.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// #331: the wait doubles with each failure, to a cap, and a photo that is no longer dirty is dropped.
-    #[test]
-    fn the_backoff_doubles_to_a_cap() {
-        use std::time::{Duration, Instant};
-        let t = Instant::now();
-        let mut f = super::SidecarFailures::default();
-        assert!(f.failed("a", t), "the first failure is the one that is logged");
-        assert!(!f.due("a", t + Duration::from_secs(59)) && f.due("a", t + Duration::from_secs(60)));
-        assert!(!f.failed("a", t), "the second is not logged again");
-        assert!(!f.due("a", t + Duration::from_secs(119)) && f.due("a", t + Duration::from_secs(120)));
-        for _ in 0..20 {
-            f.failed("a", t);
-        }
-        assert!(!f.due("a", t + Duration::from_secs(30 * 60 - 1)) && f.due("a", t + Duration::from_secs(30 * 60)), "capped at 30 minutes");
-        assert!(f.due("other", t), "a path that never failed is always due");
-        f.written("a");
-        assert!(f.due("a", t));
-    }
-
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
     #[test]
     fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {
