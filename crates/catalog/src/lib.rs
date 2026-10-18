@@ -59,6 +59,7 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
 pub use sync::SyncReport;
 pub mod ops;
 pub mod timing;
+pub mod writer;
 pub mod xmp;
 
 pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};

@@ -456,7 +456,7 @@ Findings from a read-only audit, ranked; state of each:
   pretty-rewrote the whole JSON ledger. The SQLite catalog landed: a flag is
   one UPSERT into WAL (readers never block the writer), the scan ticker's
   decoration data is prefetched once per scan instead of re-parsed per tick,
-  and the XMP sidecar writer is a separate 2 s debounce thread.
+  and the XMP sidecar writer is a separate 2 s debounce thread (`SidecarWriter` in the catalog crate, `writer.rs`, #103; the app wakes it from the bus).
 - **[fixed] Transient decode peak** — the half-res f32 buffer chained into an
   f16 buffer (~225MB per open); the GPU demosaic uploads the Bayer plane
   directly and writes f16 on the GPU, so neither CPU buffer exists anymore.
