@@ -80,7 +80,7 @@
       // list of keys, and `open` is the key of the open collection (it may be a collection the listing does not hold, opened from Home before the
       // listing loaded: it is kept in byPath all the same). Also its sub-collections, the grouping parameters in force (the Stack menu's slider), and
       // the hand orders held during a scan (collection path key -> a list of filename lists)
-      library: { order: [], byPath: {}, open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {} },
+      library: { order: [], byPath: {}, open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {}, scanning: false },
       // The task registry's list as the backend last sent it, the library sync task's id (null when none runs), and task id -> the folder an export writes to
       tasks: { list: [], sync: null, exports: {} },
       // Per-photo marks that are about work in progress, keyed by the photo's path key: marked for change by an operation (key -> its name, for the dot's

@@ -331,6 +331,7 @@
     },
     set: (c) => SL.dispatch({ type: "fact/library.open.set", collection: c || null }),
   });
+  libProp("scanActive", "scanning", false); // a scan of the open collection is running (the folder's grouping job)
   libProp("childCollections", "children", []);
   libProp("groupingParams", "params", { gap_secs: 120, max_distance: 12 });
   const heldMap = mapOver(() => lib().held, "fact/library.set", "held");
