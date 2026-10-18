@@ -34,7 +34,10 @@
       },
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
-      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [] },
+      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [],
+        // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
+        // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
+        model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
       // It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
@@ -56,6 +59,7 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
       analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
       import: { devices: [], groups: [], skipped: [], importing: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
       settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
@@ -219,6 +223,34 @@
     return copy;
   };
   /// A Develop screen option set at a path of view.develop (the same copy-on-write as hdr.set).
+  def("fact/profiles.loaded", (v, d, { model, names }) => {
+    const list = Array.isArray(names) ? names : [];
+    const had = d.profiles[model];
+    return had && sameList(had, list) ? same(v, d) : same(v, with_(d, { profiles: Object.assign({}, d.profiles, { [model]: list.slice() }) }));
+  });
+  /// What the open reply said about a photo's shape: the displayed aspect (width / height, EXIF orientation applied, before a user quarter-turn) and
+  /// the full sensor size, display-oriented. `patch` has any of aspect, w, h (null clears it).
+  def("fact/shape.set", (v, d, { path, patch }) => {
+    const k = keyOf(path);
+    const cur = d.photos[k] || {};
+    const shape = Object.assign({}, cur.shape);
+    let changed = false;
+    for (const f of Object.keys(patch || {})) {
+      const want = patch[f] === null ? undefined : patch[f];
+      if (shape[f] === want) continue;
+      changed = true;
+      if (want === undefined) delete shape[f];
+      else shape[f] = want;
+    }
+    if (!changed) return same(v, d);
+    const next = Object.assign({}, cur);
+    if (Object.keys(shape).length) next.shape = shape;
+    else delete next.shape;
+    const photos = Object.assign({}, d.photos);
+    if (Object.keys(next).length) photos[k] = next;
+    else delete photos[k];
+    return same(v, with_(d, { photos }));
+  });
   def("develop.set", (v, d, { path, value, del }) => {
     const dev = setIn(v.develop, path, value, !!del);
     return same(dev === v.develop ? v : with_(v, { develop: dev }), d);
