@@ -1,9 +1,11 @@
 # Auto and Fix it — design notes
 
-Status: **agreed shape, mostly not built.** Conversation 2026-08-09 (JW + Claude).
-The Auto and Fix it buttons are not implemented. What is built: the
-model-free semantic tags (@TODO.md #120, 2026-08-22) — see "Semantic tags"
-below. Decisions are attributed per
+Status: **agreed shape; Auto is built, Fix it is not.** Conversation 2026-08-09 (JW + Claude).
+Built since: Auto fix with its Strength slider (#71, #737, in the stack drawer's Utilities
+menu); the model-free semantic tags (@TODO.md #120, 2026-08-22) and the people and face tags
+and boxes from the local model runtime (ort in crates/vision, #80: `tags.rs`, `subjects.rs`,
+`presenter.rs`; drawn in the Analysis view) — see "Semantic tags" below. Not built: Fix it
+(a corrected picture from a model), the other scene tags, skin-aware sharpening. Decisions are attributed per
 @docs/design/task-system.md §12 — who decided, why, what would reverse it.
 
 ## The two buttons
@@ -16,7 +18,7 @@ Both live in the stack drawer.
 | Visible in the panel | yes | partly — via the sliders it recovers |
 | Undoable | yes | yes |
 | Writes to sliders | yes | **as much as it can** (see below) |
-| Buildable today | yes | no — needs the model runtime (#80) |
+| Buildable today | built | not yet: the runtime exists (#80), what blocks it is the teacher model and its licence (see DECISIONS-TO-REVIEW) |
 
 **Who/why (JW, 2026-08-09):** two buttons rather than one, because the two
 bodies of work behind them genuinely differ (see "Background").
@@ -333,8 +335,10 @@ and shutter tags added). The 12 develop-state tags are new, not on JW's list:
 `underexposed`/`overexposed`, `blown-highlights`/`crushed-blacks`,
 `flat`/`high-contrast`, `low-key`/`high-key`, `muted`/`vivid`,
 `warm-cast`/`cool-cast` — so `low-key` landed as a histogram fact rather than
-a scene description. Scene and subject tags still need the model runtime
-(#80). JW's own collection names
+a scene description. **People tags are built too** (2026-08-29, the person and face detectors on the runtime, #80):
+`person`, `people`, `face`, `no-people`, plus animals and a few objects (`subjects::tags_of`). The
+scene descriptions and other subject tags (flower, clown, macro, ...) still need a scene model;
+none is chosen. JW's own collection names
 ("Sunrise, April 1", "Craggy Sunset", "PRHS Prom", "Safari") give a labelled
 evaluation set for checking the rest.
 
@@ -347,18 +351,19 @@ infrastructure paid for twice.
 ## Bounding boxes
 
 *(JW: "I wouldn't be against boxes for the tags but you'll have to look at how
-hard that is and how many of the tags can have boxes.")* **Not yet
-investigated.** Faces are the easy case and the highest value. Scene-level tags
-(outdoor, night, low-key) have no meaningful box. Needs a real look before
-committing.
+hard that is and how many of the tags can have boxes.")* **Person and face boxes exist** (stored by the subject passes with the face
+landmarks, `presenter.rs`, and drawn over the photo in the Analysis view, `ui/analysis.js`). Boxes
+for the other tags are not investigated, if JW wants them: scene-level tags (outdoor, night,
+low-key) have no meaningful box.
 
 ## Sharpness and skin
 
 *(JW: "I would encourage you to set sharpness, etc. I'm terrible at that.
 Particularly for skin.")* An explicit invitation to make these calls rather
 than surface them — noted here so a later session doesn't mistake it for
-something to ask about. Skin-aware sharpening depends on face detection above
-— the same detector best-of-stack needs for eyes-open
+something to ask about. Face detection is built (YuNet and the eye models), and a judged face's own
+sharpness already replaces the whole-frame value in the rank; skin-aware sharpening in Develop is not built.
+The same detector best-of-stack uses for eyes-open
 (@docs/design/best-of-stack.md "Face model plan"); one shared design.
 
 ## Open, not decided

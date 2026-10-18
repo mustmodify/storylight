@@ -6,6 +6,13 @@ history per photo). Not yet tried in the running app. Labels still to move once
 they have a UI setter (today they only arrive from sidecars). Code: `crates/bus` (Requests),
 `app/src-tauri/src/mutations/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
 
+**Develop has two writers of the edit row.** During a drag the UI saves live: the
+`develop.edit.set` request on the `ui_writes` lane (debounced, off the window thread;
+the old `develop_save` command is gone, #166(d)). At the end of each gesture the UI
+sends `develop.set` with the state before and after, which the `mutations/develop.rs`
+receiver writes and records in that photo's own history (only the settings that
+gesture changed). The live save is not a history step; the gesture's request is.
+
 ## Why this exists
 
 JW asked for messaging "so we could have async": work *happens* by messages —
