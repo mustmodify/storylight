@@ -333,3 +333,26 @@ Reading: the quiet run matches 7.4 line by line, so the selection and option acc
 dispatch of a short list). The busier runs move with the machine, as before. **For VS5 the number to beat is renderCollection at 12-21 ms** (it
 varies with the machine from run to run more than any other line: take the minimum of three quiet runs when comparing, and the P-on-a-card
 line is already at the floor, so VS5's gain there is the all-card stale check going away, not the key press).
+
+### 7.6 VS5, the grid card as a lit template (Dev-2, 2026-10-11; one run, noop dispatch floor 33.6 ms)
+
+| | VS4 (string patch) | VS5 (lit repeat) |
+|---|---|---|
+| renderCollection from nothing | 12–21 ms | 21.8–27.7 ms |
+| ...unchanged | 13 ms | 13.1–13.9 ms |
+| ...one stack changed | 16 ms | 16.2–17 ms |
+| P on a grid card, end to end (key press to the second frame) | — | 55.1 ms (sync part 0.4 ms; the floor for any frame is 33.6) |
+
+P on a grid card no longer renders the grid: the press changes the flag in `data`, and the card's own bindings (count, bar, caption) change on the same element. Not faster than the patch for an unchanged render, because the cost is the card's inputs, not the DOM work.
+
+Where an unchanged renderCollection's 13.1 ms goes (156 stacks, per render, inclusive; timers add a little):
+
+| phase | ms |
+|---|---|
+| building the 156 card templates (`groupingCardT`) | 8.6, of which `stackCardSheets` (cover pick, sampling) 4.5 and `stackFlagCounts` 1.7 |
+| `lit.render` (includes the template building above, which runs inside `repeat`) | 9.2 |
+| `tagGroupingFrames` | 0.5 |
+| `visibleStacks` | 0.3 |
+| the header, sub-collections and the rest | about 2.5 |
+
+So the per-stack inputs are two thirds of the cost; lit's own value checks are under 1 ms.

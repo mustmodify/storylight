@@ -1162,6 +1162,7 @@ function onPhotoAdded(p) {
     // Only the stacks that pass the filter are drawn (#591: the UI stays dumb);
     // `groupings` above has all of them.
     const shown = visibleStacks(singles, flagFilter);
+    releaseGrid(container);
     shown.forEach((g, i) => {
       const el = document.createElement("div");
       el.className = "grouping landing";
@@ -2003,7 +2004,19 @@ function stackMetaHtml(g, c, tr) {
 /// holding only some of a bracket's frames says `HDR 2/4`, marked split, so a stack
 /// made by hand that divides a bracket is visible without being rewritten. Empty
 /// until the brackets are loaded, and for a stack with none.
-function stackHdrBadge(g) {
+/// A single photo's flag, in the corner a stack's count has (#752): a pick is the green done badge with a flag, a reject the white-on-red cross, an
+/// unflagged photo has none.
+function singleFlagMark(c) {
+  if (!c.pick && !c.rej) return null;
+  return c.pick ? { text: "⚑", cls: "done", title: "Picked" } : { text: "✕", cls: "rejected", title: "Rejected" };
+}
+function singleFlagMarkHtml(c) {
+  const m = singleFlagMark(c);
+  return m ? `<span class="count ${m.cls}" data-single="1" title="${m.title}">${m.text}</span>` : "";
+}
+
+/// What a stack's HDR badge says, or null when it holds no bracket: { cls, text, title }.
+function stackHdrInfo(g) {
   const held = new Map(); // bracket id -> { tag, frames, raws } in this stack
   for (const f of g.frames) {
     const b = bracketOf(f);
@@ -2014,14 +2027,17 @@ function stackHdrBadge(g) {
     held.set(b.id, h);
   }
   const all = [...held.values()];
-  if (!all.length) return "";
+  if (!all.length) return null;
   const cut = all.find((h) => h.frames < h.tag.size);
-  const badge = (cls, text, title) => `<span class="bracket-badge tile-hdr${cls}" title="${esc(title)}">${text}</span>`;
-  if (cut) return badge(" split", `HDR ${cut.frames}/${cut.tag.size}`, "This bracket is split across stacks");
-  if (all.length > 1) return badge("", `HDR ×${all.length}`, `${all.length} exposure brackets`);
+  if (cut) return { cls: " split", text: `HDR ${cut.frames}/${cut.tag.size}`, title: "This bracket is split across stacks" };
+  if (all.length > 1) return { cls: "", text: `HDR ×${all.length}`, title: `${all.length} exposure brackets` };
   const [h] = all;
   const extra = h.frames - h.raws;
-  return badge("", `HDR ${h.raws}${extra ? `+${extra}` : ""}`, `HDR bracket: ${h.raws} raws${extra ? ` + ${extra} finished` : ""}`);
+  return { cls: "", text: `HDR ${h.raws}${extra ? `+${extra}` : ""}`, title: `HDR bracket: ${h.raws} raws${extra ? ` + ${extra} finished` : ""}` };
+}
+function stackHdrBadge(g) {
+  const b = stackHdrInfo(g);
+  return b ? `<span class="bracket-badge tile-hdr${b.cls}" title="${esc(b.title)}">${b.text}</span>` : "";
 }
 
 /// A tile is a stack's (counts, bar, badge) when it holds several frames, or held
@@ -2052,7 +2068,7 @@ function groupingInnerHtml(g) {
   const meta = isStack ? stackMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : ""}
+        ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}
         ${dngCover}
         ${isStack ? stackHdrBadge(g) : ""}
         ${stack}
@@ -2140,7 +2156,7 @@ function autoScrollToEdge(container) {
 /// highlights, flies its picture to the target and fades. No timer ever touches a node the grid owns: the real card's fate is decided by the
 /// data alone (gone from the list: removed now; back inside the hold, an undo: a fresh card).
 function collapseInto(source, target) {
-  if (!source.parentNode) return; // already gone from the grid
+  if (!source.parentNode || source.__away) return; // already gone from the grid
   const rect = source.getBoundingClientRect();
   const inView = isInViewport(source);
   const clone = source.cloneNode(true);
@@ -2148,7 +2164,14 @@ function collapseInto(source, target) {
   clone.removeAttribute("data-key"); // it is not the stack's card, and nothing may look it up by key
   Object.assign(clone.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0", pointerEvents: "none", zIndex: "40" });
   document.body.appendChild(clone);
-  source.remove();
+  if (source.parentNode.__lit) {
+    // lit's card: it is taken out of the layout at once but stays where lit put it, so lit's record of the grid stays true. It goes for good
+    // when the stack leaves the grid (the next render), and comes back as it was if the stack is still there (renderGridCards).
+    source.__away = true;
+    source.style.display = "none";
+  } else {
+    source.remove();
+  }
   const stack = clone.querySelector(".stack");
   const finish = () => {
     const from = clone.getBoundingClientRect();
@@ -2200,6 +2223,7 @@ function applyPartialLive(next0) {
     renderCollection();
     return;
   }
+  releaseGrid(container);
   const nodes = [...container.children].filter(
     (n) => n.classList && n.classList.contains("grouping")
   );
@@ -2444,35 +2468,61 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
   for (const rect of movedRects) flyGhost(rect, targetRect, rect.src);
 }
 
-/// The grid's cards by stack key (view-state step VS5): `shown` are the stacks to draw in their order. A card whose markup is the markup it was
-/// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
-/// stacks whose cards are new, which are the ones that need their handlers wired.
-function patchGroupingCards(container, shown, only = null) {
-  // No node in the container is on its way out: a merged stack's card is taken out of the grid at once and a copy of it does the leaving
-  // (collapseInto), so no timer ever removes a node this function owns.
-  const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
-  const fresh = [];
-  const tpl = document.createElement("template");
-  let prev = null;
-  for (const g of shown) {
-    let node = have.get(g.key);
-    have.delete(g.key);
-    // `only`: the keys whose stacks may have changed; the other cards are as they were, so their markup is not even built
-    const html = node && only && !only.has(g.key) ? node._html : groupingCardHtml(g);
-    if (!node || node._html !== html) {
-      tpl.innerHTML = html;
-      const made = tpl.content.firstElementChild;
-      made._html = html;
-      if (node) node.replaceWith(made);
-      node = made;
-      fresh.push(g);
-    }
-    const want = prev ? prev.nextSibling : container.firstChild;
-    if (node !== want) container.insertBefore(node, want);
-    prev = node;
+/// The settled grid's cards (view-state step VS5): lit draws `shown`, the stacks in their order, with `repeat` keyed by stack key. A card is
+/// one element for as long as its stack is in the grid: a flag, a rename or a re-ranked cover changes the bindings that depend on it and
+/// nothing else, so its handlers, its decoded pictures and its place in a running animation stay. No code writes into a card's lit parts.
+/// While a scan runs (or if lit did not load) the streaming code owns the cards: the grid is let go of and drawn as markup, as before.
+const wiredCards = new WeakSet();
+
+/// Let go of a grid lit drew: the streaming code (a landing, a partial) is about to change its cards by hand. lit's record of the grid and its
+/// comment markers go; the cards stay as they are, and the next settled render draws the grid again.
+function releaseGrid(grid) {
+  if (!grid || !grid.__lit) return;
+  delete grid._$litPart$;
+  grid.__lit = false;
+  grid.__tpl = null;
+  for (const n of [...grid.childNodes]) if (n.nodeType === 8) n.remove();
+}
+
+function renderGridCards(grid, shown, only = null) {
+  const lit = window.lit;
+  if (scanActive || !lit) {
+    releaseGrid(grid);
+    grid.innerHTML = shown.map(groupingCardHtml).join("");
+    shown.forEach(wireGrouping);
+    return;
   }
-  for (const n of have.values()) n.remove();
-  return fresh;
+  if (!grid.__lit) {
+    delete grid._$litPart$;
+    grid.__tpl = null;
+    grid.replaceChildren(); // cards the streaming code made are not lit's
+    grid.__lit = true;
+  }
+  // `only`: the keys whose stacks may have changed (a flag press). The other cards are given the template they were last given, the same
+  // object, which lit sees is the value it already drew: building 156 templates to find out that 155 are the same was most of a key press.
+  const made = new Map();
+  const was = grid.__tpl || new Map();
+  const card = (g) => {
+    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : groupingCardT(g);
+    made.set(g.key, t);
+    return t;
+  };
+  lit.render(lit.html`${lit.repeat(shown, (g) => g.key, card)}`, grid);
+  grid.__tpl = made;
+  for (const n of grid.children) {
+    if (wiredCards.has(n)) continue;
+    wiredCards.add(n);
+    const g = shown.find((x) => x.key === n.dataset.key);
+    if (g) wireGrouping(g);
+  }
+  for (const n of grid.children) {
+    n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
+    if (n.__away) {
+      n.__away = false; // a stack that was taken out for a merge and is still here (the merge was undone)
+      n.style.display = "";
+    }
+  }
+  tagGroupingFrames();
 }
 
 function renderCollection(keepLoupe = false) {
@@ -2548,10 +2598,8 @@ function renderCollection(keepLoupe = false) {
     grid.dataset.coll = c.path;
   }
   if (grid.parentNode !== lb) lb.appendChild(grid);
-  const fresh = patchGroupingCards(grid, shown);
+  renderGridCards(grid, shown);
   lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
-  tagGroupingFrames();
-
   wireChildCollections();
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept stack first, so Ctrl+Z
@@ -2622,8 +2670,6 @@ function renderCollection(keepLoupe = false) {
     cs.textContent = "Sharpness ✓";
   }
   cs.onclick = () => ensureQuality(c.path);
-  fresh.forEach(wireGrouping); // the cards that are new or changed; the others kept their handlers
-  for (const n of grid.children) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
@@ -2970,7 +3016,7 @@ function wireGrouping(g) {
   const stack = root.querySelector(".stack");
   // Dragging and opening act on the real stack; the scrub shows what the tile shows.
   wireStackDrag(groupings.find((x) => x.key === g.key) || g, stack);
-  wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
+  wireStackScrub(stack, () => { const x = cur(); return sampleAcross(x.frames, Math.min(5, x.count)).map((f) => f.path); });
   // Right-click for grid actions: flag the selection, rename, merge (#130).
   stack.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
@@ -3794,6 +3840,12 @@ function updateCoversFor(frames) {
 }
 
 function repaintCovers(gs) {
+  const grid = document.querySelector("#library-body > .groupings");
+  if (!scanActive && grid && grid.__lit) {
+    paintGridFlags(); // the cards are drawn from the stacks: a re-ranked cover moves a sheet, nothing is rebuilt
+    applyFlagFilter();
+    return;
+  }
   gs.forEach((g) => {
     const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(g.key)}"]`);
     const v = visibleStacks([g], flagFilter)[0];
@@ -4411,17 +4463,14 @@ function advanceAfterFlag() {
 /// already loaded for the whole collection (enterCollection).
 let gridRepainting = false;
 function paintGridFlags(onlyKeys) {
-  // A SETTLED grid (no scan running, drawn by renderCollection for this collection) is drawn from the stacks: what a card says about flags
-  // (count badge or flag mark, bar, caption) is part of its markup, so the cards are patched again from the stacks and a card whose markup is
-  // unchanged is not touched. `onlyKeys` are the stacks that may have changed (a flag press); none means all; a flag filter that hides or
-  // shows stacks is the same patch. While a scan runs the grid is built by the streaming code, which tracks its stacks by their frames (their
-  // keys change as they grow), so it keeps the in-place version below.
+  // A SETTLED grid (no scan running, drawn by renderCollection for this collection, so lit's) is drawn from the stacks: what a card says
+  // about flags (count badge or flag mark, bar, caption) is part of its template, so the grid is rendered again from the stacks and lit
+  // changes only the bindings whose values changed. A flag filter that hides or shows stacks is the same render: cards come and go.
+  // While a scan runs the grid is built by the streaming code, which tracks its stacks by their frames (their keys change as they grow),
+  // so it keeps the in-place version below.
   const grid = document.querySelector("#library-body > .groupings");
-  // (A card a streaming path or a landing made by hand has no `_html`: such a grid is not the patch's yet, and keeps the in-place version.)
-  if (!scanActive && grid && openCollection && grid.dataset.coll === openCollection.path && [...grid.children].every((n) => n._html !== undefined)) {
-    const fresh = patchGroupingCards(grid, visibleStacks(groupings, flagFilter), onlyKeys || null);
-    fresh.forEach(wireGrouping);
-    for (const n of grid.children) if (fresh.some((g) => g.key === n.dataset.key)) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
+  if (!scanActive && grid && grid.__lit && openCollection && grid.dataset.coll === openCollection.path) {
+    renderGridCards(grid, visibleStacks(groupings, flagFilter), onlyKeys || null);
     paintLabels();
     paintStandins(); // covers still on the camera's picture carry the dot (#645)
     paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
@@ -5437,7 +5486,8 @@ function beginGroupingRename(g, root) {
   input.className = "grouping-name-input";
   input.value = g.name || "";
   input.placeholder = timeRange(g.start, g.end);
-  holder.replaceWith(input);
+  holder.style.display = "none"; // the span is the card's (lit's): the input goes beside it, and it comes back when the edit ends
+  holder.after(input);
   input.focus();
   input.select();
   // Enter, Esc and the blur of the input being removed all end the edit: the first
@@ -5446,6 +5496,8 @@ function beginGroupingRename(g, root) {
   const commit = async (save) => {
     if (settled) return;
     settled = true;
+    holder.style.display = "";
+    input.remove();
     if (save) {
       const name = input.value.trim();
       if (name === (g.name || "")) {
@@ -6217,54 +6269,61 @@ window.addEventListener("resize", () => {
 /// last frame as the cursor crosses the left / middle / right third, each at its
 /// own jaunty angle so it reads like flipping through loose prints.
 function wireStackScrub(tile, samplePaths) {
-  const s = (samplePaths || []).filter(Boolean);
-  if (s.length < 2) return;
-  // The three frames the thirds swap between, and the index of each within the
-  // rendered sheets (so we can read that sheet's remembered angle).
-  const idxs = [0, Math.floor((s.length - 1) / 2), s.length - 1];
-  const chosen = idxs.map((i) => s[i]);
-  const sheets = tile.querySelectorAll(".sheet");
+  // `samplePaths` is a list, or a function that gives it: a card that lit keeps across a re-rank has other sheets and other samples, so the
+  // sheets and the frames are looked up when the pointer comes in, not when the card is wired.
+  let hover = null;
+  const begin = () => {
+    const s = (typeof samplePaths === "function" ? samplePaths() : samplePaths || []).filter(Boolean);
+    if (s.length < 2) return null;
+    // The three frames the thirds swap between, and the index of each within the
+    // rendered sheets (so we can read that sheet's remembered angle).
+    const idxs = [0, Math.floor((s.length - 1) / 2), s.length - 1];
+    const sheets = tile.querySelectorAll(".sheet");
+    const topSheet = tile.querySelector(".sheet:last-child");
+    const topImg = topSheet && topSheet.querySelector("img");
+    if (!topImg) return null;
+    return { chosen: idxs.map((i) => s[i]), idxs, sheets, topSheet, topImg, origSrcPath: topImg.dataset.path, origTransform: topSheet.style.transform, last: -1 };
+  };
   // Each image's remembered angle comes from its own sheet's data-a, so bringing
   // it to the front shows it at exactly the angle it sits at in the stack.
-  const angleFor = (third) => {
-    const sh = sheets[idxs[third]];
+  const angleFor = (h, third) => {
+    const sh = h.sheets[h.idxs[third]];
     const a = sh && sh.dataset.a;
     return a != null ? `${a}deg` : "0deg";
   };
-  const topSheet = tile.querySelector(".sheet:last-child");
-  const topImg = topSheet && topSheet.querySelector("img");
-  if (!topImg) return;
-  const origSrcPath = topImg.dataset.path;
-  const origTransform = topSheet.style.transform;
-  let last = -1;
-
-  const show = (third) => {
-    topSheet.style.transform = `rotate(${angleFor(third)})`;
-    const url = thumbSrc(chosen[third]);
+  const show = (h, third) => {
+    h.topSheet.style.transform = `rotate(${angleFor(h, third)})`;
+    const url = thumbSrc(h.chosen[third]);
     // Only if the pointer is still over this third by the time it can paint.
     whenPaintable(url).then((ok) => {
-      if (ok && last === third) topImg.src = url;
+      if (ok && h.last === third) h.topImg.src = url;
     });
   };
 
   // Warm the three scrub frames so the first swap is instant.
   tile.addEventListener("pointerenter", () => {
-    chosen.forEach((p) => {
+    hover = begin();
+    if (hover) hover.chosen.forEach((p) => {
       new Image().src = thumbSrc(p);
     });
   });
   tile.addEventListener("pointermove", (e) => {
     if (e.buttons !== 0) return; // don't scrub mid-drag
+    if (!hover) hover = begin();
+    if (!hover) return;
     const r = tile.getBoundingClientRect();
     const third = Math.max(0, Math.min(2, Math.floor(((e.clientX - r.left) / r.width) * 3)));
-    if (third === last) return;
-    last = third;
-    show(third);
+    if (third === hover.last) return;
+    hover.last = third;
+    show(hover, third);
   });
   tile.addEventListener("pointerleave", () => {
-    last = -1;
-    topSheet.style.transform = origTransform;
-    topImg.src = thumbSrc(origSrcPath);
+    const h = hover;
+    hover = null;
+    if (!h) return;
+    h.last = -1;
+    h.topSheet.style.transform = h.origTransform;
+    h.topImg.src = thumbSrc(h.origSrcPath);
   });
 }
 
