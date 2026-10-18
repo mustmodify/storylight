@@ -1359,7 +1359,7 @@ async function mergeAndActivate(keys, preferKey) {
   const hadDrawer = !!openGrouping && stackOpen();
   // In the stack column (levels 2 and 3) the drawer stays where it is and takes the merged stack (the survivor, if the
   // open stack was the one dragged onto another), on the same level and the same photo (#750).
-  const inColumn = hadDrawer && document.body.classList.contains("stack-col");
+  const inColumn = hadDrawer && !!stackCol;
   const merged = await mergeStacks(keys, preferKey, inColumn);
   selectedGroupings.clear();
   if (!merged) {
@@ -3200,7 +3200,7 @@ function stackColumnPlan(viewW, l1w) {
 /// Where the stack column and the drawer start: the top of the Library view at levels 2 and 3 (no crumbs there, #729),
 /// otherwise just under the crumbs.
 function stackColumnTop() {
-  if (document.body.classList.contains("stack-col")) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
+  if (!!stackCol) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
   const crumbs = document.getElementById("library-crumbs");
   const r = crumbs && crumbs.getBoundingClientRect();
   return r ? Math.max(0, Math.round(r.bottom + 8)) : 0;
@@ -3215,6 +3215,7 @@ function setStackColumnVars(l1) {
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
   document.body.classList.toggle("sc-one-wide", plan.n === 1); // the cards are stacked: a drop beside one is above or below (#750)
+  if (stackCol) stackCol.oneWide = plan.n === 1; // asked of this, not of the class
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
   st.setProperty("--sc-pad", `${SC_PAD}px`);
@@ -5100,7 +5101,7 @@ window.addEventListener("pointerup", () => {
 /// grid card: its outer quarter on either side, or the gap next to it), or null.
 function dropZoneAt(x, y, key) {
   // The stack column one card wide (levels 2 and 3, #750): the cards are stacked, so "beside" is above and below
-  const oneWide = document.body.classList.contains("stack-col") && document.body.classList.contains("sc-one-wide");
+  const oneWide = !!stackCol && stackCol.oneWide;
   const at = (px, py) => {
     const el = document.elementFromPoint(px, py);
     return el && el.closest ? el.closest(".grouping") : null;
@@ -5206,7 +5207,7 @@ function wireStackDrag(g0, stack) {
   // into the loupe. (#129)
   stack.addEventListener("dblclick", () => {
     // with a stack open the cards are the stack column, where a click already switches: no second act (#705)
-    if (document.body.classList.contains("stack-col")) return;
+    if (!!stackCol) return;
     const g = cur();
     if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
     else expandStack(g, stack);
@@ -5255,7 +5256,7 @@ function wireStackDrag(g0, stack) {
       }
       pendingRegroup = false;
       // in the stack column (levels 2 and 3) the drop is the column's: the level and the open stack stay (#750)
-      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), document.body.classList.contains("stack-col"));
+      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), !!stackCol);
       selectedGroupings.clear();
       return;
     }
@@ -5885,7 +5886,7 @@ function reopenForRebuiltViewport() {
 document.addEventListener(
   "pointerdown",
   (e) => {
-    if (!document.body.classList.contains("loupe-open")) return;
+    if (!stackOpen()) return;
     const loupe = document.querySelector(".stack-loupe");
     if (!loupe || loupe.contains(e.target)) return;
     if (!e.target.closest("#library-body")) return; // only the collection area
@@ -5893,7 +5894,7 @@ document.addEventListener(
     if (e.target.closest(".grouping .stack")) return;
     // levels 2 and 3: the cards are the stack column, not the collection under a drawer. A press on its gaps, padding or
     // a card's caption does nothing (#750); closing is the close button, Esc and the collection link.
-    if (document.body.classList.contains("stack-col")) return;
+    if (!!stackCol) return;
     const onSomething = e.target.closest(".grouping, input, textarea, button, a, select");
     if (onSomething) {
       e.stopPropagation();
@@ -5945,7 +5946,7 @@ document.addEventListener(
     const body = target.closest("#library-body");
     const grid = body && body.querySelector(".groupings");
     // no rectangle in the stack column (#705): its cards are too small to aim at, a click selects
-    if (grid && !target.closest(".collection-head") && !document.body.classList.contains("stack-col")) {
+    if (grid && !target.closest(".collection-head") && !!!stackCol) {
       // The grid is found again each time: the press that starts the rectangle may close the drawer, and the grid
       // is drawn again when it does (#644), so the element at the press is gone by the first move.
       const nowGrid = () => body.querySelector(".groupings") || grid;
