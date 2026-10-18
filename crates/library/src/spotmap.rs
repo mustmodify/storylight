@@ -1,3 +1,5 @@
+//! Unwired prototype: stopped at #689 step 2. See the todo before using it.
+//!
 //! A shoot's spot map (#689, step 2): a soft dark spot that stays at the same place in the frame while the scene changes is dust or a smudge
 //! on the lens, a filter or the sensor.
 //!
