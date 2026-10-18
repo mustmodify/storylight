@@ -89,6 +89,7 @@ pub fn start(cat: &Arc<Catalog>, collection: &str, paths: &[String]) -> usize {
                     resource: tasks::Resource::GpuDecode,
                     class: tasks::Class::Chore,
                     total: 0,
+                    writes_disk: true,
                 }));
                 s.total = 0;
                 s.done = 0;
@@ -126,6 +127,7 @@ pub fn refresh(cat: &Arc<Catalog>, paths: &[String]) {
                 resource: tasks::Resource::GpuDecode,
                 class: tasks::Class::Chore,
                 total: 0,
+                writes_disk: true,
             }));
             s.total = s.todo.len();
             s.done = 0;

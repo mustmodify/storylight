@@ -49,7 +49,7 @@ fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
-        apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu));
+        apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full());
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
             if set_focus(&m.payload) {
@@ -66,16 +66,17 @@ fn runtime() -> &'static Runtime {
 /// `Collection` or `Background` job (the lane limit), so nothing sleeps holding a
 /// job and an `Open` or `Action` job always finds a free worker (JW 2026-08-23:
 /// "No chores when red"; the user's own work is not a chore). Returns whether the
-/// band is red.
-fn apply_band(queue: &WorkQueue, band: Band) -> bool {
-    let red = band == Band::Red;
+/// band is red. A nearly-full disk holds them the same way (#382): every pass here writes the catalog or the caches.
+fn apply_band(queue: &WorkQueue, band: Band, disk_full: bool) -> bool {
+    let red = band == Band::Red || disk_full;
     queue.set_limit("health", if red { Lane::Open } else { Lane::Background });
     red
 }
 
 /// Held while chores are kept back at red: counts as a chore waiting at red (the
 /// 15-minute banner).
-static HOLD: Mutex<Option<tasks::RedHold>> = Mutex::new(None);
+/// and whether it is held for a full disk (counted as a catalog-write waiter, so the banner says "disk") or for the processor.
+static HOLD: Mutex<Option<(bool, tasks::RedHold)>> = Mutex::new(None);
 
 /// The health monitor took a sample (`health.rs`, every 1.5 s): apply the
 /// chores' band to the queue, and while chores are held at red say so in the
@@ -84,13 +85,16 @@ static HOLD: Mutex<Option<tasks::RedHold>> = Mutex::new(None);
 /// and the processor's own band (the one the chores follow) can change without
 /// it, so a CPU red -> green while storage keeps the overall band red would never
 /// lift the hold. Before the queue exists there is nothing to hold.
-pub fn on_health(band: Band) {
+pub fn on_health(band: Band, disk_full: bool) {
     let Some(rt) = RUNTIME.get() else { return };
-    let red = apply_band(&rt.queue, band);
+    let red = apply_band(&rt.queue, band, disk_full);
     let waiting = red && !rt.queue.is_empty();
     let mut hold = lock(&HOLD);
-    if waiting != hold.is_some() {
-        *hold = if waiting { Some(tasks::hold_at_red(tasks::Resource::IndexCpu)) } else { None };
+    // The reason can change while held (the disk fills while the processor was red): count the hold where the banner looks.
+    let reason_changed = hold.as_ref().is_some_and(|h| h.0 != disk_full);
+    if waiting != hold.is_some() || (waiting && reason_changed) {
+        let resource = if disk_full { tasks::Resource::CatalogWrite } else { tasks::Resource::IndexCpu };
+        *hold = if waiting { Some((disk_full, tasks::hold_at_red(resource))) } else { None };
         for run in registry().iter() {
             tasks::mark_waiting(run.task(), waiting);
         }
@@ -249,6 +253,7 @@ impl Body {
             resource: tasks::Resource::IndexCpu,
             class: tasks::Class::Chore,
             total: files.len(),
+            writes_disk: true,
         });
         Body {
             collection: collection.to_string(),
@@ -1141,7 +1146,7 @@ mod tests {
         let dir = folder("red", &["c1.jpg", "c2.jpg", "c3.jpg", "open.jpg"]);
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
-        assert!(apply_band(&q, Band::Red), "red is red");
+        assert!(apply_band(&q, Band::Red, false), "red is red");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
@@ -1153,8 +1158,31 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(measured.load(SeqCst), 1, "no chore ran at red");
         assert_eq!(q.len(), 3, "the three chores stay queued");
-        assert!(!apply_band(&q, Band::Green));
+        assert!(!apply_band(&q, Band::Green, false));
         eventually("the chores to run once green", || measured.load(SeqCst) == 4);
+        workers.stop();
+    }
+
+    /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
+    /// processor green; an Open job still runs.
+    #[test]
+    fn on_a_full_disk_the_chores_wait_with_the_processor_green_and_an_open_job_still_runs() {
+        let dir = folder("diskfull", &["c1.jpg", "c2.jpg", "c3.jpg", "open.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        assert!(apply_band(&q, Band::Green, true), "a full disk holds the chores though the processor is green");
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
+        q.reprioritise(|j| if j.photo.ends_with("open.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+        eventually("the open frame to be measured on a full disk", || measured.load(SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(measured.load(SeqCst), 1, "no chore ran on a full disk");
+        assert_eq!(q.len(), 3, "the three chores stay queued");
+        assert!(!apply_band(&q, Band::Green, false), "space freed");
+        eventually("the chores to run once the disk has room", || measured.load(SeqCst) == 4);
         workers.stop();
     }
 
@@ -1325,7 +1353,7 @@ mod tests {
             })
         };
         let (q, env) = (WorkQueue::new(), Arc::new(env));
-        assert!(apply_band(&q, Band::Red));
+        assert!(apply_band(&q, Band::Red, false));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
@@ -1337,7 +1365,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(clips.load(SeqCst), 0, "no raw decode at red");
         assert!(!driver.is_finished(), "the driver is still waiting for its frame");
-        assert!(!apply_band(&q, Band::Green));
+        assert!(!apply_band(&q, Band::Green, false));
         eventually("the raw frame to run at green", || clips.load(SeqCst) == 1);
         assert_eq!(driver.join().unwrap(), None, "the answer reaches the driver");
         assert_eq!(measured.load(SeqCst), 0, "a raw-only job measures nothing");

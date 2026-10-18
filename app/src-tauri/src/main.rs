@@ -1903,6 +1903,7 @@ async fn dev_overview(
             resource: tasks::Resource::Io,
             class: tasks::Class::Action,
             total: 1,
+            writes_disk: false,
         },
         move || devtools::overview(&cat, &status, &query, &priority).map_err(anyhow::Error::msg),
     )

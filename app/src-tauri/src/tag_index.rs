@@ -102,6 +102,7 @@ pub fn init(cat: Arc<Catalog>) {
         resource: crate::tasks::Resource::Io,
         class: crate::tasks::Class::Chore,
         total: todo.len(),
+        writes_disk: true,
     };
     crate::tasks::spawn_job_task(spec, move |task| {
         let mut changed = 0;

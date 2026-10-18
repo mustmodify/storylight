@@ -796,7 +796,7 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
         [one] => format!("Export {}", crate::applog::base(one)),
         many => format!("Export {} photos", many.len()),
     };
-    let active = Active::start(&Spec { kind: "export", label, resource: Resource::GpuDecode, class: Class::Action, total: 0 });
+    let active = Active::start(&Spec { kind: "export", label, resource: Resource::GpuDecode, class: Class::Action, total: 0, writes_disk: false, });
     let task = active.id();
     let cancel = CancelFlag::default();
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((task, cancel.clone()));
