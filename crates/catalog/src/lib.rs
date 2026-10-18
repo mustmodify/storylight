@@ -923,8 +923,8 @@ impl CatalogTx<'_> {
         collection: Option<&str>,
     ) -> Result<Option<String>> {
         match (uuid, images) {
-            // Delete: its members become unstacked.
-            (Some(u), None) => {
+            // Delete: its members become unstacked. A stack set to no members is deleted too: an empty stack is not kept (LIB-90).
+            (Some(u), None) | (Some(u), Some([])) => {
                 if let Some(id) =
                     self.tx.query_row("SELECT id FROM stacks WHERE uuid=?1", [u], |r| r.get::<_, i64>(0)).optional()?
                 {
@@ -946,6 +946,8 @@ impl CatalogTx<'_> {
                 self.delete_emptied(coll, id)?;
                 Ok(Some(u.to_string()))
             }
+            // A stack made from no files would be an empty one.
+            (None, Some([])) => anyhow::bail!("update_stack: a stack needs at least one image"),
             // Create a new stack.
             (None, Some(files)) => {
                 let cp = collection.context("update_stack: creating a stack needs a collection")?;
