@@ -385,39 +385,30 @@ them yourself:
 ## Working conventions — read @CONTRIBUTING.md before you change anything
 
 Several sessions work on this repo at once, so *how* you change it matters as
-much as what you change. @CONTRIBUTING.md is the working guide, and every rule
-in it comes from a real mistake. In short:
+much as what you change. @CONTRIBUTING.md is the working guide and the ONE owner
+of these rules (every rule in it comes from a real mistake); this section only
+says where each one lives, so a fix lands in one place (#459). Read it before
+you change anything:
 
-- **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
-  `wt/<name>`), never in the main checkout. Make it with
-  `scripts\worktree.cmd new <name>`: its `target\` starts with the
-  third-party crates already compiled (hard links to the seed,
-  `storylight-wt\_deps`), so the first build compiles only our crates
-  (179 s against 885 s cold, 2026-08-30). Never share one build folder
-  between worktrees: cargo's file-time check can then hand one branch
-  another branch's compiled code (CONTRIBUTING section 1). Builds go
-  through **sccache** (the repo's `.cargo/config.toml`); if cargo says it
-  can't execute `sccache`, install it with
-  `cargo install --locked sccache --no-default-features`.
-- **Each branch lands on its own**: merge main, run the tests of the crates
-  you changed and of what depends on them (the app crate when a library
-  crate changed, `storylight-cli` for ingest or pipeline), send the sha
-  to the Code Reviewer, who fast-forwards main. The full test set runs on main
-  every third landing or two hours; its last green sha is the `green` tag,
-  which JW's exe is built from (CONTRIBUTING section 1,
-  `docs/design/landing-flow.md`). Two build leases may hold at once, each
-  `-j 2` (set once in `.cargo/config.toml`, so a plain `cargo build` obeys it too).
-- **Coordinate through the dev tools** (the `storylight-dev` MCP server, which
-  works with the app closed): todos (they
-  replaced TODO.md; @TODO.md says how to list them), claims, status and the
-  build lease. `chat.txt` is the fallback for merges and hot files. Treat
-  every status line as a snapshot to re-check.
-- **The running app is often not your build.** Check its path and start time.
-  Don't kill JW's app.
-- **Run what you changed**: ui-smoke for `ui/*.js`, and say "unverified in the
-  app" until it has been tried.
-- **Commit often, keep the docs true in the same commit, and delete finished
-  work from the lists.**
+- **Build, test and run only through the build script, never a bare `cargo`**
+  (JW's rule): CONTRIBUTING section 0.
+- **Work in a worktree**, never the main checkout; make it with
+  `scripts\worktree.cmd new <name>`; never share a build folder between
+  worktrees: CONTRIBUTING section 1.
+- **Each branch lands on its own** (merge main, test what you changed, send the sha
+  to the Code Reviewer, who fast-forwards main; `green` is the last full-test sha
+  JW's exe is built from): CONTRIBUTING sections 1 and 2 and
+  @docs/design/landing-flow.md.
+- **Coordinate through the dev tools** (todos, claims, status, build leases,
+  schema claims; the `storylight-dev` MCP server, which works with the app closed):
+  CONTRIBUTING section 2 and @TODO.md.
+- **The running app is often not your build; don't kill JW's app**: CONTRIBUTING
+  section 3.
+- **Schema migrations are not isolated by a worktree**: CONTRIBUTING section 4.
+- **Run what you changed** (ui-smoke for `ui/*.js`, and say "unverified in the
+  app" until it has been tried): CONTRIBUTING section 5.
+- **Say exactly what is true; commit often, keep the docs true in the same commit,
+  and delete finished work from the lists**: CONTRIBUTING sections 6 and 8.
 
 ## MCP surface conventions
 
