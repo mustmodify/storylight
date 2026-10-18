@@ -83,6 +83,15 @@ measured match to Lightroom. `slider_strips` (an ignored test, see
 @crates/pipeline/live-tests/README.md) writes before/after pictures of one slider
 from a real raw for judging that.
 
+**Slider-feel rulings (JW, 2026-08-30; #364, #366, #489; relayed by the Code Reviewer, who numbered
+his questions 21 to 24).** (21) Contrast below 0 is the mirror of the positive side (above). (22) Positive
+Dehaze uses variant B, `dehaze_relative_veil`; variant A, `dehaze_contrast_led`, stays in the file for
+comparison. (23) The +-100 sliders keep the gamma curve, less steeply (`CURVE_GAMMA` in `ui/develop.js`,
+centred rows only). JW's words were "like 40% in the first three quarters"; the Code Reviewer's reading,
+not JW's, is that the stretch that gives +-25 today (the middle half of the travel) should give about
++-40, so gamma about 1.32 (JW can correct it). (24) Texture is made much stronger. Each is one constant
+or one call, named above.
+
 Geometry is a UV mapping ahead of the sample, not a pixel pass: the output frame
 maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
