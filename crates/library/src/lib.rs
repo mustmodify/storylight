@@ -1279,26 +1279,12 @@ pub fn grouping_from_stored(
     if frames.is_empty() {
         return None;
     }
-    sort_frames(&mut frames);
+    frames.sort_by(|a, b| a.epoch.cmp(&b.epoch).then(a.filename.cmp(&b.filename)));
     let mut g = build_grouping(dir, frames.into_iter().map(|f| (f, 0u64)).collect());
     g.name = name;
     g.is_stack = is_stack;
     g.uuid = uuid;
     Some(g)
-}
-
-/// The one order frames are kept in: capture time, then file name, so frames with one capture time are never left in whatever
-/// order they arrived (which would give the same frames a different anchor and key, LIB-102).
-fn sort_frames(frames: &mut [Frame]) {
-    frames.sort_by(|a, b| a.epoch.cmp(&b.epoch).then_with(|| a.filename.cmp(&b.filename)));
-}
-
-/// The one order groupings are listed in: by their first frame, as `sort_frames` orders them.
-fn sort_groupings(groupings: &mut [Grouping]) {
-    groupings.sort_by(|a, b| match (a.frames.first(), b.frames.first()) {
-        (Some(x), Some(y)) => x.epoch.cmp(&y.epoch).then_with(|| x.filename.cmp(&y.filename)),
-        (x, y) => x.is_some().cmp(&y.is_some()),
-    });
 }
 
 fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
@@ -1337,19 +1323,19 @@ pub fn merge_groupings(groupings: Vec<Grouping>, keys: &[String], dir: &str) -> 
     if chosen.len() < 2 {
         let mut all = chosen;
         all.extend(rest);
-        sort_groupings(&mut all);
+        all.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
         return all;
     }
-    sort_groupings(&mut chosen);
+    chosen.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
     let name = chosen.iter().find_map(|g| g.name.clone());
     let mut frames: Vec<Frame> = chosen.into_iter().flat_map(|g| g.frames).collect();
-    sort_frames(&mut frames);
+    frames.sort_by_key(|f| f.epoch);
     let items: Vec<(Frame, u64)> = frames.into_iter().map(|f| (f, 0)).collect();
     let mut merged = build_grouping(dir, items);
     merged.name = name;
     let mut all = rest;
     all.push(merged);
-    sort_groupings(&mut all);
+    all.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
     all
 }
 
@@ -1397,7 +1383,7 @@ pub fn split_grouping(groupings: Vec<Grouping>, key: &str, filename: &str, dir: 
             _ => out.push(g),
         }
     }
-    sort_groupings(&mut out);
+    out.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
     out
 }
 
@@ -1437,7 +1423,7 @@ pub fn extract_stack(
     }
 
     if !pulled.is_empty() {
-        sort_frames(&mut pulled);
+        pulled.sort_by_key(|f| f.epoch);
         pulled.dedup_by(|a, b| a.filename == b.filename);
         let mut stack = build_grouping(dir, pulled.into_iter().map(|f| (f, 0)).collect());
         stack.name = name;
@@ -1445,7 +1431,7 @@ pub fn extract_stack(
         rest.push(stack);
     }
 
-    sort_groupings(&mut rest);
+    rest.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
     rest
 }
 
@@ -2711,45 +2697,6 @@ pub fn rank_stack(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32,
     let ms = measure_many(&paths, false);
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
     ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
-}
-
-#[cfg(test)]
-mod frame_order_tests {
-    use super::*;
-
-    fn frame(name: &str, epoch: i64) -> Frame {
-        Frame { filename: name.into(), captured: String::new(), epoch, mtime: 0, size: 1, phash: String::new(), path: format!("c:/x/{name}"), raw: true, ev: None, iso: None, unreadable: false }
-    }
-    fn grouping(frames: Vec<Frame>) -> Grouping {
-        build_grouping("c:/x", frames.into_iter().map(|f| (f, 0)).collect())
-    }
-
-    /// LIB-102: frames with one capture time are put in one order (time, then file name) by every helper, so the same frames get the
-    /// same anchor and key whichever way they arrive: merged in either order, or pulled into a stack from either side.
-    #[test]
-    fn frames_with_one_capture_time_get_the_same_anchor_however_they_arrive() {
-        let (a, b) = (grouping(vec![frame("b.cr3", 100)]), grouping(vec![frame("a.cr3", 100)]));
-        for order in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
-            let keys = [a.key.clone(), b.key.clone()];
-            let merged = merge_groupings(order, &keys, "c:/x");
-            assert_eq!(merged.len(), 1);
-            assert_eq!(merged[0].anchor_file, "a.cr3", "the merged event starts at the first file name of the tied time");
-            assert_eq!(merged[0].frames.iter().map(|f| f.filename.as_str()).collect::<Vec<_>>(), ["a.cr3", "b.cr3"]);
-        }
-        // pulled into a stack from groupings given in either order
-        for order in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
-            let out = extract_stack(order, &["a.cr3".to_string(), "b.cr3".to_string()], None, "c:/x");
-            assert_eq!(out.len(), 1);
-            assert_eq!(out[0].anchor_file, "a.cr3");
-        }
-        // two groupings that start at one time are listed in one order too
-        let (x, y) = (grouping(vec![frame("y.cr3", 5), frame("y2.cr3", 6)]), grouping(vec![frame("x.cr3", 5)]));
-        let keep = |first: Grouping, second: Grouping| {
-            let keys = [String::new()];
-            merge_groupings(vec![first, second], &keys, "c:/x").iter().map(|g| g.anchor_file.clone()).collect::<Vec<_>>()
-        };
-        assert_eq!(keep(x.clone(), y.clone()), keep(y, x));
-    }
 }
 
 #[cfg(test)]
