@@ -12525,6 +12525,29 @@
     }
 
 
+    // --- the palette's state is in the store (VS4): open, the typed line, the highlighted row, the groups opened with "+N more" ---
+    try {
+      const r4 = paletteRig();
+      try {
+        const pal = () => SL.getState().view.palette;
+        ok("closed, the store says so", pal().open === false && palette.open === false);
+        r4.open("pick");
+        ok("opening the palette and typing put open and the line in the store", pal().open === true && palette.open === true && pal().query === "pick", JSON.stringify(pal()));
+        palette.sel = 2;
+        ok("the highlighted row is the store's", pal().sel === 2 && palette.sel === 2);
+        palette.expanded.add("commands");
+        ok("a group opened with '+N more' is in the store, and the Set calls read it back", JSON.stringify(pal().expanded) === '["commands"]' && palette.expanded.has("commands") && palette.expanded.size === 1);
+        r4.key("Escape");
+        ok("Escape closes it: open is false in the store and the opened groups are forgotten when it opens again", pal().open === false && !r4.isOpen());
+        r4.open("pick");
+        ok("...a new opening starts with none opened and the highlight at the top", pal().expanded.length === 0 && pal().sel === 0, JSON.stringify(pal()));
+      } finally {
+        r4.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- /rescore: a hand score by the palette (#710) ---
     try {
       const r2 = paletteRig();
@@ -12565,6 +12588,35 @@
         selectedGroupings.clear();
         for (const k of was) selectedGroupings.add(k);
         gridAnchor = anchorWas;
+      }
+    });
+
+    // --- the view options are in the store (VS4): size, filter, sort, justified rows, and which header menu is open ---
+    section("the view options are in the store", () => {
+      const lib = () => SL.getState().view.library;
+      const was = { size: loupeSize, filter: flagFilter, sortC: sortKeys.collection, sortS: sortKeys.stack, just: drawerJustified };
+      try {
+        loupeSize = "l";
+        flagFilter = "keep";
+        sortKeys.collection = "name";
+        drawerJustified = true;
+        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "keep" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "keep" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
+        ok("sortKeys reads and spreads like the object it replaced", JSON.stringify({ ...sortKeys }) === JSON.stringify(lib().sort) && "stack" in sortKeys);
+        // a header menu: its button opens the card and puts its id in the store; closing clears it
+        const head = document.createElement("div");
+        head.innerHTML = headerMenuHtml("sort", "Sort", "sort", "x");
+        document.body.appendChild(head);
+        try {
+          wireHeaderMenus(head);
+          head.querySelector(".hbtn").click();
+          ok("opening a header menu puts its id in the store, and headerMenuOpen() asks the store", lib().menu === "sort" && headerMenuOpen(), String(lib().menu));
+          closeHeaderMenus();
+          ok("closing it clears the store's menu", lib().menu === null && !headerMenuOpen() && head.querySelector(".hcard").hidden);
+        } finally {
+          head.remove();
+        }
+      } finally {
+        loupeSize = was.size; flagFilter = was.filter; sortKeys.collection = was.sortC; sortKeys.stack = was.sortS; drawerJustified = was.just;
       }
     });
 

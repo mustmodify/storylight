@@ -9,6 +9,13 @@ reverse it**, so a "no" is a cheap edit rather than an archaeology dig. When JW
 has reviewed an entry, delete it, or move what should last into the relevant doc.
 This is a queue, not a log.
 
+**How this file works (Tech Lead's ruling, 2026-10-11, #286).** It keeps only the entries still waiting on JW, each tagged
+"Awaiting JW" with its date. An entry JW has ruled on moves its lasting fact to its home doc, worded as today's rule with JW's words
+and date, and leaves this file; one that is ruled and superseded is deleted after the later rule is checked to be in a home doc. The
+restructure is in progress, oldest sections last: a section that has not been through it yet still holds both kinds of entry, and
+its entries are NOT all awaiting JW. Done so far: "JW's own decisions, relayed by sessions" (moved to pipeline.md, data.md and
+async.md; CONTRIBUTING 6b already held the messaging order of preference).
+
 ---
 
 ## Decided by a session, for JW to review
@@ -216,126 +223,6 @@ This is a queue, not a log.
   complete fix for the second decode, give the pool each photo's stored profile,
   so it decodes the neighbours with the profile they will be opened with and
   keys the store by photo and profile.
-
-## JW's own decisions, relayed by sessions (2026-08-23) — recorded (most are built since; an entry that is not says so)
-
-- **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
-  questions 21 to 24; not heard directly by the session that records this).
-  JW's words, as relayed: *"21. mirror; 22: A and B are fine. I guess B. 24:
-  much stronger; 23: keep, though you might change it to like 40% in the first
-  three quarters."* Applied as: (21) Contrast below 0 is the mirror of the
-  positive side, `k = 1 / (1 - contrast)`, so -100 is `k = 0.5` and a saved
-  negative-Contrast edit renders less flat than before (`contrast_exponent` in
-  `pipeline_common.wgsl`, #366); (22) positive Dehaze uses variant B,
-  `dehaze_relative_veil` (variant A, `dehaze_contrast_led`, stays in the file,
-  #364); (23) the +-100 sliders keep the gamma curve but less steeply
-  (`CURVE_GAMMA` in `ui/develop.js`, centred rows only, #489). **The reading
-  of "like 40% in the first three quarters" is the Code Reviewer's, not JW's:**
-  that the stretch which gives +-25 today (the middle HALF of the travel; the
-  reviewer first told JW it was the first three quarters, which was wrong)
-  should give about +-40, so gamma about 1.32. JW can correct it here; (24) Texture is made much stronger (#489). Reverse:
-  each is one constant or one call, named above.
-
-- **How work is sent, in JW's order of preference** (JW, 2026-08-29, relayed
-  by render-prep): *"I'm ok with this but my preference is (a) send and forget
-  (b) direct message and forget (c) anything resulting in waiting / blocking /
-  locking."* (a) is a bus `publish`; (b) a bus `request` to the one receiver
-  without waiting, the result arriving later as its own message; (c) is a
-  last resort. Also: *"even a messaging bus should seriously avoid locking
-  while waiting for a response."* In CONTRIBUTING 6b. Planned, not built
-  (TODO #168): grouping will send its request as (b) and everything after it,
-  heartbeats included, as (a). Today the UI awaits the `library_scan_progress`
-  Tauri command.
-  And: *"the objection 'this will take less time if we do not use messaging'
-  must be tested thoroughly. Much was done under that flag but turned out
-  that wasn't true, messaging is VERY fast and blocking is VERY bad."* In
-  CONTRIBUTING 6b: a speed argument against messaging needs measured numbers
-  for both ways.
-- **Grouping is complete when every photo has an entry** (JW, 2026-08-29).
-  JW's first ask: *"create an entry in the db like 'finished_grouping_set' and
-  create a hash key… Only set that value once it's complete. That way you can
-  still abort and it'll try again next time."* That was built as a folder
-  signature in `meta` (reviewer session, render-prep). With the v14 entries
-  tree (below), JW chose to **retire the signature**: a grouping scan writes an
-  entry for every file it handled, so "every media file has an entry" answers
-  the same question, and the marker could never disagree with the tree. An
-  abort still retries: entries are written only when a scan finishes. Reverse:
-  restore `lib::folder_signature` and the `grouped:` meta row (git history,
-  8b3ce10).
-
-- **The catalog is a tree of positioned elements** (JW, 2026-08-29, TODO
-  #131/#140): *"all elements of a catalog are first class elements with
-  position. They can have children that are first class citizens of that set.
-  Acts as tree."* JW leaned to a polymorphic link table over one big node
-  table; built as schema v14 `entries` (docs/architecture/data.md), replacing
-  `stack_members`. JW's rules and answers, in order:
-  - *"if images get put in limbo"* — every photo keeps `collection_id`, and a
-    photo with no entry shows at the end of its collection.
-  - Regroup from scratch (Reset) clears the order; an unfinished grouping keeps
-    it; a finished one keeps it.
-  - *"dissolving a stack won't be an issue"* — a dissolved or dragged-out photo
-    is a loose entry, so grouping leaves it apart (the reviewer's proposal:
-    a photo with **no** entry is "not grouped yet", one with a loose entry was
-    placed).
-  - Reordering a photo grouping hasn't handled yet: *"I would keep the order
-    info in the UI until you're done. Losing a position or three isn't as big a
-    deal as having to create entries we aren't ready for."* No entry is made
-    early.
-  - A stack made from the partial results of a running scan **takes in the rest
-    of its cluster** when the scan finishes (JW picked this over keeping the
-    leftovers as a separate stack). Stacks from before the scan never grow.
-  Agents' choices, not JW's: undoing a stack made before grouping had its
-  photos returns them to no entry, so they're grouped (reviewer); once a
-  mid-scan stack has grown, undoing it reports "changed since", like undo after
-  a regroup; the scan gives an entry to every file it listed at its start,
-  including one it couldn't read, and to none that arrived mid-scan; the v14
-  migration gives unstacked photos no entry, so they're grouped once more after
-  the upgrade (separated singles may cluster that one time). Where the old table had a photo in two stacks, the migration keeps it in the kept stack over a draft, else the newest stack; it counts the dropped duplicates in `meta` (`v14_dropped_memberships`) and removes stacks left empty. Reverse: the
-  migration copies `stack_members` into `entries`; going back means a v15 that
-  does the opposite.
-
-- **The grid's order after a reorder** (agents, review of 47e99c8/e7dcb26; JW's
-  rule "new stacks get appended", 2026-08-22, applied to stacks the *scan* finds).
-  A stack the *user* makes, and photos they dissolve or drag out, keep the place
-  where it happened instead of going to the end: a new stack takes the earliest
-  place its photos had, loosened photos take their stack's place (one apart, in
-  the stack's order). A drop on the spot it came from records nothing. Reverse:
-  `set_members`/`loosen_stack` hints in crates/catalog/src/lib.rs.
-
-- **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
-  ask for an import, it's user-initiated. Better do it slowly but not as a
-  chore."* So import is never held at red, but it is **paced** (it slows down)
-  while its resource is red or orange. The general rule: user-initiated means
-  action, but a heavy action still gives up its *speed*, not its turn, under
-  pressure. **Built by mcp-lhf:** import runs as `Class::Action` and pauses
-  between files, 200 ms at orange and 500 ms at red (`tasks::pace_for`). The
-  numbers are mcp-lhf's choice. "Pressure" is the worse of CPU and memory, not
-  the disk score, because the disk score is free space only and pausing can't
-  help a full disk (ui-lhf's review). Reverse or tune: `pace_for` / `pace` in
-  tasks.rs. Not yet in README's four principles; that wording is JW's to approve.
-- **A nearly-full disk stops disk work, and the banner says so** (JW: *"a full
-  disk stops tasks: I'm fine with this. We can use the same banner created
-  today to say 'Disk is nearly full, can't continue'"*). The disk's health
-  score is free space only (`score_storage`, crates/metrics/src/lib.rs: the better of
-  a ramp on the free share, 3% to 15%, and one on the free GiB, 10 to 100), and the
-  stop is the red band, below 0.7 of 4: free space under about 5% AND under about
-  26 GiB, whichever is more generous (3% and 10 GiB is where the score reaches 0,
-  not where the stop begins). It holds every chore that writes the catalog or the disk's
-  caches, and
-  clears only when the score is back at 1.0 (`DISK_FULL_CLEARS_AT`, tasks.rs): about 6%
-  or 32 GiB free. The numbers follow `score_storage`, so they move when its knees are
-  refit. Built by mcp-lhf. **Which chores (Tech Lead ruling, 2026-10-11, #382):** the ones whose spec says
-  `writes_disk` (grouping, the raw check, EXIF, the tags index, the library walk, drawing pictures,
-  and the work queue's per-photo passes). The flag is on the task, not a second resource: the disk's
-  busyness is another thing from its being full. A held chore is counted as a catalog-write waiter,
-  which is what raises the banner; an action is never held (import on a full disk is #424).
-  **mcp-lhf's choice:** the disk message appears as soon as disk work is
-  waiting, not after 15 minutes like the other message, because a full disk
-  won't recover by waiting. Reverse: in `RedClock::notice` (tasks.rs), require
-  the same 15 minutes for `DiskFull`. Longer term the disk score could also
-  measure load (queue depth / active time), not only free space.
-- **Chores never run at red, with no time limit; a banner appears after 15 min
-  of red** (relayed by the throttle-at-red work, merged in 19415dc).
 
 ## 2026-08-23 — Develop/zoom session ("ui-lhf")
 

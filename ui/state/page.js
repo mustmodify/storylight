@@ -146,6 +146,7 @@
       return this.values();
     }
   }
+  SL.StoreSet = StoreSet;
   SL.selectedStacks = new StoreSet(
     () => SL.getState().view.library.selection.stacks,
     (stacks) => SL.dispatch({ type: "library.select", stacks }, { silent: true })
@@ -250,6 +251,33 @@
       SL.dispatch({ type: "library.select", anchor: file == null ? null : pathOfName("frameAnchor =", file) }, { silent: true });
     },
   });
+
+  // The view options (VS4), each an accessor over the store for the loose variable it replaces, until VS8: loupeSize, flagFilter,
+  // drawerJustified and sortKeys.
+  const optionAccessor = (name, read, type, arg) => {
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => read(SL.getState().view.library),
+      set: (v) => {
+        SL.dispatch({ type, [arg]: v }, { silent: true });
+      },
+    });
+  };
+  optionAccessor("loupeSize", (l) => l.size, "library.size.set", "size");
+  optionAccessor("flagFilter", (l) => l.flagFilter, "library.flagFilter.set", "filter");
+  optionAccessor("drawerJustified", (l) => l.justified, "library.justified.set", "on");
+  // sortKeys.collection / sortKeys.stack: an object over view.library.sort
+  const sortAt = (k) => SL.getState().view.library.sort[k];
+  SL.sortProxy = new Proxy(
+    {},
+    {
+      get: (_, k) => sortAt(k),
+      set: (_, k, v) => (SL.dispatch({ type: "library.sort.set", which: k, key: v }, { silent: true }), true),
+      has: (_, k) => k in SL.getState().view.library.sort,
+      ownKeys: () => Object.keys(SL.getState().view.library.sort),
+      getOwnPropertyDescriptor: (_, k) => (k in SL.getState().view.library.sort ? { value: sortAt(k), enumerable: true, configurable: true, writable: true } : undefined),
+    }
+  );
 
   // winnowState: winnow-view's state, as an object over view.library.winnow (a write to a key is a patch, an assignment replaces it); the
   // old loose variable, until VS8.

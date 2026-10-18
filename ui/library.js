@@ -2445,7 +2445,7 @@ function renderCollection(keepLoupe = false) {
   // a frame dragged out of the open drawer onto another stack shouldn't close
   // the drawer it was dragged out of).
   if (!keepLoupe) removeLoupe();
-  const openMenu = document.querySelector(".hmenu .hcard:not([hidden])")?.parentElement.dataset.menu;
+  const openMenu = SL.getState().view.library.menu; // the header menu that was open: the store knows, the page is not asked
   const shown = visibleStacks(groupings, flagFilter);
   const head = `
     <div class="collection-head">
@@ -2764,7 +2764,8 @@ function rankFrames(frames) {
 // opens on its default (the collection by shoot time, a stack picks first) and the Sort card
 // changes it for as long as that screen stays. Display only: dragging a stack is what saves
 // an order, and switches the collection to "hand".
-const sortKeys = { ...SORT_DEFAULTS };
+const sortKeys = SL.sortProxy; // view.library.sort in the store
+Object.assign(sortKeys, SORT_DEFAULTS);
 /// Sort the collection ("collection") or the open stack ("stack") by `key`.
 function setSortKey(which, key) {
   if (sortKeys[which] === key) return;
@@ -3415,7 +3416,8 @@ function scheduleDrawerLayout() {
 // scrollable grid. DOM order is preserved (no reflow reorder) -> selection stays
 // intuitive. A trailing partial row is left-aligned at the target height, not
 // stretched. Runs only against the single open drawer.
-let loupeSize = "s";
+// `loupeSize` is an accessor over view.library.size (ui/state/page.js); the remembered size, else small
+loupeSize = "s";
 try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 /// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
@@ -3502,7 +3504,8 @@ const DRAWER_AR = 1.5;
 /// The justified rows of before #742 (each photo its own height, rows filled by photos), kept for comparison (JW, 2026-10-11:
 /// "Normally I would have said to have the same size for all images. This isn't terrible, though."). The default is the same
 /// size cell for every photo; set localStorage "drawerJustified" to "1" to see the rows.
-let drawerJustified = false;
+// `drawerJustified` is an accessor over view.library.justified (ui/state/page.js)
+drawerJustified = false;
 try { drawerJustified = localStorage.getItem("drawerJustified") === "1"; } catch (e) {}
 /// A photo inside its cell: the box it is drawn in (whole, centred, its own shape) and how far that box sits in from the
 /// cell's own, for the border (--pb-x, --pb-y in index.html). Cleared whenever a layout does not use cells.
@@ -4160,7 +4163,7 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 /// The three buttons are presets of it; the palette's /show can ask for the others. It is
 /// kept as the letters of its flags, with the presets under their button names.
 const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
-let flagFilter = "all";
+// `flagFilter` is an accessor over view.library.flagFilter (ui/state/page.js), "all" to start
 const filterOn = () => flagFilter !== "all";
 
 /// The filter for these letters ("pur" = everything): a button's name when one matches.

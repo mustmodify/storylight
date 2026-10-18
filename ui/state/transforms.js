@@ -26,7 +26,8 @@
         flagFilter: "all",
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
-        menu: null,
+        menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
+        justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
       },
       develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
@@ -141,6 +142,8 @@
   });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
+  def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
+  def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
   def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));
 
   // --- view: winnow-view ---
@@ -156,7 +159,9 @@
   // --- view: the palette ---
   def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));
   def("palette.close", (v, d) => same(with_(v, { palette: with_(v.palette, { open: false }) }), d));
-  def("palette.query.set", (v, d, { query }) => same(with_(v, { palette: with_(v.palette, { query, sel: 0 }) }), d));
+  def("palette.query.set", (v, d, { query }) => same(with_(v, { palette: with_(v.palette, { query }) }), d)); // the highlight starts over when the first word or the target changes, not on every letter: palette.sel.set says so
+  def("palette.sel.set", (v, d, { sel }) => same(with_(v, { palette: with_(v.palette, { sel }) }), d));
+  def("palette.expanded.set", (v, d, { ids }) => same(with_(v, { palette: with_(v.palette, { expanded: sameList(v.palette.expanded, ids) ? v.palette.expanded : ids.slice() }) }), d));
   def("palette.expand", (v, d, { id }) => {
     const p = v.palette;
     return p.expanded.includes(id) ? same(v, d) : same(with_(v, { palette: with_(p, { expanded: p.expanded.concat(id) }) }), d);

@@ -38,8 +38,6 @@ function paletteSetSetting(name, value) {
 }
 
 const palette = {
-  open: false,
-  sel: 0, // the highlighted row
   lock: null, // { tok, entry }: the command the first token meant when the space was typed
   lastKey: "",
   returnTo: null, // where keyboard focus was, to give back on close
@@ -52,9 +50,35 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
-  // The "+N more" rows opened in place (#757), by their id: a group shows all of itself once its id is here.
-  expanded: new Set(),
 };
+// The palette's view state is in the store (view.palette): whether it is open, the highlighted row and the groups opened with "+N more"
+// (#757); this object keeps the rest, which is plumbing: the command registry, the search cache, the pause timers. The three are
+// properties that read and write the store, so the code that uses them is as it was.
+Object.defineProperty(palette, "open", {
+  enumerable: true,
+  get: () => SL.getState().view.palette.open,
+  set: (on) => {
+    SL.dispatch({ type: on ? "palette.open" : "palette.close" });
+  },
+});
+Object.defineProperty(palette, "sel", {
+  enumerable: true,
+  get: () => SL.getState().view.palette.sel,
+  set: (sel) => {
+    SL.dispatch({ type: "palette.sel.set", sel }, { silent: true });
+  },
+});
+const paletteExpandedSet = new SL.StoreSet(
+  () => SL.getState().view.palette.expanded,
+  (ids) => SL.dispatch({ type: "palette.expanded.set", ids }, { silent: true })
+);
+Object.defineProperty(palette, "expanded", {
+  enumerable: true,
+  get: () => paletteExpandedSet,
+  set: (ids) => {
+    SL.dispatch({ type: "palette.expanded.set", ids: [...(ids || [])] }, { silent: true });
+  },
+});
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
 const PALETTE_ROWS = 8;
 /// Most collection tiles a search shows (#754): two rows of the command grid's six across.
@@ -569,6 +593,7 @@ function paletteSyncCutout() {
 
 function paletteDraw() {
   const input = $("palette-input");
+  SL.dispatch({ type: "palette.query.set", query: input.value }, { silent: true }); // the line as typed is the store's too
   let c = paletteCompute(input.value);
   // A new first token or target starts the highlight over. The first compute may need the
   // old highlight (it is how the command is chosen when the space is typed), so the line
