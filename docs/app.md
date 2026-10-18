@@ -321,8 +321,11 @@ grouping merges and splits an older build stored are read-only migrated data.)
 **Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
 drawer, Winnow, preview-view, the grid's stack cards). The only colours are red (a rejected photo), green (a picked photo, and
 the trophy whatever its flag; rejects never win, so no red trophy) and gold (`--accent`: a selected or active photo that is
-unflagged); a plain photo has no border. The ACTIVE photo (the focus cursor, the photo preview-view shows, the open stack card)
-has a 2px border in its colour, every other bordered photo 1px; nothing thicker, no growth on hover, no outline, ring or shadow
+unflagged); a plain photo has no border. A SELECTED photo or stack card and the ACTIVE photo (the focus cursor, the photo
+preview-view shows, the open stack card) have a 2px border in their colour (#772, JW 2026-10-11: "selected or active images have a
+thicker border"), a photo that is only flagged 1px; the widths are `--photo-border-w-flagged`, `-selected` and `-active`. A selected
+photo or stack card also has a flat gold wash over its picture (`--select-wash`, an alpha, .32; 0 drops it; JW: "a wash. That's a
+good idea"; the active photo has none unless it is also selected). Nothing thicker, no growth on hover, no outline, ring or shadow
 besides it. There is always a 2px gap between the photo and its border, and the photo is inset 4px in its tile (the gap plus the
 widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy is never gold. This replaced #610's
 flag borders and #669's thick current-frame borders. Under each photo in the drawer, Winnow and preview-view is ONE line: the

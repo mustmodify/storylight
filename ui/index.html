@@ -816,8 +816,10 @@
       gap: 52px var(--stack-gap-x);
     }
     .grouping { }
-    /* A selected stack card is gold, 1px with a 1px gap (#719); the open one, the active card, 2px. */
-    .grouping.selected .stack { outline: 1px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+    /* A selected stack card (#772): the accent outline at the selected width with a 1px gap, and a wash over its picture (--select-wash,
+       0 drops it); the open one, the active card, at the active width (#719). Both are on the card's own box, never faded with it. */
+    .grouping.selected .stack { outline: var(--photo-border-w-selected) solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+    .grouping.selected .stack::before { content: ""; position: absolute; inset: 0; z-index: 7; border-radius: 4px; background: rgb(217 164 65 / var(--select-wash)); pointer-events: none; }
     /* "Marked for change" (#747): the top-left corner of the photo; the top-right is the flag line, Winnow's number and a stack's count.
        A dark ring so it reads on light and dark photos; a slow pulse, none when the user asks for less motion. */
     .change-dot {
@@ -982,6 +984,7 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before, .stack-loupe.wv-bare .frame-grid.winnow figure.focus::before,
     .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before,
     .stack-loupe.wv-bare .frame-grid.winnow figure.trophy::before { left: 0; top: 0; right: 0; bottom: 0; }
+    .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
     .wv-counts { position: fixed; left: 14px; top: 10px; z-index: 210; font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
@@ -1041,8 +1044,8 @@
     .preview-view .pv-pic.shown { opacity: 1; }
     /* The shown photo is the active one (#719, #731): a 2px outline with a 2px gap on the picture's own box, green for a
        pick and the trophy, red for a reject, none when unflagged. */
-    .preview-view[data-trophy="1"] .pv-photo, .preview-view[data-flag="pick"] .pv-photo { outline: 2px solid var(--good); outline-offset: 2px; }
-    .preview-view[data-flag="reject"] .pv-photo { outline: 2px solid var(--bad); outline-offset: 2px; }
+    .preview-view[data-trophy="1"] .pv-photo, .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
+    .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
     .preview-view .pv-info { position: absolute; display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; color: var(--text); }
     .preview-view .pv-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .preview-view .pv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1312,7 +1315,7 @@
        naming the open stack is written by markOpenStack (library.js) so it survives the grid being drawn again. */
     body.loupe-open .grouping { opacity: .45; }
     body.loupe-open .grouping.open-stack { opacity: 1; }
-    .grouping.open-stack .stack { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+    .grouping.open-stack .stack { outline: var(--photo-border-w-active) solid var(--accent); outline-offset: 1px; border-radius: 4px; }
 
     /* Live streaming feel (see applyPartialLive in library.js). A stack updates
        in place; new stacks arrive at the edge; a stack being stacked glows, then
@@ -1616,10 +1619,15 @@
 
     /* A photo's border (#719, JW 2026-10-04: "all borders should be red, green, gold, or not exist"; "active borders are 2px,
        otherwise 1px"; the third mockup, "YES! Perfect. Do it."). It REPLACES #610's flag border and #669's thick borders.
+       #772 (JW 2026-10-11: "selected or active images have a thicker border"; the wash: "a wash. That's a good idea", "we can try
+       that"): the width below is now 2px for a SELECTED photo as well as the ACTIVE one, 1px for a photo that is only flagged, and
+       a SELECTED photo also gets a flat gold wash over the picture (--select-wash, an alpha; 0 drops it). The active photo has no
+       wash unless it is also selected. Widths are variables: --photo-border-w-flagged, -selected, -active.
          colour: red (--bad) for a rejected photo; green (--good) for a picked photo and for the trophy, whatever its flag
                  (a reject never wins, #710, so there is no red trophy); gold (--accent) for a selected photo and for the
                  active one (the focus cursor) when it is unflagged; otherwise no border. A flagged photo is never gold.
-         width:  2px on the ACTIVE photo (the focus cursor), whatever its colour, 1px on every other bordered photo.
+         width:  2px on every SELECTED photo and on the ACTIVE photo (the focus cursor), whatever its colour, 1px on a photo
+                 that is only flagged.
                  Nothing thicker, no growth on hover, no outline, ring or shadow besides it.
          gap:    always 2px between the photo and its border. The photo is inset 4px in its tile (the gap plus the
                  widest border), the same for every tile, so nothing moves when a flag or the focus changes.
@@ -1646,15 +1654,26 @@
     .stack-loupe .frame-grid figure.reject .tl-name { color: var(--bad); }
     .stack-loupe .frame-grid .tl-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
     .stack-loupe .frame-grid figure.selected, .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
+    :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32; }
+    .stack-loupe .frame-grid figure { --bw: var(--photo-border-w-flagged); }
+    .stack-loupe .frame-grid figure.selected { --bw: var(--photo-border-w-selected); }
+    .stack-loupe .frame-grid figure.focus { --bw: var(--photo-border-w-active); }
+    .stack-loupe .frame-grid figure.selected.focus { --bw: max(var(--photo-border-w-selected), var(--photo-border-w-active)); }
     .stack-loupe .frame-grid figure.pick, .stack-loupe .frame-grid figure.trophy { --photo-border: var(--good); }
     .stack-loupe .frame-grid figure.reject { --photo-border: var(--bad); }
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
     .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before,
     .stack-loupe .frame-grid figure.trophy::before {
-      content: ""; position: absolute; left: calc(1px + var(--pb-x, 0px)); top: calc(1px + var(--pb-y, 0px)); right: calc(1px + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + 1px + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
-      border: 1px solid var(--photo-border); border-radius: 5px;
+      /* the border's inner edge is always 2px from the photo box: its outer edge is 2px less its width from the box's edge */
+      content: ""; position: absolute; left: calc(2px - var(--bw) + var(--pb-x, 0px)); top: calc(2px - var(--bw) + var(--pb-y, 0px)); right: calc(2px - var(--bw) + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + 2px - var(--bw) + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
+      border: var(--bw) solid var(--photo-border); border-radius: calc(var(--bw) + 4px);
     }
-    .stack-loupe .frame-grid figure.focus::before { left: var(--pb-x, 0px); top: var(--pb-y, 0px); right: var(--pb-x, 0px); bottom: calc(var(--tile-line) + var(--pb-y, 0px)); border-width: 2px; border-radius: 6px; }
+    /* The wash of a selected photo: over the photo's own box only (the border's box less the gap and the width), not the gap or the line. */
+    .stack-loupe .frame-grid figure.selected::before {
+      background: linear-gradient(rgb(217 164 65 / var(--select-wash)), rgb(217 164 65 / var(--select-wash))) no-repeat;
+      background-origin: border-box; background-position: calc(2px + var(--bw)) calc(2px + var(--bw));
+      background-size: calc(100% - 2 * (2px + var(--bw))) calc(100% - 2 * (2px + var(--bw)));
+    }
 
     /* settings */
     dialog {

@@ -2047,17 +2047,18 @@
 
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
   // Red for a reject, green for a pick and for the trophy, gold for a selected or active unflagged photo, otherwise none;
-  // 2px on the ACTIVE (focus) photo, 1px on every other bordered one; always a 1px gap; nothing else (no outline, ring,
+  // 2px on a SELECTED photo and on the ACTIVE (focus) one (#772), 1px on a photo that is only flagged; a SELECTED photo also has a
+  // gold wash (--select-wash), an active one only if it is also selected; always a 2px gap; nothing else (no outline, ring,
   // shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
   section("photo borders", () => {
     const host = document.createElement("div");
     host.className = "stack-loupe";
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
-      ["", "none"], ["selected", "1 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
-      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "1 green"],
-      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "1 red"],
-      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "1 green"],
+      ["", "none"], ["selected", "2 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
+      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "2 green"],
+      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "2 red"],
+      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "2 green"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
       states.map(([c], i) => {
@@ -2074,6 +2075,16 @@
           const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
           ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
+        // the wash (#772): a selected photo has it, whatever its flag; nothing else does, the active photo included
+        const wash = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage) ? "wash" : "none"; };
+        const washed = states.filter(([c], i) => wash(grid.children[i]) === "wash").map(([c]) => c);
+        const selectedOnes = states.filter(([c]) => /selected/.test(c)).map(([c]) => c);
+        ok(`exactly the selected photos have the wash ${where}`, washed.join("|") === selectedOnes.join("|"), `washed: ${washed.join(" | ")}`);
+        // ...and it covers the photo's box only: from the photo's own edge, not the gap or the line under it
+        const sel = grid.children[1], selBox = getComputedStyle(sel, "::before");
+        // (the background is positioned from the border box's edge, which is `left` in from the tile's)
+        ok(`the wash starts at the photo's edge, 4px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 4,
+          `left ${selBox.left} position ${selBox.backgroundPositionX}`);
         // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
         // box's edge, so 2px from the photo
         const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
@@ -2121,7 +2132,10 @@
     try {
       const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
       ok("a plain card has no border", o(0) === "none", o(0));
-      ok("a selected card is gold, 1px, with a 1px gap", o(1) === "1 rgb(217, 164, 65) offset 1", o(1));
+      ok("a selected card is gold, 2px, with a 1px gap (#772)", o(1) === "2 rgb(217, 164, 65) offset 1", o(1));
+      // the wash over a selected card's picture (#772): the selected card has it, a plain one and the open one do not
+      const cardWash = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack"), "::before"); return cs.content !== "none" && /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundColor) ? "wash" : "none"; };
+      ok("a selected card has the wash; a plain card and the open card do not", cardWash(1) === "wash" && cardWash(0) === "none" && cardWash(2) === "none", [cardWash(0), cardWash(1), cardWash(2)].join(","));
       ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
