@@ -203,7 +203,8 @@
   def("winnow.state.patch", (v, d, { patch }) => same(lib(v, { winnow: with_(v.library.winnow, patch) }), d));
 
   // --- view: full-view (the whole photo at one-to-one): the photo's place in the stack and where the picture is zoomed to ---
-  def("full.open", (v, d, { index, level, cx, cy }) => same(lib(v, { full: { index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5 } }), d));
+  // full-view: the stack it steps through (a key in data.stacks), the photos it steps through (paths, in the order it was opened with), where it is and whether Back returns to preview-view
+  def("full.open", (v, d, { stack, paths, index, level, cx, cy, fromPreview }) => same(lib(v, { full: { stack, paths, index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5, fromPreview: !!fromPreview } }), d));
   def("full.patch", (v, d, { patch }) => (v.library.full ? same(lib(v, { full: with_(v.library.full, patch) }), d) : same(v, d)));
   def("full.close", (v, d) => same(v.library.full === null ? v : lib(v, { full: null }), d));
 

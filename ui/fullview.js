@@ -15,8 +15,9 @@
 // from the raw at full resolution, one photosite to a pixel, as Develop's 100% window does
 // (#636), and laid over the picture when it arrives.
 
-// loose-state: full-view's session (frames, index, zoom...): partly view.library.full already; the rest moves in VS8
-let fullView = null; // { frames, index, g, level, cx, cy, full, deep, deepAsks, ... } while open
+// Where full-view is, which stack and photos it steps through and whether Back returns to preview-view are in the store (view.library.full); the object only reads them through.
+// loose: full-view's plumbing while it is open (the decoded pictures, the timers, the sizes asked for), not state
+let fullView = null; // { full, deep, deepAsks, ... } plus frames, g, fromPreview, index, level, cx, cy read from the store
 
 const FV_ZOOM_STEP = 2;     // magnification per click, as Develop's
 const FV_ZOOM_MAX = 3;      // 2x, 4x, 8x of the fitted size
@@ -48,7 +49,7 @@ const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?pat
 /// The full-resolution window `win` (x, y, w, h as fractions of the picture) of a photo, at 1:1.
 const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
 
-const fullViewIsOpen = () => !!fullView;
+const fullViewIsOpen = () => !!SL.getState().view.library.full;
 
 /// The glow on the big photo (#614): `el` takes the photo's flag and the class that draws it, when
 /// the setting is on. Shared by full-view and the preview-view. Never called for Develop.
@@ -179,7 +180,25 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
   // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
   // The plumbing (the frames, the decoded pictures, the timers) is this object; where the viewer is (the photo's index, the zoom level
   // and the centre) is in the store, view.library.full, and reads and writes of those four go there.
-  fullView = { frames, g, fromPreview, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  if (!SL.getState().data.stacks[g.key]) SL.dispatch({ type: "fact/stack.put", stack: g }); // the stack it steps through is among the stacks
+  fullView = { full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  let fvMemo = { g: null, paths: null, frames: null };
+  Object.defineProperty(fullView, "g", { enumerable: true, configurable: true, get: () => SL.getState().data.stacks[(SL.getState().view.library.full || {}).stack] });
+  Object.defineProperty(fullView, "fromPreview", { enumerable: true, configurable: true, get: () => !!(SL.getState().view.library.full || {}).fromPreview });
+  Object.defineProperty(fullView, "frames", {
+    enumerable: true,
+    configurable: true,
+    get: () => {
+      const f = SL.getState().view.library.full || {};
+      const sg = fullView.g;
+      if (fvMemo.g === sg && fvMemo.paths === f.paths) return fvMemo.frames;
+      const byPath = new Map(((sg && sg.frames) || []).map((fr) => [fr.path, fr]));
+      // a photo that left the stack while full-view is open keeps its place in the list (the index stays right)
+      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: p.split(/[\/]/).pop() });
+      fvMemo = { g: sg, paths: f.paths, frames };
+      return frames;
+    },
+  });
   for (const k of ["index", "level", "cx", "cy"]) {
     Object.defineProperty(fullView, k, {
       enumerable: true,
@@ -188,7 +207,7 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
       set: (v) => SL.dispatch({ type: "full.patch", patch: { [k]: v } }, { silent: true }),
     });
   }
-  SL.dispatch({ type: "full.open", index, level: 0, cx: 0.5, cy: 0.5 });
+  SL.dispatch({ type: "full.open", stack: g.key, paths: frames.map((f) => f.path), index, level: 0, cx: 0.5, cy: 0.5, fromPreview });
   fullViewEl().hidden = false;
   applyBodyClasses();
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
