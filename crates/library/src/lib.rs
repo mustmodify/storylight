@@ -42,6 +42,7 @@ pub mod sheet;
 pub mod tags;
 pub mod winner;
 pub mod tone;
+pub mod spotmap;
 
 use std::collections::BTreeMap;
 use std::fs;
