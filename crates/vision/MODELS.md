@@ -5,6 +5,12 @@ downloads them into `models/` at the repo root (gitignored) and refuses any
 file whose sha256 differs from the one below. Downloaded 2026-08-29 for the
 person-detection trial (@docs/design/person-detection-trial.md).
 
+**Which files the app uses.** By default `fetch-models.ps1` fetches only the analysis models the app reads, about 92 MB:
+`face_detection_yunet_2023mar.onnx`, `rtdetr_v2_r18vd.onnx` with its two json files, and `face_landmarker.task` (the bundle
+`export-face-mesh.py` turns into the two eye models). Everything else below is the TRIAL set (`yolo11n.onnx`, `birefnet_lite.onnx`,
+`birefnet.onnx`, and the two `.pt` files, about 1.4 GB), fetched only with `-Trial`; the app downloads its own Subject mask model itself
+(`storylight_vision::models`).
+
 | File (as saved) | What | Source URL | Bytes | sha256 | Licence |
 |---|---|---|---|---|---|
 | `face_detection_yunet_2023mar.onnx` | YuNet face detector, fp32 | https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx | 232,589 | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | MIT (OpenCV zoo; `LICENSE` in the same repo, copyright Shiqi Yu) |
