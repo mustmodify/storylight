@@ -2325,7 +2325,9 @@ impl Catalog {
                 |r| r.get::<_, Option<String>>(0),
             )
             .optional()?
-            .flatten())
+            .flatten()
+            // an empty reason is the recycle's "forget" (set_decode_error with ""): no error, so a restored file is probed again
+            .filter(|why| !why.is_empty()))
     }
 
     /// Every file in the catalog the decoder has refused. Home shows tiles

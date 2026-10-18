@@ -2301,11 +2301,6 @@ pub fn record_merge(merges: &mut Vec<Vec<String>>, keys: &[String]) {
     merges.push(combined);
 }
 
-/// Undo a merge involving this key.
-pub fn forget_merge(merges: &mut Vec<Vec<String>>, key: &str) {
-    merges.retain(|set| !set.contains(&key.to_string()));
-}
-
 /// Apply stored names and import records onto a fresh scan.
 pub fn decorate(
     groups: &mut [Group],

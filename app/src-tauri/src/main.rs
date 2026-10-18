@@ -2468,7 +2468,6 @@ fn main() {
             ingest_cmds::ingest_skipped,
             ingest_cmds::ingest_importing,
             ingest_cmds::ingest_merge,
-            ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
             ingest_cmds::ingest_forget_edits,
             ingest_cmds::ingest_relink,
