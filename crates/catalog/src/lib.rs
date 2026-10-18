@@ -2007,6 +2007,14 @@ impl Catalog {
         Ok(ContentKey { key, fresh: true })
     }
 
+    /// The content key of `path` if it is remembered and the file is as it was stamped; never reads the file's contents (#50).
+    pub fn content_key_peek(&self, path: &Path) -> Option<String> {
+        let md = std::fs::metadata(path).ok()?;
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let stored = self.meta_get(&format!("content_key:{}", pathkey::canon(&path.to_string_lossy()))).ok()??;
+        stored.strip_prefix(&format!("{mtime}:{}:", md.len())).map(str::to_string)
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)

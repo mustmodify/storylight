@@ -2205,6 +2205,13 @@ fn main() {
             ));
         }
     });
+    // The analysis and signature records: capped so the records of changed and deleted files cannot pile up (#50).
+    let _ = std::thread::Builder::new().name("record-sweep".into()).spawn(|| {
+        let (n, bytes) = storylight_library::sweep_record_caches();
+        if n > 0 {
+            applog::sys(&format!("record caches swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
+        }
+    });
     // The same for the rendered pictures of full-view and the preview-view (#605).
     let _ = rendered::sweep_on_launch(storylight_ingest::rendered::RENDERED_MAX_BYTES);
     tauri::Builder::default()
@@ -2322,8 +2329,10 @@ fn main() {
                 let _ = CATALOG.set(catalog.clone());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
                 {
-                    let cat = catalog.clone();
-                    storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key));
+                    let (cat, peeker) = (catalog.clone(), catalog.clone());
+                    storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key), move |p| peeker.content_key_peek(p));
+                    storylight_library::register_cache_adopters();
+                    storylight_ingest::contentkey::spawn_worker(storylight_library::lower_current_thread_priority);
                 }
                 // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
                 // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
