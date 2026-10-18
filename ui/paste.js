@@ -160,7 +160,7 @@ async function pasteSettings(paths) {
 /// Where a paste would go now: the selected photos of the open stack, else the photos of the selected stacks.
 function pasteTargets() {
   const drawer = document.querySelector(".stack-loupe:not(.leaving)");
-  if (drawer && frameSelection.size) return { kind: "photos", paths: [...frameSelection] };
+  if (drawer && frameSelection.size) return { kind: "photos", paths: selectedFramePaths() }; // paths, not the Set's file names
   if (selectedGroupings.size) {
     const paths = [];
     for (const k of selectedGroupings) {

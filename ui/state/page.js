@@ -159,6 +159,98 @@
     },
   });
 
+  // frameSelection and frameAnchor: the selected photos of the open stack. The code holds FILE NAMES (a Set of them, and the anchor's); the
+  // store holds PATHS (view.library.selection.photos and .anchor), as the Tech Lead ruled for the cursor. A name that no frame of the
+  // open collection has is dropped, with the same dev-mode warning as the cursor's. Until VS8.
+  const warnUnknown = (what, file) => {
+    if (window.Bus && window.Bus.timing && window.Bus.timing.on) {
+      const caller = String(new Error().stack || "").split("\n")[3] || "";
+      slog(`${what} "${file}": no frame of the open collection has that name, so it is left out (${caller.trim()})`, "warn");
+    }
+  };
+  const pathOfName = (what, file) => {
+    const f = frameNamed(file) || frameAtPath(file); // a fixture may hand over a frame's path where the code hands a name
+    if (!f) warnUnknown(what, file);
+    return f ? f.path : null;
+  };
+  class FrameSet extends Set {
+    // the names, kept for as long as the store's list is the same array
+    names() {
+      const photos = SL.getState().view.library.selection.photos;
+      if (this._for !== photos) {
+        this._for = photos;
+        this._names = photos.map((p) => {
+          const f = frameAtPath(p);
+          return f ? f.filename : String(p).split(/[\\/]/).pop();
+        });
+        this._set = new Set(this._names);
+      }
+      return this._names;
+    }
+    get size() {
+      return this.names().length;
+    }
+    has(x) {
+      this.names();
+      return this._set.has(x);
+    }
+    add(x) {
+      if (this.has(x)) return this;
+      const path = pathOfName("frameSelection.add", x);
+      if (path) SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.concat([path]) }, { silent: true });
+      return this;
+    }
+    delete(x) {
+      if (!this.has(x)) return false;
+      const i = this.names().indexOf(x);
+      SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.filter((_, j) => j !== i) }, { silent: true });
+      return true;
+    }
+    clear() {
+      if (SL.getState().view.library.selection.photos.length) SL.dispatch({ type: "library.select", photos: [] }, { silent: true });
+    }
+    forEach(fn, thisArg) {
+      for (const x of this.names().slice()) fn.call(thisArg, x, x, this);
+    }
+    values() {
+      return this.names().slice()[Symbol.iterator]();
+    }
+    keys() {
+      return this.values();
+    }
+    entries() {
+      return this.names().map((x) => [x, x])[Symbol.iterator]();
+    }
+    [Symbol.iterator]() {
+      return this.values();
+    }
+  }
+  const frameSet = new FrameSet();
+  Object.defineProperty(window, "frameSelection", {
+    configurable: true,
+    get: () => frameSet,
+    set: (names) => {
+      const paths = [];
+      for (const n of names || []) {
+        const p = pathOfName("frameSelection =", n);
+        if (p && !paths.includes(p)) paths.push(p);
+      }
+      SL.dispatch({ type: "library.select", photos: paths }, { silent: true });
+    },
+  });
+  Object.defineProperty(window, "frameAnchor", {
+    configurable: true,
+    get: () => {
+      const p = SL.getState().view.library.selection.anchor;
+      if (p == null) return null;
+      const f = frameAtPath(p);
+      return f ? f.filename : String(p).split(/[\\/]/).pop();
+    },
+    set: (file) => {
+      SL.dispatch({ type: "library.select", anchor: file == null ? null : pathOfName("frameAnchor =", file) }, { silent: true });
+    },
+  });
+
   // winnowState: winnow-view's state, as an object over view.library.winnow (a write to a key is a patch, an assignment replaces it); the
   // old loose variable, until VS8.
   const wAt = (k) => SL.getState().view.library.winnow[k];

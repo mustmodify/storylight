@@ -11,3 +11,7 @@ SL.render((next, prev) => {
 
 /// Is a stack open (the drawer, level 2 or 3)? The store knows: the drawer is a node that slides in and out, and is not asked.
 const stackOpen = () => !!SL.getState().view.library.stack;
+
+/// The selected photos of the open stack as PATHS (what a request takes). frameSelection is a Set of file names, for the code that clicks
+/// and highlights figures; a request about the selected photos asks this.
+const selectedFramePaths = () => SL.getState().view.library.selection.photos.slice();
