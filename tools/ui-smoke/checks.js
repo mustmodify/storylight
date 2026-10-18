@@ -5454,7 +5454,7 @@
 
   // --- Settings is a tab (#674) -----------------------------------------------------------------
   section("settings tab", () => {
-    const savedSettings = settings, calls0 = window.__SL_CALLS.length, savedSection = settingsSection, startView = activeViewName();
+    const savedSettings = settings, calls0 = window.__SL_CALLS.length, savedSection = SL.getState().view.settings.section, startView = activeViewName();
     try {
       if (settings == null) settings = { library_root: "", folder_template: "{yyyy}/{name}", gap_secs: 3600, verify_after_copy: false, store_lightroom_sidecars: true };
       const nav = [...document.querySelectorAll("header nav > button")].map((b) => b.id);
@@ -12858,6 +12858,28 @@
       }
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
+
+    // --- Settings: the settings in force and the section showing are in the store (VS6) ---
+    try {
+      const wasSettings = settings, wasSection = SL.getState().view.settings.section;
+      try {
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...(settings || {}), gap_secs: 77 } });
+        ok("the settings in force are data.settings (and `settings` reads them)", SL.getState().data.settings.gap_secs === 77 && settings.gap_secs === 77);
+        const other = SETTINGS_SECTIONS.find((n) => n !== wasSection);
+        SL.dispatch({ type: "settings.section.set", section: other });
+        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed) skip("the section follows the store", "no frames were drawn: the page is probably not visible");
+        else {
+          const shown = [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
+          ok("the section showing follows the store: only that pane is shown, and its nav button is active", shown.join() === other && document.querySelector(`#settings-nav button[data-section="${other}"]`).classList.contains("active"), shown.join());
+        }
+      } finally {
+        SL.dispatch({ type: "settings.section.set", section: wasSection });
+        SL.dispatch({ type: "fact/settings.loaded", settings: wasSettings });
+      }
+    } catch (e) {
+      results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
     section("the body's open-state classes", () => {

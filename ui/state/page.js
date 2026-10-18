@@ -45,6 +45,14 @@
     }
   );
 
+  // settings: the ingest settings in force, as an accessor over data.settings (null until loaded). Written by a fact; the setter is only for a
+  // write that was missed, and it is a plain dispatch (it draws), not a silent one.
+  Object.defineProperty(window, "settings", {
+    configurable: true,
+    get: () => SL.getState().data.settings,
+    set: (s) => SL.dispatch({ type: "fact/settings.loaded", settings: s }),
+  });
+
   // openGrouping: the open stack's key, as an accessor over view.library.stack (the old loose variable, until VS8).
   Object.defineProperty(window, "openGrouping", {
     configurable: true,
