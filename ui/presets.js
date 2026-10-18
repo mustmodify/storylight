@@ -9,9 +9,12 @@
 // this screen see the same ones. Saving from the screen sends the values the sliders show.
 
 /// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
+// loose-state: the presets list: data, VS8
 let presetList = [];
 /// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
+// loose-state: the preset strength control: view.develop, VS8
 let presetStrength = 100;
+// loose-state: the preset pooled control: view.develop, VS8
 let presetPooled = false;
 
 const PRESET_WORDS = {
@@ -52,6 +55,7 @@ const AUTO_WORDS = {
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
 /// Develop's Utilities row; it is a convenience, so it comes back next time.
+// loose-state: the Auto fix strength control: view.develop, VS8
 let autoFixStrength = 100;
 try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
 if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
@@ -129,6 +133,7 @@ async function autoRun(paths, pooled = false) {
 }
 
 /// The photos of each running Auto fix task, by task id: the dots go when the task ends, whichever way (#747).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const autoTasks = new Map();
 if (window.Bus) {
   window.Bus.on("task/", (payload, msg) => {

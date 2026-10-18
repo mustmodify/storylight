@@ -148,6 +148,7 @@ function badgeRowT(f) {
 
 /// The state classes of a figure, set by the store and only those: the directive toggles the classes it is given and leaves every other
 /// class on the element alone (winnow's, the flag filter's, the stand-in dot's, which are still added by hand until their state is in the store).
+// loose: a framework handle (observer, directive, animation frame): not state
 let figClassDirective = null;
 function figClasses(map) {
   const lit = cardLit();
