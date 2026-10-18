@@ -102,8 +102,18 @@
       out.size.dom_nodes = document.querySelectorAll("*").length;
       await takeLoaf();
 
-      // 1. one full renderCollection
+      // 1. one full renderCollection: from nothing (the grid emptied first: every card is made), and again with nothing changed (the cards
+      // are kept by stack key since VS5, so this is the cost of finding that out)
       {
+        const cold = [];
+        for (let i = 0; i < 7; i++) {
+          document.querySelector("#library-body .groupings")?.remove();
+          const a = performance.now();
+          renderCollection();
+          cold.push(performance.now() - a);
+          await frame();
+        }
+        out.cases.render_collection = { sync_ms_median: round(median(cold)), sync_ms_all: cold.map(round), loaf: await takeLoaf() };
         const t = [];
         for (let i = 0; i < 7; i++) {
           const a = performance.now();
@@ -111,7 +121,18 @@
           t.push(performance.now() - a);
           await frame();
         }
-        out.cases.render_collection = { sync_ms_median: round(median(t)), sync_ms_all: t.map(round), loaf: await takeLoaf() };
+        out.cases.render_collection_unchanged = { sync_ms_median: round(median(t)), sync_ms_all: t.map(round), loaf: await takeLoaf() };
+        // one stack changed (a flag on its photos, so its card's markup changes): one card is replaced
+        const g = groupings[7];
+        const one = [];
+        for (let i = 0; i < 7; i++) {
+          SL.dispatch({ type: "fact/photo.flag.changed", changes: g.frames.map((f) => ({ path: f.path, after: i % 2 ? 0 : 1 })) }, { silent: true });
+          const a = performance.now();
+          renderCollection();
+          one.push(performance.now() - a);
+          await frame();
+        }
+        out.cases.render_collection_one_stack_changed = { sync_ms_median: round(median(one)), sync_ms_all: one.map(round), loaf: await takeLoaf() };
       }
 
       // 2. a P press on one stack of the grid (level 1): the key to the card painted

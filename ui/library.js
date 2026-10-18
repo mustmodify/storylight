@@ -2434,6 +2434,34 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
   for (const rect of movedRects) flyGhost(rect, targetRect, rect.src);
 }
 
+/// The grid's cards by stack key (view-state step VS5): `shown` are the stacks to draw in their order. A card whose markup is the markup it was
+/// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
+/// stacks whose cards are new, which are the ones that need their handlers wired.
+function patchGroupingCards(container, shown) {
+  const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
+  const fresh = [];
+  const tpl = document.createElement("template");
+  let prev = null;
+  for (const g of shown) {
+    const html = groupingCardHtml(g);
+    let node = have.get(g.key);
+    have.delete(g.key);
+    if (!node || node._html !== html) {
+      tpl.innerHTML = html;
+      const made = tpl.content.firstElementChild;
+      made._html = html;
+      if (node) node.replaceWith(made);
+      node = made;
+      fresh.push(g);
+    }
+    const want = prev ? prev.nextSibling : container.firstChild;
+    if (node !== want) container.insertBefore(node, want);
+    prev = node;
+  }
+  for (const n of have.values()) n.remove();
+  return fresh;
+}
+
 function renderCollection(keepLoupe = false) {
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
@@ -2487,7 +2515,6 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
-  const body = shown.map(groupingCardHtml).join("");
   // A folder with no photos of its own (the count is the scan's input, so this is no flash before
   // grouping): say so, and the head's frame-only controls go away.
   const noPhotos = c.count === 0 && !scanActive;
@@ -2495,9 +2522,21 @@ function renderCollection(keepLoupe = false) {
     ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
     : "";
 
-  $("library-body").innerHTML =
-    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
-  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
+  // The header, the sub-collections and the note are drawn fresh; the grid of cards is kept and patched by stack key (below), so a card
+  // whose markup has not changed stays the same element: its handlers, its decoded pictures, its place in a running animation.
+  const lb = $("library-body");
+  let grid = lb.querySelector(":scope > .groupings");
+  if (grid && grid.dataset.coll !== c.path) grid = null; // another collection's cards are not this one's, whatever their keys
+  for (const n of [...lb.children]) if (n !== grid) n.remove();
+  lb.insertAdjacentHTML("afterbegin", head + childSection + emptyNote);
+  if (!grid) {
+    grid = document.createElement("div");
+    grid.className = "groupings";
+    grid.dataset.coll = c.path;
+  }
+  if (grid.parentNode !== lb) lb.appendChild(grid);
+  const fresh = patchGroupingCards(grid, shown);
+  lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
@@ -2570,7 +2609,8 @@ function renderCollection(keepLoupe = false) {
     cs.textContent = "Sharpness ✓";
   }
   cs.onclick = () => ensureQuality(c.path);
-  shown.forEach(wireGrouping);
+  fresh.forEach(wireGrouping); // the cards that are new or changed; the others kept their handlers
+  for (const n of grid.children) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
