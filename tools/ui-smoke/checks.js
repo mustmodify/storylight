@@ -12986,6 +12986,14 @@
         const moved = cards();
         ok("a new order moves the kept cards, a new stack is added, a gone one is removed", order() === "c,a,d" && moved.get("a") === first.get("a") && moved.get("c") === first.get("c") && !moved.has("b"));
         ok("the kept cards still answer their handlers (a click on a stack opens it)", typeof moved.get("c").querySelector(".stack").onclick === "function" || !!moved.get("c").querySelector('[data-act="rename"]').onclick);
+        // a card on its way out (a merge's collapse) is never reused: Ctrl+Z inside the hold brings the stack back, and it must stay in the grid
+        const going = cards().get("c");
+        going.__collapsing = true;
+        setTimeout(() => going.remove(), 5); // what collapseInto does at the end of its animation
+        groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
+        renderCollection();
+        const back = cards();
+        ok("a stack whose card was collapsing gets a fresh card, in its place, and no second card with its key", back.get("c") && back.get("c") !== going && !back.get("c").__collapsing && [...lb.querySelectorAll(":scope > .groupings > .grouping")].filter((n) => n.dataset.key === "c").length === 1 && order() === "c,a,d", order());
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));

@@ -2438,7 +2438,11 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 /// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
 /// stacks whose cards are new, which are the ones that need their handlers wired.
 function patchGroupingCards(container, shown) {
-  const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
+  // A card that is collapsing into another (a merge: it fades out and removes itself) is on its way out and is never reused. If its stack is
+  // back in `shown` (an undo inside the hold), it is removed now and the stack gets a fresh card, so its own timer cannot take the new one.
+  const wanted = new Set(shown.map((g) => g.key));
+  for (const n of [...container.children]) if (n.__collapsing && wanted.has(n.dataset.key)) n.remove();
+  const have = new Map([...container.children].filter((n) => !n.__collapsing).map((n) => [n.dataset.key, n]));
   const fresh = [];
   const tpl = document.createElement("template");
   let prev = null;
