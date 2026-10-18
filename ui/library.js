@@ -2136,21 +2136,31 @@ function autoScrollToEdge(container) {
 /// and remove it. Over the concurrency cap, or off-screen, it collapses at once
 /// without the hold — nobody is watching those, and a flood of merges must not
 /// stall behind a queue of 2-second holds.
+/// A stack that merged into another leaves the grid at once, and a COPY of its card does the leaving: it is put over the page where the card was,
+/// highlights, flies its picture to the target and fades. No timer ever touches a node the grid owns: the real card's fate is decided by the
+/// data alone (gone from the list: removed now; back inside the hold, an undo: a fresh card).
 function collapseInto(source, target) {
-  if (source.__collapsing) return;
-  source.__collapsing = true;
-  const stack = source.querySelector(".stack");
+  if (!source.parentNode) return; // already gone from the grid
+  const rect = source.getBoundingClientRect();
+  const inView = isInViewport(source);
+  const clone = source.cloneNode(true);
+  clone.classList.add("collapsing-copy");
+  clone.removeAttribute("data-key"); // it is not the stack's card, and nothing may look it up by key
+  Object.assign(clone.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0", pointerEvents: "none", zIndex: "40" });
+  document.body.appendChild(clone);
+  source.remove();
+  const stack = clone.querySelector(".stack");
   const finish = () => {
-    const from = source.getBoundingClientRect();
-    const img = source.querySelector(".sheet:last-child img");
+    const from = clone.getBoundingClientRect();
+    const img = clone.querySelector(".sheet:last-child img");
     const to = target.getBoundingClientRect();
     if (to.width) flyGhost(from, to, img && !img.classList.contains("ph") ? img.src : "");
-    source.style.transition = "opacity .25s ease, transform .25s ease";
-    source.style.opacity = "0";
-    source.style.transform = "scale(.72)";
-    setTimeout(() => source.remove(), 260);
+    clone.style.transition = "opacity .25s ease, transform .25s ease";
+    clone.style.opacity = "0";
+    clone.style.transform = "scale(.72)";
+    setTimeout(() => clone.remove(), 260);
   };
-  if (stack && isInViewport(source) && liveHighlights < MAX_LIVE_HIGHLIGHTS) {
+  if (stack && inView && liveHighlights < MAX_LIVE_HIGHLIGHTS) {
     liveHighlights++;
     stack.classList.add("stacking");
     setTimeout(() => {
@@ -2191,7 +2201,7 @@ function applyPartialLive(next0) {
     return;
   }
   const nodes = [...container.children].filter(
-    (n) => n.classList && n.classList.contains("grouping") && !n.__collapsing
+    (n) => n.classList && n.classList.contains("grouping")
   );
   const frameToNode = new Map();
   for (const n of nodes) if (n.__frames) for (const f of n.__frames) frameToNode.set(f, n);
@@ -2244,7 +2254,7 @@ function applyPartialLive(next0) {
 
   // A node that matched nothing was absorbed somewhere — find its new home.
   for (const n of nodes) {
-    if (used.has(n) || n.__collapsing) continue;
+    if (used.has(n)) continue;
     const host = next.find((g) => g.frames.some((f) => n.__frames && n.__frames.has(f.filename)));
     const target = host && container.querySelector(`.grouping[data-key="${CSS.escape(host.key)}"]`);
     if (target && target !== n) merges.push({ source: n, target });
@@ -2275,7 +2285,7 @@ function applyPartialLive(next0) {
     let before = null;
     for (let j = position.get(g) + 1; j < next.length && !before; j++) {
       const n = homeOf.get(next[j]);
-      if (n && n.parentNode === container && !n.__collapsing) before = n;
+      if (n && n.parentNode === container) before = n;
     }
     if (before) {
       container.insertBefore(el, before);
@@ -2434,6 +2444,36 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
   for (const rect of movedRects) flyGhost(rect, targetRect, rect.src);
 }
 
+/// The grid's cards by stack key (view-state step VS5): `shown` are the stacks to draw in their order. A card whose markup is the markup it was
+/// drawn from stays as it is; one that changed is replaced in its place; a new one is put where it belongs; one that is gone is removed. Returns the
+/// stacks whose cards are new, which are the ones that need their handlers wired.
+function patchGroupingCards(container, shown) {
+  // No node in the container is on its way out: a merged stack's card is taken out of the grid at once and a copy of it does the leaving
+  // (collapseInto), so no timer ever removes a node this function owns.
+  const have = new Map([...container.children].map((n) => [n.dataset.key, n]));
+  const fresh = [];
+  const tpl = document.createElement("template");
+  let prev = null;
+  for (const g of shown) {
+    const html = groupingCardHtml(g);
+    let node = have.get(g.key);
+    have.delete(g.key);
+    if (!node || node._html !== html) {
+      tpl.innerHTML = html;
+      const made = tpl.content.firstElementChild;
+      made._html = html;
+      if (node) node.replaceWith(made);
+      node = made;
+      fresh.push(g);
+    }
+    const want = prev ? prev.nextSibling : container.firstChild;
+    if (node !== want) container.insertBefore(node, want);
+    prev = node;
+  }
+  for (const n of have.values()) n.remove();
+  return fresh;
+}
+
 function renderCollection(keepLoupe = false) {
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
@@ -2487,7 +2527,6 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
-  const body = shown.map(groupingCardHtml).join("");
   // A folder with no photos of its own (the count is the scan's input, so this is no flash before
   // grouping): say so, and the head's frame-only controls go away.
   const noPhotos = c.count === 0 && !scanActive;
@@ -2495,9 +2534,21 @@ function renderCollection(keepLoupe = false) {
     ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
     : "";
 
-  $("library-body").innerHTML =
-    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
-  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
+  // The header, the sub-collections and the note are drawn fresh; the grid of cards is kept and patched by stack key (below), so a card
+  // whose markup has not changed stays the same element: its handlers, its decoded pictures, its place in a running animation.
+  const lb = $("library-body");
+  let grid = lb.querySelector(":scope > .groupings");
+  if (grid && grid.dataset.coll !== c.path) grid = null; // another collection's cards are not this one's, whatever their keys
+  for (const n of [...lb.children]) if (n !== grid) n.remove();
+  lb.insertAdjacentHTML("afterbegin", head + childSection + emptyNote);
+  if (!grid) {
+    grid = document.createElement("div");
+    grid.className = "groupings";
+    grid.dataset.coll = c.path;
+  }
+  if (grid.parentNode !== lb) lb.appendChild(grid);
+  const fresh = patchGroupingCards(grid, shown);
+  lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
@@ -2570,7 +2621,8 @@ function renderCollection(keepLoupe = false) {
     cs.textContent = "Sharpness ✓";
   }
   cs.onclick = () => ensureQuality(c.path);
-  shown.forEach(wireGrouping);
+  fresh.forEach(wireGrouping); // the cards that are new or changed; the others kept their handlers
+  for (const n of grid.children) n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
