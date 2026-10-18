@@ -14,6 +14,23 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Who answers [`resolve`]: the app gives it the catalog's remembered keys, so a lookup is not a read of the file.
+type Provider = Box<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+static PROVIDER: std::sync::OnceLock<Provider> = std::sync::OnceLock::new();
+
+/// Install the provider (once; later calls are ignored). Without one, [`resolve`] hashes the file's ends every time.
+pub fn set_provider(f: impl Fn(&Path) -> Option<String> + Send + Sync + 'static) {
+    let _ = PROVIDER.set(Box::new(f));
+}
+
+/// The content key of `path` as the caches use it: the provider's (remembered), else computed. `None` when the file cannot be read.
+pub fn resolve(path: &Path) -> Option<String> {
+    match PROVIDER.get() {
+        Some(p) => p(path),
+        None => content_key(path).ok(),
+    }
+}
+
 /// How much of each end of the file is hashed.
 pub const END_BYTES: u64 = 256 * 1024;
 
@@ -21,6 +38,15 @@ pub const END_BYTES: u64 = 256 * 1024;
 pub static HASHED: AtomicUsize = AtomicUsize::new(0);
 
 /// The content key of the file at `path`.
+///
+/// **THE RULE (Tech Lead, 2026-10-18): a cache keyed by this may only hold output that depends on the file's BYTES ALONE.** Two
+/// identical copies of a photo share an entry. Anything whose output depends on per-photo state (the Develop edit, a flag, a crop,
+/// a setting) must NOT be keyed by this alone: it appends a hash of that state, or keeps its own key. Today:
+/// - on this key: the thumbnail cache (`thumbnail_jpeg(path, px)`: the camera's embedded preview or our unedited decode, orientation
+///   from EXIF, nothing of the edit), the signature record (dhash and colour of that thumbnail, plus EXIF facts) and the analysis
+///   record (sharpness, tone, tags and detections measured from the thumbnail and the models);
+/// - NOT on this key: the rendered-picture cache (`rendered::rendered_key`: path, modified time, size AND the stored edit text), and
+///   the multiple-exposure marker, which the thumbnail key still appends beside this key.
 pub fn content_key(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();

@@ -183,8 +183,23 @@ fn key(spelling: &str, mtime: u64, len: u64) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Where `path`'s record lives.
+/// Where `path`'s record lives (#50): by the file's CONTENT key, so a copy of a photo finds the record its original has. A record
+/// that exists only under the older path+mtime+size key ([`stamped_record_file`]) is linked under the content key the first time the
+/// file is asked about (a link, never a delete: the old record stays), so the switch measures nothing again. A file that cannot be
+/// read has no content key and keeps the older one.
 fn record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
+    let stamped = stamped_record_file(path, mtime, len);
+    let Some(content) = storylight_ingest::contentkey::resolve(path) else { return stamped };
+    let mut h = blake3::Hasher::new();
+    h.update(b"analysis-content-1");
+    h.update(content.as_bytes());
+    let file = cache_dir().join(format!("{}.json", h.finalize().to_hex()));
+    link_or_copy(&stamped, &file);
+    file
+}
+
+/// Where the record was kept before #50: the path (one spelling), the modified time and the size.
+fn stamped_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::key_from_path(path), mtime, len)))
 }
 
@@ -501,9 +516,11 @@ pub(crate) mod tests {
         });
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
+        // Every frame has pixels of its own: the caches key on content (#50), so two frames of one picture would share a record.
+        let seed = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
         let img = image::RgbImage::from_fn(1200, 800, |x, y| {
             let check = if (x / 40 + y / 40) % 2 == 0 { 200 } else { 40 };
-            image::Rgb([check, (x % 256) as u8, (y % 256) as u8])
+            image::Rgb([check, ((x + seed) % 256) as u8, ((y + seed / 7) % 256) as u8])
         });
         let p = dir.join(format!("{name}.jpg"));
         img.save(&p).unwrap();
@@ -533,7 +550,7 @@ pub(crate) mod tests {
         let (m, l) = stamp(&from).unwrap();
         fs::create_dir_all(cache_dir()).unwrap();
         fs::write(record_file(&from, m, l), b"{\"kept\":1}").unwrap();
-        assert!(!record_file(&to, m, l).exists());
+        // (the record is keyed by content now: the moved file already has `from`'s record, and carry changes nothing)
         carry(&from, &to);
         assert_eq!(fs::read(record_file(&to, m, l)).unwrap(), b"{\"kept\":1}");
         assert!(record_file(&from, m, l).exists(), "the old record stays");
@@ -723,6 +740,29 @@ pub(crate) mod tests {
         let (in_action, in_action_bg) = crate::off_pool_for_claim(|| (now(), crate::in_background_mode()));
         assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
         assert!(!in_action_bg, "...and its normal I/O");
+    }
+
+    /// #50: a record made under the older path+mtime+size key is linked under the content key on first ask: nothing is measured again,
+    /// and the older record is still there. A copy of the file (another folder, a newer modified time) finds the record by content.
+    #[test]
+    fn a_record_under_the_older_key_is_adopted_and_a_copy_finds_it_by_content() {
+        let p = frame("adopt-record");
+        let first = measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1);
+        let (mtime, len) = stamp(&p).unwrap();
+        // what the cache held before the switch: the record under the stamped key only
+        let (stamped, content) = (stamped_record_file(&p, mtime, len), record_file(&p, mtime, len));
+        assert_ne!(stamped, content);
+        fs::rename(&content, &stamped).unwrap();
+        assert!(!content.exists());
+        assert_eq!(measure(&p, ALL), first, "the record is found");
+        assert_eq!(decodes_of(&p), 1, "adopted, not measured again");
+        assert!(content.exists() && stamped.exists(), "linked under the content key, and the older record is never deleted");
+
+        let copy = moved(&p, "adopt-record-copy");
+        fs::OpenOptions::new().write(true).open(&copy).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        assert_eq!(measure(&copy, ALL), first, "a copy finds the original's record");
+        assert_eq!(decodes_of(&copy), 0, "by content, with no decode of its own");
     }
 
     #[test]

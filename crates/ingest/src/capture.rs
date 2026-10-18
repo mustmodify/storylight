@@ -840,14 +840,44 @@ fn rational_f32(r: &rawler::formats::tiff::Rational) -> Option<f32> {
 /// A shutter speed the way a photographer reads it: "1/200" when under a second,
 /// otherwise "0.5s".
 fn rational_shutter(r: &rawler::formats::tiff::Rational) -> String {
-    if r.d == 0 {
+    fraction_shutter(r.n as u64, r.d as u64)
+}
+
+/// [`rational_shutter`] for a fraction `n / d` of a second. A zero denominator or numerator is unknown. Under a second it is "1/N"
+/// only when 1/N is the speed (within 2%): 0.4 s is "0.4s", not "1/3", and 0.8 s is "0.8s", not "1/1" (QLT-20).
+fn fraction_shutter(n: u64, d: u64) -> String {
+    if d == 0 || n == 0 {
         return "—".into();
     }
-    let secs = r.n as f32 / r.d as f32;
-    if secs < 1.0 && r.n != 0 {
-        format!("1/{}", (r.d as f32 / r.n as f32).round() as u32)
-    } else {
-        format!("{}s", (secs * 10.0).round() / 10.0)
+    let secs = n as f64 / d as f64;
+    if secs < 1.0 {
+        let denom = d as f64 / n as f64;
+        let whole = denom.round();
+        if whole >= 2.0 && (denom - whole).abs() / whole <= 0.02 {
+            return format!("1/{}", whole as u64);
+        }
+    }
+    format!("{}s", (secs * 10.0).round() / 10.0)
+}
+
+#[cfg(test)]
+mod shutter_tests {
+    use super::fraction_shutter;
+
+    #[test]
+    fn a_shutter_speed_reads_as_a_fraction_only_when_it_is_one() {
+        assert_eq!(fraction_shutter(1, 200), "1/200");
+        assert_eq!(fraction_shutter(10, 3000), "1/300", "a camera's own denominator");
+        assert_eq!(fraction_shutter(1, 8000), "1/8000");
+        assert_eq!(fraction_shutter(1, 2), "1/2");
+        assert_eq!(fraction_shutter(4, 10), "0.4s", "not 1/3");
+        assert_eq!(fraction_shutter(8, 10), "0.8s", "not 1/1");
+        assert_eq!(fraction_shutter(3, 10), "0.3s");
+        assert_eq!(fraction_shutter(1, 1), "1s");
+        assert_eq!(fraction_shutter(5, 1), "5s");
+        assert_eq!(fraction_shutter(25, 10), "2.5s");
+        assert_eq!(fraction_shutter(0, 1), "—", "a zero numerator is unknown");
+        assert_eq!(fraction_shutter(1, 0), "—");
     }
 }
 
