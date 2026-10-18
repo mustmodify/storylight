@@ -187,7 +187,7 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
   }
   SL.dispatch({ type: "full.open", index, level: 0, cx: 0.5, cy: 0.5 });
   fullViewEl().hidden = false;
-  document.body.classList.add("fullview-open");
+  applyBodyClasses();
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
   fullViewShow();
   return true;
@@ -510,7 +510,7 @@ function fullViewClose(focus = true) {
     el.querySelector(".fv-pct").classList.remove("on");
     el.querySelector(".fv-stage").style.transform = "";
   }
-  document.body.classList.remove("fullview-open");
+  applyBodyClasses();
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (focus && panel) {
     focusFile = frames[index].filename;

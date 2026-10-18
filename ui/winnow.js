@@ -158,7 +158,7 @@ function winnowPassFigures() {
 function winnowMount(loupe, g) {
   const details = winnowState.details;
   winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end), details };
-  document.body.classList.remove("winnow-view");
+  applyBodyClasses();
   // The Utilities card's Winnow row (#672): a plain action, the same as the W key.
   const row = loupe.querySelector('[data-act="winnow"]');
   if (row) {
@@ -174,7 +174,7 @@ function winnowMount(loupe, g) {
 function winnowToggle(on = !winnowState.on) {
   if (!stackOpen()) return;
   winnowState.on = !!on;
-  document.body.classList.toggle("winnow-view", winnowState.on);
+  applyBodyClasses();
   if (!winnowState.on) winnowRelease();
   winnowState.page = 0;
   winnowState.pass = 1;
@@ -390,7 +390,8 @@ function winnowDeclarePage(page) {
 function winnowRelease() {
   winnowEndHold();
   clearTimeout(winnowIdleTimer);
-  document.body.classList.remove("winnow-view");
+  winnowState.on = false;
+  applyBodyClasses();
   document.querySelector(".stack-loupe")?.classList.remove("wv-idle");
   if (!winnowDeclared) return;
   winnowDeclared = "";

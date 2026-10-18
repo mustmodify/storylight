@@ -425,7 +425,7 @@ function previewViewOpen(path, g) {
     previewView = { g, path };
     SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view open is level 3
     previewViewEl();
-    document.body.classList.add("preview-view-open");
+    applyBodyClasses();
     slog("preview-view open");
     previewViewShow(path);
     layoutDrawer(); // the drawer is the frame column now
@@ -542,7 +542,7 @@ function previewViewClose(quiet) {
     pic.removeAttribute("src");
     pic.classList.remove("shown");
   }
-  document.body.classList.remove("preview-view-open");
+  applyBodyClasses();
   if (loupe) {
     layoutDrawer();
     scrollFrameColumnTo(shown, PV_FRAME_FRAC); // the shown frame a third of the way down the drawer, then the slide

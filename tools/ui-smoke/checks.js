@@ -12851,6 +12851,28 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
+    section("the body's open-state classes", () => {
+      const names = ["loupe-open", "stack-col", "sc-one-wide", "preview-view-open", "fullview-open", "winnow-view"];
+      const found = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html") continue;
+        for (const n of names) {
+          let c = 0;
+          for (const how of ["add", "remove", "toggle"]) c += sc.textContent.split(`classList.${how}("${n}"`).length - 1;
+          // applyBodyClasses itself writes them with toggle()
+          if (c && !(file === "library.js" && c === 1)) found[`${file}:${n}`] = c;
+        }
+      }
+      ok("no code outside applyBodyClasses writes loupe-open, stack-col, sc-one-wide, preview-view-open, fullview-open or winnow-view", Object.keys(found).length === 0, JSON.stringify(found));
+      // and the function gives each class what the store says
+      const lib = SL.getState().view.library;
+      applyBodyClasses();
+      const cl = document.body.classList;
+      ok("the classes equal what the store says (level, full, winnow, the column)", cl.contains("loupe-open") === (lib.level >= 2 && !!lib.stack) && cl.contains("preview-view-open") === (lib.level === 3) && cl.contains("fullview-open") === !!lib.full && cl.contains("winnow-view") === !!(lib.winnow && lib.winnow.on) && cl.contains("stack-col") === !!stackCol);
+    });
+
     // --- navigation is drawn from the store (VS3): the screen showing is view.screen, and the .active classes follow it ---
     section("the screen showing is view.screen", () => {
       const was = SL.getState().view.screen;

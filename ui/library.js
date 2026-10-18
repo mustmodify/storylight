@@ -3327,14 +3327,33 @@ function scheduleAttention() {
   attentionTimer = setTimeout(publishLibraryAttention, ATTENTION_DEBOUNCE_MS);
 }
 
+/// The body's classes that say what is open, written HERE and nowhere else, from the store (view-state step VS5): loupe-open (a stack is
+/// open: level 2 or 3), preview-view-open (level 3), fullview-open (full-view is open), winnow-view (Winnow is on) and, for the stack column's
+/// geometry (measured, so held by stackCol), stack-col and sc-one-wide. Called where the store changed in a handler that lays out at once
+/// (the layout code that follows reads the result), and by a store renderer after every change.
+function applyBodyClasses() {
+  const v = SL.getState().view.library;
+  const cl = document.body.classList;
+  cl.toggle("loupe-open", v.level >= 2 && !!v.stack);
+  cl.toggle("preview-view-open", v.level === 3);
+  cl.toggle("fullview-open", !!v.full);
+  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
+  cl.toggle("stack-col", !!stackCol);
+  cl.toggle("sc-one-wide", !!(stackCol && stackCol.oneWide));
+}
+SL.render((next, prev) => {
+  if (next.view.library === prev.view.library) return;
+  applyBodyClasses();
+});
+
 function removeLoupe(keepColumn) {
   previewViewClose(true);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
-  document.body.classList.remove("loupe-open");
+  openGrouping = null;
   // the stack column goes, unless another stack is about to be put in the drawer
   if (!keepColumn) leaveStackColumn();
-  openGrouping = null;
+  applyBodyClasses();
   openLoupeG = null;
   openDrawerGd = null;
   focusFile = null;
@@ -3414,8 +3433,8 @@ function setStackColumnVars(l1) {
   const plan = stackColumnPlan(views.library.offsetWidth, l1);
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
-  document.body.classList.toggle("sc-one-wide", plan.n === 1); // the cards are stacked: a drop beside one is above or below (#750)
-  if (stackCol) stackCol.oneWide = plan.n === 1; // asked of this, not of the class
+  if (stackCol) stackCol.oneWide = plan.n === 1; // the cards are stacked: a drop beside one is above or below (#750); asked of this, not of the class
+  applyBodyClasses();
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
   st.setProperty("--sc-pad", `${SC_PAD}px`);
@@ -3490,7 +3509,7 @@ function enterStackColumn() {
   const l1 = stackTile ? stackTile.getBoundingClientRect().width : level1CardWidth(view.offsetWidth - sb);
   const first = cardRects();
   stackCol = { l1, sb, viewScroll: view.scrollTop };
-  document.body.classList.add("stack-col");
+  applyBodyClasses();
   view.scrollTop = 0; // the crumbs come back into view: the column starts under them
   setStackColumnVars(l1);
   scrollColumnToOpenStack();
@@ -3503,10 +3522,9 @@ function leaveStackColumn() {
   const first = cardRects();
   const { viewScroll } = stackCol;
   stackCol = null;
-  document.body.classList.remove("stack-col");
+  applyBodyClasses();
   const st = document.body.style;
   for (const k of ["--sc-n", "--sc-card", "--sc-w", "--sc-pad", "--sc-gap-x", "--sc-gap-y", "--sc-top"]) st.removeProperty(k);
-  document.body.classList.remove("sc-one-wide");
   views.library.scrollTop = viewScroll;
   flipFrom(first);
 }
@@ -3543,8 +3561,8 @@ function closeLoupe() {
   markOpenStack(null);
   switchSeq++; // a switch still fading out does not open anything after this
   switchTarget = null;
-  document.body.classList.remove("loupe-open");
   openGrouping = null;
+  applyBodyClasses();
   focusFile = null;
   loupeFrames = [];
   publishOpenStack(null);
@@ -4211,7 +4229,7 @@ function expandStack(g0, stackEl, keep) {
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   markOpenStack(g.key);
-  document.body.classList.add("loupe-open");
+  applyBodyClasses();
   enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
   const title = g.name || timeRange(g.start, g.end);
