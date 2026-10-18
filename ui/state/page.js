@@ -119,6 +119,46 @@
   devOpt("cropGuide", "cropGuide");
   devOpt("cropAspect", "cropAspect");
   devOpt("wbEyedropperOn", "wbOn");
+  // What the open photo's reply reported (D2): the profile the viewport rendered with, the lens profile and whether the correction is on are
+  // view.develop.shown (the viewport's report, not edit values: the edit's own choices are developState.profile and .lens_correction); the
+  // colour profiles of the camera model are data.profiles[model]; the photo's displayed aspect and full size are data.photos[path].shape.
+  const shownOpt = (name, field) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => SL.getState().view.develop.shown[field],
+      set: (value) => SL.dispatch({ type: "develop.set", path: ["shown", field], value }),
+    });
+  shownOpt("currentProfile", "profile");
+  shownOpt("lensProfile", "lensProfile");
+  shownOpt("lensOn", "lensOn");
+  Object.defineProperty(window, "availableProfiles", {
+    configurable: true,
+    get: () => SL.getState().data.profiles[SL.getState().view.develop.model] || [],
+    set: (names) => SL.dispatch({ type: "fact/profiles.loaded", model: SL.getState().view.develop.model, names }),
+  });
+  const shapeOf = () => {
+    // (before any photo is open the facts live under a placeholder name, so a write is never lost)
+    const p = (typeof currentDevelopPath === "undefined" ? null : currentDevelopPath) || "(no photo)";
+    const e = SL.getState().data.photos[SLState.keyOf(p)];
+    return { path: p, shape: (e && e.shape) || {} };
+  };
+  Object.defineProperty(window, "fullDims", {
+    configurable: true,
+    get: () => {
+      const { shape } = shapeOf();
+      return shape.w > 0 ? { w: shape.w, h: shape.h } : null;
+    },
+    set: (v) => {
+      SL.dispatch({ type: "fact/shape.set", path: shapeOf().path, patch: v ? { w: v.w, h: v.h } : { w: null, h: null } });
+    },
+  });
+  Object.defineProperty(window, "baseDisplayAspect", {
+    configurable: true,
+    get: () => shapeOf().shape.aspect || 1.5,
+    set: (a) => {
+      SL.dispatch({ type: "fact/shape.set", path: shapeOf().path, patch: { aspect: a } });
+    },
+  });
   const zoomProxy = () => SL.deepProxy(() => SL.getState().view.develop, (path, value, del) => SL.dispatch({ type: "develop.set", path, value, del }), ["zoomCentres"]);
   let zoomCentresProxy = zoomProxy();
   Object.defineProperty(window, "zoomCentres", {

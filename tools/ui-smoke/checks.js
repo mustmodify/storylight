@@ -982,8 +982,8 @@
     const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
     try {
       setScreen("develop");
-      baseDisplayAspect = 2;
       currentDevelopPath = "E:/x/a.cr3";
+      baseDisplayAspect = 2; // (the aspect belongs to the photo open, so the path comes first)
       developState.masks = [{ ...newLuminanceMask(1), components: [newComponent("luminance"), { ...newComponent("hue"), hue: 10 }] }];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
@@ -12988,6 +12988,32 @@
       }
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
+
+    // --- Develop's reply facts are in the store (VS6 D2): the profile list by camera model, what the viewport shows, the photo's shape ---
+    try {
+      const wasPath = currentDevelopPath, wasModel = SL.getState().view.develop.model, wasShown = { ...SL.getState().view.develop.shown };
+      try {
+        noteProfile({ profile: "Adobe Standard", profiles: ["Adobe Standard", "Camera Standard"], camera_model: "EOS R5", is_raw: true, lens_profile: "Canon RF 24mm", lens_on: true, display_aspect: 1.5, full_width: 8192, full_height: 5464 });
+        ok("the profile list is the camera model's, in data.profiles", SL.getState().data.profiles["EOS R5"].join() === "Adobe Standard,Camera Standard" && availableProfiles.length === 2);
+        noteProfile({ profile: "x", profiles: ["x"], camera_model: "Other", is_raw: true });
+        ok("another model has its own list, and the first is kept for a return", availableProfiles.join() === "x" && SL.getState().data.profiles["EOS R5"].length === 2);
+        ok("what the viewport shows (profile, lens profile, lens on) is view.develop.shown", SL.getState().view.develop.shown.profile === "x" && currentProfile === "x" && lensProfile === null && lensOn === false);
+        currentDevelopPath = "E:/d2/a.cr3";
+        baseDisplayAspect = 1.78; fullDims = { w: 4000, h: 2250 };
+        const k = SLState.keyOf("E:/d2/a.cr3");
+        ok("the photo's shape (aspect, full size) is data.photos[path].shape", SL.getState().data.photos[k].shape.w === 4000 && SL.getState().data.photos[k].shape.aspect === 1.78 && fullDims.h === 2250);
+        currentDevelopPath = "E:/d2/b.cr3";
+        ok("another photo has its own shape (the default aspect until its reply)", baseDisplayAspect === 1.5 && fullDims === null);
+        currentDevelopPath = "E:/d2/a.cr3";
+        ok("...and a return finds the first one at once", baseDisplayAspect === 1.78 && fullDims.w === 4000);
+      } finally {
+        currentDevelopPath = wasPath;
+        SL.dispatch({ type: "develop.set", path: ["model"], value: wasModel });
+        SL.dispatch({ type: "develop.set", path: ["shown"], value: wasShown });
+      }
+    } catch (e) {
+      results.push({ name: "develop reply facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
 
     // --- Develop's screen options are view.develop in the store (VS6 D1): the tab, the held-back group, crop, white balance and the zoom ---
     try {
