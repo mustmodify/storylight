@@ -238,6 +238,49 @@
   const changeMap = mapOver(() => marks().change, "fact/marks.set", "change");
   const staleMap = mapOver(() => marks().stale, "fact/marks.set", "stale");
   Object.defineProperty(window, "exportsRunning", { configurable: true, get: () => exportsMap });
+  // The Import screen's keyed records (VS8 batch 4): each import's background verify and the finished-import cards, Map-like over data.import.
+  const verifiesMap = mapOver(() => SL.getState().data.import.verifies, "fact/import.set", "verifies");
+  const doneCardsMap = mapOver(() => SL.getState().data.import.doneCards, "fact/import.set", "doneCards");
+  // The library (VS8 batch 5): the listing, the open collection, its sub-collections, the grouping parameters, the hand orders held during a scan,
+  // and the window title's parts. The stored objects come back as they are; the open collection's fields change through patchOpenCollection.
+  const lib = () => SL.getState().data.library;
+  const libProp = (name, field, empty) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => lib()[field],
+      set: (value) => SL.dispatch({ type: "fact/library.set", path: [field], value: value === undefined ? empty : value }),
+    });
+  // `collections` is the listing as a list of the collections, built from the one copy of each (byPath) in the listing's order, once per change of either
+  let listingCache = { order: null, byPath: null, list: [] };
+  Object.defineProperty(window, "collections", {
+    configurable: true,
+    get: () => {
+      const l = lib();
+      if (listingCache.order !== l.order || listingCache.byPath !== l.byPath) listingCache = { order: l.order, byPath: l.byPath, list: l.order.map((k) => l.byPath[k]) };
+      return listingCache.list;
+    },
+    set: (list) => SL.dispatch({ type: "fact/library.collections.loaded", list: Array.isArray(list) ? list : [] }),
+  });
+  Object.defineProperty(window, "openCollection", {
+    configurable: true,
+    get: () => {
+      const l = lib();
+      return l.open ? l.byPath[l.open] || null : null;
+    },
+    set: (c) => SL.dispatch({ type: "fact/library.open.set", collection: c || null }),
+  });
+  libProp("childCollections", "children", []);
+  libProp("groupingParams", "params", { gap_secs: 120, max_distance: 12 });
+  const heldMap = mapOver(() => lib().held, "fact/library.set", "held");
+  Object.defineProperty(window, "heldOrders", { configurable: true, get: () => heldMap });
+  window.patchOpenCollection = (patch) => SL.dispatch({ type: "fact/library.open.patch", patch });
+  Object.defineProperty(window, "titleParts", {
+    configurable: true,
+    get: () => SL.getState().view.titleParts,
+    set: (parts) => SL.dispatch({ type: "title.set", parts }),
+  });
+  Object.defineProperty(window, "verifies", { configurable: true, get: () => verifiesMap });
+  Object.defineProperty(window, "doneCards", { configurable: true, get: () => doneCardsMap });
   Object.defineProperty(window, "changeMarks", { configurable: true, get: () => changeMap });
   Object.defineProperty(window, "renderStale", { configurable: true, get: () => staleMap });
   const renderedSetLike = {
