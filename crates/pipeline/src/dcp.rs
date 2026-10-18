@@ -215,7 +215,7 @@ pub struct Dcp {
     /// substantially (up to 79 in the corpus), so blending the wrong one is a
     /// gross error, not a quiet one.
     pub hue_sat_map: [Option<Table>; 2],
-    /// Applied after the tone curve rather than before, and always a single
+    /// Applied before the tone curve (DNG spec; the SDK renders hue/sat map, look table, then curve, #360), and always a single
     /// table regardless of illuminant.
     pub look_table: Option<Table>,
     /// EV the profile adds to the camera's baseline exposure (DNG
@@ -326,7 +326,7 @@ impl Dcp {
     /// Camera RGB (white-balanced) all the way to linear sRGB, taste included.
     ///
     /// Order matters and is Adobe's: matrix to the reference space, then the
-    /// hue/sat map, then the tone curve, then the look table, then out to sRGB.
+    /// hue/sat map, then the look table, then the tone curve (hue kept, the SDK's `RefBaselineRGBTone`), then out to sRGB.
     /// The tables operate on the HSV of linear ProPhoto, which is why we detour
     /// through it rather than going straight to sRGB.
     ///
@@ -342,15 +342,11 @@ impl Dcp {
         if let Some(t) = self.hue_sat_map[slot.min(1)].as_ref().or(self.hue_sat_map[0].as_ref()) {
             pp = t.apply(pp);
         }
-        if let Some(curve) = &self.tone_curve {
-            pp = [
-                apply_curve(curve, pp[0]),
-                apply_curve(curve, pp[1]),
-                apply_curve(curve, pp[2]),
-            ];
-        }
         if let Some(t) = &self.look_table {
             pp = t.apply(pp);
+        }
+        if let Some(curve) = &self.tone_curve {
+            pp = crate::acr3_curve::rgb_tone(pp, |x| apply_curve(curve, x));
         }
         Some(mul(&PROPHOTO_TO_SRGB, pp))
     }
@@ -401,11 +397,11 @@ impl Look {
         if let Some(t) = &self.hue_sat_map {
             pp = t.apply(pp);
         }
-        if let Some(c) = &self.tone_curve {
-            pp = [apply_curve(c, pp[0]), apply_curve(c, pp[1]), apply_curve(c, pp[2])];
-        }
         if let Some(t) = &self.look_table {
             pp = t.apply(pp);
+        }
+        if let Some(c) = &self.tone_curve {
+            pp = crate::acr3_curve::rgb_tone(pp, |x| apply_curve(c, x));
         }
         mul(&self.prophoto_to_srgb, pp)
     }
@@ -958,6 +954,34 @@ mod tests {
         }
     }
 
+    fn look_with(look_scale: f32, curve: Option<Vec<[f32; 2]>>) -> Look {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // One hue, one saturation step, one value row: saturation x `look_scale`, hue and value unchanged.
+        let look_table = Some(Table { dims: [1, 1, 1], data: vec![0.0, look_scale, 1.0], srgb_value: false });
+        Look { cam_to_prophoto: eye, prophoto_to_srgb: eye, hue_sat_map: None, tone_curve: curve, look_table }
+    }
+
+    /// #360: the look table acts before the tone curve, and the curve keeps a colour's hue (the SDK's order and `RefBaselineRGBTone`).
+    #[test]
+    fn the_look_table_comes_before_the_tone_curve_and_the_curve_keeps_hue() {
+        let curve = vec![[0.0, 0.0], [0.25, 0.4], [0.5, 0.7], [1.0, 1.0]];
+        let px = [0.6f32, 0.3, 0.1];
+        let out = look_with(1.5, Some(curve.clone())).apply(px);
+        // By hand: the table first (saturation x1.5 at the same hue and value), then the curve on the largest and smallest channel.
+        let (h, s, v) = rgb_to_hsv(px);
+        let after_table = hsv_to_rgb(h, (s * 1.5).clamp(0.0, 1.0), v);
+        let want = crate::acr3_curve::rgb_tone(after_table, |x| apply_curve(&curve, x));
+        for c in 0..3 {
+            assert!((out[c] - want[c]).abs() < 1e-5, "channel {c}: {} vs {}", out[c], want[c]);
+        }
+        // Hue kept: the middle channel sits at the same fraction between the other two as before the curve.
+        let frac = |p: [f32; 3]| (p[1] - p[2]) / (p[0] - p[2]);
+        assert!((frac(out) - frac(after_table)).abs() < 1e-4, "{:?} from {:?}", out, after_table);
+        // And the other order gives another answer, so the test would notice a swap.
+        let curved_first = look_with(1.5, None).apply([apply_curve(&curve, px[0]), apply_curve(&curve, px[1]), apply_curve(&curve, px[2])]);
+        assert!((0..3).any(|c| (curved_first[c] - out[c]).abs() > 1e-3), "{curved_first:?} vs {out:?}");
+    }
+
     /// A two-row value axis whose second row scales the value by 2 (one hue, one saturation step, so only the value axis varies).
     fn two_value_rows(srgb_value: bool) -> Table {
         Table { dims: [1, 1, 2], data: vec![0.0, 1.0, 1.0, 0.0, 1.0, 2.0], srgb_value }
@@ -1034,7 +1058,7 @@ mod tests {
         assert!(max_sat > 1.2, "saturation scale only reaches {max_sat}; taste would be a no-op");
     }
 
-    /// Through the entire chain — matrix, hue/sat map, tone curve, look table —
+    /// Through the entire chain — matrix, hue/sat map, look table, tone curve —
     /// a neutral must stay neutral. This is the one failure a user would see on
     /// every single photo.
     #[test]

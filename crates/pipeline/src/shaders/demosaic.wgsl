@@ -13,7 +13,7 @@
 //
 // Two profile paths. Without a look (rawler's own camera matrix) it is one
 // matrix multiply. With one (an Adobe .dcp) it is Adobe's full chain: matrix to
-// the reference space, hue/sat map, tone curve, look table, out to sRGB. The
+// the reference space, hue/sat map, look table, tone curve (hue kept), out to sRGB. The
 // second is not optional polish — Adobe's forward matrix is deliberately
 // conservative and the tables carry the saturation, so a DCP rendered without
 // them is flatter than no profile at all.
@@ -182,6 +182,19 @@ fn apply_table(dims: vec4<u32>, rgb: vec3<f32>, srgb_value: bool) -> vec3<f32> {
     var h = hsv.x + e.x / 60.0;
     h = h - 6.0 * floor(h / 6.0);
     return hsv_to_rgb(vec3<f32>(h, clamp(hsv.y * e.y, 0.0, 1.0), max(hsv.z * e.z, 0.0)));
+}
+
+// The DNG SDK's RefBaselineRGBTone with the profile's curve: the largest and smallest channels go through it, the middle
+// one keeps its place between them, so the hue is kept (#360). `rgb_tone_curve` is the Rust `acr3_curve::rgb_tone`.
+fn rgb_tone_curve(c: vec3<f32>) -> vec3<f32> {
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    let hh = curve_at(hi);
+    let ll = curve_at(lo);
+    if (hi <= lo) {
+        return vec3<f32>(hh);
+    }
+    return ll + (hh - ll) * (c - vec3<f32>(lo)) / (hi - lo);
 }
 
 // Piecewise-linear along the profile's tone curve. Values past the last point
@@ -676,10 +689,10 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
     } else {
         var pp = mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, cam);
         pp = apply_table(dp.hsm_dims, pp, (dp.curve.w & 1u) != 0u);
-        if (dp.curve.x >= 2u) {
-            pp = vec3<f32>(curve_at(pp.r), curve_at(pp.g), curve_at(pp.b));
-        }
         pp = apply_table(dp.look_dims, pp, (dp.curve.w & 2u) != 0u);
+        if (dp.curve.x >= 2u) {
+            pp = rgb_tone_curve(pp);
+        }
         srgb = mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, pp);
     }
     return srgb;
