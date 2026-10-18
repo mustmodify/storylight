@@ -367,8 +367,10 @@ fn corrupt_catalog_set_aside_and_rebuilt() {
     std::fs::write(shoot.join("IMG_0001.CR3"), b"not a real raw").unwrap();
     std::fs::write(dir.join("library-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
 
-    // Truncate the DB mid-file: integrity_check must fail.
+    // Truncate the DB mid-file: integrity_check must fail. First fold the write-ahead log into the file, or the content may still be
+    // in the -wal and the truncated main file is not damaged at all.
     let db = dir.join("catalog.slcat");
+    rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
     let bytes = std::fs::read(&db).unwrap();
     std::fs::write(&db, &bytes[..bytes.len() / 3]).unwrap();
 
