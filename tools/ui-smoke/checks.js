@@ -8,6 +8,20 @@
 // Results land in window.__SL_RESULTS and are rendered into the page.
 (function () {
   const results = [];
+  // The run fails, naming it, on anything uncaught: a throw inside a check's setTimeout, an unhandled rejection, an error in a handler. (A throw in
+  // the async part would otherwise end the suite silently, with the count so far still printed in green.)
+  // One kind of uncaught error is known and counted instead: the checks dispatch key events AT the document, whose target has no .matches (a real key event
+  // always targets an element), so the handlers that begin with `e.target.matches(...)` throw there. KNOWN_DOCUMENT_KEY_THROWS may only go down.
+  const KNOWN_DOCUMENT_KEY_THROWS = 28;
+  let documentKeyThrows = 0;
+  window.addEventListener("error", (ev) => {
+    if (/e\.target\.matches is not a function/.test(String(ev.message))) {
+      documentKeyThrows++;
+      return;
+    }
+    results.push({ name: "uncaught error during the run", pass: false, detail: String((ev.error && ev.error.stack) || ev.message) });
+  });
+  window.addEventListener("unhandledrejection", (ev) => results.push({ name: "unhandled rejection during the run", pass: false, detail: String((ev.reason && ev.reason.stack) || ev.reason) }));
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
@@ -5626,7 +5640,7 @@
     el.textContent =
       `${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed` +
       (skipped.length ? `, ${skipped.length} skipped` : "") +
-      `${window.__SL_DONE ? "" : " (async checks still running…)"}\n\n` +
+      `${window.__SL_DONE ? "" : " (async checks still running…)"}${window.__SL_STOPPED ? ` (THE SUITE STOPPED after ${window.__SL_STOPPED} checks)` : ""}\n\n` +
       results
         .map((r) => `${r.skipped ? "SKIP" : r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`)
         .join("\n");
@@ -13101,6 +13115,26 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Import screen's verifies and finished cards are data.import (VS8 batch 4) ---
+    try {
+      const wasV = JSON.parse(JSON.stringify(SL.getState().data.import.verifies)), wasD = JSON.parse(JSON.stringify(SL.getState().data.import.doneCards));
+      try {
+        verifies.set("k1\nD:/out", { done: 0, total: 3, ended: null });
+        verifies.set("k1\nD:/old", { ended: { ok: true } });
+        verifies.set("k2\nD:/out", { done: 1, total: 2, ended: null });
+        ok("the background verifies are data.import.verifies (a Map-like: get, has, set)", verifies.get("k1\nD:/out").total === 3 && verifies.has("k2\nD:/out") && Object.keys(SL.getState().data.import.verifies).length >= 3);
+        for (const [k, v] of verifies) if (v.ended && k.startsWith("k1\n")) verifies.delete(k);
+        ok("...deleting while iterating works (the ended ones of one event are forgotten)", !verifies.has("k1\nD:/old") && verifies.has("k1\nD:/out"));
+        doneCards.set("e1", { outcome: { copied: 2 }, wasCopy: true });
+        ok("the finished-import cards are data.import.doneCards, and clear empties them", doneCards.get("e1").wasCopy === true && (doneCards.clear(), doneCards.size === 0));
+      } finally {
+        SL.dispatch({ type: "fact/import.set", path: ["verifies"], value: wasV });
+        SL.dispatch({ type: "fact/import.set", path: ["doneCards"], value: wasD });
+      }
+    } catch (e) {
+      results.push({ name: "import verifies (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- tasks and the work-in-progress marks are in the store (VS8 batch 3): the task list, the sync task, the exports, change marks, renders ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().data.tasks)), wasM = JSON.parse(JSON.stringify(SL.getState().data.marks));
@@ -13360,7 +13394,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 15; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 13; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
@@ -14144,7 +14178,15 @@
     }
 
     WRITE_SETTLE_MS = settleWas;
+    ok("the only uncaught errors during the run are the known key events dispatched at the document, and they may only go down", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
+    window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     window.__SL_DONE = true;
     render();
-  })();
+  })().catch((e) => {
+    // the async part threw outside any check's own try: the suite stopped here, and says so
+    results.push({ name: `the suite stopped after ${results.length} checks`, pass: false, detail: String((e && e.stack) || e) });
+    window.__SL_STOPPED = results.length;
+    window.__SL_DONE = true;
+    render();
+  });
 })();

@@ -2706,6 +2706,7 @@ function renderGridCards(grid, shown, only = null) {
 }
 
 function renderCollection(keepLoupe = false) {
+  if (!openCollection) return; // the user left the collection while a rename or a request was pending: nothing to draw
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
   if (openCollection && onScreen("library")) setWindowTitle(openCollection.name);
@@ -5418,7 +5419,9 @@ function wireFrameDrag(fig, g0, panel) {
         frameAnchor = fig.dataset.file;
         paintFrameSelection(panel);
       }
-      fig.setPointerCapture(st.pid);
+      try {
+        fig.setPointerCapture(st.pid);
+      } catch (_) {}
       const ghost = document.createElement("div");
       ghost.className = "drag-ghost frame-ghost";
       ghost.textContent = `${frameSelection.size} photo${frameSelection.size === 1 ? "" : "s"}`;
@@ -5615,7 +5618,9 @@ function wireStackDrag(g0, stack) {
       target: null,
       pointerId: e.pointerId,
     };
-    stack.setPointerCapture(e.pointerId);
+    try {
+      stack.setPointerCapture(e.pointerId); // throws when the pointer is no longer active (a touch lifted first)
+    } catch (_) {}
   });
 
   stack.addEventListener("pointermove", (e) => {
