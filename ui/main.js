@@ -57,8 +57,7 @@ function windowTitleFor(parts, devMode, info) {
 let lastWindowTitle = "";
 // loose-state: the window title's parts: derived from the screen and the open things, VS8
 let titleParts = [];
-// loose-state: developer mode: a setting (devSettings), VS8
-let devModeOn = false; // set by applyDevMode (ui/devboard.js)
+// (devModeOn, set by applyDevMode in ui/devboard.js, is data.app.devModeOn)
 function setWindowTitle(...parts) {
   titleParts = parts.filter(Boolean);
   refreshWindowTitle();
@@ -547,8 +546,7 @@ const HEALTH_ROWS = [
 // built, so a worktree build and the main-checkout build (same name, different
 // binaries) are obvious. Fetched once; an older build without the command just
 // leaves it null and the footer is skipped.
-// loose-state: the build's version info: data, VS8
-let buildInfo = null;
+// (buildInfo, the build's version info, is data.app.buildInfo)
 async function startBuildInfo() {
   try { buildInfo = await invoke("build_info"); } catch { return; }
   refreshWindowTitle(); // in developer mode the title names the build
@@ -1808,8 +1806,7 @@ $("claude-setup").onclick = async () => {
 
 /// The dev settings as last read, or null when they could not be read, in
 /// which case Save leaves them alone rather than overwrite them with blanks.
-// loose-state: the developer settings in force: data.settings, VS8
-let devSettings = null;
+// (devSettings, the developer settings in force, is data.app.devSettings)
 
 async function loadDevSettings() {
   devSettings = null;
@@ -1821,8 +1818,7 @@ async function loadDevSettings() {
 }
 
 // Where the dev-tools MCP server stands on this machine (SettingsView.server).
-// loose-state: the dev server's status: data, VS8
-let devServer = null;
+// (devServer, the dev server's status, is data.app.devServer)
 
 /// The reminder under "Developer mode" (JW, 2026-09-06): Claude Code needs the
 /// dev tools server added as its own MCP server. Shown only while the box is

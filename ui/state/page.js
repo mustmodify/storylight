@@ -200,6 +200,26 @@
     set: (rows) => SL.dispatch({ type: "develop.set", path: ["techRows"], value: Array.isArray(rows) ? rows : [] }),
   });
 
+  // The app's own facts (VS8 batch 2) as accessors over data.app: the stored object comes back as it is (they are replaced, not changed in
+  // place); keymapOverrides is a deep proxy, because the keymap editor writes one action at a time.
+  const appOpt = (name) =>
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get: () => SL.getState().data.app[name],
+      set: (value) => SL.dispatch({ type: "fact/app.set", path: [name], value }),
+    });
+  for (const name of ["registryBindings", "devSettings", "devServer", "devModeOn", "buildInfo", "settingsClipboard", "presetList"]) appOpt(name);
+  const keymapProxy = () => SL.deepProxy(() => SL.getState().data.app, (path, value, del) => SL.dispatch({ type: "fact/app.set", path, value, del }), ["keymapOverrides"]);
+  let keymapOverridesProxy = keymapProxy();
+  Object.defineProperty(window, "keymapOverrides", {
+    configurable: true,
+    get: () => keymapOverridesProxy,
+    set: (o) => {
+      SL.dispatch({ type: "fact/app.set", path: ["keymapOverrides"], value: o && typeof o === "object" ? o : {} });
+      keymapOverridesProxy = keymapProxy();
+    },
+  });
+
   // Per-viewer options (VS8 batch 1) as accessors over view.prefs: the old names keep working, writes draw.
   const prefOpt = (name, field) =>
     Object.defineProperty(window, name, {

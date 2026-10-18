@@ -13101,6 +13101,27 @@
       results.push({ name: "info/tech state (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the app's own facts are data.app (VS8 batch 2): key overrides, bindings, developer settings, build info, the Develop clipboard, presets ---
+    try {
+      const was = JSON.parse(JSON.stringify(SL.getState().data.app));
+      try {
+        devModeOn = true; buildInfo = { branch: "wt/x", hash: "abc" }; settingsClipboard = { path: "E:/a.cr3", name: "a", groups: ["light"], values: { exposure: 1 } };
+        presetList = [{ name: "Warm" }]; devSettings = { dev_mode: true }; devServer = { port: 1 }; registryBindings = [{ command: "undo", keys: ["ctrl+z"] }];
+        const a = SL.getState().data.app;
+        ok("developer mode, build info, the clipboard, presets, dev settings and bindings are data.app", a.devModeOn === true && a.buildInfo.hash === "abc" && a.settingsClipboard.values.exposure === 1 && a.presetList[0].name === "Warm" && a.devSettings.dev_mode === true && a.devServer.port === 1 && a.registryBindings[0].command === "undo" && presetList.length === 1 && settingsClipboard === a.settingsClipboard);
+        keymapOverrides = { undo: ["z"] };
+        keymapOverrides.redo = ["y"];
+        ok("a key override is written one action at a time into the store, the others kept", JSON.stringify(SL.getState().data.app.keymapOverrides) === JSON.stringify({ undo: ["z"], redo: ["y"] }) && Object.keys(keymapOverrides).join() === "undo,redo");
+        const held = keymapOverrides;
+        keymapOverrides = {};
+        ok("...and an assignment gives another object", keymapOverrides !== held && Object.keys(keymapOverrides).length === 0);
+      } finally {
+        SL.dispatch({ type: "fact/app.set", path: [], value: was });
+      }
+    } catch (e) {
+      results.push({ name: "app facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the per-viewer options are view.prefs (VS8 batch 1): the notices dismissed, the sections collapsed, the Presets and Auto fix controls ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().view.prefs));
@@ -13316,7 +13337,7 @@
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
       const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 29; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 21; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;

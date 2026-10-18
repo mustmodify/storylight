@@ -501,9 +501,11 @@ pub(crate) mod tests {
         });
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
+        // Every frame has pixels of its own: the caches key on content (#50), so two frames of one picture would share a record.
+        let seed = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
         let img = image::RgbImage::from_fn(1200, 800, |x, y| {
             let check = if (x / 40 + y / 40) % 2 == 0 { 200 } else { 40 };
-            image::Rgb([check, (x % 256) as u8, (y % 256) as u8])
+            image::Rgb([check, ((x + seed) % 256) as u8, ((y + seed / 7) % 256) as u8])
         });
         let p = dir.join(format!("{name}.jpg"));
         img.save(&p).unwrap();
