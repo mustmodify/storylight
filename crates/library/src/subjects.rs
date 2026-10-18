@@ -578,9 +578,76 @@ pub(crate) struct Detectors {
     pub set: ModelSet,
     want: Provider,
     threads: usize,
+    pool: Pool<Pair>,
+}
+
+/// A small pool of things lent out one at a time: up to `max`, each opened the first time every existing one is busy.
+/// Generic so the waiting can be tested without models.
+struct Pool<P> {
     max: usize,
-    free: Mutex<(Vec<Pair>, usize)>,
+    /// The free ones, and how many exist (free or lent).
+    free: Mutex<(Vec<P>, usize)>,
     returned: Condvar,
+}
+
+impl<P> Pool<P> {
+    fn new(max: usize, first: P) -> Pool<P> {
+        Pool { max: max.max(1), free: Mutex::new((vec![first], 1)), returned: Condvar::new() }
+    }
+
+    /// Run `f` with one, waiting for one if all `max` are busy; `open` makes a new one. `NoPair` when none can be had (nothing exists
+    /// and opening failed), or when `f` panics: that one is dropped rather than lent out again, and its slot freed, so a later caller
+    /// opens a fresh one instead of waiting for it forever.
+    fn lend<T>(&self, open: impl Fn() -> Result<P, String>, f: impl FnOnce(&mut P) -> T) -> Lent<T> {
+        // An open that failed once is not tried again by this caller: it takes a free one, waits for a lent one, or gives up.
+        let mut open_failed = false;
+        let mut item = {
+            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(p) = g.0.pop() {
+                    break p;
+                }
+                if g.1 < self.max && !open_failed {
+                    g.1 += 1;
+                    drop(g);
+                    match open() {
+                        Ok(p) => break p,
+                        Err(_) => {
+                            open_failed = true;
+                            g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+                            g.1 -= 1;
+                            // The ones waiting must look again: with none left to come back, they would wait for ever.
+                            self.returned.notify_all();
+                            // Back to the top, not to waiting: one may have come back while this was opening.
+                            continue;
+                        }
+                    }
+                }
+                if g.1 == 0 {
+                    return Lent::NoPair;
+                }
+                g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut item)));
+        {
+            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            if out.is_ok() {
+                g.0.push(item);
+            } else {
+                g.1 -= 1;
+            }
+        }
+        self.returned.notify_all();
+        match out {
+            Ok(v) => Lent::Done(v),
+            Err(_) => Lent::Panicked,
+        }
+    }
+
+    fn opened(&self) -> usize {
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
 }
 
 fn sha256_prefix(p: &Path) -> Result<String, String> {
@@ -617,9 +684,7 @@ impl Detectors {
             set,
             want,
             threads,
-            max: max.max(1),
-            free: Mutex::new((vec![first], 1)),
-            returned: Condvar::new(),
+            pool: Pool::new(max, first),
         })
     }
 
@@ -649,57 +714,14 @@ impl Detectors {
         Ok(Pair { face, person, eyes })
     }
 
-    /// Run `f` with a pair of sessions, waiting for one if all `max` are busy.
-    /// None when no pair can be opened, or when `f` panics: that pair is
-    /// dropped rather than lent out again, and its slot freed, so a later
-    /// caller opens a fresh one instead of waiting for it forever.
+    /// Run `f` with a pair of sessions, waiting for one if all are busy ([`Pool::lend`]).
     fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Lent<T> {
-        let mut pair = {
-            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(p) = g.0.pop() {
-                    break p;
-                }
-                if g.1 < self.max {
-                    g.1 += 1;
-                    drop(g);
-                    match Self::open_pair(&self.set, self.want, self.threads) {
-                        Ok(p) => break p,
-                        Err(_) => {
-                            let mut g2 = self.free.lock().unwrap_or_else(|e| e.into_inner());
-                            g2.1 -= 1;
-                            g = g2;
-                            // Fall through to waiting for one of the open pairs.
-                            if g.1 == 0 {
-                                return Lent::NoPair;
-                            }
-                            g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
-                            continue;
-                        }
-                    }
-                }
-                g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
-            }
-        };
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut pair)));
-        {
-            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
-            if out.is_ok() {
-                g.0.push(pair);
-            } else {
-                g.1 -= 1;
-            }
-        }
-        self.returned.notify_one();
-        match out {
-            Ok(v) => Lent::Done(v),
-            Err(_) => Lent::Panicked,
-        }
+        self.pool.lend(|| Self::open_pair(&self.set, self.want, self.threads), f)
     }
 
     /// How many session pairs are open (for the probe).
     fn opened(&self) -> usize {
-        self.free.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.pool.opened()
     }
 }
 
@@ -1204,6 +1226,94 @@ pub fn object_tags_of(s: &Subjects) -> Vec<String> {
         add(&o.class);
     }
     t
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    fn pool() -> Arc<Pool<u32>> {
+        Arc::new(Pool::new(2, 1))
+    }
+    fn done<T>(l: &Lent<T>) -> bool {
+        matches!(l, Lent::Done(_))
+    }
+
+    /// QLT-42: a caller whose reopen fails after another's run panicked must not leave the others waiting. Two callers wait for a pair
+    /// that is lent out; its run panics (the slot is freed, nothing exists any more); each waiter tries to open, fails, and gives up.
+    #[test]
+    fn waiters_all_give_up_when_the_only_pair_panics_and_a_reopen_fails() {
+        let p = pool();
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let holder = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                p.lend(|| Err("no".to_string()), |_| {
+                    held_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    panic!("the run blew up");
+                })
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The pair is lent and the pool may open one more: make that open slow and failing so both waiters pile up first.
+        let (res_tx, res_rx) = mpsc::channel();
+        for _ in 0..2 {
+            let (p, tx) = (p.clone(), res_tx.clone());
+            std::thread::spawn(move || {
+                let r = p.lend(|| { std::thread::sleep(Duration::from_millis(150)); Err("no".to_string()) }, |_| ());
+                tx.send(matches!(r, Lent::NoPair)).unwrap();
+            });
+        }
+        std::thread::sleep(Duration::from_millis(400)); // both have tried (and failed) to open a second pair, and wait for the first
+        go_tx.send(()).unwrap();
+        assert!(matches!(holder.join().unwrap(), Lent::Panicked));
+        for _ in 0..2 {
+            assert_eq!(res_rx.recv_timeout(Duration::from_secs(5)).expect("a waiter was left waiting for ever"), true, "and each is told there is no pair");
+        }
+        assert_eq!(p.opened(), 0);
+    }
+
+    /// QLT-43: a pair that comes back while another caller is opening a second one (which fails) is taken, not waited past.
+    #[test]
+    fn a_pair_returned_during_a_failing_open_is_used() {
+        let p = pool();
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let holder = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                p.lend(|| Err("no".to_string()), |_| {
+                    held_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                })
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (res_tx, res_rx) = mpsc::channel();
+        {
+            let (p, tx) = (p.clone(), res_tx);
+            std::thread::spawn(move || {
+                // slow and failing: the holder gives its pair back while this is still opening
+                let r = p.lend(|| { std::thread::sleep(Duration::from_millis(300)); Err("no".to_string()) }, |v| *v);
+                tx.send(done(&r)).unwrap();
+            });
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        go_tx.send(()).unwrap();
+        assert!(done(&holder.join().unwrap()));
+        assert_eq!(res_rx.recv_timeout(Duration::from_secs(5)).expect("the caller waited past a free pair"), true);
+    }
+
+    #[test]
+    fn a_pair_is_opened_only_when_all_are_busy_and_counted() {
+        let p = pool();
+        assert!(done(&p.lend(|| Err("must not open".to_string()), |_| ())), "a free one is used first");
+        assert_eq!(p.opened(), 1);
+    }
 }
 
 #[cfg(test)]
