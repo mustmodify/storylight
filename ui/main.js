@@ -833,7 +833,6 @@ function sampleAcross(shots, k) {
 let devices = [];
 let device = null;
 let groups = [];
-let settings = null;
 let expanded = new Set();
 let selected = new Set();
 // ------------------------------------------------------------------ devices
@@ -1598,7 +1597,7 @@ function deleteSummary(r) {
 }
 
 async function loadSettings() {
-  settings = await invoke("ingest_settings");
+  SL.dispatch({ type: "fact/settings.loaded", settings: await invoke("ingest_settings") });
   applyBorderSettings();
 }
 
@@ -1650,20 +1649,27 @@ document.querySelectorAll("#settings-nav button").forEach((b) => {
 });
 
 /// The section last shown, kept in browser storage (a per-viewer choice); Import the first time.
-let settingsSection = "import";
 try {
   const saved = localStorage.getItem("settingsSection");
-  if (SETTINGS_SECTIONS.includes(saved)) settingsSection = saved;
+  if (SETTINGS_SECTIONS.includes(saved)) SL.dispatch({ type: "settings.section.set", section: saved });
 } catch (e) {}
 
-function showSettingsSection(name) {
-  if (!SETTINGS_SECTIONS.includes(name)) return;
-  settingsSection = name;
-  try { localStorage.setItem("settingsSection", name); } catch (e) {}
+/// The Settings tab shows the section the store names: the panes and the nav follow it.
+function paintSettingsSection() {
+  const name = SL.getState().view.settings.section;
   document.querySelectorAll(".settings-pane").forEach((p) => (p.hidden = p.dataset.section !== name));
   document.querySelectorAll("#settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.section === name));
 }
-showSettingsSection(settingsSection);
+SL.render((next, prev) => {
+  if (next.view.settings !== prev.view.settings) paintSettingsSection();
+});
+
+function showSettingsSection(name) {
+  if (!SETTINGS_SECTIONS.includes(name)) return;
+  SL.dispatch({ type: "settings.section.set", section: name });
+  try { localStorage.setItem("settingsSection", name); } catch (e) {}
+}
+paintSettingsSection();
 
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
@@ -1947,7 +1953,7 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    settings = next;
+    SL.dispatch({ type: "fact/settings.loaded", settings: next });
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
@@ -2141,7 +2147,7 @@ async function chooseExportFolder() {
     try { await window.__TAURI__.dialog.message(`The export folder was not saved: ${(e && e.message) || e}`, { title: "Export", kind: "error" }); } catch (_) {}
     return null;
   }
-  settings = next;
+  SL.dispatch({ type: "fact/settings.loaded", settings: next });
   return dest;
 }
 

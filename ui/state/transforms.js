@@ -34,6 +34,7 @@
       },
       develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      settings: { section: "import" }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -46,6 +47,7 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
       home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
     },
   });
@@ -186,6 +188,8 @@
     return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
   });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
+  def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));
+  def("settings.section.set", (v, d, { section }) => same(with_(v, { settings: with_(v.settings, { section }) }), d));
   def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null }) })));
   def("fact/home.counts.loaded", (v, d, { rows }) => same(v, with_(d, { home: with_(d.home, { counts: rows || [] }) })));
   def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
