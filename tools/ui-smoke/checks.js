@@ -12556,6 +12556,35 @@
       }
     });
 
+    // --- the view options are in the store (VS4): size, filter, sort, justified rows, and which header menu is open ---
+    section("the view options are in the store", () => {
+      const lib = () => SL.getState().view.library;
+      const was = { size: loupeSize, filter: flagFilter, sortC: sortKeys.collection, sortS: sortKeys.stack, just: drawerJustified };
+      try {
+        loupeSize = "l";
+        flagFilter = "keep";
+        sortKeys.collection = "name";
+        drawerJustified = true;
+        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "keep" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "keep" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
+        ok("sortKeys reads and spreads like the object it replaced", JSON.stringify({ ...sortKeys }) === JSON.stringify(lib().sort) && "stack" in sortKeys);
+        // a header menu: its button opens the card and puts its id in the store; closing clears it
+        const head = document.createElement("div");
+        head.innerHTML = headerMenuHtml("sort", "Sort", "sort", "x");
+        document.body.appendChild(head);
+        try {
+          wireHeaderMenus(head);
+          head.querySelector(".hbtn").click();
+          ok("opening a header menu puts its id in the store, and headerMenuOpen() asks the store", lib().menu === "sort" && headerMenuOpen(), String(lib().menu));
+          closeHeaderMenus();
+          ok("closing it clears the store's menu", lib().menu === null && !headerMenuOpen() && head.querySelector(".hcard").hidden);
+        } finally {
+          head.remove();
+        }
+      } finally {
+        loupeSize = was.size; flagFilter = was.filter; sortKeys.collection = was.sortC; sortKeys.stack = was.sortS; drawerJustified = was.just;
+      }
+    });
+
     // --- the level is view.library.level (VS3): 1 the grid, 2 a stack open, 3 preview-view over it ---
     section("the level is view.library.level", () => {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, screen: SL.getState().view.screen };
