@@ -55,8 +55,7 @@ function windowTitleFor(parts, devMode, info) {
 
 // loose: the title last set, to skip a repeat write
 let lastWindowTitle = "";
-// loose-state: the window title's parts: derived from the screen and the open things, VS8
-let titleParts = [];
+// (titleParts, the window title's parts, is view.titleParts)
 // (devModeOn, set by applyDevMode in ui/devboard.js, is data.app.devModeOn)
 function setWindowTitle(...parts) {
   titleParts = parts.filter(Boolean);
