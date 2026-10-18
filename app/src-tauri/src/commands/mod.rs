@@ -1080,12 +1080,25 @@ mod tests {
             }
         }
         assert!(sent.len() >= 10, "the scan found the UI's requests: {sent:?}");
-        // A request is a command, one of the UI's own writes (`ui_writes`), or the grouping owner's (`grouping.ensure`, #168: not a
-        // user action with history, received off the lane).
-        let orphans: Vec<_> = sent
-            .iter()
-            .filter(|(_, t)| find(t).is_none() && !crate::ui_writes::TOPICS.contains(&t.as_str()) && t != crate::grouping::ENSURE)
-            .collect();
+        // A request is a command, or the topic of a receiver outside the registry: the `pub const NAME: &str = "a.b";` of a file
+        // directly under src/ that registers one (ui_writes.rs, grouping.rs), the same rule tools/ui-smoke/build.js applies, so a
+        // new such module needs no edit here and the two checks cannot disagree (#168).
+        let mut elsewhere: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().map_or(false, |e| e == "rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                if text.contains(".receive(") || text.contains("receive_lane(") {
+                    for line in text.lines().filter(|l| l.starts_with("pub const ") && l.contains(": &str = \"")) {
+                        let topic = line.split('"').nth(1).unwrap_or("");
+                        if topic.contains('.') && topic.chars().all(|c| c.is_ascii_lowercase() || c == '.') {
+                            elsewhere.push(topic.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let orphans: Vec<_> = sent.iter().filter(|(_, t)| find(t).is_none() && !elsewhere.contains(t)).collect();
         assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
