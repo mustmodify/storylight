@@ -5189,9 +5189,9 @@
     host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
     const names = ["a", "b"];
     const g = { key: "kg", frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
-    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+    host.innerHTML = `<div class="stack-loupe"><div class="loupe-scroll"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
       .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
-      .join("")}</div></div></div>`;
+      .join("")}</div></div></div></div>`;
     document.body.appendChild(host);
     const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 11, bubbles: true });
     try {
@@ -5229,9 +5229,9 @@
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
     const g = { key: "kg", frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
-    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+    host.innerHTML = `<div class="stack-loupe"><div class="loupe-scroll"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
       .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
-      .join("")}</div></div></div>`;
+      .join("")}</div></div></div></div>`;
     document.body.appendChild(host);
     const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 12, bubbles: true });
     try {
@@ -5248,9 +5248,9 @@
       a.dispatchEvent(pe("pointerdown", r.left + 10, y));
       a.dispatchEvent(pe("pointermove", x, y));
       reorderOpenDrawer();
-      ok("the repaint waits while the frame is being dragged", host.querySelector(".frame-panel") === panel);
+      ok("the repaint waits while the frame is being dragged", !host.querySelector(".photo-num"));
       a.dispatchEvent(pe("pointerup", x, y)); // released over the drawer: cancelled
-      ok("...and is done once it is released", host.querySelector(".frame-panel") !== panel && !document.querySelector(".frame-ghost"));
+      ok("...and is done once it is released", !!host.querySelector(".photo-num") && !document.querySelector(".frame-ghost"));
     } finally {
       document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
       host.remove();
@@ -13327,6 +13327,72 @@
       }
     } catch (e) {
       results.push({ name: "info quality (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the drawer's frame panel as a lit template (VS5): the same markup as framePanel, and its figures are kept across a re-sort ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      if (!lit) skip("the drawer template", "lit did not load");
+      else {
+        const canon = (n) => {
+          if (n.nodeType === 8) return "";
+          if (n.nodeType === 3) return n.textContent.replace(/\s+/g, " ").trim();
+          const attrs = [...n.attributes].map((a) => `${a.name}=${a.value}`).sort().join(" ");
+          const kids = [];
+          for (const k of n.childNodes) {
+            if (k.nodeType === 8) continue;
+            if (k.nodeType === 3 && kids.length && typeof kids[kids.length - 1] === "string") kids[kids.length - 1] += k.textContent;
+            else kids.push(k.nodeType === 3 ? k.textContent : k);
+          }
+          return `<${n.tagName.toLowerCase()} ${attrs}>${kids.map((k) => (typeof k === "string" ? k.replace(/\s+/g, " ").trim() : canon(k))).filter(Boolean).join("|")}</>`;
+        };
+        const fr = (n) => ({ filename: `${n}.cr3`, path: `E:/dt/${n}.cr3`, captured: "10:00" });
+        const frames = ["a", "b", "c", "d"].map(fr);
+        frames.push({ filename: "e.dng", path: "E:/dt/e.dng", captured: "10:00" });
+        const gd = { key: "dt", uuid: "u-dt", name: null, count: 5, frames };
+        const mapWas = bracketMap, openWas = openLoupeG;
+        try {
+          bracketMap = { "e:/dt/a.cr3": { id: "x", role: "base", size: 3 }, "e:/dt/b.cr3": { id: "x", role: "wing", size: 3 }, "e:/dt/c.cr3": { id: "x", role: "wing", size: 3 } };
+          openLoupeG = gd;
+          const loupe = document.createElement("div");
+          loupe.className = "stack-loupe";
+          loupe.style.cssText = "position:fixed;left:0;top:0;width:600px;height:300px;z-index:-1";
+          loupe.innerHTML = `<div class="loupe-scroll"></div>`;
+          document.body.appendChild(loupe);
+          const str = document.createElement("div");
+          try {
+            str.innerHTML = framePanel(gd);
+            const panel = drawerRender(loupe, gd);
+            ok("the drawer template draws what framePanel does (bracket, DNG, numbers)", canon(panel) === canon(str.firstElementChild), `
+ got  ${canon(panel).slice(0, 700)}
+ want ${canon(str.firstElementChild).slice(0, 700)}`);
+            // the figures are kept across a re-sort, and a handler acts on the stack as it is NOW
+            wireFrameFigures(gd, panel);
+            const figs = () => new Map([...loupe.querySelectorAll("figure")].map((f) => [f.dataset.file, f]));
+            const before = figs();
+            const gd2 = { ...gd, frames: [frames[4], frames[3], frames[2], frames[1], frames[0]] };
+            loupeFrames = gd2.frames;
+            const panel2 = drawerRender(loupe, gd2);
+            wireFrameFigures(gd2, panel2);
+            const after = figs();
+            ok("a re-sort keeps the same panel and the same figure elements", panel2 === panel && [...before.keys()].every((k) => after.get(k) === before.get(k)));
+            ok("...in the new order, renumbered", [...loupe.querySelectorAll("figure")].map((f) => f.dataset.file).join() === "e.dng,d.cr3,c.cr3,b.cr3,a.cr3" && [...loupe.querySelectorAll("figure .photo-num text")].map((t) => t.textContent).join() === "1,2,3,4,5");
+            frameSelection = new Set(); frameAnchor = "e.dng";
+            const shiftClick = new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true });
+            const savedPV = previewViewClick;
+            try { after.get("c.cr3").dispatchEvent(shiftClick); } finally { /* nothing to restore */ }
+            ok("a handler wired before the re-sort ranges over the order NOW shown (shift-click e..c = 3 frames)", frameSelection.size === 3 && frameSelection.has("d.cr3"), [...frameSelection].join());
+            ok("a bracket's members keep their class through the re-sort", after.get("b.cr3").classList.contains("bracket-member") && !after.get("a.cr3").classList.contains("bracket-member"));
+          } finally {
+            frameSelection = new Set(); frameAnchor = null;
+            loupe.remove();
+          }
+        } finally {
+          bracketMap = mapWas; openLoupeG = openWas; openDrawerGd = null;
+        }
+      }
+    } catch (e) {
+      results.push({ name: "drawer template (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- /numbers: each photo's place in its stack, big and faded over it, taking no clicks ---

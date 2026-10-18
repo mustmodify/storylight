@@ -2429,9 +2429,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     frameAnchor = null;
     if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
 
-    const panel = loupe.querySelector(".frame-panel");
-    panel.outerHTML = framePanel(gd);
-    const newPanel = loupe.querySelector(".frame-panel");
+    const newPanel = drawerRender(loupe, gd);
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
     loupe.querySelector(".loupe-sub").textContent = loupeSubText(g);
     // the drawer is the stack that now holds these frames (a merge in the stack column can make it another stack)
@@ -2961,21 +2959,27 @@ function bracketAttrs(f) {
   if (!b) return "";
   return ` data-bracket="${esc(b.id)}"${b.role === "base" ? "" : ' class="bracket-member"'}`;
 }
-function bracketBadge(f) {
+/// What a bracket's base frame says about it (both the string badge and the template draw from this), or null for any other frame.
+function bracketBadgeInfo(f) {
   const b = bracketOf(f);
-  if (!b || b.role !== "base") return "";
+  if (!b || b.role !== "base") return null;
   const mates = bracketMates(b);
-  if (mates.length < 2) return "";
+  if (mates.length < 2) return null;
   const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
   const extra = mates.length - raws;
-  const open = expandedBrackets.has(b.id);
   // "Merge HDR..." beside the badge (ui/hdr.js): only when two or more of the bracket's frames are
   // raws that can be merged.
-  const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length;
-  const merge = mergeable >= 2
-    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(b.id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
+  const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length >= 2;
+  return { id: b.id, raws, extra, open: expandedBrackets.has(b.id), mergeable };
+}
+function bracketBadge(f) {
+  const info = bracketBadgeInfo(f);
+  if (!info) return "";
+  const { id, raws, extra, open, mergeable } = info;
+  const merge = mergeable
+    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
     : "";
-  return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(b.id)}"
+  return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(id)}"
             title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>${merge}`;
 }
 
@@ -3003,6 +3007,31 @@ SL.render((next, prev) => {
 try {
   if (localStorage.getItem("numbers") === "1") SL.dispatch({ type: "library.numbers.set", on: true });
 } catch (e) {}
+
+/// The drawer's frame panel, drawn by lit into the drawer's scroll area (view-state step VS5): one figure per frame, kept by file name, so a
+/// re-sort moves figures and a flag, a rank or a filter changes the ones that differ; their handlers, pictures and winnow state stay.
+/// Returns the panel. Without lit the markup of framePanel is used.
+function drawerRender(loupe, gd) {
+  const scroll = loupe.querySelector(".loupe-scroll");
+  const lit = window.lit;
+  if (!lit) {
+    scroll.innerHTML = framePanel(gd);
+  } else {
+    lit.render(framePanelT(gd), scroll);
+    markBracketMembers(scroll, gd);
+  }
+  return scroll.querySelector(".frame-panel");
+}
+
+/// A bracket's other frames carry a class (the tile is dimmed): set here, not in the template, because code adds classes to a figure
+/// (selected, focus, pick, reject) and a lit class binding would take them away the next time it changed.
+function markBracketMembers(root, gd) {
+  const by = new Map(gd.frames.map((f) => [f.filename, f]));
+  root.querySelectorAll("figure[data-file]").forEach((fig) => {
+    const b = bracketOf(by.get(fig.dataset.file) || {});
+    fig.classList.toggle("bracket-member", !!b && b.role !== "base");
+  });
+}
 
 function framePanel(g) {
   return `
@@ -3048,13 +3077,25 @@ function wireGrouping(g) {
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
 /// also moves the focus cursor), double-click to edit, right-click for actions,
 /// and drag-to-stack. Shared shape with the old inline panel so stacks etc. work.
-function wireFrameFigures(g, panel) {
-  const order = g.frames.map((f) => f.filename);
+const wiredFigures = new WeakSet();
+/// The stack the drawer shows now (its frames in the order shown): what a figure's handler acts on. The drawer's figures are lit's and are kept
+/// across a re-sort, a re-rank or a filter, so a handler reads this when it runs, not the stack it was wired with.
+let openDrawerGd = null;
+function drawerG() {
+  return openDrawerGd;
+}
+
+function wireFrameFigures(g0, panel) {
+  openDrawerGd = g0;
   panel.querySelectorAll("figure").forEach((fig) => {
+    if (wiredFigures.has(fig)) return;
+    wiredFigures.add(fig);
+    const G = () => drawerG() || g0;
     const file = fig.dataset.file;
 
     fig.addEventListener("click", (ev) => {
       ev.preventDefault();
+      const order = G().frames.map((f) => f.filename);
       let plain = false;
       if (ev.shiftKey && frameAnchor) {
         // Range from the anchor to here, in displayed order.
@@ -3077,7 +3118,7 @@ function wireFrameFigures(g, panel) {
       noteStackFocus();
       paintFrameSelection(panel);
       // A plain click shows the photo in preview-view (#612); shift and ctrl only select.
-      if (plain) previewViewClick(fig.dataset.path, g);
+      if (plain) previewViewClick(fig.dataset.path, G());
     });
 
     // A double click opens full-view on the frame (#605); a middle click goes straight to
@@ -3085,7 +3126,7 @@ function wireFrameFigures(g, panel) {
     fig.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
       previewViewCancelOpen(); // the first click's pending open: this is full-view's
-      fullViewOpen(fig.dataset.path, g);
+      fullViewOpen(fig.dataset.path, G());
     });
     fig.addEventListener("mousedown", (ev) => {
       if (ev.button === 1) ev.preventDefault();
@@ -3093,30 +3134,30 @@ function wireFrameFigures(g, panel) {
     fig.addEventListener("auxclick", (ev) => {
       if (ev.button !== 1) return;
       ev.preventDefault();
-      openInDevelop(fig.dataset.path, g);
+      openInDevelop(fig.dataset.path, G());
     });
 
-    const tog = fig.querySelector("[data-bracket-toggle]");
-    if (tog) {
-      tog.addEventListener("click", (ev) => {
+    // The bracket's badges are lit's and come and go with the bracket: one handler on the figure finds them when it is clicked.
+    fig.addEventListener("click", (ev) => {
+      const tog = ev.target.closest && ev.target.closest("[data-bracket-toggle]");
+      if (tog && fig.contains(tog)) {
         ev.stopPropagation();
         const id = tog.dataset.bracketToggle;
         if (expandedBrackets.has(id)) expandedBrackets.delete(id);
         else expandedBrackets.add(id);
         reorderOpenDrawer();
-      });
-      tog.addEventListener("dblclick", (ev) => ev.stopPropagation());
-      tog.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-    }
-
-    const mergeBtn = fig.querySelector("[data-merge-open]");
-    if (mergeBtn) {
-      mergeBtn.addEventListener("click", (ev) => {
+        return;
+      }
+      const mergeBtn = ev.target.closest && ev.target.closest("[data-merge-open]");
+      if (mergeBtn && fig.contains(mergeBtn)) {
         ev.stopPropagation();
         hdrOpen(mergeBtn.dataset.mergeOpen);
-      });
-      mergeBtn.addEventListener("dblclick", (ev) => ev.stopPropagation());
-      mergeBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      }
+    }, true);
+    for (const type of ["dblclick", "pointerdown"]) {
+      fig.addEventListener(type, (ev) => {
+        if (ev.target.closest && ev.target.closest("[data-bracket-toggle], [data-merge-open]")) ev.stopPropagation();
+      }, true);
     }
 
     fig.addEventListener("contextmenu", (ev) => {
@@ -3128,10 +3169,10 @@ function wireFrameFigures(g, panel) {
         focusFile = file;
         paintFrameSelection(panel);
       }
-      showFrameMenu(ev.clientX, ev.clientY, g);
+      showFrameMenu(ev.clientX, ev.clientY, G());
     });
 
-    wireFrameDrag(fig, g, panel);
+    wireFrameDrag(fig, g0, panel);
   });
 
   paintFrameSelection(panel);
@@ -3258,6 +3299,7 @@ function removeLoupe(keepColumn) {
   if (!keepColumn) leaveStackColumn();
   openGrouping = null;
   openLoupeG = null;
+  openDrawerGd = null;
   focusFile = null;
   loupeFrames = [];
   publishOpenStack(null);
@@ -3892,8 +3934,7 @@ function reorderOpenDrawer() {
   const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
   const scrollEl = loupe.querySelector(".loupe-scroll");
   const st = scrollEl ? scrollEl.scrollTop : 0;
-  panel.outerHTML = framePanel(gd);
-  const newPanel = loupe.querySelector(".frame-panel");
+  const newPanel = drawerRender(loupe, gd);
   loupeFrames = gd.frames;
   wireFrameFigures(gd, newPanel);
   probeDrawerAspects(newPanel);
@@ -4177,11 +4218,12 @@ function expandStack(g0, stackEl, keep) {
         </span>
       </div>
     </header>
-    <div class="loupe-scroll">${framePanel(gd)}</div>
+    <div class="loupe-scroll"></div>
     <footer class="loupe-foot" hidden><span class="winnow-nav" hidden></span></footer>
     <div class="wv-counts" hidden></div>
     <div class="wv-top" hidden></div>`;
   document.getElementById("view-library").appendChild(loupe);
+  drawerRender(loupe, gd);
   winnowMount(loupe, g);
   if (keep && !keep.instant) {
     // the new photos start faded out; they fade in once the first screenful of tiles has loaded
@@ -5080,7 +5122,8 @@ function settleDrawerRepaint() {
   reorderOpenDrawer();
 }
 
-function wireFrameDrag(fig, g, panel) {
+function wireFrameDrag(fig, g0, panel) {
+  const gNow = () => drawerG() || g0; // the drawer's stack as it is when the handler runs: its figures are kept across a re-sort
   let st = null;
   fig.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -5142,7 +5185,7 @@ function wireFrameDrag(fig, g, panel) {
     const destCard = s.target && s.target.closest(".grouping");
     const destKey = destCard?.dataset.key;
     const dest = groupingOfCard(destCard);
-    const movingWithinDrawer = s.target && (!dest || dest.key !== g.key);
+    const movingWithinDrawer = s.target && (!dest || dest.key !== gNow().key);
     let movedRects = null;
     let targetRect = null;
     if (movingWithinDrawer) {
@@ -5170,11 +5213,11 @@ function wireFrameDrag(fig, g, panel) {
           alert("That stack changed while you were dragging; nothing was moved. Try the drop again.");
           return;
         }
-        if (dest.key !== g.key) {
+        if (dest.key !== gNow().key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
           const r = await stackRequest({ path, uuid: dest.uuid || null, images: union });
           if (!adoptStacks(path, r)) return; // the user moved on: not painted into the collection now open
-          const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
+          const remainingFilenames = gNow().frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
           refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
           return;
         }
