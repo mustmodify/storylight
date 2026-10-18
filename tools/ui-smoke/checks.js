@@ -12,7 +12,19 @@
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
   // cries wolf until people stop reading the output.
-  const skip = (name, why) => results.push({ name, pass: true, skipped: true, detail: why });
+  //
+  // A skip is declared (#775): `SKIPS` names every check that may skip, so a skip appears only where someone decided it would. The
+  // set a run skips was moving with the machine's timing (a check that waits for a frame passed in one run and skipped in the next, and
+  // the total moved by a few), and a check that silently stopped running read as green. An undeclared skip is a FAILURE.
+  const SKIPS = new Set(["/numbers shows the numbers", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
+  const skip = (name, why) => results.push(SKIPS.has(name) ? { name, pass: true, skipped: true, detail: why } : { name, pass: false, detail: "an undeclared skip (#775: add it to SKIPS if it is deliberate): " + why });
+  // Does this run draw real animation frames? Only the real-frame run (realframe-run.js) says so. The normal run is in virtual time,
+  // where frames come or not depending on timing, so a check that needs one skipped in some runs and passed in others: now it skips
+  // there ALWAYS and runs in the real-frame run, where a skip counts as a failure.
+  const realFrames = !!window.__SL_REAL_FRAMES;
+  const drawnFrames = () => (realFrames
+    ? Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), new Promise((r) => setTimeout(() => r(false), 1000))])
+    : Promise.resolve(false));
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
   // The flags live in the store now (SL), and flagMap is a view over it; a check that wants the whole set replaced says so.
   const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} }, { silent: true });
@@ -5643,7 +5655,7 @@
         const before = window.__SL_RAF;
         await wait(120);
         const animating = window.__SL_RAF - before;
-        if (animating === 0) {
+        if (animating === 0 || !realFrames) {
           // requestAnimationFrame does not fire in a background tab, so zero
           // frames means "cannot observe", not "broken". Asserting either way
           // here would make this check depend on whether the window happened to
@@ -8130,7 +8142,7 @@
         ok("...and the tile is still the Import tile (data-t)", document.querySelector(".home-import").dataset.t === "import");
         // Home is drawn from the store: a fact is all it takes (no renderHome() call), and the counts decide the tile sizes
         SL.dispatch({ type: "fact/home.loaded", home: { ...base, unfinished_imports: 2 } });
-        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        const framed = await drawnFrames();
         if (!framed) skip("a home fact draws Home", "no frames were drawn: the page is probably not visible");
         else ok("a fact/home.loaded alone draws Home (no direct call)", /2 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
         SL.dispatch({ type: "fact/home.counts.loaded", rows: [["E:/hc/a", 3], ["E:/hc/b", 300]] });
@@ -9639,7 +9651,7 @@
           const drawer = { right: dl.getBoundingClientRect().right - new DOMMatrixReadOnly(getComputedStyle(dl).transform).m41 }; // where it ends (a drawer still sliding in is painted a width to the right)
           return { ok: Math.abs(pane.left - drawer.right) <= 1 && photo.left >= pane.left - 1 && photo.right <= pane.right + 1 && photo.top >= pane.top - 1 && photo.bottom <= pane.bottom + 1 && photo.width > 0, pane: [pane.left, pane.right], photo: [photo.left, photo.right], drawerRight: drawer.right };
         };
-        const framed2 = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        const framed2 = await drawnFrames();
         if (!framed2) skip("after Back the picture is inside the pane", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
         else {
           await wait(900); // the drawer's slide-in and its layout settle
@@ -11647,7 +11659,7 @@
         !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
       const rep = mine.find((c) => c.cmd === "timing_report");
       const evs = rep ? rep.args.report.log_events.map((e) => e.log_event) : [];
-      if (!rep) {
+      if (!realFrames || !rep) {
         // Same rule as the splash check: the frames the report waits for did not come in time (none at all, or too few),
         // so "painted" cannot be observed. Timing alone is never a failure (#680).
         skip("a flag press records ui_paint after ui_sync", `no timing report after ${window.__SL_RAF - raf0} frame(s) in 2 s: the page is probably not visible or the machine is busy (rAF is paused in a background tab).`);
@@ -11684,7 +11696,7 @@
         const reportOf = () => window.__SL_CALLS.slice(tn4).find((c) => c.cmd === "timing_report" && c.args.report.id === late.id);
         for (let i = 0; i < 100 && !reportOf(); i++) await new Promise((r) => setTimeout(r, 20));
         const lrep = reportOf();
-        if (!lrep) {
+        if (!realFrames || !lrep) {
           skip("the late key press's report carries input_handling", "no timing report in time: frames did not fire (see the splash check)");
         } else {
           const ih = lrep.args.report.log_events.find((e) => e.log_event === "input_handling");
@@ -12905,7 +12917,7 @@
         ok("the settings in force are data.settings (and `settings` reads them)", SL.getState().data.settings.gap_secs === 77 && settings.gap_secs === 77);
         const other = SETTINGS_SECTIONS.find((n) => n !== wasSection);
         SL.dispatch({ type: "settings.section.set", section: other });
-        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        const framed = await drawnFrames();
         if (!framed) skip("the section follows the store", "no frames were drawn: the page is probably not visible");
         else {
           const shown = [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
@@ -13332,7 +13344,7 @@
         ok("a stack that grew is the SAME element (re-keyed in place, identified by its frames), with the count updated", second[0] === first[0] && second[0].dataset.key === "d1x" && /3/.test(second[0].querySelector(".stack .count")?.textContent || second[0].textContent), `${keys()} ${second[0].querySelector(".stack .count")?.textContent}`);
         ok("the untouched stack is the same element", second.includes(first[1]));
         ok("an arrival goes where capture order puts it (between), is new and carries the arriving class for a frame", keys() === "d1x,d2,d3" && !first.includes(second[1]) && second[1].classList.contains("arriving"), `${keys()} ${second[1].className}`);
-        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        const framed = await drawnFrames();
         if (!framed) skip("the arriving class is gone a frame later", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
         else ok("...and the class is gone a frame later (it has faded in)", !cards()[1].classList.contains("arriving"), cards()[1].className);
         // a flag pressed on a draft stack MID-SCAN works: the streaming code's grid paints it (the in-place version), and the card stays the same element
@@ -13549,7 +13561,7 @@
         ok("the palette has the word /numbers", PALETTE_WORDS.some((w) => w.view === "numbers" && w.words.includes("numbers")));
         const was = SL.getState().view.library.numbers;
         SL.dispatch({ type: "library.numbers.set", on: true });
-        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        const framed = await drawnFrames();
         if (!framed) skip("/numbers shows the numbers", "no frames were drawn: the page is probably not visible");
         else {
           const cs = getComputedStyle(svg);
@@ -13666,7 +13678,7 @@
       store.dispatch({ type: "library.size.set", size: "m" });
       ok("three dispatches in one frame have drawn nothing yet", seen.length === 0 && out.textContent === "", JSON.stringify(seen));
       // frames do not fire in a background tab: wait up to a second for two, and say "cannot observe" if they never come
-      const frames = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+      const frames = await drawnFrames();
       if (!frames) skip("the next frame calls the renderer exactly once", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
       else ok("...and the next frame calls the renderer exactly once, with the last state, and the screen shows it", seen.length === 1 && seen[0] === "m" && out.textContent === "m", JSON.stringify(seen) + " " + out.textContent);
       out.remove();

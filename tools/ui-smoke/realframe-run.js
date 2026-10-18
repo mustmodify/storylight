@@ -55,6 +55,8 @@ let code = 1;
     // JW's window, 2194 x 1234, unless SL_WINDOW=WxH says otherwise (the checks that measure layout depend on the size)
     const win = /^(\d+)x(\d+)$/.exec(process.env.SL_WINDOW || "2194x1234");
     if (win) await call("Emulation.setDeviceMetricsOverride", { width: +win[1], height: +win[2], deviceScaleFactor: 1, mobile: false });
+    // this run draws real frames: the checks that need one run here and skip in the normal (virtual-time) run (#775)
+    await call("Page.addScriptToEvaluateOnNewDocument", { source: "window.__SL_REAL_FRAMES = true;" });
     await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
     let results = null;
     for (let i = 0; i < 600; i++) {
