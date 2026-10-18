@@ -91,7 +91,12 @@ fn read_version(conn: &Connection) -> Result<i64> {
     let raw: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
         .optional()?;
-    Ok(raw.and_then(|v| v.parse().ok()).unwrap_or(0))
+    // 0 means the row is absent. A value that is there but not a number is an error: reading it as 0 would run the whole ladder over
+    // a catalog that is already migrated, and fail at a later step (CAT-43).
+    match raw {
+        None => Ok(0),
+        Some(v) => v.trim().parse().map_err(|_| anyhow::anyhow!("the catalog's schema_version is {v:?}, not a number: the file is damaged")),
+    }
 }
 
 fn apply(tx: &Transaction, version: i64) -> Result<()> {

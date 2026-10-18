@@ -89,6 +89,21 @@ fn a_catalog_from_a_newer_build_is_refused_not_downgraded() {
     assert_eq!(version_of(&db), schema::CURRENT_VERSION + 5);
 }
 
+/// CAT-43: a schema_version that is present but not a number is a damaged file and is said so; it is not read as "no version" (0),
+/// which would run the whole ladder over a catalog that is already migrated.
+#[test]
+fn a_schema_version_that_is_not_a_number_is_refused_by_name() {
+    let db = tmpdir("badversion").join("catalog.slcat");
+    drop(Catalog::open_at(&db, None, None).unwrap());
+    Connection::open(&db).unwrap().execute("UPDATE meta SET value='twenty' WHERE key='schema_version'", []).unwrap();
+    let err = match Catalog::open_at(&db, None, None) {
+        Ok(_) => panic!("must refuse a damaged schema_version"),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(msg.contains("schema_version") && msg.contains("not a number"), "{msg}");
+}
+
 #[test]
 fn v3_converts_every_stored_path_and_keeps_the_rows() {
     let dir = tmpdir("v3");
