@@ -3104,8 +3104,11 @@ mod frame_hook_tests {
     fn three_frames(name: &str) -> String {
         let first = analysis::tests::frame(name);
         let dir = first.parent().unwrap().to_path_buf();
+        // Distinct bytes (a byte after the end of the picture): the caches key on content now (#50), and three identical files are one entry.
         for n in ["b", "c"] {
-            std::fs::copy(&first, dir.join(format!("{n}.jpg"))).unwrap();
+            let mut bytes = std::fs::read(&first).unwrap();
+            bytes.extend_from_slice(n.as_bytes());
+            std::fs::write(dir.join(format!("{n}.jpg")), bytes).unwrap();
         }
         dir.to_string_lossy().into_owned()
     }
@@ -3164,8 +3167,11 @@ mod quality_pass_tests {
     fn three_frames(name: &str) -> String {
         let first = analysis::tests::frame(name);
         let dir = first.parent().unwrap().to_path_buf();
+        // Distinct bytes (a byte after the end of the picture): the caches key on content now (#50), and three identical files are one entry.
         for n in ["b", "c"] {
-            std::fs::copy(&first, dir.join(format!("{n}.jpg"))).unwrap();
+            let mut bytes = std::fs::read(&first).unwrap();
+            bytes.extend_from_slice(n.as_bytes());
+            std::fs::write(dir.join(format!("{n}.jpg")), bytes).unwrap();
         }
         dir.to_string_lossy().into_owned()
     }
