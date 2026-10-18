@@ -17,7 +17,7 @@ Four deliberate upgrades over Adobe:
 1. **Progressive disclosure everywhere.** Every automatic behavior — auto-tone starting points, one-click HDR merge, auto-straighten, AI masks — sets visible, overridable values, never hidden state. Each panel shows its simple surface by default; advanced controls live in a drawer, in tabs, etc.; those elements remember their state for that collection / image for at least two months. Nothing is a black box.
 2. **HDR merging with real control when you open the drawer** (alignment, deghosting, per-region source selection, weighting, and output format are all user-visible knobs).
 3. **Configurability as an architectural principle** — hotkeys, menus, panels, and themes are data, not code.
-4. **AI chat as a first-class input method** — for edits ("make her less orange" resolves to a subject mask plus temperature/saturation moves, one undoable step) and for library work ("select two shots from this group focusing on her hair and eyes").
+4. **Claude as a first-class input method, from outside the app** — over Storylight's MCP server, not an in-app chat panel (JW, 2026-09-12, item 120: "no chat panel in storylight"). For edits ("make her less orange" resolves to a subject mask plus temperature/saturation moves, one undoable step) and for library work ("select two shots from this group focusing on her hair and eyes").
 
 ### In scope
 - Non-destructive raw develop (exposure → dehaze, vibrance, saturation, tone curves, white balance)
@@ -26,7 +26,7 @@ Four deliberate upgrades over Adobe:
 - HDR bracket merge (raw-domain and exposure-fusion modes)
 - Library: catalog, import, folders, collections, smart collections, ratings/flags/labels, search
 - Export pipeline with pluggable destinations (folders, Google Photos, Immich, WebDAV, custom command)
-- AI chat control of edits and culling
+- Claude control of edits and culling over MCP (no in-app chat panel)
 - Configurable hotkeys, menus, command palette
 
 ### Explicitly out of scope
@@ -77,7 +77,7 @@ You said "WinForms" — flagging first: **WinForms is the wrong native framework
 **Tauri 2**: a Rust core (catalog, raw decode, wgpu compute pipeline, exports) in-process with a WebView2-based UI (Svelte/React). Critically, the **image viewport is not rendered by the webview** — it's a native wgpu surface (child HWND / shared DXGI texture) composited into the window, with the web UI drawn around and over it.
 
 **Why this wins**
-- Web-tech UI where configurability lives (menus, hotkey editor, panels, themes, chat panel) → Option A's development speed.
+- Web-tech UI where configurability lives (menus, hotkey editor, panels, themes) → Option A's development speed.
 - It's *your* window: all keyboard shortcuts are yours, no browser chrome, no server process, single installer. WebView2 ships with Windows 11, so the installer is ~15 MB, not Electron's 150 MB.
 - The native viewport sidesteps the webview's color limitations entirely: the image is presented on a DirectX swapchain with scRGB/HDR10 output and full ICC handling → Option B's display fidelity exactly where it matters, which is the one rectangle showing the photo.
 - Rust core is in-process — no serialization boundary for the hot path.
@@ -107,7 +107,7 @@ You said "WinForms" — flagging first: **WinForms is the wrong native framework
 | Metadata | exiv2 FFI (or `nom-exif`) + XMP sidecars | **Sidecars in LR-compatible XMP** → ratings/labels interop |
 | Catalog | SQLite (rusqlite, WAL mode) | One `.slcat` file + previews cache dir |
 | AI masks | ONNX Runtime (DirectML EP) + SAM 2 / MobileSAM, sky-seg model | GPU-accelerated on any DX12 device, no CUDA required |
-| AI chat | Provider-agnostic: Claude API default, Ollama for local | Tool-use API mapped onto the command registry |
+| AI control | Claude Code (or any MCP client) over Storylight's MCP server; no in-app chat panel (JW, 2026-09-12) | One tool per command, generated from the command registry (`command_list`, `command_run`) |
 | HDR merge | Own code (see §8), OpenCV only if alignment demands it | This is the differentiator — owned end to end |
 
 ---
@@ -159,7 +159,7 @@ Each mask carries the full basic-panel adjustment set applied locally.
 - M-6.2 Mask algebra: any mask combines with add / subtract / intersect / invert — same model as LR's, but exposed as a visible expression tree, not buried menus.
 - M-6.3 Red/color overlay visualization, per-mask opacity, mask density/feather post-controls.
 - M-6.4 AI masks compute in ≤ 2 s on GPU at proxy resolution and refine at full res on demand; results cached in catalog.
-- M-6.5 Masks are named and referenceable — the AI chat (§10) can target "the subject mask" or create new ones.
+- M-6.5 Masks are named and referenceable — the assistant (§10) can target "the subject mask" or create new ones.
 
 ---
 
@@ -205,27 +205,27 @@ For the "natural look straight to SDR" path — no radiance map, no tone mapping
 
 ## 9. Configurability System
 
-The unifying design decision: **every user-triggerable action is a Command** — `{ id, title, category, args-schema, handler }` — registered in one registry. Hotkeys, menus, the command palette, *and the AI chat* are all just different front-ends binding to command IDs. Build this in week one; everything else hangs off it.
+The unifying design decision: **every user-triggerable action is a Command** — `{ id, title, category, args-schema, handler }` — registered in one registry. Hotkeys, menus, the command palette, *and the MCP tools Claude calls* are all just different front-ends binding to command IDs. **Built** (JW 2026-09-05, "love it. Let's do it"): the registry, `command_list` / `command_run` and the MCP tools generated from it are in @docs/design/commands-and-ops.md; the palette is #528.
 
-- C-9.1 `keymap.json5` (user file, hot-reloaded) over shipped defaults. **Default profile mirrors Lightroom Classic's shortcuts** (R = crop, K = brush, J = clipping, ± ratings, etc.) so muscle memory transfers; a second "clean" profile for fresh starts.
+- C-9.1 The user's keymap lives in the catalog (`keymap_get` / `keymap.set`), over shipped defaults, and is edited in Settings > Keyboard (as built; not a `keymap.json5` file). **Default profile mirrors Lightroom Classic's shortcuts** (R = crop, K = brush, J = clipping, ± ratings, etc.) so muscle memory transfers; a second "clean" profile for fresh starts. *(The Lightroom-mirroring default is an AI proposal, not a JW requirement: #446.)*
 - C-9.2 In-app hotkey editor: searchable command list, press-to-bind, conflict detection, per-module contexts (Library vs Develop bindings can differ, as in LR).
 - C-9.3 `menus.json5` defines the entire menu tree as data referencing command IDs — add, remove, reorder, nest anything. Broken references degrade gracefully with a lint warning, never a crash.
 - C-9.4 Command palette (Ctrl+K): fuzzy-search every command; shows current binding; hit Enter to run.
 - C-9.5 Panels collapsible/reorderable/hideable per module; layouts saved as named workspaces.
 - C-9.6 Theming via CSS custom properties; dark default; user themes are a CSS file drop-in.
-- C-9.7 All config lives in plain JSON5/CSS files in one directory → versionable in git, syncable, sharable.
+- C-9.7 User configuration lives in the catalog (the keymap, settings in `meta`), as built, not in JSON5 files; themes are CSS custom properties. (The original goal, files in one directory that can be versioned in git and synced, was not built.)
 
 ---
 
-## 10. AI Chat Control
+## 10. Claude Control (over MCP)
 
-- A-10.1 Chat panel (toggleable, hotkey). Provider-agnostic backend: Claude API by default; Ollama/local endpoint configurable for offline use.
-- A-10.2 The model gets tools generated from the command registry plus editing-specific tools: `get_edit_state`, `set_adjustment(s)`, `create_mask(type, target)`, `adjust_mask`, `crop`, `describe_image` (vision on the current preview so "her" resolves to the person in frame).
+- A-10.1 **No in-app chat panel** (JW, 2026-09-12, item 120: "no chat panel in storylight"). Claude drives Storylight from outside, over MCP (README, "MCP surface conventions"); the MCP client (Claude Code) is the conversation. Its writes are direct, undoable history steps, as built (`photo_flag_set`, `stack_*`, `develop_set`, ...), with no propose-then-confirm; JW did not ask for a confirm step.
+- A-10.2 The assistant gets one tool per command, generated from the command registry (`command_list`, `command_run`), plus read tools (`frame_list`, `sheet_get`, `frame_metrics_get`, `histogram_get`, ...). The original sketch of editing-specific tools (`get_edit_state`, `create_mask(type, target)`, `adjust_mask`, `describe_image`) is a wish list, not built; masks are the `masks` setting of `develop_set`.
 - A-10.3 "Make her less orange" → vision identifies subject → `create_mask(subject/person-skin)` → temperature/saturation deltas on that mask. The chat states what it did in one line.
-- A-10.4 Every chat turn's edits collapse into **one history step**, undoable with a single Ctrl+Z.
-- A-10.5 Hard boundary: the chat can only manipulate edit parameters and library metadata. It cannot delete, overwrite, or export files without an explicit confirmation dialog.
-- A-10.6 Ambiguity → the model asks, briefly, in the panel; it never guesses destructively.
-- A-10.7 **Culling assistant**: the chat operates on the current selection or stack, not just the open image — "select two shots from this group focusing on her hair and eyes." Implementation: vision passes over proxy previews of the group, plus 1:1 crops of detected faces/eyes for sharpness judgment; the model ranks against the stated criteria and **proposes** — marks its candidates in the filmstrip and says why — and picks/ratings are written only on user confirmation, as one undoable metadata step. Same mechanism covers batch requests ("prep these 40 for export").
+- A-10.4 Each write the assistant makes is its own undoable history step; a call that names several photos (`develop_set` with filenames) is one step for all of them.
+- A-10.5 Hard boundary: the tools manipulate edit parameters and library metadata; none deletes or overwrites an original. `frame_render` writes new JPEGs to a directory the caller names.
+- A-10.6 Ambiguity: the model asks in its own conversation (the MCP client); it never guesses destructively.
+- A-10.7 **Culling assistant**: the assistant operates on a selection or stack, not just the open image - "select two shots from this group focusing on her hair and eyes." As built it ranks with `stack_rank_get` and `frame_metrics_get` (sharpness, exposure, the face and eyes where detected), looks at contact sheets and crops (`sheet_get`, `crop_get`), and writes picks and rejects with `photo_flag_set`, each an undoable step (a propose-then-confirm step was the original idea and was not built). Same mechanism covers batch requests ("prep these 40 for export").
 
 ---
 
@@ -269,7 +269,7 @@ The unifying design decision: **every user-triggerable action is a Command** —
 | AI masks | SAM 2, sky-seg models, ONNX Runtime | prompting/refinement UI |
 | Catalog | SQLite | schema + watcher + query DSL |
 | UI shell | Tauri 2, Svelte (built as plain JS instead — see §3 note) | command registry, viewport seam |
-| Chat | Claude API / Ollama | tool bridge to command registry |
+| Claude control | MCP server in the app, Claude Code as the client | tool bridge to the command registry |
 
 **Also on the radar:** Ansel (the darktable fork) plus darktable and RawTherapee are the reference codebases for pipeline math. Read them freely; port algorithms deliberately (see licensing below).
 
@@ -291,8 +291,8 @@ darktable / RawTherapee / Ansel / HDRMerge are **GPLv3**. Porting their code (ev
 | 3 | **HDR merge Engine 1** + bracket detection + float DNG + HDR display/export | Better merges than LR on your own brackets |
 | 4 | Masks: brush/gradients/ranges + local adjustments | — |
 | 5 | AI masks (SAM 2) + mask algebra UI | — |
-| 6 | Command registry UX polish: hotkey editor, menu editor, palette (no command registry exists yet — only the configurable library `KEYMAP` in `ui/library.js`) | — |
-| 7 | AI chat: edit control + culling assistant | "Make her less orange" works; "pick the two sharpest of these five" works |
+| 6 | Command registry UX polish: hotkey editor (built, Settings > Keyboard), palette (#528, built), menu editor (not built). The registry exists: @docs/design/commands-and-ops.md | — |
+| 7 | Claude control over MCP: edit control + culling assistant (no in-app chat panel, JW 2026-09-12) | "Make her less orange" works; "pick the two sharpest of these five" works |
 | 8 | Destinations: Google Photos, Immich, WebDAV, command hook; Engine 2 fusion; gain-map export | LR uninstalled |
 
 Phase 0 is deliberately front-loaded with the two highest-risk items (pipeline latency, viewport seam). If either fails, fall back to Option B (Rust + Slint native UI) with the same core crates — the architecture isolates the shell precisely so this pivot is cheap.
