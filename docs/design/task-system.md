@@ -786,9 +786,15 @@ unified behind `tasks::run_job` — `docs/async.md`).
 - **The end goal this work serves is unproven** (JW, this session). The point of
   the MCP write path (§8) and the DataProduct/sheet surface is to run *a whole
   collection-processing cycle with Claude* — cull, group, grade, pick — and we
-  **have not done that once yet.** In particular, whether feeding Claude contact
-  **sheets** (`get_sheet`, `sheet.rs`) is actually a useful way for it to judge
-  a burst is an open question, not an established fact. The design should stay
+  **have not done a whole one yet.** A read-only cycle did run on 2026-08-23
+  (e3114c2, "Gertrude Award Ceremony", 285 frames; #52): contact **sheets**
+  (`sheet_get`, `sheet.rs`) turned out useful for mapping a shoot (about 20 tiles) and
+  for judging faces only at 4 to 8 tiles; the scores were weak for people (`rank_stack`
+  disagreed with the photographer in 4 of 5 stacks, #69, #450). A full write cycle (cull,
+  group, grade, pick) has not been done. Whether the read-only run satisfies the hold on
+  the scheduler (#45/#46) or the hold needs the full cycle is **undecided** (#457); until
+  it is, the scheduler stays parked. Whether sheets are the right input beyond mapping a
+  shoot is still open. The design should stay
   cheap to change until that first real cycle tells us what the workflow wants;
   treat "sheets are the right input" as a hypothesis to test, not a settled
   requirement.
