@@ -39,7 +39,28 @@ Four deliberate upgrades over Adobe:
 
 ## 2. Architecture Decision: Local Web Server vs Compiled Desktop
 
-The question asked. Three honest options, then the recommendation.
+The question asked. Three honest options, then the recommendation. (This section, §3's stack table, §2's verdict and the rest of this file were
+written as an AI's answer to JW's brief, not as a record of what he decided; the tags below say which is which.)
+
+### Who decided what (the tags, #446)
+
+Rule (Tech Lead, 2026-10-11): a line is tagged **JW** only where a source shows him saying it, with his words and a date; **accepted by JW** only
+where his words are a yes to a proposal ("ok", "yes merge", "plan and go!"); everything else is **AI-proposed, not confirmed**, with no guessing
+upward. JW can change any tag. The sources were searched in docs/, the todo store and `git log`; git authorship is no evidence (every session
+commits as JW).
+
+| Part of the SPEC | Tag | Source |
+|---|---|---|
+| §1 principle 4, §10 A-10.1: Claude drives Storylight from outside over MCP, no in-app chat panel | **JW** (2026-09-12) | "no chat panel in storylight" (item 120, todo #444) |
+| §10 and the MCP tools: what the user can do, Claude can do; tools cover culling, editing, measuring, masking | **JW** (2026-09-20) | item 174, quoted in README ("culling and editing", "and measuring", "and probably masking") |
+| §9 the command registry (every action a Command; MCP tools generated from it) | **accepted by JW** (2026-09-05) | "love it. Let's do it" (todo #526, commands-and-ops.md) |
+| §14 Licensing: Storylight stays GPLv3-or-later | **accepted by JW** (2026-08-30) | "gplv3 is fine" (DECISIONS-TO-REVIEW, "licence") |
+| §9 C-9.1 default keymap that mirrors Lightroom Classic | AI-proposed, not confirmed | no JW quote found |
+| §2 the verdict (Option C, the hybrid shell) and §3's stack table (Tauri, Svelte, wgpu, lcms2, linear Rec.2020, SQLite, ONNX/SAM 2, ...) | AI-proposed, not confirmed | built mostly as proposed, but no yes found; §3's note lists where the build differs |
+| §5 L-5.6 the 500k-image scale target | AI-proposed, not confirmed | no JW quote found |
+| §1 to §8, §11 to §13, §15, §16, everything not listed above | AI-proposed, not confirmed | no dated JW source found in docs/, the todos or git log |
+
+A line that has only the AI tag is the honest state, not a defect. When JW states or accepts one, change its row (his words, the date, the source).
 
 ### Option A — Pure web app served from a local server (UI runs in your browser)
 
