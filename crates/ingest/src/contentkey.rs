@@ -86,7 +86,6 @@ fn memo_put(path: &Path, key: &str) {
 /// again and again queues nothing it has done).
 static QUEUE: std::sync::LazyLock<std::sync::Mutex<(std::collections::VecDeque<std::path::PathBuf>, std::collections::HashSet<std::path::PathBuf>)>> =
     std::sync::LazyLock::new(Default::default);
-static QUEUE_WAKE: std::sync::Condvar = std::sync::Condvar::new();
 static DONE: std::sync::Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> = std::sync::Mutex::new(None);
 
 /// What else adopts a file's older cache entries once its key exists (the thumbnails are always adopted; the library's records
@@ -96,6 +95,13 @@ static ADOPTERS: std::sync::Mutex<Vec<Adopter>> = std::sync::Mutex::new(Vec::new
 
 pub fn register_adopter(f: impl Fn(&Path) + Send + Sync + 'static) {
     ADOPTERS.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(f));
+}
+
+/// Called when a file is queued into an empty queue: the app starts its chore (a registered task) from it.
+static ON_QUEUED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_on_queued(f: fn()) {
+    let _ = ON_QUEUED.set(f);
 }
 
 /// Ask for `path`'s key to be computed and its older cache entries adopted, later, off the foreground. Nothing happens for a file
@@ -111,9 +117,15 @@ pub fn queue(path: &Path) {
     if q.1.contains(path) {
         return;
     }
+    let was_empty = q.0.is_empty();
     q.1.insert(path.to_path_buf());
     q.0.push_back(path.to_path_buf());
-    QUEUE_WAKE.notify_one();
+    drop(q);
+    if was_empty {
+        if let Some(f) = ON_QUEUED.get() {
+            f();
+        }
+    }
 }
 
 /// How many files are waiting.
@@ -139,24 +151,6 @@ pub fn run_queue(max: Option<usize>) -> usize {
         n += 1;
     }
     n
-}
-
-/// Start the chore's thread (`on_start` runs on it first: the app lowers its priority), one file at a time with a short rest between, so a collection of thousands of
-/// files is hashed and adopted without a disk the user is waiting on being kept busy.
-pub fn spawn_worker(on_start: fn()) {
-    let _ = std::thread::Builder::new().name("content-keys".into()).spawn(move || {
-        on_start();
-        loop {
-            {
-                let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-                while q.0.is_empty() {
-                    q = QUEUE_WAKE.wait(q).unwrap_or_else(|e| e.into_inner());
-                }
-            }
-            run_queue(Some(1));
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-    });
 }
 
 /// How much of each end of the file is hashed.

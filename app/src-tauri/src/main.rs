@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod cache_keys;
 mod clipboard;
 mod commands;
 mod cutout;
@@ -2332,7 +2333,7 @@ fn main() {
                     let (cat, peeker) = (catalog.clone(), catalog.clone());
                     storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key), move |p| peeker.content_key_peek(p));
                     storylight_library::register_cache_adopters();
-                    storylight_ingest::contentkey::spawn_worker(storylight_library::lower_current_thread_priority);
+                    cache_keys::init();
                 }
                 // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
                 // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
