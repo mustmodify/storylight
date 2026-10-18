@@ -13026,7 +13026,7 @@
         groupings = [mkc("a", 3), mkc("b", 5), mkc("c", 4)];
         renderCollection();
         const changed = cards();
-        ok("a stack that changed gets a new card, the others stay", changed.get("b") !== first.get("b") && changed.get("a") === first.get("a") && changed.get("c") === first.get("c") && order() === "a,b,c");
+        ok("a stack that changed keeps its card element and shows the new count; the others stay", changed.get("b") === first.get("b") && /5/.test(changed.get("b").querySelector(".stack .count").textContent) && changed.get("a") === first.get("a") && changed.get("c") === first.get("c") && order() === "a,b,c", changed.get("b")?.querySelector(".stack .count")?.textContent);
         groupings = [mkc("c", 4), mkc("a", 3), mkc("d", 1)];
         renderCollection();
         const moved = cards();
@@ -13038,7 +13038,7 @@
         const before = cards();
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 1 })) });
         const flagged = cards();
-        ok("a flag press on one stack: the other cards are the same elements, that one is redrawn and shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") !== before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
+        ok("a flag press on one stack: every card is the same element, and that one shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") === before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
         ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
@@ -13140,13 +13140,13 @@
         scanActive = false;
         renderCollection();
         const settled = cards();
-        ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && settled.every((n) => n._html !== undefined));
+        ok("the final render draws the cards the patch will keep from here on", keys() === "d1x,d2,d3" && lb.querySelector(":scope > .groupings").__lit === true);
         renderCollection();
         ok("...and a render that changes nothing keeps all of them", cards().every((n, i) => n === settled[i]));
         // the hand-over: from here the cards are the patch's, and the next flag redraws exactly one of them
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: -1 })) });
         const afterFlag = cards();
-        ok("after the hand-over a flag redraws exactly the flagged stack's card, from its markup", afterFlag[0] === settled[0] && afterFlag[2] === settled[2] && afterFlag[1] !== settled[1] && afterFlag.every((n) => n._html !== undefined), afterFlag.map((n, i) => n === settled[i]).join());
+        ok("after the hand-over a flag changes only the flagged stack's card: all are the same elements, and that one shows the reject", afterFlag.every((n, i) => n === settled[i]) && /✕ 2|2 rejected|✕/.test(afterFlag[1].querySelector(".stack .count")?.textContent || ""), afterFlag[1]?.querySelector(".stack .count")?.textContent);
       } finally {
         lb.innerHTML = saved.html;
         openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
@@ -13170,10 +13170,10 @@
         renderCollection();
         const cardB = lb.querySelector('.grouping[data-key="b"]');
         collapseInto(cardB, lb.querySelector('.grouping[data-key="a"]'));
-        ok("a merged stack's card leaves the grid at once, and a copy (with no key) animates over the page", cardKeys() === "a" && !cardB.parentNode && document.querySelectorAll("body > .collapsing-copy").length === 1 && !document.querySelector("body > .collapsing-copy").dataset.key);
+        ok("a merged stack's card leaves the layout at once, and a copy (with no key) animates over the page", cardKeys() === "a,b" && cardB.style.display === "none" && document.querySelectorAll("body > .collapsing-copy").length === 1 && !document.querySelector("body > .collapsing-copy").dataset.key);
         groupings = [mkc("a", 3), mkc("b", 3)]; // Ctrl+Z inside the hold: the stack is back
         renderCollection();
-        ok("...the undo brings the stack back with a fresh card of its own", cardKeys() === "a,b" && lb.querySelector('.grouping[data-key="b"]') !== cardB);
+        ok("...the undo brings the stack back, on show again", cardKeys() === "a,b" && lb.querySelector('.grouping[data-key="b"]').style.display !== "none");
         await wait(STACK_HIGHLIGHT_MS + 500);
         ok("...and after the copy's timers have fired the stack is still in the grid, and the copy is gone", cardKeys() === "a,b" && document.querySelectorAll("body > .collapsing-copy").length === 0, `${cardKeys()} ${document.querySelectorAll("body > .collapsing-copy").length}`);
       } finally {
@@ -13184,6 +13184,60 @@
       }
     } catch (e) {
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the card as a lit template draws the same markup as the string builder (VS5): held to each other on stacks of every kind ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      if (!lit) skip("the card template draws the markup of the string builder", "lit did not load");
+      else {
+        const canon = (n) => {
+          if (n.nodeType === 8) return "";
+          if (n.nodeType === 3) return n.textContent.replace(/\s+/g, " ").trim();
+          const attrs = [...n.attributes].map((a) => `${a.name}=${a.value}`).sort().join(" ");
+          const kids = [];
+          for (const k of n.childNodes) {
+            if (k.nodeType === 8) continue; // lit's markers
+            if (k.nodeType === 3 && kids.length && typeof kids[kids.length - 1] === "string") kids[kids.length - 1] += k.textContent;
+            else kids.push(k.nodeType === 3 ? k.textContent : k);
+          }
+          return `<${n.tagName.toLowerCase()} ${attrs}>${kids.map((k) => (typeof k === "string" ? k.replace(/\s+/g, " ").trim() : canon(k))).filter(Boolean).join("|")}</>`;
+        };
+        const mkg = (key, names, extra) => Object.assign({ key, uuid: `u-${key}`, count: names.length, seed: 7, start: 1000, end: 1900, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/cardT/${n}.cr3`, captured: "10:00" })) }, extra || {});
+        const flagsWas = { ...flagMap };
+        try {
+          const cases = {
+            "a draft stack": mkg("d", ["a", "b", "c", "d", "e", "f"]),
+            "a named stack": mkg("n", ["g", "h", "i"], { name: "Em at the <cauldron> & more" }),
+            "a single, unflagged": mkg("s0", ["j"]),
+            "a single, picked": mkg("s1", ["k"]),
+            "a single, rejected": mkg("s2", ["l"]),
+            "a stack with picks and rejects": mkg("f", ["m", "n", "o", "p"]),
+            "a stack with hidden frames": mkg("h", ["q", "r"], { hidden: 3 }),
+          };
+          flagMap["e:/cardt/k.cr3"] = 1;
+          flagMap["e:/cardt/l.cr3"] = -1;
+          flagMap["e:/cardt/m.cr3"] = 1;
+          flagMap["e:/cardt/n.cr3"] = -1;
+          flagMap["e:/cardt/o.cr3"] = 1;
+          for (const [what, g] of Object.entries(cases)) {
+            const tpl = document.createElement("template");
+            tpl.innerHTML = groupingCardHtml(g);
+            const host = document.createElement("div");
+            lit.render(groupingCardT(g), host);
+            const want = canon(tpl.content.firstElementChild);
+            const got = canon([...host.children][0]);
+            ok(`the card template draws what the string builder does: ${what}`, got === want, `
+  got  ${got.slice(0, 600)}
+  want ${want.slice(0, 600)}`);
+          }
+        } finally {
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, flagsWas);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "card template (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- lit-html is vendored and loads (VS5): window.lit is set before anything draws with it, and `repeat` keeps a keyed list's nodes ---
