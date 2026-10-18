@@ -2480,10 +2480,11 @@ function releaseGrid(grid) {
   if (!grid || !grid.__lit) return;
   delete grid._$litPart$;
   grid.__lit = false;
+  grid.__tpl = null;
   for (const n of [...grid.childNodes]) if (n.nodeType === 8) n.remove();
 }
 
-function renderGridCards(grid, shown) {
+function renderGridCards(grid, shown, only = null) {
   const lit = window.lit;
   if (scanActive || !lit) {
     releaseGrid(grid);
@@ -2493,10 +2494,21 @@ function renderGridCards(grid, shown) {
   }
   if (!grid.__lit) {
     delete grid._$litPart$;
+    grid.__tpl = null;
     grid.replaceChildren(); // cards the streaming code made are not lit's
     grid.__lit = true;
   }
-  lit.render(lit.html`${lit.repeat(shown, (g) => g.key, groupingCardT)}`, grid);
+  // `only`: the keys whose stacks may have changed (a flag press). The other cards are given the template they were last given, the same
+  // object, which lit sees is the value it already drew: building 156 templates to find out that 155 are the same was most of a key press.
+  const made = new Map();
+  const was = grid.__tpl || new Map();
+  const card = (g) => {
+    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : groupingCardT(g);
+    made.set(g.key, t);
+    return t;
+  };
+  lit.render(lit.html`${lit.repeat(shown, (g) => g.key, card)}`, grid);
+  grid.__tpl = made;
   for (const n of grid.children) {
     if (wiredCards.has(n)) continue;
     wiredCards.add(n);
@@ -4458,7 +4470,7 @@ function paintGridFlags(onlyKeys) {
   // so it keeps the in-place version below.
   const grid = document.querySelector("#library-body > .groupings");
   if (!scanActive && grid && grid.__lit && openCollection && grid.dataset.coll === openCollection.path) {
-    renderGridCards(grid, visibleStacks(groupings, flagFilter));
+    renderGridCards(grid, visibleStacks(groupings, flagFilter), onlyKeys || null);
     paintLabels();
     paintStandins(); // covers still on the camera's picture carry the dot (#645)
     paintStale(); // and the spinner while an edited photo's new picture is drawn (#699)
