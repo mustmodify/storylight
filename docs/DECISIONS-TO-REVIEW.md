@@ -412,7 +412,8 @@ This is a queue, not a log.
   into `get_sheet` as a `crop` argument (mcp.rs + tools.json), or switch the
   source to a raw decode in `preview_crop_jpeg` (crates/ingest).
 - **Image-decoding MCP tools run one at a time across all Claude sessions**
-  (get_sheet, get_crop, rank_stack, get_frame_metrics, render_frames).
+  (sheet_get, crop_get, stack_rank_get, frame_metrics_get, frame_analysis_get, frame_render,
+  histogram_get and the eyedropper and hue reads; the list is `is_heavy` in mcp.rs).
   Catalog-only tools stay concurrent. Why: since the pipe now serves several
   sessions at once (bc8b676), two sessions decoding full-size frames together
   would crowd your machine (principle 2). Before the multi-client fix they were

@@ -28,7 +28,7 @@ let FV_DEEP_MS = 180;       // how long the view rests before the full-resolutio
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
 /// stack's own; hidden ones (a Lightroom-merged DNG, a flag the filter hides) are skipped.
 function fullViewFrames(g) {
-  const drawer = document.querySelector(".stack-loupe") && loupeFrames.length ? loupeFrames : g.frames;
+  const drawer = stackOpen() && loupeFrames.length ? loupeFrames : g.frames;
   return drawer.filter((f) => !isIgnored(f) && framePasses(f.path));
 }
 

@@ -172,7 +172,7 @@ function winnowMount(loupe, g) {
 }
 
 function winnowToggle(on = !winnowState.on) {
-  if (!document.querySelector(".stack-loupe")) return;
+  if (!stackOpen()) return;
   winnowState.on = !!on;
   document.body.classList.toggle("winnow-view", winnowState.on);
   if (!winnowState.on) winnowRelease();

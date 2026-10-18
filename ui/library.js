@@ -9,7 +9,7 @@ let openCollection = null;
 let childCollections = [];
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
-const selectedGroupings = new Set();
+const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
 let groupingParams = { gap_secs: 120, max_distance: 12 };
@@ -1049,7 +1049,7 @@ async function onStackFact(p) {
   try {
     const persisted = await invoke("library_open", { path });
     if (adoptStacks(path, persisted)) {
-      if (openLoupeG && document.querySelector(".stack-loupe")) refreshOpenDrawer();
+      if (openLoupeG && stackOpen()) refreshOpenDrawer();
       else renderCollection(true);
     }
   } catch (e) {
@@ -1151,7 +1151,7 @@ function onPhotoAdded(p) {
   groupings = groupings.concat(singles);
   groupingsCache.set(p.collection, groupings);
   const container = document.querySelector("#library-body .groupings");
-  if (!container || document.querySelector(".stack-loupe") || !onScreen("library")) {
+  if (!container || stackOpen() || !onScreen("library")) {
     pendingRegroup = true; // drawn from `groupings` when the drawer closes or the grid comes back
   } else {
     // The batch fades in one tile after another: 50 ms apart, or squeezed into a
@@ -1212,7 +1212,7 @@ async function regroupImporting(path) {
       groupingsCache.set(path, next);
       if (open()) {
         groupings = next;
-        if (document.querySelector(".stack-loupe") || !onScreen("library")) pendingRegroup = true;
+        if (stackOpen() || !onScreen("library")) pendingRegroup = true;
         else renderCollectionLive();
       }
     }
@@ -1233,7 +1233,7 @@ function finishImporting(path) {
   importingColls.delete(path);
   if (openCollection && samePath(openCollection.path, path)) {
     openCollection.count = groupings.reduce((n, g) => n + g.frames.length, 0);
-    renderCollection(!!document.querySelector(".stack-loupe"));
+    renderCollection(stackOpen());
     afterGrouping(path); // ranking and the develop-state stats, as after any scan
   }
 }
@@ -1356,10 +1356,10 @@ async function mergeStacks(keys, preferKey, keepLoupe = false) {
 /// drawer when a stack was open when the merge was asked for (the re-drawn grid closes the drawer it had). Used by a drag of
 /// one stack onto another, the frame menu's "Merge N stacks" and the merge bar.
 async function mergeAndActivate(keys, preferKey) {
-  const hadDrawer = !!openGrouping && !!document.querySelector(".stack-loupe:not(.leaving)");
+  const hadDrawer = !!openGrouping && stackOpen();
   // In the stack column (levels 2 and 3) the drawer stays where it is and takes the merged stack (the survivor, if the
   // open stack was the one dragged onto another), on the same level and the same photo (#750).
-  const inColumn = hadDrawer && document.body.classList.contains("stack-col");
+  const inColumn = hadDrawer && !!stackCol;
   const merged = await mergeStacks(keys, preferKey, inColumn);
   selectedGroupings.clear();
   if (!merged) {
@@ -1603,7 +1603,7 @@ async function enterCollection(c, focusFrame) {
       groupingsCache.set(c.path, opened);
       // A drawer already open on this collection is not rebuilt under the user's hands (#259); the same hold the
       // scan's result takes.
-      if (document.querySelector(".stack-loupe")) pendingRegroup = true;
+      if (stackOpen()) pendingRegroup = true;
       else renderCollection();
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
@@ -1659,7 +1659,7 @@ async function enterCollection(c, focusFrame) {
     scanActive = false;
     groupings = ready;
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
-    if (document.querySelector(".stack-loupe")) pendingRegroup = true;
+    if (stackOpen()) pendingRegroup = true;
     else renderCollectionLive();
     focusStack();
   } catch (e) {
@@ -1788,7 +1788,7 @@ listen("library://scan-partial", (ev) => {
   const merged = reconcileMidScan(groupings, p.groupings).sort((x, y) => (x.start || "").localeCompare(y.start || ""));
   groupings = held ? applyHeldOrder(merged, held) : merged;
   if (openCollection) groupingsCache.set(openCollection.path, groupings); // for instant re-entry
-  if (document.querySelector(".stack-loupe")) {
+  if (stackOpen()) {
     // Don't yank a loupe out from under the user mid-cull; catch up on close.
     pendingRegroup = true;
     return;
@@ -2580,7 +2580,7 @@ function renderCollection(keepLoupe = false) {
 // Selection lives within the currently open grouping's frame grid.
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
-let gridAnchor = null; // key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
+// `gridAnchor` is an accessor over view.library.selection.stackAnchor (ui/state/page.js): the key of the stack card last clicked plainly (or with Ctrl) in the collection grid, for shift-range (#717)
 
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
 /// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
@@ -2773,7 +2773,7 @@ function setSortKey(which, key) {
   if (which === "stack") {
     reorderOpenDrawer();
   } else {
-    renderCollectionLive(!!document.querySelector(".stack-loupe"));
+    renderCollectionLive(stackOpen());
   }
 }
 function drawerFrames(frames) {
@@ -3200,7 +3200,7 @@ function stackColumnPlan(viewW, l1w) {
 /// Where the stack column and the drawer start: the top of the Library view at levels 2 and 3 (no crumbs there, #729),
 /// otherwise just under the crumbs.
 function stackColumnTop() {
-  if (document.body.classList.contains("stack-col")) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
+  if (!!stackCol) return Math.max(0, Math.round(views.library.getBoundingClientRect().top));
   const crumbs = document.getElementById("library-crumbs");
   const r = crumbs && crumbs.getBoundingClientRect();
   return r ? Math.max(0, Math.round(r.bottom + 8)) : 0;
@@ -3215,6 +3215,7 @@ function setStackColumnVars(l1) {
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
   document.body.classList.toggle("sc-one-wide", plan.n === 1); // the cards are stacked: a drop beside one is above or below (#750)
+  if (stackCol) stackCol.oneWide = plan.n === 1; // asked of this, not of the class
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
   st.setProperty("--sc-pad", `${SC_PAD}px`);
@@ -3701,7 +3702,7 @@ function fitDrawerTiles(grid) {
 }
 
 window.addEventListener("resize", () => {
-  if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
+  if (stackOpen()) scheduleDrawerLayout();
 });
 
 // Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
@@ -3855,7 +3856,7 @@ window.addEventListener(
     const act = keyAction(e);
     if (act !== "nextStack" && act !== "prevStack") return;
     if (!onScreen("library")) return;
-    if (!(document.querySelector(".stack-loupe:not(.leaving)") || fullViewIsOpen())) return;
+    if (!(stackOpen() || fullViewIsOpen())) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     goToStack(act === "nextStack" ? 1 : -1);
@@ -3878,7 +3879,7 @@ function photoToCopy() {
   if (!onScreen("library")) return {};
   if (fullViewIsOpen()) return { path: fullView.frames[fullView.index].path };
   if (previewViewIsOpen()) return { path: previewView.path };
-  if (document.querySelector(".stack-loupe:not(.leaving)")) {
+  if (stackOpen()) {
     // the drawer: the one selected frame, or the cursor's when nothing is selected
     const sel = [...frameSelection];
     if (sel.length > 1) return { many: true };
@@ -4203,7 +4204,7 @@ const framePasses = (path) => framePassesFilter(flagFilter, path);
 function setFlagFilter(v) {
   flagFilter = v;
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
-  renderCollectionLive(!!document.querySelector(".stack-loupe"));
+  renderCollectionLive(stackOpen());
   reorderOpenDrawer();
   applyFlagFilter();
   slog(`flag filter: ${FILTER_LETTERS[v] || v}`);
@@ -4369,7 +4370,7 @@ function paintGridFlags(onlyKeys) {
   if (stale && !gridRepainting) {
     gridRepainting = true;
     try {
-      renderCollectionLive(!!document.querySelector(".stack-loupe"));
+      renderCollectionLive(stackOpen());
     } finally {
       gridRepainting = false;
     }
@@ -4769,7 +4770,7 @@ function paintDevelopFlag() {
 // every frame in the selected stacks/singles (#130). The loupe owns keys while
 // a drawer is open, and Develop is a different view, so check both.
 window.addEventListener("keydown", (e) => {
-  if (document.querySelector(".stack-loupe:not(.leaving)")) return; // drawer handler owns keys
+  if (stackOpen()) return; // drawer handler owns keys
   if (e.defaultPrevented) return; // the drawer handler just used this key (S closed the drawer)
   const lib = document.getElementById("view-library");
   if (!lib || !onScreen("library")) return;
@@ -5100,7 +5101,7 @@ window.addEventListener("pointerup", () => {
 /// grid card: its outer quarter on either side, or the gap next to it), or null.
 function dropZoneAt(x, y, key) {
   // The stack column one card wide (levels 2 and 3, #750): the cards are stacked, so "beside" is above and below
-  const oneWide = document.body.classList.contains("stack-col") && document.body.classList.contains("sc-one-wide");
+  const oneWide = !!stackCol && stackCol.oneWide;
   const at = (px, py) => {
     const el = document.elementFromPoint(px, py);
     return el && el.closest ? el.closest(".grouping") : null;
@@ -5206,7 +5207,7 @@ function wireStackDrag(g0, stack) {
   // into the loupe. (#129)
   stack.addEventListener("dblclick", () => {
     // with a stack open the cards are the stack column, where a click already switches: no second act (#705)
-    if (document.body.classList.contains("stack-col")) return;
+    if (!!stackCol) return;
     const g = cur();
     if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
     else expandStack(g, stack);
@@ -5239,7 +5240,7 @@ function wireStackDrag(g0, stack) {
       // is the double-click handler below.
       if (gridClickSelect(g.key, e)) {
         // with a stack open, a click on another stack switches the drawer to it (#655)
-        if (document.querySelector(".stack-loupe:not(.leaving)") && openGrouping && openGrouping !== g.key) expandStack(g, stack);
+        if (stackOpen() && openGrouping && openGrouping !== g.key) expandStack(g, stack);
       }
       paintGroupingSelection();
       return;
@@ -5255,7 +5256,7 @@ function wireStackDrag(g0, stack) {
       }
       pendingRegroup = false;
       // in the stack column (levels 2 and 3) the drop is the column's: the level and the open stack stay (#750)
-      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), document.body.classList.contains("stack-col"));
+      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), !!stackCol);
       selectedGroupings.clear();
       return;
     }
@@ -5817,7 +5818,7 @@ function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
-  if (onScreen("library") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
+  if (onScreen("library") && stackOpen()) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (onScreen("develop") && zoomOutOne()) return;
   if (onScreen("develop") && developContext) { backToGrouping(); return; }
@@ -5885,7 +5886,7 @@ function reopenForRebuiltViewport() {
 document.addEventListener(
   "pointerdown",
   (e) => {
-    if (!document.body.classList.contains("loupe-open")) return;
+    if (!stackOpen()) return;
     const loupe = document.querySelector(".stack-loupe");
     if (!loupe || loupe.contains(e.target)) return;
     if (!e.target.closest("#library-body")) return; // only the collection area
@@ -5893,7 +5894,7 @@ document.addEventListener(
     if (e.target.closest(".grouping .stack")) return;
     // levels 2 and 3: the cards are the stack column, not the collection under a drawer. A press on its gaps, padding or
     // a card's caption does nothing (#750); closing is the close button, Esc and the collection link.
-    if (document.body.classList.contains("stack-col")) return;
+    if (!!stackCol) return;
     const onSomething = e.target.closest(".grouping, input, textarea, button, a, select");
     if (onSomething) {
       e.stopPropagation();
@@ -5945,7 +5946,7 @@ document.addEventListener(
     const body = target.closest("#library-body");
     const grid = body && body.querySelector(".groupings");
     // no rectangle in the stack column (#705): its cards are too small to aim at, a click selects
-    if (grid && !target.closest(".collection-head") && !document.body.classList.contains("stack-col")) {
+    if (grid && !target.closest(".collection-head") && !!!stackCol) {
       // The grid is found again each time: the press that starts the rectangle may close the drawer, and the grid
       // is drawn again when it does (#644), so the element at the press is gone by the first move.
       const nowGrid = () => body.querySelector(".groupings") || grid;
@@ -6698,7 +6699,7 @@ function paletteFullTarget(g) {
 }
 
 function paletteOpenStack() {
-  return openGrouping && document.querySelector(".stack-loupe") ? openLoupeG : null;
+  return openGrouping && stackOpen() ? openLoupeG : null;
 }
 
 /// The photos a command or a search may name (docs/design/command-palette.md section 4):
@@ -6776,7 +6777,7 @@ function paletteGoTo(path) {
     return true;
   }
   if (g.frames.length > 1 || g.count > 1) {
-    if (openGrouping !== g.key || !document.querySelector(".stack-loupe")) {
+    if (openGrouping !== g.key || !stackOpen()) {
       const tile = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
       expandStack(g, tile);
     }

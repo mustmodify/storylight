@@ -6,7 +6,7 @@ the tools to work on photos, you want the `storylight` skill instead
 "Set up Storylight for Claude Code" button). The two are deliberately separate
 (TODO #157) so neither audience loads the other's notes.
 
-Conventions (naming, uuids, task resources for slow work) are in @README.md
+Conventions (naming, uuids; slow work: see the checklist) are in @README.md
 "MCP surface conventions". The architecture — server hosted in the running app,
 the `storylight-mcp` relay pumping stdio to its named pipe, never a second copy
 of the app — is in @app/src-tauri/src/mcp.rs's module docs and
@@ -14,7 +14,7 @@ of the app — is in @app/src-tauri/src/mcp.rs's module docs and
 
 ## Where a tool lives
 
-Two places, both required:
+Two places, both required (and a third if the tool decodes pictures):
 
 1. **The definition** — name, description, `inputSchema` — is an entry in
    @crates/mcp-proxy/tools.json. That file is the only copy: the app's `tools()`
@@ -26,6 +26,13 @@ Two places, both required:
    in @app/src-tauri/src/mcp.rs, and an arm in `respond`'s `tools/call` match
    that pulls arguments with the `text` / `int` / `strings` closures. The test
    `every_listed_tool_is_dispatched` fails if a listed tool has no arm.
+3. **If it decodes pictures, the heavy list.** `is_heavy` in the same file
+   (@app/src-tauri/src/mcp.rs) names the tools that run one at a time across every
+   connected Claude session, show in the Tasks panel and can be cancelled from it
+   (principle 2; DECISIONS-TO-REVIEW.md, "Image-decoding MCP tools run one at a
+   time"). A new tool that decodes images and is left out of that match runs
+   alongside the others and can crowd JW's machine, and no test catches it. Catalog-only
+   tools stay out.
 
 **Names** are lowercase letters, digits and `_` only, at most 40 characters
 (JW, 2026-08-29: clients qualify a name as `mcp__<server>__<tool>`, and Codex
@@ -98,26 +105,34 @@ don't collapse them (@docs/design/best-of-stack.md).
 | `storylight_library::sheet::{frames_from_paths, default_cols, render}` | a numbered contact sheet: `Sheet { jpeg, cols, rows, index, undecodable }` |
 
 **Writes.** A tool that changes the user's library is a different kind of
-thing from a read: it needs attribution (`Actor::Assistant`), an origin id
-(`SeqId::or_new`; today it is only carried and echoed: it does not chain writes
-or group undo, each call is its own history step), and must reach
-the app's live state and the XMP drain. Copy `photo_flag_set` rather than
-calling a catalog write directly, and check @docs/design/task-system.md §5 and
-whatever the current mutation path is (the messaging work of 2026-08-23 moves
-flag writes to requests on the bus).
+thing from a read: it never writes the catalog itself. It sends a bus request
+with `bus_request(TOPIC, payload)` (mcp.rs) to the command's receiver in
+@app/src-tauri/src/mutations/, with `"actor": "assistant"` in the payload (and a
+`seq` where steps chain, as `photo_flag_set` does), so the change gets its
+history entry, its facts and the XMP drain like the user's own. Each call is its own history step
+(`SeqId::or_new` is carried and echoed; it does not group undo). A new kind of write needs a new
+receiver in `mutations/` and a row in the command registry; read
+@docs/design/messaging.md and @docs/design/commands-and-ops.md first. Copy
+`photo_flag_set`.
 
 ## Trying a tool you just added
 
 Your session's MCP tool list was fixed when it started, so a tool you add
-won't appear in it. Build, have the app restarted on the new build (by the
-user — an app launched from an agent shell sees a different `%APPDATA%`,
-@docs/incident-2026-08-08-appdata-and-review.md), then call it through the
-relay's one-shot mode:
+won't appear in it. Build in your worktree through the build script, under a
+build lease (CONTRIBUTING sections 0 to 2: never a bare `cargo`, and `-j 2` is
+already set in `.cargo/config.toml`). The new exe is in YOUR worktree
+(`<worktree>	arget\debug\storylight.exe`), not in the main checkout JW runs, and
+only one instance of the app runs at a time: ask JW to close his app and start
+yours, never on a branch with an unlanded schema migration (it upgrades JW's catalog,
+and main then refuses to open it; CONTRIBUTING section 4). Start it from JW's side, not
+an agent shell, which sees a different `%APPDATA%`
+(@docs/incident-2026-08-08-appdata-and-review.md). Then call the tool with THAT
+worktree's own relay, not the main checkout's `storylight-mcp.exe` (every open
+session's relay locks that one):
 
 ```
-cargo build -p storylight -p storylight-mcp
-target/debug/storylight-mcp.exe list
-target/debug/storylight-mcp.exe call sheet_get '{"collection_id":"<uuid>","stride":20}'
+<worktree>	arget\debug\storylight-mcp.exe list
+<worktree>	arget\debug\storylight-mcp.exe call sheet_get '{"collection_id":"<uuid>","stride":20}'
 ```
 
 `call` prints the text blocks and saves images to temp files (open them with
@@ -130,8 +145,13 @@ Read to see them); exit 1 = tool error, 3 = app not running. `list <tool>` print
       calling model (returns / costs / when to use).
 - [ ] Handler + `tools/call` arm; errors read as instructions.
 - [ ] Addresses resources by uuid + filename, never rowid or raw path.
-- [ ] Slow (seconds+)? Say so in the description; minutes -> a task resource.
-- [ ] `cargo test -p storylight mcp` and `cargo test -p storylight-mcp`.
+- [ ] Decodes pictures? Add its name to `is_heavy` in `mcp.rs`.
+- [ ] Slow (seconds+)? Say so in the description and keep each call bounded
+      (paging, a limit, a sample). A task resource for minutes-long work is the
+      convention, but no MCP task surface exists yet (`list_tasks` and
+      `cancel_task` are not tools): todo #58 builds it.
+- [ ] Tests, through `scripts	est.ps1` under a build lease: `-p storylight mcp`
+      and `-p storylight-mcp`.
 - [ ] Smoke-tested with `storylight-mcp call` against a running build.
 - [ ] Tool table in `skills/storylight/SKILL.md` updated if a user of the
       tools needs to know; @docs/app.md's MCP paragraph if it's a new capability.

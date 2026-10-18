@@ -438,7 +438,9 @@ shaped like a REST API, not like a remote procedure call:
   status (`in_progress`, `done`, `failed`), a percentage where one is
   meaningful, and a result reference when it finishes. Pair it with
   `list_tasks` and, where the operation can sensibly be stopped,
-  `cancel_task` (neither exists as an MCP tool yet). The app already has a task registry for exactly this
+  `cancel_task` (neither exists as an MCP tool yet, so until todo #58 builds that surface the rule cannot be
+  met: say the cost in the tool description and keep each call bounded, with paging, a limit or a sample).
+  The app already has a task registry for exactly this
   (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
   should be the same object, not a parallel one.
 - **What the user can do, Claude can do.** A filter, an editing feature or a

@@ -271,6 +271,8 @@
     loupe.className = "stack-loupe";
     loupe.innerHTML = '<div class="frame-panel"></div>';
     document.body.appendChild(loupe);
+    const openWas = openGrouping;
+    openGrouping = "fake-drawer"; // a drawer node alone is not an open stack: the store says which stack is open
     const flags = [], closes = [], covers = [];
     const realFlag = applyFlag, realClose = closeLoupe, realCover = setCoverFromFrame, realCtx = developContext;
     applyFlag = (v) => flags.push(v);
@@ -299,6 +301,7 @@
       setCoverFromFrame = realCover;
       developContext = realCtx;
       loupe.remove();
+      openGrouping = openWas;
       toggleScreen("library", wasLib);
       toggleScreen("develop", wasDev);
     }
@@ -9520,7 +9523,7 @@
         ok("the Edit button hands the viewport the rendered picture, then opens Develop on the photo shown",
           calls("open_preview").length === before + 1 && calls("open_preview")[before].args.path === frames[1].path && currentDevelopPath === frames[1].path && activeViewName() === "develop");
         ok("...and Develop steps through the same stack", developContext.frames.length === 3 && developContext.index === 1 && developContext.fromPreviewView === true);
-        showLibrary = async () => { showView("library"); };
+        showLibrary = async () => { showView("library"); removeLoupe(); }; // the real one redraws the grid, which closes the drawer and clears the open stack
         expandStack = (gg) => realExpand(gg, null);
         groupings = [g];
         backToGrouping();
@@ -12530,6 +12533,28 @@
     } catch (e) {
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+
+    // --- the selected cards are in the store (VS4): selectedGroupings is a Set whose members live in view.library.selection.stacks ---
+    section("the selected cards are in the store", () => {
+      const sel = () => SL.getState().view.library.selection;
+      const was = [...selectedGroupings], anchorWas = gridAnchor;
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k1");
+        selectedGroupings.add("k2");
+        selectedGroupings.add("k1");
+        ok("add puts the key in the store once, in order; size, has and spread read it back", JSON.stringify(sel().stacks) === '["k1","k2"]' && selectedGroupings.size === 2 && selectedGroupings.has("k2") && [...selectedGroupings].join() === "k1,k2", JSON.stringify(sel().stacks));
+        ok("delete and clear are changes to the store", selectedGroupings.delete("k1") === true && JSON.stringify(sel().stacks) === '["k2"]' && selectedGroupings.delete("nope") === false);
+        gridAnchor = "k2";
+        ok("the card a range starts from is the store's stackAnchor", sel().stackAnchor === "k2" && gridAnchor === "k2");
+        selectedGroupings.clear();
+        ok("clear empties it", sel().stacks.length === 0 && selectedGroupings.size === 0);
+      } finally {
+        selectedGroupings.clear();
+        for (const k of was) selectedGroupings.add(k);
+        gridAnchor = anchorWas;
+      }
+    });
 
     // --- the level is view.library.level (VS3): 1 the grid, 2 a stack open, 3 preview-view over it ---
     section("the level is view.library.level", () => {
