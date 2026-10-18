@@ -146,24 +146,49 @@ function badgeRowT(f) {
   return dng === nothing && hdr === nothing ? nothing : html`<span class="badge-row">${dng}${hdr}</span>`;
 }
 
-/// One frame's tile in the drawer: what the figure in framePanel draws. Its class is not bound (code adds selected, focus, pick, reject);
-/// the bracket-member class is set by markBracketMembers after the render.
-function figureT(f, i) {
+/// The state classes of a figure, set by the store and only those: the directive toggles the classes it is given and leaves every other
+/// class on the element alone (winnow's, the flag filter's, the stand-in dot's, which are still added by hand until their state is in the store).
+let figClassDirective = null;
+function figClasses(map) {
+  const lit = cardLit();
+  if (!figClassDirective) {
+    class FigClasses extends lit.Directive {
+      constructor(part) {
+        super(part);
+        if (part.type !== lit.PartType.ATTRIBUTE || part.name !== "class") throw new Error("figClasses is for a class attribute");
+      }
+      render() {
+        return lit.nothing;
+      }
+      update(part, [classes]) {
+        for (const [name, on] of Object.entries(classes)) part.element.classList.toggle(name, !!on);
+        return lit.noChange;
+      }
+    }
+    figClassDirective = lit.directive(FigClasses);
+  }
+  return figClassDirective(map);
+}
+
+/// One frame's tile in the drawer: what the figure in framePanel draws. Its state classes come from figureState (see figClasses).
+function figureT(f, i, ctx) {
   const { html, nothing } = cardLit();
   const b = bracketOf(f);
-  return html`<figure data-path=${f.path} data-file=${f.filename} data-ar="1.5" data-bracket=${b ? b.id : nothing}>
+  const st = figureState(f, ctx);
+  return html`<figure data-path=${f.path} data-file=${f.filename} data-ar="1.5" data-bracket=${b ? b.id : nothing} class=${figClasses(st.classes)}>
                  ${photoNumberT(i + 1)}${badgeRowT(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(f.path)} draggable="false" data-path=${f.path} alt="">
                  ${decodeBadgeT(f.path)}${verifyBadgeT(f.path)}
-                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>
+                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
 }
 
 /// The drawer's frame panel as a template, its figures kept by file name.
 function framePanelT(g) {
   const { html, repeat } = cardLit();
+  const ctx = figureCtx(g);
   return html`
     <div class="frame-panel" data-panel=${g.key}>
-      <div class="frame-grid" data-grid=${g.key}>${repeat(g.frames, (f) => f.filename, figureT)}</div>
+      <div class="frame-grid" data-grid=${g.key}>${repeat(g.frames, (f) => f.filename, (f, i) => figureT(f, i, ctx))}</div>
     </div>`;
 }

@@ -13382,6 +13382,32 @@
             const savedPV = previewViewClick;
             try { after.get("c.cr3").dispatchEvent(shiftClick); } finally { /* nothing to restore */ }
             ok("a handler wired before the re-sort ranges over the order NOW shown (shift-click e..c = 3 frames)", frameSelection.size === 3 && frameSelection.has("d.cr3"), [...frameSelection].join());
+            {
+              // the figure's state classes are the template's: after a selection and a flag change a figure's classes equal what the store says,
+              // and a class somebody else added (winnow's) is left alone
+              const flagsWas = { ...flagMap };
+              try {
+                after.get("d.cr3").classList.add("winnow-off");
+                frameSelection = new Set(["c.cr3"]); focusFile = "c.cr3";
+                flagMap["e:/dt/c.cr3"] = 1;
+                flagMap["e:/dt/d.cr3"] = -1;
+                paintFrameSelection(panel2);
+                const want = (f) => Object.entries(figureState(f, figureCtx(openDrawerGd)).classes).filter(([, on]) => on).map(([k]) => k);
+                const has = (name) => [...after.get(name).classList];
+                const same = (name, extra = []) => [...want(frames.find((f) => f.filename === name)), ...extra].sort().join() === has(name).sort().join();
+                ok("after a selection and a flag change a figure's classes are what the store says", same("c.cr3") && has("c.cr3").includes("selected") && has("c.cr3").includes("focus") && has("c.cr3").includes("pick"), has("c.cr3").join());
+                ok("...a rejected one has reject and not pick, with the flag mark in its badge", has("d.cr3").includes("reject") && !has("d.cr3").includes("pick") && after.get("d.cr3").querySelector(".flag-badge").textContent === "✕");
+                ok("...and a class another module added (winnow-off) is left alone", has("d.cr3").includes("winnow-off") && same("d.cr3", ["winnow-off"]));
+                flagMap["e:/dt/c.cr3"] = 0;
+                frameSelection = new Set();
+                paintFrameSelection(panel2);
+                ok("...and undoing it takes the classes off again", !has("c.cr3").includes("selected") && !has("c.cr3").includes("pick") && after.get("c.cr3").querySelector(".flag-badge").textContent === "");
+              } finally {
+                for (const k of Object.keys(flagMap)) delete flagMap[k];
+                Object.assign(flagMap, flagsWas);
+                focusFile = null;
+              }
+            }
             ok("a bracket's members keep their class through the re-sort", after.get("b.cr3").classList.contains("bracket-member") && !after.get("a.cr3").classList.contains("bracket-member"));
           } finally {
             frameSelection = new Set(); frameAnchor = null;

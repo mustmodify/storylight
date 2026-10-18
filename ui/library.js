@@ -2914,6 +2914,11 @@ function withBracketMates(files) {
 // gets a trophy. Painted next to the quality badges (same trigger points). Scope
 // to a panel when given, else the whole document.
 function paintTrophy(panel) {
+  if (drawerOwnsFigures(panel)) {
+    drawerRefresh(panel); // the trophy is part of each figure's template
+    if (typeof previewViewPaintFlag === "function") previewViewPaintFlag();
+    return;
+  }
   const scope = panel || document;
   const figs = [...scope.querySelectorAll(".frame-grid figure")];
   // The same rule as the stack card's cover (#710): the best frame that is not rejected.
@@ -2957,7 +2962,7 @@ function bracketMates(b) {
 function bracketAttrs(f) {
   const b = bracketOf(f);
   if (!b) return "";
-  return ` data-bracket="${esc(b.id)}"${b.role === "base" ? "" : ' class="bracket-member"'}`;
+  return ` data-bracket="${esc(b.id)}"`;
 }
 /// What a bracket's base frame says about it (both the string badge and the template draw from this), or null for any other frame.
 function bracketBadgeInfo(f) {
@@ -3013,39 +3018,69 @@ try {
 /// Returns the panel. Without lit the markup of framePanel is used.
 function drawerRender(loupe, gd) {
   const scroll = loupe.querySelector(".loupe-scroll");
-  const lit = window.lit;
-  if (!lit) {
-    scroll.innerHTML = framePanel(gd);
-  } else {
-    lit.render(framePanelT(gd), scroll);
-    markBracketMembers(scroll, gd);
-  }
+  openDrawerGd = gd;
+  if (!window.lit) scroll.innerHTML = framePanel(gd);
+  else window.lit.render(framePanelT(gd), scroll);
   return scroll.querySelector(".frame-panel");
 }
 
-/// A bracket's other frames carry a class (the tile is dimmed): set here, not in the template, because code adds classes to a figure
-/// (selected, focus, pick, reject) and a lit class binding would take them away the next time it changed.
-function markBracketMembers(root, gd) {
-  const by = new Map(gd.frames.map((f) => [f.filename, f]));
-  root.querySelectorAll("figure[data-file]").forEach((fig) => {
-    const b = bracketOf(by.get(fig.dataset.file) || {});
-    fig.classList.toggle("bracket-member", !!b && b.role !== "base");
-  });
+/// What the store says about the drawer as a whole, once per render: who is selected and on the cursor, and who wears the trophy.
+function figureCtx(gd) {
+  const { winner } = rankFrames(gd.frames);
+  const wq = winner ? qualityOf(gd.frames.find((f) => f.filename === winner)) : null;
+  const best = wq && typeof wq.rank_score === "number" ? wq.rank_score : -1;
+  const hand = !!(wq && wq.hand != null);
+  return {
+    winner,
+    trophyTitle: hand ? `Best of this stack (your score ${scoreText(best)}/4)` : `Best of this stack (rank ${best.toFixed(2)}/4)`,
+    selected: frameSelection,
+    focus: focusFile,
+  };
+}
+
+/// What the store says about one frame's figure: the classes it owns (selected, focus, pick, reject, trophy, bracket-member), the flag mark,
+/// the trophy. The figure's state classes come from here and nowhere else; winnow, the flag filter and the stand-in dot still add theirs by hand.
+function figureState(f, ctx) {
+  const b = bracketOf(f);
+  const fl = flagOf(f.path);
+  const trophy = ctx.winner != null && f.filename === ctx.winner;
+  return {
+    classes: { selected: ctx.selected.has(f.filename), focus: f.filename === ctx.focus, pick: fl === 1, reject: fl === -1, trophy, "bracket-member": !!b && b.role !== "base" },
+    mark: fl === 1 ? "⚑" : fl === -1 ? "✕" : "",
+    trophy,
+    trophyTitle: ctx.trophyTitle,
+  };
+}
+
+/// True when the open drawer's figures are lit's: their state classes, flag marks and trophy are drawn by the template.
+function drawerOwnsFigures(panel) {
+  const scroll = panel && panel.closest ? panel.closest(".loupe-scroll") : document.querySelector(".stack-loupe .loupe-scroll");
+  return !!(window.lit && openDrawerGd && scroll && scroll._$litPart$);
+}
+
+/// Draw the drawer's figures again from the store (a selection, a flag, a rank changed); lit changes the bindings that differ.
+function drawerRefresh(panel) {
+  const loupe = (panel && panel.closest && panel.closest(".stack-loupe")) || document.querySelector(".stack-loupe");
+  drawerRender(loupe, openDrawerGd);
 }
 
 function framePanel(g) {
+  const ctx = figureCtx(g);
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
       <div class="frame-grid" data-grid="${esc(g.key)}">
         ${g.frames
           .map(
-            (f, i) =>
-              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
+            (f, i) => {
+              const st = figureState(f, ctx);
+              const cls = Object.keys(st.classes).filter((k) => st.classes[k]).join(" ");
+              return `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}${cls ? ` class="${cls}"` : ""}>
                  ${photoNumberHtml(i + 1)}${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark"><span class="flag-badge" aria-hidden="true"></span></span></div>
-               </figure>`
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+               </figure>`;
+            }
           )
           .join("")}
       </div>
@@ -3185,10 +3220,12 @@ function clearFrameSelection() {
 }
 
 function paintFrameSelection(panel) {
-  panel.querySelectorAll("figure").forEach((fig) => {
-    fig.classList.toggle("selected", frameSelection.has(fig.dataset.file));
-    fig.classList.toggle("focus", fig.dataset.file === focusFile);
-  });
+  if (!drawerOwnsFigures(panel)) {
+    panel.querySelectorAll("figure").forEach((fig) => {
+      fig.classList.toggle("selected", frameSelection.has(fig.dataset.file));
+      fig.classList.toggle("focus", fig.dataset.file === focusFile);
+    });
+  } // else paintFlags below draws the figures again, the selection and the cursor with them
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
   if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
@@ -4423,13 +4460,17 @@ function loupeSubText(g) {
 }
 
 function paintFlags(panel) {
-  panel.querySelectorAll("figure").forEach((fig) => {
-    const f = flagOf(fig.dataset.path);
-    fig.classList.toggle("pick", f === 1);
-    fig.classList.toggle("reject", f === -1);
-    const badge = fig.querySelector(".flag-badge");
-    if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
-  });
+  if (drawerOwnsFigures(panel)) {
+    drawerRefresh(panel);
+  } else {
+    panel.querySelectorAll("figure").forEach((fig) => {
+      const f = flagOf(fig.dataset.path);
+      fig.classList.toggle("pick", f === 1);
+      fig.classList.toggle("reject", f === -1);
+      const badge = fig.querySelector(".flag-badge");
+      if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
+    });
+  }
   paintLabels();
   previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it

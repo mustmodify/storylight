@@ -31,7 +31,7 @@ To check: `cd ui/vendor/lit-html && sha256sum -c` against the table, or `npm pac
 
 ## How the UI loads it
 
-The UI is classic `<script>` tags, and lit-html ships only as ES modules. `lit-shim.js` is the one `<script type="module">`: it imports `html`, `render`,
-`nothing` and `repeat`, sets `window.lit = { html, render, nothing, repeat }`, and fires a `lit-ready` event on `window`. Module scripts run after
+The UI is classic `<script>` tags, and lit-html ships only as ES modules. `lit-shim.js` is the one `<script type="module">`: it imports `html`, `render`, `noChange`, `Directive`, `directive`, `PartType`,
+`nothing` and `repeat`, sets `window.lit = { html, render, nothing, noChange, repeat, Directive, directive, PartType }`, and fires a `lit-ready` event on `window`. Module scripts run after
 the classic ones, so a renderer that uses `lit` checks `window.lit` and waits for `lit-ready` once. No other file uses `import`.
 `.gitattributes` marks this folder `-text` so a checkout is byte-for-byte what is listed above.
