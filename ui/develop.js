@@ -185,8 +185,7 @@ function isRawPath(path) {
 
 /// The lens profile the open photo's lens has (its name, or null) and whether the correction is on for it now (#688).
 /// Set from the open reply; the viewport shows `lensOn`.
-let lensProfile = null;
-let lensOn = false;
+// (lensProfile, the photo's lens profile name or null, and lensOn are view.develop.shown: ui/state/page.js)
 
 const developState = SL.editProxy; // data.edit in the store; this is the old object as a view over it (until VS8)
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
@@ -234,11 +233,11 @@ const CROP_GUIDES = [["Thirds"], ["Golden"], ["Diagonals"], ["No guide"]];
 // Full-resolution, display-oriented pixel dimensions of the open photo, from
 // open_image. The crop readout speaks in output pixels, and the working texture
 // is half-res — reporting those would halve the number in each axis.
-let fullDims = null;
+// (fullDims is data.photos[path].shape: w and h)
 // Display aspect (w/h) of the open photo with no user quarter-turn, from
 // open_image. Needed to undo the viewport's letterboxing when mapping a pointer
 // position into the frame.
-let baseDisplayAspect = 1.5;
+// (baseDisplayAspect is data.photos[path].shape.aspect, 1.5 until the open reply says)
 
 // Slider curvature: the DOM <input type="range"> always holds a plain 0..1
 // "position" t; posToValue/valueToPos convert to and from the slider's real
@@ -307,8 +306,7 @@ function valueToPos(row, v) {
 
 // The colour profile the open photo is rendered with, and what's available for
 // its camera. Filled in by every open_image reply.
-let currentProfile = null;
-let availableProfiles = [];
+// (currentProfile is view.develop.shown.profile; availableProfiles is data.profiles[the camera model])
 
 /// Show which profile rendered this photo, and let the user pick another.
 ///
@@ -379,6 +377,7 @@ async function setProfile(name) {
 let profilesAsk = 0; // which noteProfile a late list_profiles answer belongs to
 
 function noteProfile(res) {
+  SL.dispatch({ type: "develop.set", path: ["model"], value: res?.camera_model || "" }); // the list below is this camera model's
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
   // The open did not wait for the startup DCP scan (it never should — the
