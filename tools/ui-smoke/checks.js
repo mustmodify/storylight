@@ -721,7 +721,7 @@
       ok("full-view opens only on a photo of the stack", fullViewOpen("E:/x/none.cr3", g) === false && !fullViewIsOpen());
 
       fullViewOpen("E:/x/b.cr3", g);
-      ok("full-view's place is in the store: the photo's index, zoom level and centre", JSON.stringify(SL.getState().view.library.full) === JSON.stringify({ index: 1, level: 0, cx: 0.5, cy: 0.5 }) && fullView.index === 1, JSON.stringify(SL.getState().view.library.full));
+      ok("full-view's place is in the store: the photo's index, zoom level and centre", (() => { const f = SL.getState().view.library.full; return f.stack === g.key && f.index === 1 && f.level === 0 && f.cx === 0.5 && f.cy === 0.5 && f.fromPreview === false && f.paths.length === fullView.frames.length && fullView.frames[1].path === "E:/x/b.cr3" && fullView.g === SL.getState().data.stacks[g.key]; })(), JSON.stringify(SL.getState().view.library.full));
       fullView.cx = 0.25;
       fullView.level = 2;
       ok("...a write to the object's index, level or centre is a write to the store", SL.getState().view.library.full.cx === 0.25 && SL.getState().view.library.full.level === 2 && fullView.cx === 0.25);
@@ -13561,8 +13561,8 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 135; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 2; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_MAX = 136; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_STATE_MAX = 1; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
