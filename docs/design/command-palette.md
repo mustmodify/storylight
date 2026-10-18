@@ -343,7 +343,7 @@ filename".
 ## 13. As built (2026-09-13, Dev-2, Library; Develop's keys unchecked)
 
 Built as §0 says: no greying (a refusal shows in the strip and nothing is sent), "stack" in the words,
-#592 `/show` with it. Where the code differs from the text above:
+#592 `/show` with it, and #773's `/border` (a setting word, like `/show` a view word with no registry command: `/border <flagged|selected|active> <1-4>`, `/border wash <0-60>`, `/border` alone shows the four values; it sets the same settings as Settings > Culling). Where the code differs from the text above:
 
 1. **Views stay in the UI.** `/search`, `/winnow` (`/survey`) and `/show` are palette words with no registry
    command: commands-and-ops §3.3a keeps `view.*` local until an agent or a test needs one, so there is no

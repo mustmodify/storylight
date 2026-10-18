@@ -40,7 +40,32 @@ const PALETTE_WORDS = [
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },
+  { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
 ];
+
+// -------------------------------------------------------------- /border (#773)
+
+/// `/border <flagged|selected|active> <1-4>` sets that photo border's width, `/border wash <0-60>` the selection wash, `/border` alone
+/// shows the four values. The same settings as Settings > Culling. `rest` is what follows the word. Answers `{ show: true }`,
+/// `{ key, value, label }` (the setting's field name, the integer and a line for the palette) or `{ error }` (the range in the message).
+function paletteParseBorder(rest) {
+  const toks = String(rest || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!toks.length) return { show: true };
+  const kinds = { flagged: "border_flagged", selected: "border_selected", active: "border_active" };
+  const usage = "border takes flagged, selected or active and 1-4, or wash and 0-60";
+  const [kind, num, ...extra] = toks;
+  if (kind !== "wash" && !kinds[kind]) return { error: usage };
+  if (num === undefined) return { error: kind === "wash" ? "wash needs a number, 0-60" : `${kind} needs a width, 1-4` };
+  if (extra.length) return { error: usage };
+  if (!/^-?\d+$/.test(num)) return { error: kind === "wash" ? "the wash is a whole number, 0-60" : `${kind} is a whole number of pixels, 1-4` };
+  const value = Number(num);
+  if (kind === "wash") {
+    if (value < 0 || value > 60) return { error: "the wash is 0-60" };
+    return { key: "select_wash", value, label: `selection wash ${value}%` };
+  }
+  if (value < 1 || value > 4) return { error: `${kind} is 1-4` };
+  return { key: kinds[kind], value, label: `${kind} border ${value} px` };
+}
 
 // -------------------------------------------------------------- matching (section 6)
 

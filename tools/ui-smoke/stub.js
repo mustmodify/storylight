@@ -129,6 +129,10 @@ const CANNED = {
     rcd_export: true,
     show_flag_in_preview: true,
     advance_on_flag: false,
+    border_flagged: 1,
+    border_selected: 2,
+    border_active: 2,
+    select_wash: 32,
   },
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
