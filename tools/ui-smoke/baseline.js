@@ -333,6 +333,48 @@
       } catch (e) {
         out.notes.push("preview-view not measured: " + String((e && e.message) || e));
       }
+      // 7. a BIG stack (200 frames, made of the frames of several real stacks): Ctrl-click and P on one figure, each to the second frame (Tech
+      // Lead 1455: a selection change draws the drawer's template again, so the biggest stack is the case that shows it)
+      try {
+        if (typeof closeLoupe === "function") closeLoupe();
+        await wait(300);
+        const frames200 = [];
+        for (const x of groupings) {
+          for (const f of x.frames) if (frames200.length < 200) frames200.push(f);
+          if (frames200.length >= 200) break;
+        }
+        const big = Object.assign({}, groupings[0], { key: "big200", uuid: "u-big200", count: frames200.length, is_stack: true, frames: frames200 });
+        expandStack(big, null);
+        await wait(900);
+        await frame();
+        out.size.big_stack_figures = document.querySelectorAll(".stack-loupe figure").length;
+        const figs = () => [...document.querySelectorAll(".stack-loupe figure")];
+        const ctrl = [];
+        const ctrlSync = [];
+        for (let i = 0; i < 8; i++) {
+          const fig = figs()[20 + i];
+          const a = performance.now();
+          fig.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+          ctrlSync.push(performance.now() - a);
+          await frame();
+          ctrl.push((await frame()) - a);
+        }
+        out.cases.big_stack_ctrl_click = { frames: out.size.big_stack_figures, sync_ms_median: round(median(ctrlSync)), to_second_frame_ms_median: round(median(ctrl)), loaf: await takeLoaf() };
+        const ps = [];
+        const pSync = [];
+        for (let i = 0; i < 8; i++) {
+          focusFile = big.frames[40 + i].filename;
+          const a = performance.now();
+          press(i % 2 ? "u" : "p");
+          pSync.push(performance.now() - a);
+          await frame();
+          ps.push((await frame()) - a);
+        }
+        out.cases.big_stack_p_press = { frames: out.size.big_stack_figures, sync_ms_median: round(median(pSync)), to_second_frame_ms_median: round(median(ps)), loaf: await takeLoaf() };
+        if (typeof closeLoupe === "function") closeLoupe();
+      } catch (e) {
+        out.notes.push("big stack not measured: " + String((e && e.message) || e));
+      }
     } catch (e) {
       out.error = String((e && e.stack) || e);
     }
