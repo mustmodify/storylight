@@ -367,11 +367,11 @@ function placePreviewView() {
   pvWatch(loupe, el);
   const wasHidden = el.hidden;
   el.hidden = false;
-  const r = loupe.getBoundingClientRect();
   // Where the drawer ENDS is its layout box, not its painted rect: while it slides in (.entering is translated by its own width) the painted rect
-  // is a drawer-width too far right, and the pane was placed there (JW: the picture at the window's right edge). The painted right edge less the
-  // translation it is drawn with is the layout one.
-  const drawerRight = r.right - new DOMMatrixReadOnly(getComputedStyle(loupe).transform).m41;
+  // is a drawer-width too far right, and the pane was placed there (JW: the picture at the window's right edge). offsetLeft + offsetWidth are
+  // layout, so they ignore any transform (Tech Lead 1418).
+  const op = loupe.offsetParent;
+  const drawerRight = (op ? op.getBoundingClientRect().left - op.scrollLeft + op.clientLeft : 0) + loupe.offsetLeft + loupe.offsetWidth;
   el.style.cssText = `left:${Math.round(drawerRight)}px;right:0;top:${stackColumnTop()}px;bottom:0`;
   pvPlaceInside(el);
   if (wasHidden && !prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
