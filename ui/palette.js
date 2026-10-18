@@ -65,18 +65,18 @@ Object.defineProperty(palette, "sel", {
   enumerable: true,
   get: () => SL.getState().view.palette.sel,
   set: (sel) => {
-    SL.dispatch({ type: "palette.sel.set", sel }, { silent: true });
+    SL.dispatch({ type: "palette.sel.set", sel });
   },
 });
 const paletteExpandedSet = new SL.StoreSet(
   () => SL.getState().view.palette.expanded,
-  (ids) => SL.dispatch({ type: "palette.expanded.set", ids }, { silent: true })
+  (ids) => SL.dispatch({ type: "palette.expanded.set", ids })
 );
 Object.defineProperty(palette, "expanded", {
   enumerable: true,
   get: () => paletteExpandedSet,
   set: (ids) => {
-    SL.dispatch({ type: "palette.expanded.set", ids: [...(ids || [])] }, { silent: true });
+    SL.dispatch({ type: "palette.expanded.set", ids: [...(ids || [])] });
   },
 });
 const PALETTE_RECENT_KEY = "storylight.palette.recent";
@@ -621,7 +621,7 @@ function paletteSyncCutout() {
 
 function paletteDraw() {
   const input = $("palette-input");
-  SL.dispatch({ type: "palette.query.set", query: input.value }, { silent: true }); // the line as typed is the store's too
+  SL.dispatch({ type: "palette.query.set", query: input.value }); // the line as typed is the store's too
   let c = paletteCompute(input.value);
   // A new first token or target starts the highlight over. The first compute may need the
   // old highlight (it is how the command is chosen when the space is typed), so the line

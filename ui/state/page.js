@@ -30,7 +30,7 @@
 
   const flagAt = (k) => (typeof k === "string" ? (photos()[k] || {}).flag || undefined : undefined);
   const setFlag = (k, v) => {
-    SL.dispatch({ type: "fact/photo.flag.changed", changes: [{ path: k, after: v || 0 }] }, { silent: true }); // a write through the old object paints nothing, as before
+    SL.dispatch({ type: "fact/photo.flag.changed", changes: [{ path: k, after: v || 0 }] }); // a write through the old object paints nothing, as before
     return true;
   };
   SL.flagProxy = new Proxy(
@@ -504,7 +504,7 @@
     configurable: true,
     get: () => SL.getState().view.library.stack,
     set: (key) => {
-      SL.dispatch({ type: "library.stack.set", key: key || null }, { silent: true });
+      SL.dispatch({ type: "library.stack.set", key: key || null });
     },
   });
 
@@ -551,7 +551,7 @@
           slog(`focusFile = "${file}": no frame of the open collection has that name, so the cursor is cleared (${caller.trim()})`, "warn");
         }
       }
-      SL.dispatch({ type: "library.photo.move", path }, { silent: true });
+      SL.dispatch({ type: "library.photo.move", path });
     },
   });
 
@@ -603,14 +603,14 @@
   SL.StoreSet = StoreSet;
   SL.selectedStacks = new StoreSet(
     () => SL.getState().view.library.selection.stacks,
-    (stacks) => SL.dispatch({ type: "library.select", stacks }, { silent: true })
+    (stacks) => SL.dispatch({ type: "library.select", stacks })
   );
   // gridAnchor: the card a shift-click range starts from.
   Object.defineProperty(window, "gridAnchor", {
     configurable: true,
     get: () => SL.getState().view.library.selection.stackAnchor,
     set: (key) => {
-      SL.dispatch({ type: "library.select", stackAnchor: key ?? null }, { silent: true });
+      SL.dispatch({ type: "library.select", stackAnchor: key ?? null });
     },
   });
 
@@ -652,17 +652,17 @@
     add(x) {
       if (this.has(x)) return this;
       const path = pathOfName("frameSelection.add", x);
-      if (path) SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.concat([path]) }, { silent: true });
+      if (path) SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.concat([path]) });
       return this;
     }
     delete(x) {
       if (!this.has(x)) return false;
       const i = this.names().indexOf(x);
-      SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.filter((_, j) => j !== i) }, { silent: true });
+      SL.dispatch({ type: "library.select", photos: SL.getState().view.library.selection.photos.filter((_, j) => j !== i) });
       return true;
     }
     clear() {
-      if (SL.getState().view.library.selection.photos.length) SL.dispatch({ type: "library.select", photos: [] }, { silent: true });
+      if (SL.getState().view.library.selection.photos.length) SL.dispatch({ type: "library.select", photos: [] });
     }
     forEach(fn, thisArg) {
       for (const x of this.names().slice()) fn.call(thisArg, x, x, this);
@@ -690,7 +690,7 @@
         const p = pathOfName("frameSelection =", n);
         if (p && !paths.includes(p)) paths.push(p);
       }
-      SL.dispatch({ type: "library.select", photos: paths }, { silent: true });
+      SL.dispatch({ type: "library.select", photos: paths });
     },
   });
   Object.defineProperty(window, "frameAnchor", {
@@ -702,7 +702,7 @@
       return f ? f.filename : String(p).split(/[\\/]/).pop();
     },
     set: (file) => {
-      SL.dispatch({ type: "library.select", anchor: file == null ? null : pathOfName("frameAnchor =", file) }, { silent: true });
+      SL.dispatch({ type: "library.select", anchor: file == null ? null : pathOfName("frameAnchor =", file) });
     },
   });
 
@@ -713,7 +713,7 @@
       configurable: true,
       get: () => read(SL.getState().view.library),
       set: (v) => {
-        SL.dispatch({ type, [arg]: v }, { silent: true });
+        SL.dispatch({ type, [arg]: v });
       },
     });
   };
@@ -726,7 +726,7 @@
     {},
     {
       get: (_, k) => sortAt(k),
-      set: (_, k, v) => (SL.dispatch({ type: "library.sort.set", which: k, key: v }, { silent: true }), true),
+      set: (_, k, v) => (SL.dispatch({ type: "library.sort.set", which: k, key: v }), true),
       has: (_, k) => k in SL.getState().view.library.sort,
       ownKeys: () => Object.keys(SL.getState().view.library.sort),
       getOwnPropertyDescriptor: (_, k) => (k in SL.getState().view.library.sort ? { value: sortAt(k), enumerable: true, configurable: true, writable: true } : undefined),
@@ -740,7 +740,7 @@
     {},
     {
       get: (_, k) => wAt(k),
-      set: (_, k, v) => (SL.dispatch({ type: "winnow.state.patch", patch: { [k]: v } }, { silent: true }), true),
+      set: (_, k, v) => (SL.dispatch({ type: "winnow.state.patch", patch: { [k]: v } }), true),
       has: (_, k) => k in SL.getState().view.library.winnow,
       ownKeys: () => Object.keys(SL.getState().view.library.winnow),
       getOwnPropertyDescriptor: (_, k) => (k in SL.getState().view.library.winnow ? { value: wAt(k), enumerable: true, configurable: true, writable: true } : undefined),
@@ -750,7 +750,7 @@
     configurable: true,
     get: () => winnowProxy,
     set: (state) => {
-      SL.dispatch({ type: "winnow.state.set", state }, { silent: true });
+      SL.dispatch({ type: "winnow.state.set", state });
     },
   });
 
@@ -758,7 +758,7 @@
   // views over data.photos[key].dims|label|score. A write through them paints nothing, as before.
   const fieldProxy = (plural, field) => {
     const at = (k) => (typeof k === "string" ? (photos()[k] || {})[field] : undefined);
-    const put = (k, value) => (SL.dispatch({ type: `fact/${plural}.set`, path: k, value }, { silent: true }), true);
+    const put = (k, value) => (SL.dispatch({ type: `fact/${plural}.set`, path: k, value }), true);
     return new Proxy(
       {},
       {
@@ -801,7 +801,7 @@
   // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (silent: the slider code
   // paints and renders as it always did).
   const eAt = (k) => (typeof k === "string" ? SL.getState().data.edit[k] : undefined);
-  const ePut = (k, value) => (SL.dispatch({ type: "develop/edit.set", key: k, value }, { silent: true }), true);
+  const ePut = (k, value) => (SL.dispatch({ type: "develop/edit.set", key: k, value }), true);
   SL.editProxy = new Proxy(
     {},
     {
@@ -815,7 +815,7 @@
   );
   // qualityScores: filename -> record, for the open collection.
   const qAt = (k) => (typeof k === "string" ? SL.getState().data.quality[k] : undefined);
-  const qPut = (k, value) => (SL.dispatch({ type: "fact/quality.set", filename: k, value }, { silent: true }), true);
+  const qPut = (k, value) => (SL.dispatch({ type: "fact/quality.set", filename: k, value }), true);
   SL.qualityProxy = new Proxy(
     {},
     {
@@ -842,7 +842,7 @@
     configurable: true,
     get: () => SL.getState().data.open,
     set: (list) => {
-      SL.dispatch({ type: "fact/stacks.loaded", collection: openPath(), stacks: Array.isArray(list) ? list : [] }, { silent: true });
+      SL.dispatch({ type: "fact/stacks.loaded", collection: openPath(), stacks: Array.isArray(list) ? list : [] });
     },
   });
   // The stacks last seen per collection (groupingsCache): the same Map-like calls over data.cache.
@@ -851,12 +851,12 @@
     get: (p) => cache()[SLState.keyOf(p)],
     has: (p) => SLState.keyOf(p) in cache(),
     set(p, stacks) {
-      SL.dispatch({ type: "fact/stacks.cached", collection: p, stacks }, { silent: true });
+      SL.dispatch({ type: "fact/stacks.cached", collection: p, stacks });
       return this;
     },
     delete(p) {
       const had = SLState.keyOf(p) in cache();
-      SL.dispatch({ type: "fact/stacks.dropped", collection: p }, { silent: true });
+      SL.dispatch({ type: "fact/stacks.dropped", collection: p });
       return had;
     },
   };

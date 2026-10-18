@@ -155,7 +155,7 @@
         const g = groupings[7];
         const one = [];
         for (let i = 0; i < 7; i++) {
-          SL.dispatch({ type: "fact/photo.flag.changed", changes: g.frames.map((f) => ({ path: f.path, after: i % 2 ? 0 : 1 })) }, { silent: true });
+          SL.dispatch({ type: "fact/photo.flag.changed", changes: g.frames.map((f) => ({ path: f.path, after: i % 2 ? 0 : 1 })) });
           const a = performance.now();
           renderCollection();
           one.push(performance.now() - a);

@@ -42,13 +42,13 @@
     : Promise.resolve(false));
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
   // The flags live in the store now (SL), and flagMap is a view over it; a check that wants the whole set replaced says so.
-  const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} }, { silent: true });
-  const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} }, { silent: true });
+  const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} });
+  const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} });
   // The screen showing is view.screen in the store; a check that wants a screen up (or down) says so through it.
   const setScreen = (n) => SL.dispatch({ type: "screen.set", screen: n });
   const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
   const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
-  const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} }, { silent: true });
+  const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
   // `async` body's first `await` are not counted before the results are
@@ -9019,7 +9019,7 @@
         window.__SL_CANNED.library_open = [mk("k2", ["d"])];
         lastStackFact = { by: null, path: null };
         await onStackFact({ path: "E:/x", by: "undo-2", cause: "undo" });
-        ok("when no stack holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown());
+        ok("when no stack holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown() + " " + JSON.stringify((({ stack, level, photo }) => ({ stack, level, photo }))(SL.getState().view.library)) + " open=" + stackOpen());
       } finally {
         removeLoupe();
         body.innerHTML = saved.html;
@@ -13268,6 +13268,14 @@
         if (n) foundDerived[file] = n;
       }
       ok("no code assigns openLoupeG, openDrawerGd or openStackFrames (the open stack is the store's key, read live)", Object.keys(foundDerived).length === 0, JSON.stringify(foundDerived));
+      // there is no unseen dispatch: every one runs reconcile and is drawn (VS8 7)
+      const foundSilent = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        const n = (sc.textContent.match(/dispatch\([^;]*\{\s*silent\s*:/g) || []).length;
+        if (n) foundSilent[file] = n;
+      }
+      ok("no dispatch is silent (the option is gone from the store)", Object.keys(foundSilent).length === 0, JSON.stringify(foundSilent));
       const was = { ctx: developContext, path: currentDevelopPath, life: { ...SL.getState().view.develop.life } };
       try {
         const frames = [{ path: "E:/c/a.cr3", filename: "a.cr3" }, { path: "E:/c/b.cr3", filename: "b.cr3" }];
@@ -14169,9 +14177,9 @@
                 flagMap["e:/dt/d.cr3"] = -1;
                 paintFrameSelection(panel2);
                 const want = (f) => Object.entries(figureState(f, figureCtx(openDrawerGd)).classes).filter(([, on]) => on).map(([k]) => k);
-                const has = (name) => [...after.get(name).classList];
+                const has = (name) => [...after.get(name).classList].filter((c) => c !== "standin"); // (standin: the placeholder while the picture loads)
                 const same = (name, extra = []) => [...want(frames.find((f) => f.filename === name)), ...extra].sort().join() === has(name).sort().join();
-                ok("after a selection and a flag change a figure's classes are what the store says", same("c.cr3") && has("c.cr3").includes("selected") && has("c.cr3").includes("focus") && has("c.cr3").includes("pick"), has("c.cr3").join());
+                ok("after a selection and a flag change a figure's classes are what the store says", same("c.cr3") && has("c.cr3").includes("selected") && has("c.cr3").includes("focus") && has("c.cr3").includes("pick"), has("c.cr3").join() + " | want " + want(frames.find((f) => f.filename === "c.cr3")).join());
                 ok("...a rejected one has reject and not pick, with the flag mark in its badge", has("d.cr3").includes("reject") && !has("d.cr3").includes("pick") && after.get("d.cr3").querySelector(".flag-badge").textContent === "✕");
                 ok("...and a class another module added (winnow-off) is left alone", has("d.cr3").includes("winnow-off") && same("d.cr3", ["winnow-off"]));
                 flagMap["e:/dt/c.cr3"] = 0;

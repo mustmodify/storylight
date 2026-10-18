@@ -204,7 +204,7 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
       enumerable: true,
       configurable: true,
       get: () => (SL.getState().view.library.full || {})[k],
-      set: (v) => SL.dispatch({ type: "full.patch", patch: { [k]: v } }, { silent: true }),
+      set: (v) => SL.dispatch({ type: "full.patch", patch: { [k]: v } }),
     });
   }
   SL.dispatch({ type: "full.open", stack: g.key, paths: frames.map((f) => f.path), index, level: 0, cx: 0.5, cy: 0.5, fromPreview });
