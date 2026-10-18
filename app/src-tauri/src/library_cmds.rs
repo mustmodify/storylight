@@ -3121,10 +3121,12 @@ mod seed_fact_tests {
         assert_eq!(after, vec![(keys[0].clone(), 1), (keys[1].clone(), -1)]);
 
         // Seeding the same sidecars again changes nothing, so announces nothing.
-        let before = seen.lock().unwrap().len();
+        // (counting only this shoot's photos: the bus is shared by every test in the process, and another test's sidecar fact
+        // arriving in the wait below is not this seed's news)
+        let before = mine_now().len();
         seed_sidecars(&cat, &shoot.to_string_lossy());
         std::thread::sleep(std::time::Duration::from_millis(300)); // long enough for a fact to arrive, if one were sent
-        assert_eq!(seen.lock().unwrap().len(), before, "a second seed is not news");
+        assert_eq!(mine_now().len(), before, "a second seed is not news");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
