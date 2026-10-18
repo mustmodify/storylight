@@ -4525,13 +4525,27 @@ const framePassesFilter = (filter, path) => {
 function visibleStacks(list, filter = flagFilter) {
   return sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf);
 }
+/// The reduced copy of a stack that a filter made, remembered per stack: while the frames that pass are the same, the copy is the same object, so a
+/// card drawn from it keeps its template (cardMemo compares the stack by identity).
+const filteredStacks = new WeakMap();
 function filterStacks(list, filter) {
   if (filter === "all") return list;
   const out = [];
   for (const g of list) {
     const frames = (g.frames || []).filter((f) => framePassesFilter(filter, f.path));
     if (!frames.length) continue;
-    out.push(frames.length === g.frames.length ? g : Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length }));
+    if (frames.length === g.frames.length) {
+      out.push(g);
+      continue;
+    }
+    const prev = filteredStacks.get(g);
+    if (prev && prev.filter === filter && prev.frames.length === frames.length && prev.frames.every((f, i) => f === frames[i])) {
+      out.push(prev.out);
+      continue;
+    }
+    const made = Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length });
+    filteredStacks.set(g, { filter, frames, out: made });
+    out.push(made);
   }
   return out;
 }

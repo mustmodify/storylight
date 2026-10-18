@@ -13023,6 +13023,34 @@
       results.push({ name: "card memo (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- under a flag filter ("unflagged only") an unchanged render keeps every card's template (VS6): the filtered copy of a stack is remembered ---
+    try {
+      const lit = await Promise.race([SL.litReady, wait(3000).then(() => null)]);
+      if (lit) {
+        const mkg = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 5, start: 1000, end: 1900, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/flt/${n}.cr3`, captured: "10:00" })) });
+        const list = [mkg("f1", ["a", "b", "c"]), mkg("f2", ["d", "e"]), mkg("f3", ["f", "g", "h"])];
+        const flagsWas = { ...flagMap };
+        try {
+          flagMap["e:/flt/a.cr3"] = 1; // f1 hides one frame under "unflagged only"
+          flagMap["e:/flt/g.cr3"] = -1; // f3 hides one too; f2 hides none
+          const run = () => visibleStacks(list, "u").map((g) => memoCardT(g));
+          const first = run(), again = run();
+          ok("under 'unflagged only' an unchanged render keeps every card's template", first.length === 3 && first.every((t, i) => t === again[i]), String(first.length));
+          const shown = visibleStacks(list, "u");
+          ok("...a stack the filter hides nothing of is the stack itself, one it hides some of is a remembered copy", shown[1] === list[1] && shown[0] !== list[0] && shown[0].hidden === 1 && visibleStacks(list, "u")[0] === shown[0]);
+          flagMap["e:/flt/g.cr3"] = 0; // f3 now hides nothing: its card must change, the others not
+          const third = run();
+          ok("a flag change redraws only the stack it touches", third[0] === first[0] && third[1] === first[1] && third[2] !== first[2]);
+        } finally {
+          for (const k of Object.keys(flagMap)) delete flagMap[k];
+          Object.assign(flagMap, flagsWas);
+          cardMemo.clear();
+        }
+      }
+    } catch (e) {
+      results.push({ name: "filtered card memo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Info and Tech cards' state is in the store (VS6 D4): the caption's photo and saved text, the tech rows ---
     try {
       const was = { path: captionPath, saved: captionSaved, rows: techRows };
