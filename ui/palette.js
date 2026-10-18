@@ -607,6 +607,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
 /// the strip's rectangle (the line, the status and the list, as they are now) is cut out of it and
 /// the page shows through. Sent only when it changed; nothing, or null, when the strip is closed or
 /// Develop is not showing.
+// loose: the text cut from the palette line, for paste
 let paletteCut = "";
 function paletteSyncCutout() {
   const el = $("palette");

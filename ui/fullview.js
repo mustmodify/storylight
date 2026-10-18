@@ -15,6 +15,7 @@
 // from the raw at full resolution, one photosite to a pixel, as Develop's 100% window does
 // (#636), and laid over the picture when it arrives.
 
+// loose-state: full-view's session (frames, index, zoom...): partly view.library.full already; the rest moves in VS8
 let fullView = null; // { frames, index, g, level, cx, cy, full, deep, deepAsks, ... } while open
 
 const FV_ZOOM_STEP = 2;     // magnification per click, as Develop's
@@ -22,7 +23,9 @@ const FV_ZOOM_MAX = 3;      // 2x, 4x, 8x of the fitted size
 const FV_RENDER_PX = 2560;  // the rendered picture's long edge (rendered.rs LONG_EDGE)
 const FV_DEEP_MARGIN = 0.2; // the full-resolution window reaches this far past the view, each way
 const FV_DRAG_PX = 4;       // a press that moves less than this is a click
+// loose: a tuning constant that a test shortens
 let FV_PCT_MS = 8000;       // how long the percentage stays after a zoom (a test shortens it)
+// loose: a tuning constant that a test shortens
 let FV_DEEP_MS = 180;       // how long the view rests before the full-resolution window is asked for
 
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
@@ -357,7 +360,9 @@ function fullViewAskDeep() {
 // The percentage: on for FV_PCT_MS after a change, held on while the mouse is in the
 // bottom-left quadrant (the Edit button has the bottom right), and counted again from the moment
 // it leaves. It takes no clicks (CSS pointer-events: none).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let fullViewPctTimer = null;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let fullViewPctHeld = false;
 
 function fullViewPctShow() {
@@ -383,6 +388,7 @@ function fullViewPctHover(inside) {
 }
 
 // Click to zoom in on the point, drag to pan.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let fullViewDrag = null;
 
 function fullViewPointerDown(e) {

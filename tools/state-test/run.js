@@ -9,6 +9,7 @@
 //   - the checks themselves not catching a bad transformation (the self-test at the end registers three on purpose).
 const { cases, reconcileCases, sequences, clone, state, eq, is, stack } = require("./cases.js");
 const S = require("../../ui/state/transforms.js");
+require("../../ui/state/restore.js");
 
 const failures = [];
 let passed = 0;
@@ -201,6 +202,80 @@ record("the dev action log gets the type, the time and the frame of every dispat
   record("the checks catch a transformation that mutates its input", () => is(caught(mk("mutates", ["view.library"])), "not caught"));
   record("the checks catch an unlisted slice that was copied (identity break)", () => is(caught(mk("copiesTooMuch", ["view.library"])), "not caught"));
   record("the checks catch a result that is not { view, data }", () => is(caught(mk("noCase", [])), "not caught"));
+}
+
+// ---- "where was I": what is saved and how it is put back (ui/state/restore.js) -------------------------------------------------------------
+{
+  const R = S.restore;
+  const stacks = {
+    s1: { key: "s1", frames: [{ filename: "a.cr3", path: "E:/c/a.cr3" }, { filename: "b.cr3", path: "E:/c/b.cr3" }, { filename: "c.cr3", path: "E:/c/c.cr3" }] },
+    s2: { key: "s2", photos: ["E:/c/d.cr3"] },
+  };
+  const stackOf = {};
+  for (const g of Object.values(stacks)) for (const f of g.frames || (g.photos || []).map((p) => ({ path: p }))) stackOf[S.keyOf(f.path)] = g.key;
+  const data = { stacks, stackOf };
+  const view = (patch) => {
+    const v = clone(state().view);
+    Object.assign(v.library, patch);
+    return v;
+  };
+  record("restore: the root saves nothing but the version", () => eq(R.identity(view({}), null), { v: 1 }));
+  record("restore: a collection at the grid saves its path only", () => eq(R.identity(view({ collection: "u" }), "E:/c"), { v: 1, path: "E:/c" }));
+  record("restore: an open stack saves the stack, level and photo", () => eq(R.identity(view({ stack: "s1", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c", stack: "s1", level: 3, photo: "E:/c/b.cr3" }));
+  record("restore: Winnow's page and pass are saved only while it is on", () => {
+    const on = R.identity(view({ stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: { on: true, page: 2, pass: 2, id: null, title: "", details: false } }), "E:/c");
+    eq(on.winnow, { page: 2, pass: 2 });
+    is(!("winnow" in R.identity(view({ stack: "s1", level: 2, winnow: { on: false, page: 2, pass: 2 } }), "E:/c")));
+  });
+  record("restore: selection, scroll and frames are never in the blob", () => {
+    const b = R.identity(view({ stack: "s1", level: 2, photo: "E:/c/a.cr3", selection: { stacks: ["s1"], photos: ["E:/c/a.cr3"], anchor: "x", stackAnchor: "y" }, scroll: 99 }), "E:/c");
+    is(JSON.stringify(Object.keys(b).sort()) === JSON.stringify(["level", "path", "photo", "stack", "v"]), "extra keys: " + Object.keys(b));
+  });
+  record("restore: parse takes a string, an object, an old {path} blob and garbage", () => {
+    eq(R.parse('{"path":"E:/c"}'), { path: "E:/c" });
+    eq(R.parse({ path: "E:/c", stack: "s1", level: 3, photo: "p" }), { path: "E:/c", stack: "s1", level: 3, photo: "p" });
+    eq(R.parse("not json"), {});
+    eq(R.parse(null), {});
+    eq(R.parse("[1,2]"), {});
+    eq(R.parse('{"path":5,"stack":{},"level":9,"winnow":{"page":-3,"pass":7}}'), { winnow: { page: 0, pass: 1 } });
+  });
+  record("restore: a stack, level 2 and a photo that are all there come back as saved", () =>
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 2, photo: "E:/c/b.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/b.cr3", winnow: null }));
+  record("restore: level 3 with its photo comes back at level 3", () =>
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/c.cr3" }, data), { stack: "s1", level: 3, photo: "E:/c/c.cr3", winnow: null }));
+  record("restore: a stack that is gone, with its photo gone too, is the grid", () => eq(R.plan({ path: "E:/c", stack: "gone", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: null, level: 1, photo: null, winnow: null }));
+  record("restore: a photo that is gone is the stack's first; level 3 falls back to 2", () => {
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 2, photo: "E:/c/zz.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null });
+  });
+  record("restore: a stack with no photo saved opens at level 2 on its first", () => eq(R.plan({ path: "E:/c", stack: "s1" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null }));
+  record("restore: Winnow comes back only at level 2", () => {
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: { page: 1, pass: 2 } }, data).winnow, { page: 1, pass: 2 });
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/a.cr3", winnow: { page: 1, pass: 2 } }, data).winnow, null);
+  });
+  record("restore: a stack held as a list of paths works too", () => eq(R.plan({ path: "E:/c", stack: "s2", level: 2, photo: "E:/c/d.cr3" }, data), { stack: "s2", level: 2, photo: "E:/c/d.cr3", winnow: null }));
+  record("restore: the photo is found whatever the case and slashes of its path", () =>
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "e:\\C\\B.CR3" }, data).photo, "E:/c/b.cr3"));
+  record("restore: garbage and an empty stack table plan to the grid", () => {
+    eq(R.plan("garbage", data), { stack: null, level: 1, photo: null, winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "s1" }, { stacks: {}, stackOf: {} }), { stack: null, level: 1, photo: null, winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "s1" }, null), { stack: null, level: 1, photo: null, winnow: null });
+  });
+  record("restore: the saved key no longer exists but the photo is in another stack: that stack opens, with the cursor on the photo", () => {
+    // a rescan re-keyed the stack (s1 became s9) or a merge moved the photo; the photo's path is what survives
+    const moved = { stacks: { s9: { key: "s9", frames: stacks.s1.frames.slice() }, s2: stacks.s2 }, stackOf: Object.assign({}, stackOf) };
+    for (const f of moved.stacks.s9.frames) moved.stackOf[S.keyOf(f.path)] = "s9";
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/c.cr3" }, moved), { stack: "s9", level: 3, photo: "E:/c/c.cr3", winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 2, photo: "E:/c/b.cr3" }, moved), { stack: "s9", level: 2, photo: "E:/c/b.cr3", winnow: null });
+  });
+  record("restore: the photo wins over the key when they disagree (the key now names another stack)", () => {
+    eq(R.plan({ path: "E:/c", stack: "s2", level: 2, photo: "E:/c/b.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/b.cr3", winnow: null });
+  });
+  record("restore: with no photo saved the key is used; with the photo gone the key is the fallback; both gone is the grid", () => {
+    eq(R.plan({ path: "E:/c", stack: "s2" }, data), { stack: "s2", level: 2, photo: "E:/c/d.cr3", winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null });
+    eq(R.plan({ path: "E:/c", stack: "gone", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: null, level: 1, photo: null, winnow: null });
+  });
 }
 
 if (failures.length) {

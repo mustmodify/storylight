@@ -5861,6 +5861,40 @@
       results.push({ name: "location restore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     try {
+      // VS7: where the user is (collection, stack, level, photo) is saved as identity, and a saved one puts the stack back
+      const savedW = { open: openCollection, groupings, scan: scanActive, children: childCollections, sent: locationSent, restored: restoredLocation };
+      const mkc = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 2, start: 0, end: 0, is_stack: names.length > 1, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/rst/" + n + ".cr3", captured: "10:00" })) });
+      try {
+        showView("library");
+        openCollection = { name: "Rst", path: "E:/rst", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false; childCollections = [];
+        groupings = [mkc("k1", ["a", "b", "c"]), mkc("k2", ["d", "e"])];
+        renderCollection();
+        const sentJson = () => {
+          const calls = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.location.set");
+          return calls.length ? JSON.parse(calls[calls.length - 1].args.payload.json) : null;
+        };
+        locationSent = "";
+        sendLocation();
+        ok("a collection at the grid is saved as its path", sentJson() && sentJson().path === "E:/rst" && !sentJson().stack, JSON.stringify(sentJson()));
+        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "k1", level: 2, photo: "E:/rst/b.cr3" }, SL.getState().data));
+        ok("a saved stack, level and photo are put back: the drawer is open on the stack with the cursor on the photo", openGrouping === "k1" && stackOpen() && SL.getState().view.library.level === 2 && focusFile === "b.cr3", `${openGrouping} ${SL.getState().view.library.level} ${focusFile}`);
+        locationSent = "";
+        sendLocation();
+        const j = sentJson();
+        ok("...and the identity saved now has the stack, level and photo, and nothing else", j && j.stack === "k1" && j.level === 2 && typeof j.photo === "string" && Object.keys(j).sort().join() === "level,path,photo,stack,v", JSON.stringify(j));
+        closeLoupe();
+        applyRestorePlan(SLState.restore.plan({ path: "E:/rst", stack: "gone", level: 3, photo: "E:/rst/zz.cr3" }, SL.getState().data));
+        ok("a saved stack that is gone leaves the grid as it is", !stackOpen() && openGrouping === null);
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        openCollection = savedW.open; groupings = savedW.groupings; scanActive = savedW.scan; childCollections = savedW.children;
+        locationSent = savedW.sent; restoredLocation = savedW.restored;
+      }
+    } catch (e) {
+      results.push({ name: "saved location (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
       // LIB-148: an empty collection says so, and shows no frame-only controls.
       const savedE = { open: openCollection, groupings, scan: scanActive, children: childCollections };
       showView("library");
@@ -13260,6 +13294,37 @@
     } catch (e) {
       results.push({ name: "settings in the store (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+
+    // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
+    section("loose state in ui/", () => {
+      const LOOSE_MAX = 133; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_STATE_MAX = 36; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
+      let loose = 0, looseState = 0;
+      const untagged = [];
+      const keys = new Set();
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file.startsWith("state/") || file === "index.html" || file.startsWith("vendor/")) continue;
+        const lines = sc.textContent.split("\n");
+        lines.forEach((l, i) => {
+          const m = DECL.exec(l);
+          if (m) {
+            const prev = i > 0 ? lines[i - 1] : "";
+            if (/^\/\/ loose-state: \S/.test(prev)) looseState++;
+            else if (/^\/\/ loose: \S/.test(prev)) loose++;
+            else untagged.push(`${file}:${m[2] || m[3]}`);
+          }
+          for (const k of l.matchAll(/localStorage\.setItem\(\s*("?)([\w.]+)\1/g)) keys.add(k[2]);
+        });
+      }
+      ok("every top-level let/var and every top-level mutable const in ui/ has a `// loose: reason` or `// loose-state: reason` line above it", untagged.length === 0, untagged.join(", "));
+      ok("the loose tags may only go down (a new one needs the Code Reviewer's yes, said in the sha's message)", loose <= LOOSE_MAX, `${loose} > ${LOOSE_MAX}`);
+      ok("the loose-state tags may only go down (this is state still to move into the store)", looseState <= LOOSE_STATE_MAX, `${looseState} > ${LOOSE_STATE_MAX}`);
+      const bad = [...keys].filter((k) => !STORAGE_KEYS.includes(k));
+      ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
+    });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
     section("the body's open-state classes", () => {
