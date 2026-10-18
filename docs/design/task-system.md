@@ -49,8 +49,9 @@ mechanism against the principle it serves — and so a mechanism that traces to
 *none* of them stands out as either plumbing or an unexamined assumption:
 
 - **Principle 1 (great UX) drives:** the UI thread is never blocked; a change
-  that shows on screen *now* (SetBrightness, dehaze) stays a ~0.5 ms shader
-  redraw and never becomes a queued message (§3); the grid updates only what
+  that shows on screen *now* (SetBrightness, dehaze) is a ~0.5 ms shader
+  redraw, sent as a latest-wins message to the render thread and never awaited on the window
+  thread (§3, as corrected); the grid updates only what
   changed and streams partial results as they form (`ScanBuffer`, §3); and an
   action is **never** implemented by awaiting a chore — the merge-then-rescan
   weld is the violation this rule condemns (§3).
@@ -231,11 +232,17 @@ rescan.)
 > `stack.set` request, and the old welded commands `library_merge_groupings` /
 > `library_split_grouping` and `library_update_stack` are gone.)
 
-**SetBrightness is not a message.** It's a shader uniform → redraw in ~0.5 ms.
-Routing it through a queue would add latency to the one path the native
-viewport exists to protect. What *is* async is persisting the value on slider
-release (a message to the writer) and mirroring to XMP (the debounced drain).
-General rule: **if it changes what's on screen right now, it isn't a message.**
+**SetBrightness is not a blocking call.** It's a shader uniform → redraw in ~0.5 ms.
+*(Superseded as a general rule, 2026-10-11, #448.)* This section first said "if it
+changes what's on screen right now, it isn't a message", on a latency argument
+with no numbers. The as-built shape is the opposite: every change that shows on
+screen is a **message to the render thread** (`render::Msg::Params` and the rest;
+@app/src-tauri/src/render.rs), coalesced latest-wins, and never awaited on the
+window thread. CONTRIBUTING 6b measures a hand-off at under 0.01 ms, so "adds a
+hop" is not a cost; what the viewport must be protected from is waiting. Only
+the measured part stands: the shader redraw itself takes about 0.5 ms. What is
+async besides the draw is persisting the value (the live save, a request on the
+`ui_writes` lane) and mirroring to XMP (the debounced drain).
 
 ### Merge/accumulate without fork-join
 

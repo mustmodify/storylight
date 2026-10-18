@@ -62,10 +62,12 @@ reached by `rank_score`.
 
 | Signal | How (CPU, from a downsampled decode / thumbnail) | Weight (initial guess) |
 |---|---|---|
-| **Sharpness** | existing variance-of-Laplacian metric (already validated) | **0.60** |
+| **Sharpness** | existing variance-of-Laplacian metric (**known limits**, not validated: it reads low-texture scenes such as fog, cloud and sky as soft, #69, and a large blurred foreground drags a frame with a sharp face down; since then a judged face's own sharpness replaces it in the rank, and #539 covers the frames with none) | **0.60** |
 | **Exposure** | luma histogram: penalize blown-highlight and crushed-shadow mass; penalize mean far from mid | **0.20** |
 | **Contrast / tonal spread** | histogram spread (5th–95th percentile range); reward a healthy range, don't over-reward | **0.12** |
 | **Colorfulness** | Hasler–Süsstrunk colorfulness; mild reward (punch), low weight so it can't dominate a technically better but muted frame | **0.08** |
+
+*Honest status of the weights (#450, 2026-10-11): they were set from one frame's example against JW's rule, not fitted, and the 2026-08-23 run of `rank_stack` (#52) disagreed with JW's eye in 4 of 5 stacks; that disagreement is the open quality problem for ranking (see #69, #52, #231).*
 
 **Tuned 2026-08-16 against a real burst** (206-frame *Roadside Flowers*, via the
 `rank_dump` example). The first-pass 0.45/0.25/0.15/0.15 let a soft-but-colourful
