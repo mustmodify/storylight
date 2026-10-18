@@ -238,6 +238,41 @@ mod tests {
         tauri::async_runtime::block_on(f)
     }
 
+    /// #168 (Tech Lead 1488): a folder's grouping entries are written by the owner's job (`scan_job`) and by the synchronous re-cluster
+    /// that waits for it (`scan_now`), and by nothing else. `persist_and_read` is the one writer, private to library_cmds.rs: this fails
+    /// if another file names it, or another function there calls it, so a third path to a folder's entries has to come through here.
+    #[test]
+    fn only_the_owners_job_and_the_waiting_reset_write_a_folders_entries() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut others = Vec::new();
+        for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("mutations")).unwrap()).chain(std::fs::read_dir(src.join("commands")).unwrap()) {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("library_cmds.rs") && !p.ends_with("grouping.rs") && std::fs::read_to_string(&p).unwrap().contains("persist_and_read") {
+                others.push(p.display().to_string());
+            }
+        }
+        assert!(others.is_empty(), "persist_and_read is named outside library_cmds.rs: {others:?}");
+        let lib_src = std::fs::read_to_string(src.join("library_cmds.rs")).unwrap();
+        let code = lib_src.split("#[cfg(test)]").next().unwrap();
+        let mut callers = std::collections::BTreeSet::new();
+        let mut current = String::new();
+        for line in code.lines() {
+            // a top-level fn (no indent), so a nested one inside a function does not take the name
+            let head = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
+            let head = head.strip_prefix("async ").unwrap_or(head);
+            if let Some(rest) = head.strip_prefix("fn ") {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() {
+                    current = name;
+                }
+            }
+            if line.contains("persist_and_read(") && !line.contains("fn persist_and_read(") {
+                callers.insert(current.clone());
+            }
+        }
+        assert_eq!(callers.into_iter().collect::<Vec<_>>(), ["scan_job", "scan_now"], "a third function writes a folder's entries");
+    }
+
     /// Two asks for one folder while a job runs make one job; both get its result, and the facts name one job number.
     #[test]
     fn a_second_ensure_for_a_running_folder_joins_the_job_and_no_second_scan_runs() {
