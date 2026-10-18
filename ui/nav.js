@@ -8,3 +8,6 @@ SL.render((next, prev) => {
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === next.view.screen);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === next.view.screen);
 });
+
+/// Is a stack open (the drawer, level 2 or 3)? The store knows: the drawer is a node that slides in and out, and is not asked.
+const stackOpen = () => !!SL.getState().view.library.stack;

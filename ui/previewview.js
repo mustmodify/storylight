@@ -397,7 +397,7 @@ function scrollFrameNear(fig) {
 /// Open preview-view on `path`, a frame of `g` (the open drawer's stack): the drawer's frames become the frame column
 /// and the picture takes the rest (level 3, #705).
 function previewViewOpen(path, g) {
-  if (!g || !document.querySelector(".stack-loupe")) return false;
+  if (!g || !stackOpen()) return false;
   if (!g.frames.some((f) => f.path === path)) return false;
   if (!previewView && winnowState.on) return false; // Winnow is level 2's (#705)
   if (!previewView) {

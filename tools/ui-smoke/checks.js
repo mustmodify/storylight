@@ -271,6 +271,8 @@
     loupe.className = "stack-loupe";
     loupe.innerHTML = '<div class="frame-panel"></div>';
     document.body.appendChild(loupe);
+    const openWas = openGrouping;
+    openGrouping = "fake-drawer"; // a drawer node alone is not an open stack: the store says which stack is open
     const flags = [], closes = [], covers = [];
     const realFlag = applyFlag, realClose = closeLoupe, realCover = setCoverFromFrame, realCtx = developContext;
     applyFlag = (v) => flags.push(v);
@@ -299,6 +301,7 @@
       setCoverFromFrame = realCover;
       developContext = realCtx;
       loupe.remove();
+      openGrouping = openWas;
       toggleScreen("library", wasLib);
       toggleScreen("develop", wasDev);
     }
@@ -9520,7 +9523,7 @@
         ok("the Edit button hands the viewport the rendered picture, then opens Develop on the photo shown",
           calls("open_preview").length === before + 1 && calls("open_preview")[before].args.path === frames[1].path && currentDevelopPath === frames[1].path && activeViewName() === "develop");
         ok("...and Develop steps through the same stack", developContext.frames.length === 3 && developContext.index === 1 && developContext.fromPreviewView === true);
-        showLibrary = async () => { showView("library"); };
+        showLibrary = async () => { showView("library"); removeLoupe(); }; // the real one redraws the grid, which closes the drawer and clears the open stack
         expandStack = (gg) => realExpand(gg, null);
         groupings = [g];
         backToGrouping();
