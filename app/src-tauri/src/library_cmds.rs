@@ -9,8 +9,8 @@ use storylight_library as lib;
 use crate::applog;
 use crate::CatalogState;
 
-/// Scope tag for grouping-level names / merges / splits in the catalog.
-const SCOPE: &str = "grouping";
+// Scope tag for grouping-level names / merges / splits in the catalog, defined once (LIB-87).
+use crate::mutations::name::SCOPE;
 
 /// The bus topic that pauses/resumes a collection's background scan. Carries
 /// `{ path, paused }`. A running scan subscribes to it (see
@@ -1278,13 +1278,18 @@ fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
     }
-    let n = files.len();
-    (0..k.min(n))
-        .map(|i| i * (n - 1) / k.max(1))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|i| ing::pathkey::from_path(&files[i]))
-        .collect()
+    spread_indices(files.len(), k).into_iter().map(|i| ing::pathkey::from_path(&files[i])).collect()
+}
+
+/// Up to `k` indices spread evenly over `0..n`, the first and the last included (one wanted is the middle one). It used to divide
+/// by `k` and so sampled only the first part of a small folder (LIB-76).
+fn spread_indices(n: usize, k: usize) -> Vec<usize> {
+    let count = k.min(n);
+    match count {
+        0 => Vec::new(),
+        1 => vec![(n - 1) / 2],
+        _ => (0..count).map(|i| i * (n - 1) / (count - 1)).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+    }
 }
 
 /// Everything the home screen shows: recent collections, a few random manual
@@ -2327,6 +2332,24 @@ mod recycle_tests {
         assert_eq!(drive_type_of("\\\\nas\\photos\\a.cr3"), 4, "a share is a network drive");
         let long = format!("C:\\{}", "a".repeat(260));
         assert!(recycle_refusal(&long, 3).unwrap().contains("too long"));
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::spread_indices;
+
+    /// LIB-76: the sample reaches the end of the folder, is never longer than asked or than the folder, and has no repeats.
+    #[test]
+    fn a_sample_is_spread_over_the_whole_folder_first_and_last_included() {
+        assert_eq!(spread_indices(10, 4), vec![0, 3, 6, 9]);
+        assert_eq!(spread_indices(3, 6), vec![0, 1, 2], "a small folder gives all it has");
+        assert_eq!(spread_indices(1, 6), vec![0]);
+        assert_eq!(spread_indices(7, 1), vec![3], "one wanted is the middle one");
+        assert_eq!(spread_indices(0, 6), Vec::<usize>::new());
+        let big = spread_indices(1500, 20);
+        assert_eq!((big.len(), big[0], *big.last().unwrap()), (20, 0, 1499));
+        assert!(big.windows(2).all(|w| w[0] < w[1]));
     }
 }
 

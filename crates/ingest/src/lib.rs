@@ -664,10 +664,8 @@ pub fn thumbnail_jpeg_from_rgb(path: &str, rgb: image::RgbImage, max_px: u32) ->
     let img = image::DynamicImage::ImageRgb8(rgb);
     let img = if img.width().max(img.height()) > max_px { img.thumbnail(max_px, max_px) } else { img };
     let img = match orientation_of(Path::new(path)) {
-        3 => img.rotate180(),
-        6 => img.rotate90(),
-        8 => img.rotate270(),
-        _ => img,
+        1 => img,
+        o => image::DynamicImage::ImageRgb8(orient(img.into_rgb8(), o)),
     };
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
@@ -705,7 +703,7 @@ fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
 const MAX_PREVIEW_PX: u32 = 2048;
 
 /// `rgb` (as the camera stored it) shrunk to at most `max` px on its long side, then turned upright for EXIF
-/// `orientation` (3, 6 or 8; the rare transposes are left as stored). Shrinking first turns the 45 MP image's
+/// `orientation` (any of the 8). Shrinking first turns the 45 MP image's
 /// second ~134 MB buffer and its 100-250 ms into a 2048 px one's few milliseconds (#345); the result is the picture
 /// the other order gives, to resampling rounding.
 fn shrink_then_orient(rgb: image::RgbImage, orientation: u32, max: u32) -> image::RgbImage {
@@ -717,13 +715,19 @@ fn shrink_then_orient(rgb: image::RgbImage, orientation: u32, max: u32) -> image
     orient(small, orientation)
 }
 
-/// `rgb` turned upright for EXIF `orientation` (the 5/7 transposes are rare and left as stored, matching the
-/// thumbnail path).
-fn orient(rgb: image::RgbImage, orientation: u32) -> image::RgbImage {
+/// `rgb` turned upright for EXIF `orientation`, all 8 tags (the one helper every thumbnail, preview and crop goes through, #IMP-39):
+/// 2 mirrors left-right, 3 turns half a way round, 4 mirrors top-bottom, 5 transposes (mirror, then 90 degrees anticlockwise), 6 turns
+/// 90 degrees clockwise, 7 transverses (mirror, then 90 degrees clockwise), 8 turns 90 degrees anticlockwise; anything else is left.
+pub fn orient(rgb: image::RgbImage, orientation: u32) -> image::RgbImage {
+    use image::imageops;
     match orientation {
-        3 => image::imageops::rotate180(&rgb),
-        6 => image::imageops::rotate90(&rgb),
-        8 => image::imageops::rotate270(&rgb),
+        2 => imageops::flip_horizontal(&rgb),
+        3 => imageops::rotate180(&rgb),
+        4 => imageops::flip_vertical(&rgb),
+        5 => imageops::rotate270(&imageops::flip_horizontal(&rgb)),
+        6 => imageops::rotate90(&rgb),
+        7 => imageops::rotate90(&imageops::flip_horizontal(&rgb)),
+        8 => imageops::rotate270(&rgb),
         _ => rgb,
     }
 }
@@ -786,15 +790,19 @@ pub fn preview_crop_rgb(path: &str, cx: f32, cy: f32, size: u32) -> Result<(imag
 /// crop is turned.
 pub fn crop_oriented(rgb: &image::RgbImage, orientation: u32, cx: f32, cy: f32, size: u32) -> (image::RgbImage, (u32, u32), (u32, u32)) {
     let (wu, hu) = (rgb.width(), rgb.height());
-    let (w, h) = if matches!(orientation, 6 | 8) { (hu, wu) } else { (wu, hu) };
+    let (w, h) = if matches!(orientation, 5..=8) { (hu, wu) } else { (wu, hu) };
     let side = size.max(64).min(w.min(h));
     let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
     let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
-    // The same square, where the camera stored it. Turning clockwise (6) takes stored (x, y) to upright (hu-1-y, x),
-    // anticlockwise (8) to (y, wu-1-x), a half turn (3) to (wu-1-x, hu-1-y).
+    // The same square, where the camera stored it. Stored (x, y) goes upright to: 2 (wu-1-x, y), 3 (wu-1-x, hu-1-y), 4 (x, hu-1-y),
+    // 5 (y, x), 6 (hu-1-y, x), 7 (hu-1-y, wu-1-x), 8 (y, wu-1-x).
     let (sx, sy) = match orientation {
+        2 => (wu - left - side, top),
         3 => (wu - left - side, hu - top - side),
+        4 => (left, hu - top - side),
+        5 => (top, left),
         6 => (top, hu - left - side),
+        7 => (wu - top - side, hu - left - side),
         8 => (wu - top - side, left),
         _ => (left, top),
     };
@@ -2304,11 +2312,6 @@ pub fn record_merge(merges: &mut Vec<Vec<String>>, keys: &[String]) {
     merges.push(combined);
 }
 
-/// Undo a merge involving this key.
-pub fn forget_merge(merges: &mut Vec<Vec<String>>, key: &str) {
-    merges.retain(|set| !set.contains(&key.to_string()));
-}
-
 /// Apply stored names and import records onto a fresh scan.
 pub fn decorate(
     groups: &mut [Group],
@@ -2407,6 +2410,51 @@ mod thumb_size_tests {
         assert_eq!(size(1200, 500, 600), (600, 250), "a landscape source with only its long edge over max_px shrinks");
         assert_eq!(size(500, 1200, 600), (250, 600), "a portrait source with only its long edge over max_px shrinks");
         let _ = fs::remove_dir_all(Path::new(&missing).parent().unwrap());
+    }
+
+    /// IMP-39 / LIB-93: a picture whose stored top-left block is red and top-right block green comes out upright with the blocks where
+    /// the EXIF spec puts them for each of the 8 orientation tags (the camera's row 0 / column 0 land on these sides), at the sizes the
+    /// tag implies, through the thumbnail and through the preview path. `0` is top-left, `1` top-right, `2` bottom-right, `3` bottom-left.
+    #[test]
+    fn all_eight_exif_orientations_put_the_marked_corners_where_the_spec_says() {
+        let dir = scratch("eight");
+        // tag -> (corner of the stored top-left, red block; corner of the stored top-right, green block)
+        let want: [(u16, usize, usize); 8] = [(1, 0, 1), (2, 1, 0), (3, 2, 3), (4, 3, 2), (5, 0, 3), (6, 1, 2), (7, 2, 1), (8, 3, 0)];
+        let marked = || {
+            image::RgbImage::from_fn(60, 40, |x, y| {
+                if x < 12 && y < 12 {
+                    image::Rgb([255, 0, 0])
+                } else if x >= 48 && y < 12 {
+                    image::Rgb([0, 255, 0])
+                } else {
+                    image::Rgb([40, 40, 200])
+                }
+            })
+        };
+        let at = |img: &image::RgbImage, corner: usize| {
+            let (w, h) = img.dimensions();
+            let (x, y) = match corner {
+                0 => (6, 6),
+                1 => (w - 7, 6),
+                2 => (w - 7, h - 7),
+                _ => (6, h - 7),
+            };
+            *img.get_pixel(x, y)
+        };
+        let is = |p: image::Rgb<u8>, red: bool| if red { p.0[0] > 200 && p.0[1] < 80 } else { p.0[1] > 200 && p.0[0] < 80 };
+        for (tag, red_at, green_at) in want {
+            let path = jpeg_with_orientation(&dir.join(format!("t{tag}.jpg")), tag);
+            let sides = if tag >= 5 { (40, 60) } else { (60, 40) };
+            for (how, img) in [
+                ("thumbnail", image::load_from_memory(&thumbnail_jpeg_from_rgb(&path, marked(), 2048).unwrap()).unwrap().into_rgb8()),
+                ("preview", orient(marked(), tag as u32)),
+            ] {
+                assert_eq!(img.dimensions(), sides, "{how}, tag {tag}: size");
+                assert!(is(at(&img, red_at), true), "{how}, tag {tag}: red should be in corner {red_at}, got {:?}", at(&img, red_at));
+                assert!(is(at(&img, green_at), false), "{how}, tag {tag}: green should be in corner {green_at}, got {:?}", at(&img, green_at));
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The EXIF rotation still applies after the size guard: orientation 6
@@ -3965,7 +4013,7 @@ mod orient_tests {
     /// middle, with the frame size and corner in the upright frame as before.
     #[test]
     fn a_crop_cut_before_turning_is_the_crop_of_the_turned_frame() {
-        for o in [1u32, 3, 6, 8] {
+        for o in 1u32..=8 {
             for (w, h) in [(300u32, 200u32), (200, 300), (120, 120)] {
                 let stored = pic(w, h);
                 let upright = orient(stored.clone(), o);
@@ -3984,7 +4032,7 @@ mod orient_tests {
     #[test]
     fn a_preview_shrunk_before_turning_is_the_picture_of_turning_first() {
         let stored = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x * 255 / 399) as u8, (y * 255 / 299) as u8, 128]));
-        for o in [3u32, 6, 8] {
+        for o in 2u32..=8 {
             let first = shrink_then_orient(stored.clone(), o, 100);
             let turned = orient(stored.clone(), o);
             let after = image::DynamicImage::ImageRgb8(turned).thumbnail(100, 100).into_rgb8();

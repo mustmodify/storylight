@@ -1505,8 +1505,8 @@ function paintInfoQuality() {
 // The Info card's caption field: loaded from the catalog when the card is built, saved on blur through
 // `photo.caption.set` (one undo step, the same command Claude uses), and kept current when the caption
 // changes any other way (an undo, Claude, a sidecar reseed) through `photo.caption.changed`.
-let captionPath = null; // the photo whose caption the Info card's field shows
-let captionSaved = ""; // what the catalog holds for it, to tell an edit from a blur with nothing new
+// (captionPath, the photo whose caption the Info card's field shows, and captionSaved, what the catalog holds for it, to tell an edit from a
+// blur with nothing new, are view.develop.caption)
 
 // The caption's catalog side, one function each for every place that shows or edits it (the Info card here, preview-view's
 // caption in ui/previewview.js): read it, write it (one undo step), and hear when it changed any other way.
@@ -1573,7 +1573,7 @@ onCaptionChanged((p) => {
 // (Settings → Develop). Same collapse memory as the Info card.
 const TECH_CARD_KEY = "sl.techCard.collapsed";
 let techAsk = 0; // which photo a late answer belongs to
-let techRows = []; // the open photo's rows, as Rust sent them, for re-sorting
+// (techRows, the open photo's rows as Rust sent them, for re-sorting, is view.develop.techRows)
 
 // Every row the card can show, by the label Rust gives it (`read_shot_info`),
 // in JW's default order (2026-08-23): "iso, aperture, shutter, focal length,
@@ -2043,7 +2043,7 @@ function buildDevelopPanel() {
 // Edits save per photo into the catalog: debounced ~400 ms after a slider
 // release (never per drag pixel), flushed before switching photos.
 
-let currentDevelopPath = null;
+// (currentDevelopPath, the photo open, is view.develop.photo; the four below are view.develop.life)
 let saveTimer = null;
 /// True once the current photo's stored edit has been applied to the panel.
 /// Opening a photo puts the sliders at defaults until open_image replies with
@@ -2051,10 +2051,8 @@ let saveTimer = null;
 /// that one change" as the photo's whole edit, wiping its crop and white
 /// balance (audit DEV-1). While false, no develop_save and no develop.set is
 /// made for the photo, and undo/redo are refused.
-let developEditLoaded = false;
 /// A change to the photo that arrived (develop.changed) before its edit loaded.
 /// It is newer than what the open reply read, so it wins over the reply's edit.
-let pendingDevelopEdit = null;
 
 // ---- the edit before the picture (#251) ----------------------------------
 // JW: "Start loading the photo settings on mouseover or for items in develop that
@@ -2066,10 +2064,8 @@ let pendingDevelopEdit = null;
 /// Whether the open photo's picture is on screen. Until it is, a change to the
 /// panel is kept and shown but not rendered (there is nothing to render it on,
 /// or the previous photo is still up); the open reply renders it.
-let developPictureReady = true;
 /// A change was made (or arrived) while the picture was not ready: the reply
 /// must render the panel as it stands rather than replace it with the stored edit.
-let touchedBeforePicture = false;
 
 const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
 const PEEK_MAX = 12; // ...and only this many are kept
