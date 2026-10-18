@@ -28,7 +28,7 @@ const DEVELOP_TABS = [
   { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
-let developTab = "light"; // where you actually start editing; overridden below
+// (developTab, where you actually start editing, is view.develop.tab; overridden below)
 
 /// Which group is currently being **held back** from the render, or null.
 ///
@@ -39,7 +39,7 @@ let developTab = "light"; // where you actually start editing; overridden below
 ///
 /// Cleared whenever the group or the photo changes, because a bypass you have
 /// forgotten looks exactly like an edit that was lost.
-let bypassTab = null;
+// (bypassTab is view.develop.bypassTab; null when nothing is held back)
 
 /// Lightroom's defaults for a raw: sharpening Amount and colour noise
 /// reduction. Must equal DEFAULT_RAW_SHARPEN and DEFAULT_RAW_COLOR_NR in
@@ -227,10 +227,10 @@ const CROP_ASPECTS = [
 // Composition guides drawn inside the crop. Index is what the shader reads
 // (bits 3-4 of the geometry flags), so the order here is load-bearing.
 const CROP_GUIDES = [["Thirds"], ["Golden"], ["Diagonals"], ["No guide"]];
-let cropGuide = 0;
+// (cropGuide is view.develop.cropGuide)
 
-let cropAspect = ""; // the select's current value, not part of the saved edit
-let cropToolOn = false;
+// (cropAspect, the select's current value and not part of the saved edit, is view.develop.cropAspect)
+// (cropToolOn is view.develop.cropOn)
 // Full-resolution, display-oriented pixel dimensions of the open photo, from
 // open_image. The crop readout speaks in output pixels, and the working texture
 // is half-res — reporting those would halve the number in each axis.
@@ -554,7 +554,7 @@ function resetGeometry() {
 // Click something that should be neutral; the backend reads a small patch there (before any white
 // balance, clipped and black pixels left out) and answers the Warmth and Tint that make it grey.
 // The click then sets the two sliders as one gesture: one undo step, like moving them.
-let wbEyedropperOn = false;
+// (wbEyedropperOn is view.develop.wbOn)
 
 /// Auto's strength (#71): the sliders Auto sets, and the proposal it kept for them.
 const AUTO_SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"];
@@ -1050,7 +1050,7 @@ const ZOOM_MAX_DEPTH = 3; // 2×, 4×, 8× — the working image is half-res (#7
 const ZOOM_STRIP = 0.2;   // the trail's share of the viewport
 const ZOOM_GAP_PX = 6;    // between and around context panes, in client px
 
-let zoomCentres = [];      // level 1..n: {cx, cy} in frame space; level 0 is the whole frame
+// (zoomCentres, level 1..n: {cx, cy} in frame space, level 0 being the whole frame, is view.develop.zoomCentres)
 let zoomVp = { w: 0, h: 0 }; // viewport client px, from the last pointer event
 let zoomPan = null;        // an in-progress drag on the easel
 let zoomPoppedAt = -Infinity; // when a strip click last zoomed out (see dblclick)
