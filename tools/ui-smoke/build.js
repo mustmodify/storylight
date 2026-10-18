@@ -83,14 +83,17 @@ if (contractProblems.length) {
 // `Bus.request(` or `Bus.send(` across ui/*.js (which catches both arms of a
 // `redo ? "history.redo" : "history.undo"`).
 const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/mod.rs"), "utf8");
-// The UI's own writes (ui.log.add, keymap.set, ...) are received on a lane of
-// their own, one `pub const NAME: &str = "topic";` each in ui_writes.rs.
-const writesRs = fs.readFileSync(path.join(root, "app/src-tauri/src/ui_writes.rs"), "utf8");
-// The grouping owner's request (#168) is received in grouping.rs, named the same way.
-const groupingRs = fs.readFileSync(path.join(root, "app/src-tauri/src/grouping.rs"), "utf8");
-const writeTopics = [...writesRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)]
-  .concat([...groupingRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)])
-  .map((m) => m[1]);
+// The receivers outside the registry (ui_writes.rs: ui.log.add, keymap.set, ...; grouping.rs: grouping.ensure) are found by ONE rule,
+// which the Rust test every_ui_request_topic_is_a_command applies too: a file directly under app/src-tauri/src that registers a
+// receiver (`.receive(` or `receive_lane(`) names its request topics as `pub const NAME: &str = "a.b";`. A new such module needs
+// no edit here, so a UI that sends its topic cannot pass one check and fail the other.
+const srcDir = path.join(root, "app/src-tauri/src");
+const writeTopics = fs
+  .readdirSync(srcDir)
+  .filter((f) => f.endsWith(".rs"))
+  .map((f) => fs.readFileSync(path.join(srcDir, f), "utf8"))
+  .filter((text) => /\.receive\(|receive_lane\(/.test(text))
+  .flatMap((text) => [...text.matchAll(/^pub const [A-Z_]+: &str = "([a-z]+(?:\.[a-z]+)+)";/gm)].map((m) => m[1]));
 const receivers = [
   ...new Set([...registryRs.matchAll(/^\s+id: "([a-z.]+)",/gm)].map((m) => m[1]).concat(writeTopics)),
 ].sort();
