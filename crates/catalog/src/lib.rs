@@ -1986,6 +1986,25 @@ impl Catalog {
         self.meta_set(&key, &serde_json::json!({ "max_distance": max_distance, "gap_secs": gap_secs }).to_string())
     }
 
+    /// The content key of the file at `path` (#50, [`ing::contentkey`]), remembered beside the file's modified time and size, so a
+    /// normal call is one lookup and a file whose stamp changed pays the ~12 ms to hash its ends again. `fresh` is true when this call
+    /// computed it (the first time for the file, or after its stamp changed): the moment a cache adopts the entries it holds under
+    /// the file's older key.
+    pub fn content_key(&self, path: &Path) -> Result<ContentKey> {
+        let md = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let slot = format!("content_key:{}", pathkey::canon(&path.to_string_lossy()));
+        let stamp = format!("{mtime}:{}:", md.len());
+        if let Some(stored) = self.meta_get(&slot)? {
+            if let Some(key) = stored.strip_prefix(&stamp) {
+                return Ok(ContentKey { key: key.to_string(), fresh: false });
+            }
+        }
+        let key = ing::contentkey::content_key(path).with_context(|| format!("read {}", path.display()))?;
+        self.meta_set(&slot, &format!("{stamp}{key}"))?;
+        Ok(ContentKey { key, fresh: true })
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
@@ -4917,6 +4936,13 @@ fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
 /// column `col` (`ExifFacts.captured_at`, unix seconds), or NULL. `json_valid`
 /// first, so one malformed blob reads as "no EXIF time" instead of failing the
 /// whole statement (and the transaction around it).
+/// A file's content key and whether this call had to compute it ([`Catalog::content_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentKey {
+    pub key: String,
+    pub fresh: bool,
+}
+
 /// The `meta` key that holds the stamp (modified time and size) our own last write left on the sidecar of `media_key`.
 fn sidecar_stamp_key(media_key: &str) -> String {
     format!("sidecar_stamp:{}", pathkey::canon(&xmp::sidecar_path(Path::new(media_key)).to_string_lossy()))
