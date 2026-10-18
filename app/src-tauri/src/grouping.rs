@@ -13,9 +13,9 @@
 //!   nothing for a while can tell a quiet job from a dead one;
 //! - `grouping/done` `{path, job, stacks, skipped}` and `grouping/failed` `{path, job, error}`: the end. Never dropped or merged.
 //!
-//! The older `library://scan-*` events and the `library_scan_progress` command are a wrapper over this until the screen hears the
-//! facts. A request over the bus (`grouping.ensure` `{path, params?}`) is received here, off the command lane: a scan of minutes
-//! would hold every flag and undo behind it. Reset, import and MCP send the same request.
+//! The request (`grouping.ensure` `{path, params?}`) is received here, off the command lane: a scan of minutes would hold every
+//! flag and undo behind it. The Library, a reset, an import and MCP send the same request, and the screen hears the facts above.
+//! There is no command that returns the stacks, and no `Bus.request` for it either: it gives up at 60 s and a scan can take minutes.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -124,15 +124,15 @@ pub fn wait_idle(path: &str) {
     }
 }
 
-/// Make sure `path` is grouped. See the module doc. `app` is the window handle for the older events (none over the bus).
-pub async fn ensure(app: Option<tauri::AppHandle>, cat: Arc<Catalog>, path: String, params: Option<lib::GroupingParams>, scan_id: Option<u64>) -> Outcome {
+/// Make sure `path` is grouped. See the module doc.
+pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::GroupingParams>) -> Outcome {
     let done_cat = cat.clone();
     let done_path = path.clone();
     let at = path.clone();
     ensure_core(
         &at,
         move || crate::library_cmds::completed_grouping(&done_cat, &done_path),
-        move |job| crate::library_cmds::scan_job(app, cat, path, params, scan_id, job),
+        move |job| crate::library_cmds::scan_job(cat, path, params, job),
     )
     .await
 }
@@ -203,7 +203,7 @@ pub fn init(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> storylight_
         let cat = cat.clone();
         let p = path.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = ensure(None, cat, p, params, None).await;
+            let _ = ensure(cat, p, params).await;
         });
         Ok(json!({ "path": path, "accepted": true }))
     })

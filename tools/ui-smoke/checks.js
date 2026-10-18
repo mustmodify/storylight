@@ -3201,7 +3201,7 @@
   // that way, visible on every Develop tab. Checked by what is drawn, not by
   // the attribute — the attribute is exactly what was right while it leaked.
   // --- the sidecar phase is named by the UI now (#113, #165) --------------
-  // library_scan_progress no longer re-seeds (library_open just did), so the
+  // grouping.ensure no longer re-seeds (library_open just did), so the
   // "Reading Lightroom sidecars" label is set by enterCollection itself.
   section("scan phase label", () => {
     const host = document.createElement("div");
@@ -3819,14 +3819,15 @@
       groupings = [old1, old2];
       scanActive = true;
       heldOrders.clear();
-      window.__SL_EMIT("library://scan-partial", { scanId: scanGen, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      window.__SL_FACT("grouping/partial", { path: "E:/x", job: 9001, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       const keys = groupings.map((g) => g.key);
       ok("the old stacks are still in the data beside the new cluster, in time order",
         JSON.stringify(keys) === JSON.stringify(["E:/x|a.cr3", "E:/x|b.cr3", "E:/x|c.cr3"]), JSON.stringify(keys));
       // The next partial re-clusters the new photos (b joins d): the old stacks are
       // still not lost, and b is not listed twice.
-      window.__SL_EMIT("library://scan-partial", {
-        scanId: scanGen,
+      window.__SL_FACT("grouping/partial", {
+        path: "E:/x",
+        job: 9001,
         groupings: [{ ...G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00"), count: 2, frames: [{ filename: "b.cr3", path: "E:/x/b.cr3" }, { filename: "d.cr3", path: "E:/x/d.cr3" }] }],
       });
       const files = groupings.flatMap((g) => g.frames.map((f) => f.filename)).sort();
@@ -6305,7 +6306,7 @@
     let expands = 0;
     try {
       window.__SL_CANNED.library_open = [g];
-      window.__SL_CANNED.library_scan_progress = [g];
+      window.__SL_CANNED["grouping.ensure"] = [g];
       expandStack = (...a) => { expands++; return saved.expand(...a); };
       await enterCollection({ path: "E:/Photography/Shoot", name: "Shoot", count: 2 }, "a.cr3");
       await wait(50);
@@ -6333,7 +6334,7 @@
       const slow = { path: "E:/Photography/PF", name: "PF", count: 2 };
       window.__SL_CANNED.library_open = [];
       let finishScan;
-      Object.defineProperty(window.__SL_CANNED, "library_scan_progress", {
+      Object.defineProperty(window.__SL_CANNED, "grouping.ensure", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((r) => { finishScan = r; }),
@@ -6354,7 +6355,7 @@
       expandStack = saved.expand;
       removeLoupe();
       openGrouping = null;
-      for (const k of ["library_open", "library_scan_progress"]) {
+      for (const k of ["library_open", "grouping.ensure"]) {
         if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
       }
       openCollection = saved.coll;
@@ -6588,7 +6589,7 @@
       const calls = (cmd, n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === cmd).length;
       try {
         window.__SL_CANNED.library_open = [g];
-        window.__SL_CANNED.library_scan_progress = [g];
+        window.__SL_CANNED["grouping.ensure"] = [g];
         let seeded;
         window.__SL_CANNED.library_seed_sidecars = new Promise((r) => (seeded = r));
         const n0 = window.__SL_CALLS.length;
@@ -6597,10 +6598,10 @@
         ok("the stored stacks are on screen while the sidecar seed is still running", groupings.length === 1 && groupings[0].key === "k-open" && !!document.querySelector(".grouping"),
           `groupings=${groupings.length}`);
         ok("...and the seed was asked for once, after them", calls("library_seed_sidecars", n0) === 1 && calls("library_open", n0) === 1);
-        ok("the grouping scan waits for the seed", calls("library_scan_progress", n0) === 0);
+        ok("the grouping scan waits for the seed", calls("grouping.ensure", n0) === 0);
         seeded(null);
         await visit;
-        ok("...and runs after it", calls("library_scan_progress", n0) === 1);
+        ok("...and runs after it", calls("grouping.ensure", n0) === 1);
         // What the seed brought in (a Lightroom pick or colour label) is read after it, so the grid shows it
         const order = (cmd) => window.__SL_CALLS.slice(n0).findIndex((c) => c.cmd === cmd);
         ok("the flags and the colour labels are read after the seed", order("library_seed_sidecars") >= 0 && order("library_flags") > order("library_seed_sidecars") && order("library_labels") > order("library_seed_sidecars"),
@@ -6618,7 +6619,7 @@
         ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;
-        for (const k of ["library_open", "library_scan_progress", "library_seed_sidecars"]) {
+        for (const k of ["library_open", "grouping.ensure", "library_seed_sidecars"]) {
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
         }
         groupingsCache.delete("E:/Photography/OpenSeed");
@@ -8769,7 +8770,7 @@
       const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
       try {
         Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
-        Object.defineProperty(window.__SL_CANNED, "library_scan_progress", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "grouping.ensure", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
         enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
         await wait(40);
         ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
@@ -8781,7 +8782,7 @@
         ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
         await wait(1700);
         ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
-        window.__SL_EMIT("library://scan-progress", [scanGen, 3, 115]);
+        window.__SL_FACT("grouping/progress", { path: "E:/Title/New", job: 9001, done: 3, total: 115 });
         await wait(30);
         ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
       } finally {
@@ -8789,7 +8790,7 @@
         groupings = saved.groupings;
         scanActive = saved.scan;
         scanGen = saved.gen;
-        for (const k of ["library_open", "library_scan_progress"]) {
+        for (const k of ["library_open", "grouping.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -8802,6 +8803,81 @@
       results.push({ name: "title on open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- grouping by message (#168): the facts are heard by folder, a silent job is looked into ----------------------
+    // One request, grouping.ensure; the owner answers with grouping/* facts keyed by the folder and its job number. A fact for a
+    // folder that is not on screen paints nothing, one from a job that has ended is late and paints nothing, and a job that has
+    // said nothing for 10 s is asked about (the task list) and asked for again; three silent spells in a row end the wait.
+    {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const asks = (path) => window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure" && c.args.path === path).length;
+    const logged = (re) => window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add" && re.test((c.args.payload || {}).msg || ""));
+    const saved = { groupings, coll: openCollection, scan: scanActive, canned: window.__SL_CANNED["tasks_list"], held: new Map(heldOrders) };
+    const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/g/${file}` }] });
+    const P = "E:/g";
+    try {
+      openCollection = { path: P, name: "g" };
+      groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+      scanActive = true;
+      heldOrders.clear();
+      const keys = () => groupings.map((g) => g.key).join();
+      // a partial for another folder paints nothing
+      window.__SL_FACT("grouping/partial", { path: "E:/other", job: 7001, groupings: [G("E:/other|z.cr3", "z.cr3", "2026-01-05 10:00:00")] });
+      ok("a partial for a folder that is not on screen changes nothing", keys() === "E:/g|a.cr3", keys());
+      window.__SL_FACT("grouping/partial", { path: P, job: 7001, groupings: [G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      ok("a partial for the folder on screen folds into its stacks", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+      // a job that has ended is late: its partial is ignored
+      let stacks;
+      window.__SL_CANNED["grouping.ensure"] = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+      stacks = await ensureGrouping(P, null);
+      ok("the end of a job resolves the ask with its stacks", stacks.length === 1 && stacks[0].key === "E:/g|a.cr3");
+      const ended = groupingEnded.get(P);
+      ok("...and the job is remembered as ended", ended >= 1, String(ended));
+      window.__SL_FACT("grouping/partial", { path: P, job: ended, groupings: [G("E:/g|late.cr3", "late.cr3", "2026-01-03 10:00:00")] });
+      ok("a late partial from that finished job does not repaint", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+      window.__SL_FACT("grouping/partial", { path: P, job: ended + 1, groupings: [G("E:/g|next.cr3", "next.cr3", "2026-01-03 10:00:00")] });
+      ok("...but the next job's partial does", keys().includes("E:/g|next.cr3"), keys());
+
+      // a silent job: heard nothing for 10 s
+      groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+      let settled = "pending";
+      window.__SL_CANNED["grouping.ensure"] = new Promise(() => {}); // the job never says anything
+      window.__SL_CANNED["tasks_list"] = [];
+      const n0 = asks(P);
+      const p = ensureGrouping(P, null).then(() => (settled = "resolved"), (e) => (settled = String(e)));
+      ok("an ask sends grouping.ensure", asks(P) === n0 + 1, String(asks(P) - n0));
+      groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
+      await checkGroupingAlive(P);
+      ok("a job silent for 10 s is logged", logged(/no word from the job for 10 s \(1 of 3\)/));
+      ok("...and, with no grouping task running, asked for again", asks(P) === n0 + 2, String(asks(P) - n0));
+      window.__SL_CANNED["tasks_list"] = [{ kind: "grouping", state: "running", label: "Grouping g" }];
+      groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
+      await checkGroupingAlive(P);
+      ok("a silent job that the task list shows running is waited for, not asked for again", asks(P) === n0 + 2 && logged(/the job is still running, waiting/), String(asks(P) - n0));
+      // any word from the job (the heartbeat) puts the count of silent spells back to nothing
+      window.__SL_FACT("grouping/alive", { path: P, job: (window.__SL_JOBS[P] || 0) + 10, done: 0, total: 5 });
+      ok("a heartbeat clears the silent spells", groupingWaits.get(P).strikes === 0, String(groupingWaits.get(P).strikes));
+      for (let i = 0; i < GROUPING_STALL_STRIKES; i++) {
+        groupingWaits.get(P) && (groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1);
+        await checkGroupingAlive(P);
+      }
+      await p;
+      ok("three silent spells in a row end the wait with 'stalled'", /grouping stalled/.test(settled) && !groupingWaits.get(P), settled);
+      ok("...and say so in the log", logged(/stalled: 3 silent spells/));
+    } catch (e) {
+      results.push({ name: "grouping facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      endGroupingWait(P);
+      groupingEnded.delete(P);
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      scanActive = saved.scan;
+      delete window.__SL_CANNED["grouping.ensure"];
+      if (saved.canned === undefined) delete window.__SL_CANNED["tasks_list"]; else window.__SL_CANNED["tasks_list"] = saved.canned;
+      heldOrders.clear();
+      saved.held.forEach((v, k) => heldOrders.set(k, v));
+    }
+  }
+
     // --- #306: scan ids are never reused, and a visit registers before it awaits ----
     try {
       const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
@@ -8809,7 +8885,7 @@
       const col = (n) => ({ path: `E:/Scan${n}`, name: `Scan${n}`, count: 0 });
       try {
         window.__SL_CANNED.library_open = [];
-        forever("library_scan_progress"); // every scan stays in flight
+        forever("grouping.ensure"); // every scan stays in flight
         const [A, B, C] = [col(1), col(2), col(3)];
         enterCollection(A);
         await wait(40);
@@ -8837,11 +8913,11 @@
         await wait(30);
         releases.forEach((r) => r([]));
         await wait(60);
-        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_scan_progress" && c.args.path === D.path).length;
+        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "grouping.ensure" && c.args.path === D.path).length;
         ok("coming back while library_open is pending does not start a second scan", scans === 1, String(scans));
       } finally {
         for (const n of [1, 2, 3, 4]) inflightScans.delete(col(n).path);
-        for (const k of ["library_open", "library_scan_progress"]) {
+        for (const k of ["library_open", "grouping.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -8937,12 +9013,12 @@
     try {
       const saved = { openCollection, groupings };
       let release;
-      CANNED.library_scan_progress = new Promise((r) => (release = r));
+      CANNED["grouping.ensure"] = new Promise((r) => (release = r));
       const n0 = window.__SL_CALLS.length;
       const entered = enterCollection({ path: "E:/P/Order", name: "Order", count: 3 });
       await new Promise((r) => setTimeout(r, 50));
       const early = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
-      ok("the grouping scan starts on entry", early.includes("library_scan_progress"), early.join(","));
+      ok("the grouping scan starts on entry", early.includes("grouping.ensure"), early.join(","));
       ok(
         "...sharpness and stats wait while it runs",
         !early.includes("library_quality") && !early.includes("library_image_stats"),
@@ -8956,7 +9032,7 @@
         after.includes("library_quality") && after.includes("library_image_stats"),
         after.join(",")
       );
-      delete CANNED.library_scan_progress;
+      delete CANNED["grouping.ensure"];
       openCollection = saved.openCollection;
       groupings = saved.groupings;
     } catch (e) {
@@ -9902,9 +9978,10 @@
         // The record a copy under way leaves: started, not finished.
         imported: { destination: "E:/Photos/Concert", imported_at: "", file_count: 0, verified: false, content_hash: "h", copies: [] }, changed_since_import: false,
       }];
-      const savedDevice = device, savedGroups = groups;
+      const savedDevice = device, savedDevices = devices, savedGroups = groups;
       const savedScan = window.__SL_CANNED.ingest_scan, savedRunning = window.__SL_CANNED.ingest_importing;
-      device = { root: "D:\\", volume_id: "vol", label: "CARD" };
+      devices = [{ root: "D:\\", volume_id: "vol", label: "CARD" }];
+      device = devices[0];
       window.__SL_CANNED.ingest_scan = event;
       window.__SL_CANNED.ingest_importing = [];
       await scan();
@@ -9916,6 +9993,7 @@
       importing.delete(key);
       window.__SL_CANNED.ingest_scan = savedScan;
       window.__SL_CANNED.ingest_importing = savedRunning;
+      devices = savedDevices;
       device = savedDevice;
       groups = savedGroups;
       window.render();
@@ -10366,9 +10444,9 @@
       inflightScans.set("E:\\Photography\\Spell", 41);
       ok("a running scan is found under another spelling", inflightScans.get("e:/photography/spell/") === 41 || inflightScans.get("E:/Photography/Spell") === 41);
       const savedColl = openCollection;
-      const scans = calls("library_scan_progress").length;
+      const scans = calls("grouping.ensure").length;
       await enterCollection({ path: "e:/photography/spell", name: "Spell", count: 1 });
-      ok("entering it by another spelling re-adopts the running scan instead of starting a second", calls("library_scan_progress").length === scans, String(calls("library_scan_progress").length - scans));
+      ok("entering it by another spelling re-adopts the running scan instead of starting a second", calls("grouping.ensure").length === scans, String(calls("grouping.ensure").length - scans));
       inflightScans.delete("E:/Photography/Spell");
       groupingsCache.delete("e:/photography/spell");
       openCollection = savedColl;
@@ -10947,14 +11025,14 @@
       const names = (from, n) => Array.from({ length: n }, (_, i) => `_T1A${String(from + i).padStart(4, "0")}.CR3`);
       try {
         window.__SL_CANNED.library_open = [];
-        window.__SL_CANNED.library_scan_progress = [];
+        window.__SL_CANNED["grouping.ensure"] = [];
         ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         views.library.style.overflowY = "scroll"; // a scrollbar that appears when the tiles grow shifts the centred grid by half its width, which depends on the runner's window (#733)
         await wait(40);
         ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
-        ok("opening a collection that is being imported into starts no scan", calls("library_scan_progress") === 0);
+        ok("opening a collection that is being imported into starts no scan", calls("grouping.ensure") === 0);
         window.__SL_EMIT("ingest://progress", { key: "k-imp", phase: "copy", done: 12, total: 40, current: "x", bytes_done: 1, bytes_verified: 0, bytes_total: 2 });
         ok("the header follows the copy's progress", document.getElementById("import-status")?.textContent === "importing 12 of 40", document.getElementById("import-status")?.textContent);
 
@@ -10982,15 +11060,15 @@
         // Grouping waits for the first ten photos, then runs at most once per interval.
         landed(names(7, 3)); // 9 landed: not yet
         await wait(60);
-        ok("nothing is grouped before ten photos have landed", calls("library_scan_progress") === 0, String(calls("library_scan_progress")));
+        ok("nothing is grouped before ten photos have landed", calls("grouping.ensure") === 0, String(calls("grouping.ensure")));
         landed(names(10, 1)); // the tenth
         await wait(60);
-        ok("the tenth photo starts the first grouping pass", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        ok("the tenth photo starts the first grouping pass", calls("grouping.ensure") === 1, String(calls("grouping.ensure")));
         landed(names(11, 2));
         await wait(60);
-        ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        ok("more photos within the interval wait for it", calls("grouping.ensure") === 1, String(calls("grouping.ensure")));
         await wait(1100);
-        ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
+        ok("...and then get their own pass", calls("grouping.ensure") === 2, String(calls("grouping.ensure")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
         // The end of the import: one last pass, and the header goes back to a count.
@@ -11015,7 +11093,7 @@
         ok("...and the photo is there when the filter is lifted", tiles().length === 13, String(tiles().length));
         importEnded(A.path, "k-imp");
         await wait(350);
-        ok("the end of the import runs a last pass", calls("library_scan_progress") === 3, String(calls("library_scan_progress")));
+        ok("the end of the import runs a last pass", calls("grouping.ensure") === 3, String(calls("grouping.ensure")));
         ok("...and the header stops saying importing", !document.getElementById("import-status") && /13 photos/.test(document.querySelector(".collection-head .event-meta")?.textContent || ""),
           document.querySelector(".collection-head .event-meta")?.textContent);
       } finally {
@@ -11024,7 +11102,7 @@
         groupingsCache.delete(A.path);
         ARRIVE_REGROUP_EVERY_MS = saved.every;
         views.library.style.overflowY = "";
-        for (const k of ["library_open", "library_scan_progress"]) {
+        for (const k of ["library_open", "grouping.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -11113,12 +11191,13 @@
     // The import's reply says a fresh copy is not verified yet; the verify runs afterwards
     // and ends with ingest://verified, after which the record is read again.
     const realImportReply = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
-    const savedVerifyState = { groups, settings, device, alert: window.alert, scan: CANNED.ingest_scan };
+    const savedVerifyState = { groups, settings, devices, device, alert: window.alert, scan: CANNED.ingest_scan };
     try {
       const alerts = [];
       window.alert = (m) => alerts.push(String(m));
       settings = { ...(settings || {}), library_root: "E:/Photography", verify_after_copy: true };
-      device = { root: "D:\\", volume_id: "smoke", label: "Card" };
+      devices = [{ root: "D:\\", volume_id: "smoke", label: "Card" }];
+      device = devices[0];
       const dest = "E:/Photography/2026/Verify Smoke";
       const shot = { path: "D:/DCIM/100CANON/_T1A0100.CR3", filename: "_T1A0100.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
       const rec = (o) => ({ destination: dest, imported_at: "2026-10-24 12:00:00", file_count: 3, verified: false, content_hash: "h", copies: [], ...o });
@@ -11286,6 +11365,7 @@
       window.alert = savedVerifyState.alert;
       window.__SL_CONFIRM_ANSWER = undefined;
       settings = savedVerifyState.settings;
+      devices = savedVerifyState.devices;
       device = savedVerifyState.device;
       groups = savedVerifyState.groups;
       window.render();
@@ -11810,7 +11890,7 @@
       release([]);
       await Promise.all([first, again]);
       const asked = window.__SL_CALLS.slice(n0).filter((c) => c.args && c.args.path === "E:/P/Left").map((c) => c.cmd);
-      const scans = asked.filter((c) => c === "library_scan_progress").length;
+      const scans = asked.filter((c) => c === "grouping.ensure").length;
       ok("leave while stacks load, come back: exactly one grouping scan", scans === 1, asked.join(","));
       ok("...and the chores after it", asked.includes("library_quality") && asked.includes("library_image_stats"), asked.join(","));
       delete CANNED.library_open;
@@ -11897,7 +11977,7 @@
       // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.
       const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
       const chip = (tag) => [...document.querySelectorAll('#analysis-panel [data-section="tags"] .an-chip')].find((c) => c.textContent === tag);
-      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {} SL.dispatch({ type: "analysis.chips.set", chips: [] });
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
       ok("with every chip off nothing is drawn and the old tick box is gone", boxes().length === 0 && !document.getElementById("analysis-boxes"));
@@ -11949,7 +12029,7 @@
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       ok("the + chip takes a word and adds it", tagSent().length === 3 && JSON.stringify(tagSent()[2].add) === '["Sports Ball"]', JSON.stringify(tagSent()));
       CANNED.photo_analysis = plain;
-      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {} SL.dispatch({ type: "analysis.chips.set", chips: [] });
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
 
@@ -12909,6 +12989,59 @@
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
 
+    // --- the Analysis view's state is in the store (VS6): the photo it shows, the shown boxes, the boxes switched on, the subsections opened ---
+    try {
+      const was = { path: analysisPath, overlay: analysisOverlay, chips: [...SL.getState().view.analysis.chips], subs: [...analysisSubsOpen] };
+      try {
+        analysisPath = "E:/an/a.cr3";
+        analysisOverlay = { persons: [], faces: [], objects: [] };
+        ok("the photo shown and its boxes are in the store", SL.getState().view.analysis.photo === "E:/an/a.cr3" && SL.getState().data.analysis.overlay.persons.length === 0 && analysisPath === "E:/an/a.cr3");
+        analysisSubsOpen.add("sub1");
+        ok("the subsections opened are view.analysis (a Set over an array)", SL.getState().view.analysis.subsOpen.join() === "sub1" && analysisSubsOpen.has("sub1"));
+        setAnalysisChip("person", true);
+        let stored = null;
+        try { stored = localStorage.getItem(ANALYSIS_CHIPS_KEY); } catch (e) {}
+        ok("a box set switched on is in the store and remembered in browser storage", SL.getState().view.analysis.chips.join() === "person" && analysisChipsOn().has("person") && /person/.test(stored || ""), String(stored));
+      } finally {
+        analysisPath = was.path;
+        analysisOverlay = was.overlay;
+        SL.dispatch({ type: "analysis.chips.set", chips: was.chips });
+        try { localStorage.setItem(ANALYSIS_CHIPS_KEY, JSON.stringify(was.chips)); } catch (e) {}
+        SL.dispatch({ type: "analysis.subs.set", ids: was.subs });
+      }
+    } catch (e) {
+      results.push({ name: "analysis state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the Import screen's state is in the store (VS6): the cards, the card showing, the events, the ones opened, ticked and importing ---
+    try {
+      const was = { devices, device, groups, skipped: cardSkipped, exp: [...expanded], sel: [...selected], imp: Object.keys(SL.getState().data.import.importing) };
+      try {
+        const dev = { root: "Z:/", volume_id: "zz", label: "Z" };
+        devices = [dev];
+        device = dev;
+        groups = [{ key: "g1" }, { key: "g2" }];
+        cardSkipped = [{ name: "a.wav" }];
+        const st = SL.getState();
+        ok("the cards, the card showing, the events and the skipped files are in the store", st.data.import.devices[0] === dev && st.view.import.device === "zz" && device === dev && st.data.import.groups.length === 2 && st.data.import.skipped[0].name === "a.wav");
+        expanded.add("g1"); selected.add("g1"); selected.add("g2"); selected.delete("g1");
+        ok("the events opened and ticked are view.import (a Set over arrays)", SL.getState().view.import.expanded.join() === "g1" && SL.getState().view.import.selected.join() === "g2" && expanded.has("g1") && selected.size === 1);
+        const had = importing.size;
+        importing.set("g1", null);
+        importing.set("g2", { done: 1, total: 3 });
+        ok("the events importing, with their progress, are data.import.importing (a Map over it)", importing.has("g1") && importing.get("g1") === null && importing.get("g2").done === 1 && importing.size === had + 2, `${had} -> ${importing.size}`);
+        importing.delete("g1");
+        ok("...and one that ends is gone", !importing.has("g1") && importing.has("g2") && importing.delete("nope") === false);
+      } finally {
+        for (const k of [...importing.keys()]) importing.delete(k);
+        devices = was.devices; device = was.device; groups = was.groups; cardSkipped = was.skipped;
+        expanded.clear(); was.exp.forEach((k) => expanded.add(k));
+        selected.clear(); was.sel.forEach((k) => selected.add(k));
+      }
+    } catch (e) {
+      results.push({ name: "import state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Settings: the settings in force and the section showing are in the store (VS6) ---
     try {
       const wasSettings = settings, wasSection = SL.getState().view.settings.section;
@@ -13286,7 +13419,7 @@
         const sim = $("similarity");
         const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.reset");
         const before = reqs().length;
-        const scans = window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length;
+        const scans = window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure").length;
         // the core's reply: the kept stack as it was, the drafts grouped again (one draft now)
         window.__SL_BUS_REPLY = Object.assign({}, window.__SL_BUS_REPLY, { "stack.reset": { groupings: [mkg("kept1", true), mkg("dm", false)] } });
         sim.value = "20";
@@ -13294,7 +13427,7 @@
         await wait(60);
         const sent = reqs().slice(before);
         ok("moving the slider sends exactly one stack.reset with keep_kept and the new distance", sent.length === 1 && sent[0].args.payload.keep_kept === true && sent[0].args.payload.params.max_distance === 20 && sent[0].args.payload.params.gap_secs === 120, JSON.stringify(sent.map((c) => c.args)));
-        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "library_scan_progress").length === scans);
+        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure").length === scans);
         ok("...the kept stack is still in the grid and the drafts are the reply's", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join() === "kept1,dm", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join());
         ok("...the value in use is the new one, and the slider shows it", groupingParams.max_distance === 20 && $("similarity").value === "20");
         // a refusal puts the slider back

@@ -86,7 +86,11 @@ const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/m
 // The UI's own writes (ui.log.add, keymap.set, ...) are received on a lane of
 // their own, one `pub const NAME: &str = "topic";` each in ui_writes.rs.
 const writesRs = fs.readFileSync(path.join(root, "app/src-tauri/src/ui_writes.rs"), "utf8");
-const writeTopics = [...writesRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)].map((m) => m[1]);
+// The grouping owner's request (#168) is received in grouping.rs, named the same way.
+const groupingRs = fs.readFileSync(path.join(root, "app/src-tauri/src/grouping.rs"), "utf8");
+const writeTopics = [...writesRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)]
+  .concat([...groupingRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)])
+  .map((m) => m[1]);
 const receivers = [
   ...new Set([...registryRs.matchAll(/^\s+id: "([a-z.]+)",/gm)].map((m) => m[1]).concat(writeTopics)),
 ].sort();

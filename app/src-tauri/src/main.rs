@@ -2480,7 +2480,6 @@ fn main() {
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
-            library_cmds::library_scan_progress,
             library_cmds::library_open,
             clipboard::photo_clipboard_set,
             library_cmds::library_seed_sidecars,

@@ -1080,9 +1080,12 @@ mod tests {
             }
         }
         assert!(sent.len() >= 10, "the scan found the UI's requests: {sent:?}");
-        // A request is a command, or one of the UI's own writes (`ui_writes`).
-        let orphans: Vec<_> =
-            sent.iter().filter(|(_, t)| find(t).is_none() && !crate::ui_writes::TOPICS.contains(&t.as_str())).collect();
+        // A request is a command, one of the UI's own writes (`ui_writes`), or the grouping owner's (`grouping.ensure`, #168: not a
+        // user action with history, received off the lane).
+        let orphans: Vec<_> = sent
+            .iter()
+            .filter(|(_, t)| find(t).is_none() && !crate::ui_writes::TOPICS.contains(&t.as_str()) && t != crate::grouping::ENSURE)
+            .collect();
         assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
