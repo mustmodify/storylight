@@ -102,7 +102,36 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   stack and loose photo in it. Triggers keep the
   tree whole: a new stack gets an entry under its collection, a deleted stack's
   photos become loose, a deleted photo or collection takes its entries with it.
-  Grouping-complete is "every media file has an entry" (docs/async.md).
+  Grouping-complete is "every media file has an entry" (docs/async.md). The first
+  design (JW, 2026-08-29) was a folder-signature marker in `meta`; with this tree
+  JW chose to retire it (`lib::folder_signature` and the `grouped:` row, git 8b3ce10),
+  because the entries answer the same question and cannot disagree with the tree.
+
+  *JW's rules for the tree (2026-08-29, #131/#140), and the agents' choices:*
+  - Regrouping from scratch (Reset to drafts) clears the order; an unfinished grouping keeps
+    it, and so does a finished one.
+  - A dissolved or dragged-out photo is a loose entry, so grouping leaves it apart (a photo
+    with no entry is "not grouped yet"; one with a loose entry was placed).
+  - Reordering a photo grouping hasn't handled yet: "I would keep the order info in the UI
+    until you're done. Losing a position or three isn't as big a deal as having to create
+    entries we aren't ready for." No entry is made early.
+  - A stack made from the partial results of a running scan takes in the rest of its cluster
+    when the scan finishes (`grow_stacks_made_mid_scan`; JW picked this over keeping the
+    leftovers as a separate stack). Stacks from before the scan never grow.
+  - Agents' choices, not JW's: undoing a stack made before grouping had its photos returns
+    them to no entry, so they are grouped; once a mid-scan stack has grown, undoing it reports
+    "changed since", like undo after a regroup; the scan gives an entry to every file it listed
+    at its start, including one it couldn't read, and to none that arrived mid-scan.
+  - The v14 migration gives unstacked photos no entry (so they are grouped once more after the
+    upgrade; separated singles may cluster that one time). Where the old table had a photo in
+    two stacks it keeps it in the kept stack over a draft, else the newest stack, counts the dropped
+    duplicates in `meta` (`v14_dropped_memberships`) and removes stacks left empty.
+  - **Where things go after a reorder** (agents, review of 47e99c8/e7dcb26; JW's rule "new
+    stacks get appended", 2026-08-22, applies to stacks the *scan* finds): a stack the *user*
+    makes, and photos they dissolve or drag out, keep the place where it happened: a new stack
+    takes the earliest place its photos had, loosened photos take their stack's place (one apart,
+    in the stack's order). A drop on the spot it came from records nothing (`set_members` /
+    `loosen_stack` hints in crates/catalog/src/lib.rs).
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
 - `develop_edits` — per-photo `DevelopEdit` JSON (UI units; new sliders are
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
