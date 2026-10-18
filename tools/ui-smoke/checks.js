@@ -8114,22 +8114,30 @@
 
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
-      const saved = { data: homeData, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
       try {
         setScreen("home");
         const base = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: true };
-        homeData = { ...base, unfinished_imports: 0 };
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, unfinished_imports: 0 } });
         renderHome();
         ok("with every import finished the Import tile says nothing extra", !!document.querySelector(".home-import") && !document.querySelector(".home-import .home-unfinished") && !document.querySelector(".home-import").title, document.querySelector(".home-import")?.innerHTML);
-        homeData = { ...base, unfinished_imports: 1 };
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, unfinished_imports: 1 } });
         renderHome();
         ok("with one cut-off import the Import tile says so", /1 import didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
-        homeData = { ...base, unfinished_imports: 3 };
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, unfinished_imports: 3 } });
         renderHome();
         ok("...with the count for several, and where to finish them", /3 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || "") && /open Import to finish them/.test(document.querySelector(".home-import").title), document.querySelector(".home-import")?.title);
         ok("...and the tile is still the Import tile (data-t)", document.querySelector(".home-import").dataset.t === "import");
+        // Home is drawn from the store: a fact is all it takes (no renderHome() call), and the counts decide the tile sizes
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, unfinished_imports: 2 } });
+        const framed = await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))), wait(1000).then(() => false)]);
+        if (!framed) skip("a home fact draws Home", "no frames were drawn: the page is probably not visible");
+        else ok("a fact/home.loaded alone draws Home (no direct call)", /2 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
+        SL.dispatch({ type: "fact/home.counts.loaded", rows: [["E:/hc/a", 3], ["E:/hc/b", 300]] });
+        ok("the held counts give countForCollection its numbers", countForCollection({ path: "E:/hc/b", count: 1 }) === 300 && countForCollection({ path: "E:/hc/zz", count: 7 }) === 7);
+        SL.dispatch({ type: "fact/home.counts.loaded", rows: [] });
       } finally {
-        homeData = saved.data;
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
         $("home-body").innerHTML = saved.html;
         if (!saved.wasActive) clearScreen("home");
       }

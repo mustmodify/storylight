@@ -46,6 +46,7 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
     },
   });
 
@@ -185,6 +186,8 @@
     return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
   });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
+  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null }) })));
+  def("fact/home.counts.loaded", (v, d, { rows }) => same(v, with_(d, { home: with_(d.home, { counts: rows || [] }) })));
   def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
   def("fact/stacks.dropped", (v, d, { collection }) => {
     const k = keyOf(collection);
