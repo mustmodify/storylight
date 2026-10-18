@@ -23,24 +23,24 @@
 const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
 let analysisAsk = 0; // which photo a late answer belongs to
-let analysisPath = null; // the photo the view is showing
+// (analysisPath, the photo the view is showing, and analysisOverlay, the shown report's boxes, are in the store: ui/state/page.js)
 const ANALYSIS_CHIPS_KEY = "sl.analysis.chips";
-let analysisOverlay = null; // the shown report's detected boxes, or null
 
-/// The box sets switched on (`person`, `face`, `animal`, an object's class), as a Set.
+/// The box sets switched on (`person`, `face`, `animal`, an object's class), as a Set: view.analysis.chips, remembered in browser storage
+/// (read into the store once, here, when the file loads).
 function analysisChipsOn() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ANALYSIS_CHIPS_KEY) || "[]");
-    return new Set(Array.isArray(saved) ? saved : []);
-  } catch (_) {
-    return new Set();
-  }
+  return new Set(SL.getState().view.analysis.chips);
 }
+try {
+  const saved = JSON.parse(localStorage.getItem(ANALYSIS_CHIPS_KEY) || "[]");
+  if (Array.isArray(saved) && saved.length) SL.dispatch({ type: "analysis.chips.set", chips: saved });
+} catch (_) {}
 
 function setAnalysisChip(boxes, on) {
   const set = analysisChipsOn();
   if (on) set.add(boxes);
   else set.delete(boxes);
+  SL.dispatch({ type: "analysis.chips.set", chips: [...set] });
   try { localStorage.setItem(ANALYSIS_CHIPS_KEY, JSON.stringify([...set])); } catch (_) {}
   drawAnalysisBoxes();
 }
@@ -131,7 +131,7 @@ function analysisRowsHtml(rows) {
 
 /// The collapsible subsections the user has opened this session (a subsection the report marks `collapsed` starts
 /// shut, #679).
-const analysisSubsOpen = new Set();
+// (analysisSubsOpen is a Set over view.analysis.subsOpen: ui/state/page.js)
 
 function analysisSubHtml(s) {
   const inner = analysisRowsHtml(s.rows) + (s.subsections || []).map(analysisSubHtml).join("");

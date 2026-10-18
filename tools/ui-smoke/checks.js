@@ -11977,7 +11977,7 @@
       // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.
       const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
       const chip = (tag) => [...document.querySelectorAll('#analysis-panel [data-section="tags"] .an-chip')].find((c) => c.textContent === tag);
-      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {} SL.dispatch({ type: "analysis.chips.set", chips: [] });
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
       ok("with every chip off nothing is drawn and the old tick box is gone", boxes().length === 0 && !document.getElementById("analysis-boxes"));
@@ -12029,7 +12029,7 @@
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       ok("the + chip takes a word and adds it", tagSent().length === 3 && JSON.stringify(tagSent()[2].add) === '["Sports Ball"]', JSON.stringify(tagSent()));
       CANNED.photo_analysis = plain;
-      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {}
+      try { localStorage.removeItem(ANALYSIS_CHIPS_KEY); } catch (_) {} SL.dispatch({ type: "analysis.chips.set", chips: [] });
       renderAnalysis();
       await new Promise((r) => setTimeout(r, 30));
 
@@ -12988,6 +12988,30 @@
       }
       ok("SL.flush() is called only where it is allowed", JSON.stringify(found) === JSON.stringify(ALLOWED), `found ${JSON.stringify(found)}, allowed ${JSON.stringify(ALLOWED)}`);
     });
+
+    // --- the Analysis view's state is in the store (VS6): the photo it shows, the shown boxes, the boxes switched on, the subsections opened ---
+    try {
+      const was = { path: analysisPath, overlay: analysisOverlay, chips: [...SL.getState().view.analysis.chips], subs: [...analysisSubsOpen] };
+      try {
+        analysisPath = "E:/an/a.cr3";
+        analysisOverlay = { persons: [], faces: [], objects: [] };
+        ok("the photo shown and its boxes are in the store", SL.getState().view.analysis.photo === "E:/an/a.cr3" && SL.getState().data.analysis.overlay.persons.length === 0 && analysisPath === "E:/an/a.cr3");
+        analysisSubsOpen.add("sub1");
+        ok("the subsections opened are view.analysis (a Set over an array)", SL.getState().view.analysis.subsOpen.join() === "sub1" && analysisSubsOpen.has("sub1"));
+        setAnalysisChip("person", true);
+        let stored = null;
+        try { stored = localStorage.getItem(ANALYSIS_CHIPS_KEY); } catch (e) {}
+        ok("a box set switched on is in the store and remembered in browser storage", SL.getState().view.analysis.chips.join() === "person" && analysisChipsOn().has("person") && /person/.test(stored || ""), String(stored));
+      } finally {
+        analysisPath = was.path;
+        analysisOverlay = was.overlay;
+        SL.dispatch({ type: "analysis.chips.set", chips: was.chips });
+        try { localStorage.setItem(ANALYSIS_CHIPS_KEY, JSON.stringify(was.chips)); } catch (e) {}
+        SL.dispatch({ type: "analysis.subs.set", ids: was.subs });
+      }
+    } catch (e) {
+      results.push({ name: "analysis state (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
 
     // --- the Import screen's state is in the store (VS6): the cards, the card showing, the events, the ones opened, ticked and importing ---
     try {
