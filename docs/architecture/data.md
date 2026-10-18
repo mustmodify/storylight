@@ -259,5 +259,13 @@ belt to those suspenders.
   collection" move require a hash-verified copy first. (@docs/architecture/library.md)
 - **Originals are read-only** except explicit user-invoked move/delete —
   sidecars sit *next to* the raw but the raw itself is never touched.
-- **The catalog is never the only copy of user judgment**: flags and edits
-  mirror to sidecars; the library root mirrors to the breadcrumb.
+- **What is mirrored, and what is catalog-only.** Flags and edits mirror to
+  the XMP sidecars (`storylight:Flag`, `ParamsVersion` and `Params`, the `crs`
+  interop values and `xmp:Label`), and the library root mirrors to the
+  breadcrumb. Catalog-ONLY: stack membership, kept stacks, stack names, grid
+  order (the `entries` table), the undo history, and the flag and edits of a
+  non-raw beside a same-stem raw. If the catalog is corrupt and no usable
+  backup exists, those are lost without a word, so the rotating backups are the
+  only protection they have. Whether to narrow this invariant or mirror stack
+  identity, position and name outside the database is JW's call (logged in
+  DECISIONS-TO-REVIEW.md).

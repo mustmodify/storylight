@@ -13,6 +13,14 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **Awaiting JW (2026-10-11, audit ARC-18, #441): what protects catalog-only user judgment?**
+  Flags and edits mirror to XMP sidecars; stack membership, kept stacks, stack names, grid order
+  and the undo history live only in the catalog, so a corrupt catalog with no usable backup loses
+  them (data.md, "Invariants", now says so). Options: (a) narrow the invariant and rely on the
+  rotating backups (what it is today); (b) also mirror stack identity, position and name outside
+  the database, for example in the `storylight:` XMP namespace. AI recommendation: (a) now, (b) if
+  backups ever prove thin. Reverse: either way is a doc edit plus, for (b), a sidecar writer.
+
 - **The HDR merge as a task (4b), its history entry and its names** (Dev-3, 2026-09-13, #588 WP4;
   the Tech Lead's rulings of the same day). The Merge HDR button sends the command `hdr.merge.run`,
   which answers `{ task }` at once; the merge runs as that task (an Action, on the blocking pool; one
