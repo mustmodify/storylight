@@ -501,6 +501,10 @@ function updateSidecarNotice(p) {
   el.hidden = count === 0 || count <= sidecarNoticeDismissed;
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+// A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
+Bus.on("request/refused", (p) => {
+  if (p && p.error) showKeyHint(p.error);
+});
 $("sidecar-notice-close")?.addEventListener("click", () => {
   sidecarNoticeDismissed = Number(($("sidecar-notice-text")?.textContent || "").match(/Couldn't write (\d+)/)?.[1]) || 0;
   $("sidecar-notice").hidden = true;

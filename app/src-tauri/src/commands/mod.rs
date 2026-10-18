@@ -870,10 +870,62 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
+/// The topic a refused request is announced on, for the screen to say so: `{ command, error }`.
+pub const REQUEST_REFUSED: &str = "request/refused";
+
+/// Whether `p` names a file by its full path: a drive (`E:/x` or `E:\x`), a share (`\\host\x`) or a root (`/x`). A file name alone is not.
+fn is_full_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')) || p.starts_with("\\\\") || p.starts_with('/')
+}
+
+/// A request that names photos (`paths`, and the `from` of a paste or a look match) names each by its full path. A bare file name
+/// (`x.cr3`, what a tile shows) is always refused, naming the entry: it would otherwise be flagged, edited or exported as a file nobody
+/// has, or silently as nothing. A full path the catalog does not know yet is accepted if it is a photo file that exists (its row is
+/// created, as before) and refused by name if the file is missing or is not a photo.
+fn check_photo_paths(cat: &Catalog, payload: &Value) -> Result<(), String> {
+    let mut named: Vec<&str> = Vec::new();
+    match payload.get("paths") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(a)) => {
+            for v in a {
+                named.push(v.as_str().ok_or_else(|| format!("paths holds something that is not a path: {v}"))?);
+            }
+        }
+        Some(other) => return Err(format!("paths is a list of full photo paths, not {other}")),
+    }
+    // With paths, `from` is the photo a paste or a look match copies from; without them it is something else (the folder a move leaves).
+    if let Some(from) = payload.get("from").and_then(Value::as_str).filter(|s| !s.is_empty() && payload.get("paths").is_some()) {
+        named.push(from);
+    }
+    for p in named {
+        if !is_full_path(p) {
+            return Err(format!("{p:?} is not a full path: a photo is named by its full path, not by the file name a tile shows"));
+        }
+        // A photo the catalog does not have yet is fine when it is a photo file that exists (the change creates its row, as it always did);
+        // a file that is not there, or is not a photo, is refused by name.
+        if !cat.photo_exists(p).map_err(|e| e.to_string())? {
+            let file = std::path::Path::new(p);
+            if !file.exists() {
+                return Err(format!("{p} does not exist: no photo there, and none in the catalog"));
+            }
+            if !file.is_file() || !storylight_ingest::is_media_path(file) {
+                return Err(format!("{p} is not a photo file, so no photo can be named by it"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The receiver behind every row: check the command is enabled, run it, and
 /// make the change it asks for.
 pub fn execute(spec: &CommandSpec, cat: &Catalog, bus: &storylight_bus::Bus, msg: &Message) -> Result<Value, String> {
     let ctx = Ctx { cat, msg, bus };
+    if let Err(error) = check_photo_paths(cat, &msg.payload) {
+        crate::applog::warn("proc", &format!("{} refused: {error}", spec.id));
+        crate::bus_bridge::publish(REQUEST_REFUSED, json!({ "command": spec.id, "error": error }));
+        return Err(error);
+    }
     (spec.enabled)(&ctx)?;
     timing::log_event("prepared");
     storylight_catalog::timing::begin();
@@ -1152,6 +1204,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
         let wait = std::time::Duration::from_secs(10);
@@ -1175,6 +1228,7 @@ mod tests {
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
         cat.collection_add("c:/shoot", "Shoot", "import").unwrap();
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let (started_tx, started) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
@@ -1451,12 +1505,69 @@ mod tests {
         assert_eq!(execute(&spec, &cat, storylight_bus::bus(), &msg), Err("not now".to_string()));
     }
 
+    /// A request that names photos names them by full path, each a photo the catalog knows; the first entry that is not is refused by name
+    /// and nothing is changed (a bare file name, as a tile shows it, is what a screen can hand over by mistake).
+    #[test]
+    fn a_request_naming_a_bare_file_name_or_an_unknown_photo_is_refused_by_name_and_changes_nothing() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
+        let history = |c: &Catalog| c.history_list("library", 10).unwrap().len();
+        let flag = find("photo.flag.set").unwrap();
+        let send = |spec: &CommandSpec, payload: Value| execute(spec, &cat, storylight_bus::bus(), &Message::backend(spec.id, payload));
+        // a bare name, alone and among good ones
+        let err = send(flag, json!({"paths": ["x.cr3"], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("\"x.cr3\"") && err.contains("full path"), "{err}");
+        let err = send(flag, json!({"paths": ["c:/shoot/a.cr3", "x.cr3"], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("x.cr3"), "the entry is named: {err}");
+        assert_eq!(history(&cat), 0, "nothing was flagged, not even the good entry");
+        // a full path to a file that is not there, and to a file that is not a photo: refused by name, nothing flagged
+        let missing = d.join("nobody.cr3").to_string_lossy().replace('\\', "/");
+        let err = send(flag, json!({"paths": [missing], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("nobody.cr3") && err.contains("does not exist"), "{err}");
+        std::fs::write(d.join("notes.txt"), b"not a photo").unwrap();
+        let notes = d.join("notes.txt").to_string_lossy().replace('\\', "/");
+        let err = send(flag, json!({"paths": [notes], "flag": "pick"})).unwrap_err();
+        assert!(err.contains("notes.txt") && err.contains("not a photo file"), "{err}");
+        assert_eq!(history(&cat), 0, "still nothing flagged");
+        // every command that takes paths is held to it, and a paste's source photo too
+        for id in ["photo.label.set", "photo.score.set", "develop.set", "photo.tag.set"] {
+            let spec = find(id).unwrap();
+            let err = send(spec, json!({"paths": ["x.cr3"], "label": "red", "score": 3, "settings": {"exposure": 0.5}, "add": ["a"]})).unwrap_err();
+            assert!(err.contains("x.cr3") && err.contains("full path"), "{id}: {err}");
+        }
+        let err = send(find("develop.set").unwrap(), json!({"paths": ["c:/shoot/a.cr3"], "from": "x.cr3"})).unwrap_err();
+        assert!(err.contains("x.cr3"), "the photo a paste copies from: {err}");
+        // the same request with the full path of a known photo goes through
+        assert_eq!(send(flag, json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"})).unwrap()["count"], 1);
+        assert_eq!(history(&cat), 1);
+        // a photo file that exists but the catalog has not met yet is accepted: its row is created, as before
+        std::fs::write(d.join("new.cr3"), b"raw").unwrap();
+        let fresh = d.join("new.cr3").to_string_lossy().replace('\\', "/");
+        assert!(!cat.photo_exists(&fresh).unwrap());
+        assert_eq!(send(flag, json!({"paths": [fresh.clone()], "flag": "reject"})).unwrap()["count"], 1);
+        assert!(cat.photo_exists(&fresh).unwrap(), "the change created its row");
+    }
+
+    #[test]
+    fn a_full_path_is_a_drive_a_share_or_a_root() {
+        for p in ["E:/Photos/a.cr3", r"e:\Photos\a.cr3", r"\\nas\share\a.cr3", "/home/a.cr3"] {
+            assert!(is_full_path(p), "{p}");
+        }
+        for p in ["a.cr3", "x.cr3", "Photos/a.cr3", "E:a.cr3", "", "E:"] {
+            assert!(!is_full_path(p), "{p:?}");
+        }
+    }
+
     #[test]
     fn execute_runs_the_row_and_records_one_history_entry_per_change_and_none_for_a_no_op() {
         let d = std::env::temp_dir().join(format!("sl-cmd-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let spec = find("photo.flag.set").unwrap();
         let send = |flag: Value| {
             let m = Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": flag}));
