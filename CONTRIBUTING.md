@@ -228,6 +228,10 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    devboard also gets the real-frame run, `node tools/ui-smoke/realframe-run.js <the built
    ui-smoke.html>` (about a minute and a half; the same suite in real time at JW's 2194 x 1234 window,
    where animation frames fire and the layout checks that need that size run, and a SKIP counts as a failure: a check that always skips tests nothing). Then
+   The boot check goes with it: `node tools/ui-smoke/build.js <boot.html> --boot`, then `node tools/ui-smoke/realframe-run.js <boot.html> --boot`
+   loads the app with no checks and fails on any uncaught ReferenceError or TypeError from the load to the first idle frame (a script that
+   starts work at its top level, before a later script has run). Run it for any change to ui/main.js, the script order in ui/index.html or a
+   script's top level.
    the seed: `scripts\worktree.cmd seed` (section 1; works from any shell or
    session, the Bash and PowerShell tools included: the launcher sets the
    execution policy and the script ignores native stderr, #583). Warm, the whole run is 2–4 min (2026-09-12); estimate the

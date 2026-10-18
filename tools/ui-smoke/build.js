@@ -16,6 +16,7 @@
 //
 //   node tools/ui-smoke/build.js <out.html>
 //   node tools/ui-smoke/build.js <out.html> --baseline   (the view-state baseline measures instead of the checks)
+//   node tools/ui-smoke/build.js <out.html> --boot       (no checks: the page just loads and idles; node realframe-run.js <out.html> --boot lists the errors)
 
 const fs = require("fs");
 const path = require("path");
@@ -109,7 +110,7 @@ if (registered.length < 10) {
 // --- assemble --------------------------------------------------------------
 const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
 const stub = fs.readFileSync(path.join(__dirname, "stub.js"), "utf8");
-const checks = fs.readFileSync(path.join(__dirname, process.argv.includes("--baseline") ? "baseline.js" : "checks.js"), "utf8");
+const checks = fs.readFileSync(path.join(__dirname, process.argv.includes("--baseline") ? "baseline.js" : process.argv.includes("--boot") ? "boot.js" : "checks.js"), "utf8");
 
 // Replace each `<script src="./x.js"></script>` with the file inlined. Order is
 // load-bearing (main.js defines helpers the others use), and reading them in
@@ -142,7 +143,9 @@ const preamble =
 inlined = inlined.replace("<script data-from=", `${preamble}<script data-from=`);
 
 // Checks run last, once every script has defined its globals.
-inlined += `\n<script>\n${checks}\n</script>\n`;
+// They run when the page has loaded, as the app's own start does (startMain in main.js, registered first, runs before them): not in the
+// middle of loading, where the panels that startMain builds are not there yet.
+inlined += `\n<script>\ndocument.addEventListener("DOMContentLoaded", () => {\n${checks}\n});\n</script>\n`;
 
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, inlined);
