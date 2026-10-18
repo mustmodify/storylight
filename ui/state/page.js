@@ -101,6 +101,64 @@
     },
   });
 
+  // A Set whose members live in the store: the old selectedGroupings (a `const ... = new Set()` the code adds to and deletes from in
+  // place) keeps its Set calls, and each one is a dispatch of the whole new list. Until VS8.
+  class StoreSet extends Set {
+    constructor(get, put) {
+      super();
+      this._get = get;
+      this._put = put;
+    }
+    get size() {
+      return this._get().length;
+    }
+    has(x) {
+      return this._get().includes(x);
+    }
+    add(x) {
+      const a = this._get();
+      if (!a.includes(x)) this._put(a.concat([x]));
+      return this;
+    }
+    delete(x) {
+      const a = this._get();
+      const i = a.indexOf(x);
+      if (i < 0) return false;
+      this._put(a.filter((_, j) => j !== i));
+      return true;
+    }
+    clear() {
+      if (this._get().length) this._put([]);
+    }
+    forEach(fn, thisArg) {
+      for (const x of this._get()) fn.call(thisArg, x, x, this);
+    }
+    values() {
+      return this._get()[Symbol.iterator]();
+    }
+    keys() {
+      return this.values();
+    }
+    entries() {
+      return this._get().map((x) => [x, x])[Symbol.iterator]();
+    }
+    [Symbol.iterator]() {
+      return this.values();
+    }
+  }
+  SL.selectedStacks = new StoreSet(
+    () => SL.getState().view.library.selection.stacks,
+    (stacks) => SL.dispatch({ type: "library.select", stacks }, { silent: true })
+  );
+  // gridAnchor: the card a shift-click range starts from.
+  Object.defineProperty(window, "gridAnchor", {
+    configurable: true,
+    get: () => SL.getState().view.library.selection.stackAnchor,
+    set: (key) => {
+      SL.dispatch({ type: "library.select", stackAnchor: key ?? null }, { silent: true });
+    },
+  });
+
   // winnowState: winnow-view's state, as an object over view.library.winnow (a write to a key is a patch, an assignment replaces it); the
   // old loose variable, until VS8.
   const wAt = (k) => SL.getState().view.library.winnow[k];

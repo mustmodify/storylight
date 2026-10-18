@@ -12534,6 +12534,28 @@
       results.push({ name: "rescore (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the selected cards are in the store (VS4): selectedGroupings is a Set whose members live in view.library.selection.stacks ---
+    section("the selected cards are in the store", () => {
+      const sel = () => SL.getState().view.library.selection;
+      const was = [...selectedGroupings], anchorWas = gridAnchor;
+      try {
+        selectedGroupings.clear();
+        selectedGroupings.add("k1");
+        selectedGroupings.add("k2");
+        selectedGroupings.add("k1");
+        ok("add puts the key in the store once, in order; size, has and spread read it back", JSON.stringify(sel().stacks) === '["k1","k2"]' && selectedGroupings.size === 2 && selectedGroupings.has("k2") && [...selectedGroupings].join() === "k1,k2", JSON.stringify(sel().stacks));
+        ok("delete and clear are changes to the store", selectedGroupings.delete("k1") === true && JSON.stringify(sel().stacks) === '["k2"]' && selectedGroupings.delete("nope") === false);
+        gridAnchor = "k2";
+        ok("the card a range starts from is the store's stackAnchor", sel().stackAnchor === "k2" && gridAnchor === "k2");
+        selectedGroupings.clear();
+        ok("clear empties it", sel().stacks.length === 0 && selectedGroupings.size === 0);
+      } finally {
+        selectedGroupings.clear();
+        for (const k of was) selectedGroupings.add(k);
+        gridAnchor = anchorWas;
+      }
+    });
+
     // --- the level is view.library.level (VS3): 1 the grid, 2 a stack open, 3 preview-view over it ---
     section("the level is view.library.level", () => {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, screen: SL.getState().view.screen };
