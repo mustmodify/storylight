@@ -71,7 +71,13 @@ function settingsGroupNames(ids) {
 function cardOverlay(card, who, close) {
   suspendViewportForOverlay(true, who, card);
   const onKey = (e) => {
-    if (e.key === "Escape") close();
+    // The card takes the Escape that closes it: left to travel on, the window's Back handler would also leave Develop (found when the
+    // checks sent their keys at an element, as a real key does, #778).
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.preventDefault();
+      close();
+    }
   };
   const onAway = (e) => {
     if (!card.contains(e.target)) close();

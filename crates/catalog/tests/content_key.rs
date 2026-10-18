@@ -46,3 +46,21 @@ fn a_content_key_is_hashed_once_remembered_and_the_same_for_a_copy() {
     assert!(cat.content_key(&d.join("missing.CR3")).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `content_key_peek` answers only from what is remembered and never reads the file: nothing before the key is computed, the key
+/// after, nothing again once the file's stamp changes.
+#[test]
+fn a_peek_never_hashes_and_knows_only_what_is_remembered() {
+    let d = dir("peek");
+    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+    let a = d.join("P.CR3");
+    std::fs::write(&a, vec![5u8; 700_000]).unwrap();
+    let before = storylight_ingest::contentkey::hashed_here();
+    assert_eq!(cat.content_key_peek(&a), None, "nothing is remembered yet");
+    assert_eq!(storylight_ingest::contentkey::hashed_here(), before, "a peek reads nothing");
+    let key = cat.content_key(&a).unwrap().key;
+    assert_eq!(cat.content_key_peek(&a), Some(key), "remembered");
+    std::fs::write(&a, vec![6u8; 700_001]).unwrap();
+    assert_eq!(cat.content_key_peek(&a), None, "the file's stamp changed: forgotten until it is hashed again");
+    let _ = std::fs::remove_dir_all(&d);
+}

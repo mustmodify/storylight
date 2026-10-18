@@ -602,7 +602,14 @@ pub fn library_open(
 /// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
 /// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
 pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
-    read_stacks(cat, path)
+    let stacks = read_stacks(cat, path)?;
+    // The photos of a collection that is opened get their content keys in the background, so most exist before anyone asks (#50).
+    for g in &stacks {
+        for f in &g.frames {
+            storylight_ingest::contentkey::queue(std::path::Path::new(&f.path));
+        }
+    }
+    Ok(stacks)
 }
 
 /// The grouping parameters (the Similarity slider's value) chosen for a collection, or the defaults when none was (#304).

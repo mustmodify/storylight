@@ -368,6 +368,32 @@ fn centroid(sigs: &[Signature]) -> Signature {
     Signature { dhash, color }
 }
 
+/// Register the library's half of the background chore that adopts older cache entries once a file's content key exists (the analysis
+/// record and the signature record). The app calls it once at startup.
+pub fn register_cache_adopters() {
+    storylight_ingest::contentkey::register_adopter(analysis::adopt);
+    storylight_ingest::contentkey::register_adopter(|p| {
+        if let Ok(md) = fs::metadata(p) {
+            let secs = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let _ = record_file(&sig_cache_dir(), &storylight_ingest::pathkey::from_path(p), secs, md.len());
+        }
+    });
+}
+
+/// How large the analysis and signature record folders may grow (#50, XC-15): the records are a few hundred bytes to a few KB each,
+/// so these hold the working set many times over; they only stop the records of changed and deleted files from piling up.
+pub const RECORD_CACHES_MAX_BYTES: (u64, u64) = (1024 * 1024 * 1024, 256 * 1024 * 1024);
+
+/// Trim the analysis and signature record folders to their caps (oldest written first; see [`RECORD_CACHES_MAX_BYTES`]). Once per
+/// launch, on a chore thread. Returns `(files removed, bytes freed)`.
+pub fn sweep_record_caches() -> (usize, u64) {
+    let (a, b) = (
+        storylight_ingest::sweep_cache_dir(&analysis::cache_dir(), RECORD_CACHES_MAX_BYTES.0),
+        storylight_ingest::sweep_cache_dir(&sig_cache_dir(), RECORD_CACHES_MAX_BYTES.1),
+    );
+    (a.0 + b.0, a.1 + b.1)
+}
+
 fn sig_cache_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("signatures")
 }
@@ -420,7 +446,18 @@ const RECORD_V3: usize = 77;
 /// exists only under the older path+mtime+size key ([`stamped_record_file`]) is linked under it on first ask (never deleted).
 fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     let stamped = stamped_record_file(dir, path, mtime_secs, size);
-    let Some(content) = storylight_ingest::contentkey::resolve(Path::new(path)) else { return stamped };
+    // The foreground never waits for a hash while the older record is valid (see analysis::record_file).
+    let content = match storylight_ingest::contentkey::peek(Path::new(path)) {
+        Some(c) => c,
+        None if stamped.exists() => {
+            storylight_ingest::contentkey::queue(Path::new(path));
+            return stamped;
+        }
+        None => match storylight_ingest::contentkey::resolve(Path::new(path)) {
+            Some(c) => c,
+            None => return stamped,
+        },
+    };
     let mut h = blake3::Hasher::new();
     h.update(b"signature-content-1");
     h.update(content.as_bytes());
@@ -813,7 +850,7 @@ pub(crate) fn in_background_mode() -> bool {
 /// yields to actions and stays a good neighbour). Applied to every index-pool
 /// worker via rayon's `start_handler`. Non-fatal if it fails.
 #[cfg(windows)]
-fn lower_current_thread_priority() {
+pub fn lower_current_thread_priority() {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
@@ -825,7 +862,7 @@ fn lower_current_thread_priority() {
 }
 
 #[cfg(not(windows))]
-fn lower_current_thread_priority() {}
+pub fn lower_current_thread_priority() {}
 
 /// A live, thread-safe accumulation of fingerprinted frames. The scan pushes
 /// each frame in as it completes; a caller on another thread can snapshot and

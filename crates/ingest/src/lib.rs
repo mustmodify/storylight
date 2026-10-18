@@ -907,6 +907,13 @@ pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
     sweep_dir(&thumb_cache_dir(), max_bytes)
 }
 
+/// [`thumb_cache_sweep`] for any flat cache folder: the analysis and signature records use it (#50, XC-15). Oldest written first;
+/// a folder under its cap is not touched. These caches hold small records and are bounded only so that the entries of changed and
+/// deleted files (orphans) cannot pile up for ever.
+pub fn sweep_cache_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
+    sweep_dir(dir, max_bytes)
+}
+
 /// [`thumb_cache_sweep`] for any flat cache folder (the rendered-preview cache shares it).
 pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
     sweep_dir_keeping(dir, max_bytes, None)
@@ -969,7 +976,23 @@ const DNG_PREVIEW_MARKER: &[u8] = b"dng-preview-1";
 /// that exists only under the older, path+mtime+size key ([`thumb_cache_key_stamped`]) is linked under this one the first time it is
 /// asked for ([`adopt_thumb`]), so the switch decodes nothing again.
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
-    let content = contentkey::resolve(Path::new(path))?;
+    let p = Path::new(path);
+    // The FOREGROUND never waits for a hash when an older entry is valid (#50): the key is not remembered yet, but the entry the file
+    // had under its path+mtime+size key is there, so that key is returned (the entry is served as it is) and the file is queued for
+    // the background chore, which hashes it and links the entries under the content key. Only a file with no entry hashes here: it is
+    // being decoded anyway.
+    let content = match contentkey::peek(p) {
+        Some(c) => c,
+        None => {
+            if let Some(old) = thumb_cache_key_stamped(path, max_px) {
+                if thumb_cache_dir().join(format!("{old}.jpg")).exists() {
+                    contentkey::queue(p);
+                    return Some(old);
+                }
+            }
+            contentkey::resolve(p)?
+        }
+    };
     let mut h = blake3::Hasher::new();
     h.update(b"content-key-1");
     h.update(content.as_bytes());
@@ -1015,16 +1038,34 @@ fn read_thumb_cache_adopting(path: &str, max_px: u32, key: &str) -> Option<Vec<u
     if let Some(bytes) = read_thumb_cache(key) {
         return Some(bytes);
     }
+    adopt_thumb(path, max_px, key)?;
+    read_thumb_cache(key)
+}
+
+/// Link the entry `path` had at `max_px` under its older key to `key` (a copy where a link is not possible). `None` when there is
+/// nothing to adopt; the older entry is never touched.
+fn adopt_thumb(path: &str, max_px: u32, key: &str) -> Option<()> {
     let dir = thumb_cache_dir();
     let old = dir.join(format!("{}.jpg", thumb_cache_key_stamped(path, max_px)?));
     let new = dir.join(format!("{key}.jpg"));
-    if old == new || !old.exists() {
+    if old == new || new.exists() || !old.exists() {
         return None;
     }
     if fs::hard_link(&old, &new).is_err() {
         fs::copy(&old, &new).ok()?;
     }
-    read_thumb_cache(key)
+    Some(())
+}
+
+/// The background chore's thumbnail half ([`contentkey::run_queue`]): every size `path` has cached under its older key is linked
+/// under its content key.
+pub(crate) fn adopt_thumbs(path: &Path) {
+    let spelled = pathkey::from_path(path);
+    for px in THUMB_SIZES {
+        if let Some(key) = thumb_cache_key(&spelled, px) {
+            let _ = adopt_thumb(&spelled, px, &key);
+        }
+    }
 }
 
 /// Cache-read-only half of `thumbnail_cached`: the bytes if they are already
@@ -4167,6 +4208,30 @@ mod raw_header_tests {
     }
 }
 
+/// The sweep of the record caches (#50, XC-15): a folder over its cap loses its oldest files, one under it loses nothing.
+#[cfg(test)]
+mod sweep_cache_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_under_its_cap_is_untouched_and_over_it_loses_its_oldest() {
+        let dir = std::env::temp_dir().join(format!("sl-sweepcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let p = dir.join(name);
+            fs::write(&p, vec![0u8; 100]).unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(1000 - i as u64 * 100)).unwrap();
+        }
+        assert_eq!(sweep_cache_dir(&dir, 300), (0, 0), "at its cap: nothing goes");
+        let (n, freed) = sweep_cache_dir(&dir, 150);
+        assert!(n >= 1 && freed >= 100);
+        assert!(!dir.join("old").exists(), "the oldest goes first");
+        assert!(dir.join("new").exists(), "the newest stays");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// #50: the thumbnail cache is keyed by content; what was cached under the older key is adopted, not decoded again.
 #[cfg(test)]
 mod thumb_content_key_tests {
@@ -4196,9 +4261,17 @@ mod thumb_content_key_tests {
         fs::create_dir_all(thumb_cache_dir()).unwrap();
         fs::write(thumb_cache_dir().join(format!("{old}.jpg")), b"cached-before").unwrap();
         // `thumbnail_cached` would decode the (not-a-jpeg) file and fail if it did not find the entry
+        let hashed = contentkey::hashed_here();
         assert_eq!(thumbnail_cached(&path, 320).unwrap(), b"cached-before", "served from the older entry, no decode");
+        assert_eq!(thumbnail_cache_try(&path, 320).as_deref(), Some(&b"cached-before"[..]));
+        assert_eq!(contentkey::hashed_here(), hashed, "no hash in the foreground for a file with a valid older entry");
+        assert!(contentkey::queued() >= 1, "the file is queued for the background chore");
+        // the chore: hash the file and link its entries under the content key
+        contentkey::run_queue(None);
+        assert!(contentkey::hashed_here() > hashed, "the chore hashed it");
         let new = thumb_cache_key(&path, 320).unwrap();
-        assert!(thumb_cache_dir().join(format!("{new}.jpg")).exists(), "and now also under the content key");
+        assert_ne!(new, old);
+        assert!(thumb_cache_dir().join(format!("{new}.jpg")).exists(), "now also under the content key");
         assert!(thumb_cache_dir().join(format!("{old}.jpg")).exists(), "the older entry is never deleted by the switch (it ages out in the sweep)");
         assert_eq!(thumbnail_cache_try(&path, 320).as_deref(), Some(&b"cached-before"[..]));
         let _ = fs::remove_dir_all(&root);

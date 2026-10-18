@@ -165,7 +165,7 @@ impl Measured {
     }
 }
 
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("analysis")
 }
 
@@ -189,13 +189,33 @@ fn key(spelling: &str, mtime: u64, len: u64) -> String {
 /// read has no content key and keeps the older one.
 fn record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     let stamped = stamped_record_file(path, mtime, len);
-    let Some(content) = storylight_ingest::contentkey::resolve(path) else { return stamped };
+    // The foreground never waits for a hash while the older record is valid: serve it, and queue the file for the background chore
+    // that hashes it and links the record under the content key. A file with no older record hashes here (it is about to be measured).
+    let content = match storylight_ingest::contentkey::peek(path) {
+        Some(c) => c,
+        None if stamped.exists() => {
+            storylight_ingest::contentkey::queue(path);
+            return stamped;
+        }
+        None => match storylight_ingest::contentkey::resolve(path) {
+            Some(c) => c,
+            None => return stamped,
+        },
+    };
     let mut h = blake3::Hasher::new();
     h.update(b"analysis-content-1");
     h.update(content.as_bytes());
     let file = cache_dir().join(format!("{}.json", h.finalize().to_hex()));
     link_or_copy(&stamped, &file);
     file
+}
+
+/// The background chore's half for the analysis record ([`storylight_ingest::contentkey::run_queue`]): with the key remembered,
+/// `record_file` links the older record under it.
+pub(crate) fn adopt(path: &Path) {
+    if let Some((mtime, len)) = stamp(path) {
+        let _ = record_file(path, mtime, len);
+    }
 }
 
 /// Where the record was kept before #50: the path (one spelling), the modified time and the size.
@@ -755,9 +775,18 @@ pub(crate) mod tests {
         assert_ne!(stamped, content);
         fs::rename(&content, &stamped).unwrap();
         assert!(!content.exists());
-        assert_eq!(measure(&p, ALL), first, "the record is found");
-        assert_eq!(decodes_of(&p), 1, "adopted, not measured again");
+        storylight_ingest::contentkey::forget_memo(&p); // a process that has not seen the file yet
+        crate::register_cache_adopters();
+        let hashed = storylight_ingest::contentkey::hashed_here();
+        assert_eq!(measure(&p, ALL), first, "the older record is found and served at once");
+        assert_eq!(decodes_of(&p), 1, "not measured again");
+        assert_eq!(storylight_ingest::contentkey::hashed_here(), hashed, "no hash in the foreground for a file with a valid older record");
+        // the background chore hashes the file and links the record under its content key
+        storylight_ingest::contentkey::run_queue(None);
+        assert!(storylight_ingest::contentkey::hashed_here() > hashed);
         assert!(content.exists() && stamped.exists(), "linked under the content key, and the older record is never deleted");
+        assert_eq!(measure(&p, ALL), first);
+        assert_eq!(decodes_of(&p), 1);
 
         let copy = moved(&p, "adopt-record-copy");
         fs::OpenOptions::new().write(true).open(&copy).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
