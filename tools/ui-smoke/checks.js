@@ -13006,6 +13006,18 @@
         ok("an array can be read like one and pushed to", Array.isArray(hdrState.sources) && hdrState.sources.length === 3 && hdrState.sources.map((x) => x.path).join("") === "abc" && SL.getState().view.hdr.sources.length === 3);
         hdrState.sources[1].offset = 5;
         ok("an element's field is written in place in the store, the others kept", SL.getState().view.hdr.sources[1].offset === 5 && SL.getState().view.hdr.sources[0].offset === 0);
+        // the selection is an id, looked up from the regions: an edit of the region shows through the selection (no object is held twice)
+        hdrState.elig = hdrNewElig();
+        hdrState.elig.regions = [{ id: 7, choice: ["base", "exclude"], active: true }, { id: 9, choice: ["base", "base"], active: true }];
+        hdrState.elig.selected = 9;
+        hdrState.elig.regions[1].choice[1] = "exclude";
+        const sel = hdrState.elig.regions.find((r) => r.id === hdrState.elig.selected);
+        ok("edit the selected region and the regions list shows the edit (the selection is an id)", sel.choice[1] === "exclude" && hdrState.elig.regions[1].choice[1] === "exclude" && typeof hdrState.elig.selected === "number" && SL.getState().view.hdr.regions === undefined);
+        // a merge reports progress many times: one dispatch per field, measured
+        const t0 = performance.now();
+        for (let i = 0; i < 500; i++) { hdrState.merge.done = i; hdrState.merge.total = 500; hdrState.merge.message = "step " + i; }
+        const per = (performance.now() - t0) / 1500;
+        ok("progress written through the proxy costs well under a tenth of a millisecond a field", per < 0.1, `${per.toFixed(4)} ms a field (1500 fields)`);
         ok("a dispatch that changes nothing keeps the store's identity", (() => { const v = SL.getState().view.hdr; hdrState.tab = hdrState.tab; return SL.getState().view.hdr === v; })());
       } finally {
         for (const k of Object.keys(was)) hdrState[k] = was[k];
