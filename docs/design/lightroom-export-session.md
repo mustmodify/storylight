@@ -29,6 +29,11 @@ under your own file names (see "What's already there" below). Only two batches a
 
 That's 30 exports, about ten minutes. Everything else below is kept for reference.
 
+**COMPLETE (2026-10-24 14:42).** JW exported both batches. For builders, every file is identified by its EMBEDDED settings, not its name (Lightroom's own numbering):
+- H: `_T1A4597-2-34` to `-54` and `_T1A4849-2-44` to `-63`. Both raws have ±100 on all ten sliders (Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity, Dehaze, Vibrance, Saturation), one slider each, the rest at 0, Adobe Standard.
+- I: `_T1A8270-4` is Camera Standard and `-5` is Adobe Standard. Both are zeroed: As Shot WB 4650/+29, Linear curve, lens off, sharpening 40, colour NR 25, no crop, PV 15.4, with the same Exposure -0.07 on both, so the pair differs only by profile. Extras: `-6` is Adobe Standard with the Adobe Vivid look, and `-7` has the Modern 01 look.
+- To find any export by its settings, read the XMP block that holds `crs:Exposure2012`. A JPEG can hold several XMP blocks (C2PA), so take that one, not the first.
+
 ### What's already there (by batch)
 
 - **A and A+, sliders:** `_T1A3847` (Blacks, Highlights, Shadows and Whites at -20/-60/+40, Contrast at -20/-60/+40/+80, exposure steps) and
