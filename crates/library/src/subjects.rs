@@ -588,26 +588,40 @@ struct Pool<P> {
     /// The free ones, and how many exist (free or lent).
     free: Mutex<(Vec<P>, usize)>,
     returned: Condvar,
+    /// How many urgent callers (an action: someone is waiting, #535) wait for one right now. Read and changed only with `free`
+    /// locked. While it is above 0 a background caller takes none, free or new, so the one that comes back goes to the action:
+    /// the action waits for the chore's current item, never for the next one.
+    urgent_waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl<P> Pool<P> {
     fn new(max: usize, first: P) -> Pool<P> {
-        Pool { max: max.max(1), free: Mutex::new((vec![first], 1)), returned: Condvar::new() }
+        Pool { max: max.max(1), free: Mutex::new((vec![first], 1)), returned: Condvar::new(), urgent_waiting: std::sync::atomic::AtomicUsize::new(0) }
     }
 
     /// Run `f` with one, waiting for one if all `max` are busy; `open` makes a new one. `NoPair` when none can be had (nothing exists
     /// and opening failed), or when `f` panics: that one is dropped rather than lent out again, and its slot freed, so a later caller
-    /// opens a fresh one instead of waiting for it forever.
-    fn lend<T>(&self, open: impl Fn() -> Result<P, String>, f: impl FnOnce(&mut P) -> T) -> Lent<T> {
+    /// opens a fresh one instead of waiting for it forever. `urgent` callers go ahead of the others that wait (see `urgent_waiting`).
+    fn lend<T>(&self, urgent: bool, open: impl Fn() -> Result<P, String>, f: impl FnOnce(&mut P) -> T) -> Lent<T> {
+        use std::sync::atomic::Ordering::Relaxed;
         // An open that failed once is not tried again by this caller: it takes a free one, waits for a lent one, or gives up.
         let mut open_failed = false;
+        let mut counted = false;
         let mut item = {
             let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            if urgent {
+                self.urgent_waiting.fetch_add(1, Relaxed);
+                counted = true;
+            }
             loop {
-                if let Some(p) = g.0.pop() {
-                    break p;
+                // A background caller lets an urgent one go first, however many are free.
+                let yields = !urgent && self.urgent_waiting.load(Relaxed) > 0 && g.1 > 0;
+                if !yields {
+                    if let Some(p) = g.0.pop() {
+                        break p;
+                    }
                 }
-                if g.1 < self.max && !open_failed {
+                if !yields && g.1 < self.max && !open_failed {
                     g.1 += 1;
                     drop(g);
                     match open() {
@@ -624,12 +638,23 @@ impl<P> Pool<P> {
                     }
                 }
                 if g.1 == 0 {
+                    if counted {
+                        self.urgent_waiting.fetch_sub(1, Relaxed);
+                        self.returned.notify_all();
+                    }
                     return Lent::NoPair;
                 }
                 g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut item)));
+        if counted {
+            // Served: the background callers that stood aside may look again.
+            let _g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            self.urgent_waiting.fetch_sub(1, Relaxed);
+            drop(_g);
+            self.returned.notify_all();
+        }
+        let out =std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut item)));
         {
             let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
             if out.is_ok() {
@@ -716,7 +741,8 @@ impl Detectors {
 
     /// Run `f` with a pair of sessions, waiting for one if all are busy ([`Pool::lend`]).
     fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Lent<T> {
-        self.pool.lend(|| Self::open_pair(&self.set, self.want, self.threads), f)
+        // A thread in background mode is a chore; any other is an action, and goes ahead of the chores that wait (#535).
+        self.pool.lend(!crate::in_background_mode(), || Self::open_pair(&self.set, self.want, self.threads), f)
     }
 
     /// How many session pairs are open (for the probe).
@@ -1251,7 +1277,7 @@ mod pool_tests {
         let holder = {
             let p = p.clone();
             std::thread::spawn(move || {
-                p.lend(|| Err("no".to_string()), |_| {
+                p.lend(false, || Err("no".to_string()), |_| {
                     held_tx.send(()).unwrap();
                     go_rx.recv().unwrap();
                     panic!("the run blew up");
@@ -1264,7 +1290,7 @@ mod pool_tests {
         for _ in 0..2 {
             let (p, tx) = (p.clone(), res_tx.clone());
             std::thread::spawn(move || {
-                let r = p.lend(|| { std::thread::sleep(Duration::from_millis(150)); Err("no".to_string()) }, |_| ());
+                let r = p.lend(false, || { std::thread::sleep(Duration::from_millis(150)); Err("no".to_string()) }, |_| ());
                 tx.send(matches!(r, Lent::NoPair)).unwrap();
             });
         }
@@ -1286,7 +1312,7 @@ mod pool_tests {
         let holder = {
             let p = p.clone();
             std::thread::spawn(move || {
-                p.lend(|| Err("no".to_string()), |_| {
+                p.lend(false, || Err("no".to_string()), |_| {
                     held_tx.send(()).unwrap();
                     go_rx.recv().unwrap();
                 })
@@ -1298,7 +1324,7 @@ mod pool_tests {
             let (p, tx) = (p.clone(), res_tx);
             std::thread::spawn(move || {
                 // slow and failing: the holder gives its pair back while this is still opening
-                let r = p.lend(|| { std::thread::sleep(Duration::from_millis(300)); Err("no".to_string()) }, |v| *v);
+                let r = p.lend(false, || { std::thread::sleep(Duration::from_millis(300)); Err("no".to_string()) }, |v| *v);
                 tx.send(done(&r)).unwrap();
             });
         }
@@ -1308,10 +1334,58 @@ mod pool_tests {
         assert_eq!(res_rx.recv_timeout(Duration::from_secs(5)).expect("the caller waited past a free pair"), true);
     }
 
+    /// #535: an action that waits for the pair is served at the chore's next item boundary, not after the whole chore. A holder has
+    /// the only pair; a background caller and then an urgent one wait; the holder gives it back: the urgent one runs FIRST, even
+    /// though the background one asked earlier.
+    #[test]
+    fn an_urgent_caller_gets_the_returned_pair_before_a_background_one_that_waited_longer() {
+        let p = Arc::new(Pool::new(1, 7u32));
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let holder = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                p.lend(false, || Err("no".to_string()), |_| {
+                    held_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                })
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let spawn = |urgent: bool, name: &'static str| {
+            let (p, order) = (p.clone(), order.clone());
+            std::thread::spawn(move || {
+                p.lend(urgent, || Err("no".to_string()), |_| order.lock().unwrap().push(name));
+            })
+        };
+        let chore = spawn(false, "chore");
+        std::thread::sleep(Duration::from_millis(150)); // the chore is waiting
+        let action = spawn(true, "action");
+        std::thread::sleep(Duration::from_millis(150)); // and so is the action
+        go_tx.send(()).unwrap();
+        assert!(done(&holder.join().unwrap()));
+        action.join().unwrap();
+        chore.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["action", "chore"], "the action went first");
+        assert_eq!(p.opened(), 1);
+    }
+
+    /// An urgent caller that gets no pair (nothing exists and the open fails) must not leave background callers standing aside.
+    #[test]
+    fn a_background_caller_is_not_held_by_an_urgent_one_that_gave_up() {
+        let p = Arc::new(Pool::new(1, 1u32));
+        // A panicking run frees its slot, so nothing exists any more.
+        assert!(matches!(p.lend(false, || Err("no".to_string()), |_| -> () { panic!("x") }), Lent::Panicked));
+        assert!(matches!(p.lend(true, || Err("no".to_string()), |_| ()), Lent::NoPair));
+        assert!(matches!(p.lend(false, || Err("no".to_string()), |_| ()), Lent::NoPair), "and does not wait for ever");
+        assert!(matches!(p.lend(false, || Ok(5), |v| *v), Lent::Done(5)), "a later open works");
+    }
+
     #[test]
     fn a_pair_is_opened_only_when_all_are_busy_and_counted() {
         let p = pool();
-        assert!(done(&p.lend(|| Err("must not open".to_string()), |_| ())), "a free one is used first");
+        assert!(done(&p.lend(false, || Err("must not open".to_string()), |_| ())), "a free one is used first");
         assert_eq!(p.opened(), 1);
     }
 }
