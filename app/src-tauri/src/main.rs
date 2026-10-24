@@ -23,6 +23,7 @@ mod rendered;
 mod fill;
 mod grouping;
 mod pause;
+mod privacy;
 mod resume;
 mod exif_queue;
 mod ingest_cmds;
@@ -2400,6 +2401,7 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
+                app.manage(privacy::PrivacyState::default());
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
@@ -2479,6 +2481,12 @@ fn main() {
             ingest_cmds::ingest_delete_from_card,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
+            privacy::collection_privacy_get,
+            privacy::collection_privacy_set,
+            privacy::collection_lock_set,
+            privacy::collection_unlock,
+            privacy::collection_relock,
+            privacy::collection_lock_clear,
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
