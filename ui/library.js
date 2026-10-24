@@ -244,9 +244,12 @@ async function refreshUndecodable(path, gen, rerender) {
     return;
   }
   if (gen !== scanGen) return; // user moved on
-  const before = Object.keys(undecodable).length;
+  const before = new Set(Object.keys(undecodable));
   undecodable = m || {};
-  if (rerender && Object.keys(undecodable).length !== before) renderCollectionLive(true);
+  // a file fixed while another fails keeps the count and changes the list: compare the files
+  const now = Object.keys(undecodable);
+  const changed = now.length !== before.size || now.some((k) => !before.has(k));
+  if (rerender && changed) renderCollectionLive(true);
 }
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1

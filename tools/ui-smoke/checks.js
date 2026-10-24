@@ -13700,6 +13700,27 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-108: the undecodable list redraws when its FILES change, not only when its count does ---
+    try {
+      const saved = { u: undecodable, canned: CANNED.library_undecodable, redraw: renderCollectionLive, gen: scanGen };
+      let redraws = 0;
+      try {
+        renderCollectionLive = () => { redraws++; };
+        CANNED.library_undecodable = { "e:/x/a.cr3": "bad", "e:/x/c.cr3": "bad" };
+        undecodable = { "e:/x/a.cr3": "bad", "e:/x/b.cr3": "bad" };
+        await refreshUndecodable("E:/x", scanGen, true);
+        ok("one file fixed while another fails (same count) redraws the badges (LIB-108)", redraws === 1 && "e:/x/c.cr3" in undecodable && !("e:/x/b.cr3" in undecodable), String(redraws));
+        await refreshUndecodable("E:/x", scanGen, true);
+        ok("...and the same list again redraws nothing", redraws === 1, String(redraws));
+      } finally {
+        renderCollectionLive = saved.redraw;
+        undecodable = saved.u;
+        if (saved.canned === undefined) delete CANNED.library_undecodable; else CANNED.library_undecodable = saved.canned;
+      }
+    } catch (e) {
+      results.push({ name: "undecodable list change (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-105: the header's stack count leaves out cards that are going away, and says "1 stack" ---
     try {
       const body = document.getElementById("library-body");
