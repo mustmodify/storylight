@@ -34,9 +34,9 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | Library-root breadcrumb | `%APPDATA%\Storylight\library-root.txt` | written on every settings save — the DB must never be the only place that knows where the library is |
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
-| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by path+mtime+size; written atomically |
-| Analysis cache | `%LOCALAPPDATA%\Storylight\analysis\<key>.json` | one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
-| Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by path+mtime+size (@crates/library/src/lib.rs) |
+| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by the file's content key (its size and a hash of its first and last 256 KB, @crates/ingest/src/contentkey.rs, #50), the size asked for and the multi-exposure and DNG markers; an entry made under the older path+mtime+size key is linked under the new one the first time it is asked for, and the older entry ages out in the size-capped sweep; written atomically |
+| Analysis cache | `%LOCALAPPDATA%\Storylight\analysis\<key>.json` | keyed by the content key (#50; older records are adopted like thumbnails; a capped sweep at launch); one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
+| Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by the content key (#50; older ones adopted; capped sweep at launch) (@crates/library/src/lib.rs) |
 | Logs | `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log` | daily files, pruned after 5 days (@app/src-tauri/src/applog.rs) |
 
 ## The schema (one line each; the current version is `CURRENT_VERSION` in @crates/catalog/src/schema.rs)
@@ -142,7 +142,8 @@ unix seconds, maintained by the database rather than by whoever is writing:
 `created_at` from a column `DEFAULT` on a fresh catalog and an `AFTER INSERT`
 trigger on a migrated one, `updated_at` from an `AFTER UPDATE` trigger, since
 SQLite has no `ON UPDATE` clause. **Any** write touches `updated_at` — it means
-what it means in Rails, with no exceptions. A writer that sets it explicitly
+what it means in Rails, with two deliberate exceptions (v13+): `history` is an append-only log with only `created_at`
+(fractional seconds), and `last_change` has neither column. A writer that sets it explicitly
 wins; the triggers are guarded with `WHEN NEW.updated_at IS OLD.updated_at`.
 
 **`photos` and `develop_edits` also carry `edited_at`** (schema v6): `REAL`
