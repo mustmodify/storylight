@@ -35,6 +35,7 @@ pub mod photo_export;
 pub mod preset;
 pub mod stack;
 pub mod collection;
+pub mod collection_privacy;
 pub mod score;
 pub mod tag;
 

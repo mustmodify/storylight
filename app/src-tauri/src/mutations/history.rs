@@ -191,6 +191,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["collection"] = json!({ "path": path, "name": name, "removed": removed });
                     }
+                    Fact::Privacy { path, archived, sensitive } => {
+                        reply["path"] = json!(path);
+                        reply["privacy"] = json!({ "archived": archived, "sensitive": sensitive });
+                    }
                     Fact::Moved { from, to, files } => reply["moved"] = json!({ "from": from, "to": to, "files": files }),
                 }
             }
