@@ -1377,9 +1377,11 @@ function paintProgress(root, p) {
 
 /// `finishInto`: finish an import that broke off, into the folder it was
 /// going to (the group's name may have changed since).
-async function runImport(g, root, extraCopy, finishInto = null) {
+async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   if (importing.has(g.key)) return; // already running; its progress is showing
-  let dest = finishInto;
+  // opts (the import-action-view, #794): `dest` is a folder the user chose for a new import, `forceVerify` asks for the verify
+  // whatever the setting says (an import that deletes from the card afterwards).
+  let dest = finishInto || opts.dest || null;
   if (extraCopy) {
     dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
     if (!dest) return;
@@ -1414,6 +1416,7 @@ async function runImport(g, root, extraCopy, finishInto = null) {
       shots: g.shots,
       overrideDest: dest,
       extraCopy,
+      forceVerify: !!opts.forceVerify,
     });
   } catch (e) {
     failed = e;
@@ -1445,6 +1448,7 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     note.textContent = `Import failed: ${failed}`;
     now.querySelectorAll("button, input").forEach((b) => (b.disabled = false));
   }
+  return { started, failed: started ? null : failed };
 }
 
 /// An import has ended: `res` is `{ outcome, record }`, the awaited reply of an
@@ -1460,7 +1464,7 @@ async function importFinished(g, res, extraCopy) {
   g.changed_since_import = group.changed_since_import = false;
   // The fresh copies are verified next, as a background job (a setting).
   const vk = verifyKey(g.key, res.outcome.destination);
-  if (settings.verify_after_copy && res.outcome.copied > 0 && !verifies.has(vk))
+  if ((settings.verify_after_copy || deleteAfter.has(g.key)) && res.outcome.copied > 0 && !verifies.has(vk))
     verifies.set(vk, { done: 0, total: res.outcome.copied, ended: null });
   // The verify may have ended before this was handled: the record it marked is
   // newer than the one in the reply.
