@@ -251,6 +251,14 @@ flushed on exit. Content, all attribute-form on one `rdf:Description`:
   Saturation, ProcessVersion 11.0. **Never `crs:Temperature`/`Tint`** — ours
   are −100..100 relative, LR's absolute Kelvin; writing them would corrupt
   LR's white balance.
+- The crop: `crs:HasCrop`, `CropLeft/Top/Right/Bottom` and `CropAngle`, written only when the edit HAS a crop (an uncropped photo
+  claims nothing and leaves a Lightroom crop alone). Lightroom stores the kept rectangle's coordinates in the camera's own frame,
+  where we store insets in the displayed frame, so the mapping goes through the file's `tiff:Orientation` (without it nothing of
+  the geometry is claimed); `CropAngle` is minus the straighten. It is converted both ways, so a crop made in Lightroom reads back.
+- What is claimed, and what is left to Lightroom: a `crs` slider is claimed only when its value is non-zero (a zero would overwrite
+  Lightroom's own value for a property we never touched); `xmp:Label` has three states (nothing set claims nothing, an empty
+  label clears it, a name writes it); `crs:ProcessVersion` is written only where the sidecar has none (a raw edited in
+  Lightroom 15.4 must not say 11.0 after a Storylight write, #327); the caption goes in `dc:description` the same way.
 - `storylight:` namespace (`http://storylight.app/xmp/1.0/`): `Flag`,
   `ParamsVersion`, `Params` = the full DevelopEdit JSON — the authoritative
   round-trip payload; crs is interop-only.
