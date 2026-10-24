@@ -13,7 +13,7 @@ pub mod password;
 pub mod pathkey;
 pub mod rendered;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -299,6 +299,106 @@ fn volume_serial(root: &str) -> Option<String> {
     volume_info(root).map(|v| v.serial)
 }
 
+// ---------------------------------------------------------------- card time
+
+/// What the zone says about a naive local time: its one offset from UTC (seconds, east positive), the earlier of two (the hour the
+/// clocks repeat), or nothing (the hour the clocks skip).
+enum ZoneAt {
+    Single(i64),
+    Earlier(i64),
+    Gap,
+}
+
+/// The true UTC epoch of a file on a FAT or exFAT volume (#796). Those file systems keep the NAIVE local time the camera wrote, and
+/// Windows turns it into UTC with the CURRENT offset, not the offset of the file's date, so the same file reads an hour apart
+/// before and after the clocks change. The naive time is what Windows read plus that current offset; the true epoch is that naive
+/// time put through the offset of ITS date, which is what the camera's clock meant (and what the import saw, so a record made
+/// before the change still matches). In the repeated hour, the earlier; in the skipped hour, which no camera wrote, the current
+/// offset.
+fn fat_true_epoch(read_epoch: i64, current_offset: i64, zone_at: impl Fn(i64) -> ZoneAt) -> i64 {
+    let naive = read_epoch + current_offset;
+    match zone_at(naive) {
+        ZoneAt::Single(off) | ZoneAt::Earlier(off) => naive - off,
+        ZoneAt::Gap => naive - current_offset,
+    }
+}
+
+/// `fat_true_epoch` with this machine's zone.
+fn fat_true_epoch_here(read_epoch: i64) -> i64 {
+    use chrono::{LocalResult, TimeZone};
+    let current_offset = Local::now().offset().local_minus_utc() as i64;
+    fat_true_epoch(read_epoch, current_offset, |naive| {
+        let Some(nd) = DateTime::from_timestamp(naive, 0).map(|d| d.naive_utc()) else { return ZoneAt::Gap };
+        match Local.from_local_datetime(&nd) {
+            LocalResult::Single(d) => ZoneAt::Single(d.offset().local_minus_utc() as i64),
+            LocalResult::Ambiguous(first, _) => ZoneAt::Earlier(first.offset().local_minus_utc() as i64),
+            LocalResult::None => ZoneAt::Gap,
+        }
+    })
+}
+
+/// The time of a file on a card as an event sees it: its true UTC epoch and the local time the camera wrote ("%Y-%m-%d %H:%M:%S").
+/// EVERY read of a card file's modified time for an event, its key, its labels, its folder date and the stamp a copy keeps goes
+/// through here. A file system that keeps UTC (NTFS, a folder on a disk) is as the OS reports it.
+fn card_time(modified: SystemTime, fat: bool) -> (i64, String) {
+    let read = DateTime::<Local>::from(modified);
+    if !fat {
+        return (read.timestamp(), read.naive_local().format("%Y-%m-%d %H:%M:%S").to_string());
+    }
+    let current_offset = Local::now().offset().local_minus_utc() as i64;
+    let naive = DateTime::from_timestamp(read.timestamp() + current_offset, 0).map(|d| d.naive_utc()).unwrap_or_default();
+    (fat_true_epoch_here(read.timestamp()), naive.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+/// A copy keeps the original's timestamp: the true one, so a file copied from a FAT card after the clocks changed is stamped as the
+/// camera meant it, not an hour off.
+fn card_system_time(modified: SystemTime, fat: bool) -> SystemTime {
+    if !fat {
+        return modified;
+    }
+    let (epoch, _) = card_time(modified, true);
+    if epoch >= 0 {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(epoch as u64)
+    } else {
+        modified
+    }
+}
+
+/// Whether the volume a path is on is FAT, FAT32 or exFAT. Read once per volume: a copy asks for every file.
+fn on_fat_volume(path: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let root = match path.components().next() {
+        Some(std::path::Component::Prefix(p)) => format!("{}\\", p.as_os_str().to_string_lossy()),
+        _ => return false,
+    };
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(&fat) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&root) {
+        return fat;
+    }
+    let fat = volume_fs_name(&root).is_some_and(|n| matches!(n.to_ascii_uppercase().as_str(), "FAT" | "FAT32" | "EXFAT"));
+    known.lock().unwrap_or_else(|e| e.into_inner()).insert(root, fat);
+    fat
+}
+
+#[cfg(windows)]
+fn volume_fs_name(root: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut fs_name = [0u16; 64];
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the buffer is the size the call is told.
+    unsafe { GetVolumeInformationW(PCWSTR(wide.as_ptr()), None, None, None, None, Some(&mut fs_name)) }.ok()?;
+    let end = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+    Some(String::from_utf16_lossy(&fs_name[..end]))
+}
+
+#[cfg(not(windows))]
+fn volume_fs_name(_root: &str) -> Option<String> {
+    None
+}
+
 // ---------------------------------------------------------------- group scan
 
 /// Scan a device root and group its media into events by capture-time gaps.
@@ -320,17 +420,19 @@ pub fn scan(root: &str, volume_id: &str, gap_secs: i64) -> Result<Vec<Group>> {
         .filter(|p| ext_of(p).map(|x| is_media(&x)).unwrap_or(false))
         .collect();
 
+    // A FAT or exFAT card keeps the camera's naive local time; every read of it goes through `card_time` (#796).
+    let fat = on_fat_volume(Path::new(root));
     let mut shots: Vec<Shot> = entries
         .par_iter()
         .filter_map(|p| {
             let md = fs::metadata(p).ok()?;
-            let mtime: DateTime<Local> = md.modified().ok()?.into();
+            let (epoch, captured) = card_time(md.modified().ok()?, fat);
             let ext = ext_of(p).unwrap_or_default();
             Some(Shot {
                 path: p.to_string_lossy().into_owned(),
                 filename: p.file_name()?.to_string_lossy().into_owned(),
-                captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
-                epoch: mtime.timestamp(),
+                captured,
+                epoch,
                 size: md.len(),
                 is_raw: RAW_EXTS.contains(&ext.as_str()),
             })
@@ -1592,7 +1694,8 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)>
 
     let mut reader = fs::File::open(src)?;
     let src_meta = reader.metadata()?;
-    let mtime = src_meta.modified().unwrap_or(SystemTime::now());
+    // The original's true timestamp (a FAT card read after the clocks changed is an hour off as the OS reports it, #796).
+    let mtime = card_system_time(src_meta.modified().unwrap_or(SystemTime::now()), on_fat_volume(src));
     let src_len = src_meta.len();
 
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2353,6 +2456,58 @@ pub fn record_merge(merges: &mut Vec<Vec<String>>, keys: &[String]) {
     combined.sort();
     combined.dedup();
     merges.push(combined);
+}
+
+/// An event's key holds the epoch of its first file, and Windows reads a FAT or exFAT card's local time with the CURRENT offset
+/// (not the offset of the file's date), so when the clocks change, every event shot on the other side of the change moves by an
+/// hour and misses what was stored under its old key: its name, its merges and splits and its import record (#796: an October event
+/// read "Import 1797 photos" after the clocks went back, though the library held it). A group whose key matches nothing stored
+/// therefore takes the stored key of the event with the same volume and first file whose epoch is exactly one hour off, and, when
+/// there is none, the one stored import whose content hash (the hash of its file names) is the group's own. Nothing stored is
+/// rewritten: the group simply wears the key it was stored under, so the name, the edits and the record all find it.
+///
+/// `stored` is every key held anywhere (imports, names, merges, splits); `import_hashes` is each import's key and content hash.
+pub fn adopt_stored_keys(mut groups: Vec<Group>, stored: &BTreeSet<String>, import_hashes: &BTreeMap<String, String>) -> Vec<Group> {
+    const HOUR: i64 = 3600;
+    // (volume, first file, epoch) of a key; the volume may hold anything, so read from the right.
+    fn parts(key: &str) -> Option<(&str, &str, i64)> {
+        let mut it = key.rsplitn(3, '|');
+        let epoch = it.next()?.parse().ok()?;
+        let first = it.next()?;
+        let volume = it.next()?;
+        Some((volume, first, epoch))
+    }
+    let mut taken: BTreeSet<String> = groups.iter().map(|g| g.key.clone()).collect();
+    for g in groups.iter_mut() {
+        if stored.contains(&g.key) {
+            continue;
+        }
+        let one_hour_off: Vec<&String> = stored
+            .iter()
+            .filter(|k| !taken.contains(*k))
+            .filter(|k| {
+                parts(k).is_some_and(|(v, f, e)| v == g.anchor.volume_id && f == g.anchor.first_file && (e - g.anchor.start_epoch).abs() == HOUR)
+            })
+            .collect();
+        let by_content: Vec<&String> = import_hashes
+            .iter()
+            .filter(|(k, h)| !taken.contains(*k) && **h == g.content_hash && parts(k).is_some_and(|(v, _, _)| v == g.anchor.volume_id))
+            .map(|(k, _)| k)
+            .collect();
+        let found = match (one_hour_off.as_slice(), by_content.as_slice()) {
+            ([k], _) => Some((*k).clone()),
+            ([], [k]) => Some((*k).clone()),
+            _ => None,
+        };
+        if let Some((volume, first, epoch)) = found.as_deref().and_then(parts) {
+            let (volume, first) = (volume.to_string(), first.to_string());
+            taken.remove(&g.key);
+            g.anchor = GroupAnchor { volume_id: volume, first_file: first, start_epoch: epoch };
+            g.key = g.anchor.key();
+            taken.insert(g.key.clone());
+        }
+    }
+    groups
 }
 
 /// Apply stored names and import records onto a fresh scan.
@@ -4264,5 +4419,163 @@ mod thumb_content_key_tests {
         fs::write(&other, b"different bytes").unwrap();
         assert!(thumbnail_cache_try(&pathkey::from_path(&other), 320).is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod adopt_key_tests {
+    use super::*;
+
+    fn shot(name: &str, epoch: i64) -> Shot {
+        Shot { path: format!("D:/DCIM/{name}"), filename: name.to_string(), captured: String::new(), epoch, size: 10, is_raw: true }
+    }
+    /// A card event of `n` files, `_T1A0001..`, the first at `epoch`.
+    fn event(first: &str, epoch: i64, n: usize) -> Group {
+        let shots = (0..n).map(|i| shot(&format!("{first}-{i}"), epoch + i as i64)).collect();
+        build_group(shots, "1234-ABCD")
+    }
+    fn stored_of(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    }
+
+    /// #796: an event imported before the clocks went back and scanned after (its epoch one hour later) still finds its record and
+    /// its name; the event of the same size shot after the change is untouched.
+    #[test]
+    fn an_event_whose_epoch_moved_an_hour_finds_what_was_stored_under_its_old_key() {
+        let at_import = event("A", 1_000_000, 4);
+        let record_key = at_import.key.clone();
+        let moved = event("A", 1_000_000 + 3600, 4);
+        let other = event("B", 5_000_000, 4);
+        let other_key = other.key.clone();
+        let stored = stored_of(&[&record_key, &other_key]);
+        let hashes: BTreeMap<String, String> = [(record_key.clone(), at_import.content_hash.clone())].into();
+        let out = adopt_stored_keys(vec![moved, other], &stored, &hashes);
+        assert_eq!(out[0].key, record_key, "it wears the key it was stored under");
+        assert_eq!(out[0].anchor.start_epoch, 1_000_000);
+        assert_eq!(out[1].key, other_key, "an event that matched already is as it was");
+        let mut names = BTreeMap::new();
+        names.insert(record_key.clone(), "Witchy".to_string());
+        let mut imports = BTreeMap::new();
+        imports.insert(
+            record_key,
+            ImportRecord { destination: "E:/Photography/Witchy".into(), imported_at: "t".into(), file_count: 4, verified: true, content_hash: at_import.content_hash, copies: vec![] },
+        );
+        let mut out = out;
+        decorate(&mut out, &names, &imports);
+        assert!(out[0].imported.is_some() && !out[0].changed_since_import, "it reads Imported");
+        assert_eq!(out[0].name.as_deref(), Some("Witchy"));
+        assert!(out[1].imported.is_none());
+    }
+
+    /// The other way (the clocks going forward) and only by an hour: two hours, or another first file, is another event.
+    #[test]
+    fn only_an_hour_either_way_on_the_same_first_file_is_adopted() {
+        let stored_ev = event("A", 1_000_000, 4);
+        let stored = stored_of(&[&stored_ev.key]);
+        let none = BTreeMap::new();
+        for (name, epoch, adopted) in [("A", 1_000_000 - 3600, true), ("A", 1_000_000 + 7200, false), ("A", 1_000_000 + 60, false), ("Z", 1_000_000 + 3600, false)] {
+            let out = adopt_stored_keys(vec![event(name, epoch, 4)], &stored, &none);
+            assert_eq!(out[0].key == stored_ev.key, adopted, "{name} {epoch}");
+        }
+    }
+
+    /// With no same first file, the one stored import with this event's file names is its record; a different event with the same
+    /// number of files (other names) is not, and two stored imports with the same names are not guessed between.
+    #[test]
+    fn a_record_is_found_by_content_when_the_key_misses_and_never_guessed() {
+        let was = event("A", 1_000_000, 4);
+        let stored = stored_of(&[&was.key]);
+        let hashes: BTreeMap<String, String> = [(was.key.clone(), was.content_hash.clone())].into();
+        // the same file names under another first epoch (more than an hour away, so only the content can say)
+        let same_names = build_group((0..4).map(|i| shot(&format!("A-{i}"), 9_000_000 + i)).collect(), "1234-ABCD");
+        assert_eq!(adopt_stored_keys(vec![same_names.clone()], &stored, &hashes)[0].key, was.key);
+        // a different event with four files
+        let other = event("Q", 9_000_000, 4);
+        let other_key = other.key.clone();
+        assert_eq!(adopt_stored_keys(vec![other], &stored, &hashes)[0].key, other_key, "same count, other names: not adopted");
+        // another card is not this one
+        let mut elsewhere = same_names.clone();
+        elsewhere.anchor.volume_id = "FFFF-0000".into();
+        elsewhere.key = elsewhere.anchor.key();
+        let k = elsewhere.key.clone();
+        assert_eq!(adopt_stored_keys(vec![elsewhere], &stored, &hashes)[0].key, k);
+        // two stored imports with the same names: no guess
+        let twin_key = "1234-ABCD|A-0|7".to_string();
+        let stored2 = stored_of(&[&was.key, &twin_key]);
+        let hashes2: BTreeMap<String, String> = [(was.key.clone(), was.content_hash.clone()), (twin_key, was.content_hash.clone())].into();
+        let k2 = same_names.key.clone();
+        assert_eq!(adopt_stored_keys(vec![same_names], &stored2, &hashes2)[0].key, k2);
+    }
+}
+
+#[cfg(test)]
+mod card_time_tests {
+    use super::*;
+
+    const EDT: i64 = -4 * 3600;
+    const EST: i64 = -5 * 3600;
+    /// 2026-10-04 15:49 and 01:00 as naive seconds (the clocks go back from 02:00 EDT to 01:00 EST).
+    const FALL_END: i64 = 1_793_498_400; // 2026-10-04T15:49:43 naive
+    const FALL_START: i64 = FALL_END - 3600;
+    /// 2026-03-08 02:00 naive (the clocks skip 02:00-03:00).
+    const SPRING: i64 = 1_772_935_200;
+
+    /// A zone like America/New_York in 2026: EST, DST from the second Sunday in March to the first in November.
+    fn zone(naive: i64) -> ZoneAt {
+        if naive < SPRING {
+            ZoneAt::Single(EST)
+        } else if naive < SPRING + 3600 {
+            ZoneAt::Gap
+        } else if naive < FALL_START {
+            ZoneAt::Single(EDT)
+        } else if naive < FALL_END {
+            ZoneAt::Earlier(EDT)
+        } else {
+            ZoneAt::Single(EST)
+        }
+    }
+    /// What Windows reports for a file whose card holds naive time `n`, with the clocks at `current` offset.
+    fn read_epoch(n: i64, current: i64) -> i64 {
+        n - current
+    }
+
+    /// #796: a file imported under the summer offset reads the same true epoch after the clocks went back, and the reverse.
+    #[test]
+    fn a_fat_file_has_the_same_epoch_before_and_after_the_clocks_change() {
+        let oct5 = FALL_END - 27 * 86_400 + 5 * 3600; // an October afternoon, naive
+        let at_import = fat_true_epoch(read_epoch(oct5, EDT), EDT, zone);
+        let after = fat_true_epoch(read_epoch(oct5, EST), EST, zone);
+        assert_eq!(at_import, after, "a record made under -4 still matches a scan under -5");
+        assert_eq!(at_import, oct5 - EDT, "and it is the camera's own time in its own offset");
+        // the reverse: a winter file imported in winter, scanned in summer
+        let jan = SPRING - 60 * 86_400;
+        let winter_import = fat_true_epoch(read_epoch(jan, EST), EST, zone);
+        let summer_scan = fat_true_epoch(read_epoch(jan, EDT), EDT, zone);
+        assert_eq!(winter_import, summer_scan);
+        assert_eq!(winter_import, jan - EST);
+    }
+
+    #[test]
+    fn the_repeated_hour_takes_the_earlier_and_the_skipped_hour_the_current_offset() {
+        let in_repeat = FALL_START + 1800; // 01:30, which happened twice
+        assert_eq!(fat_true_epoch(read_epoch(in_repeat, EST), EST, zone), in_repeat - EDT, "the earlier (still summer time)");
+        let in_gap = SPRING + 1800; // 02:30, which never happened
+        assert_eq!(fat_true_epoch(read_epoch(in_gap, EST), EST, zone), in_gap - EST, "read as the current offset reads it");
+    }
+
+    /// Not FAT: the OS's own epoch and local time, as before; FAT: the camera's naive time, the same whatever the clocks say.
+    #[test]
+    fn a_non_fat_volume_is_as_the_os_reports_it_and_fat_shows_the_cameras_time() {
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+        let (epoch, text) = card_time(t, false);
+        assert_eq!(epoch, 1_790_000_000);
+        assert_eq!(text, DateTime::<Local>::from(t).naive_local().format("%Y-%m-%d %H:%M:%S").to_string());
+        assert_eq!(card_system_time(t, false), t, "an NTFS original is stamped as it is");
+        // the Oct 5 spot file of #796: the library copy kept 16:03:26 (the camera's time); the card read 17:03:26 after the change.
+        // The FAT time shown is the naive one, whatever the date's offset: read + the current offset.
+        let (_, shown) = card_time(t, true);
+        let current = Local::now().offset().local_minus_utc() as i64;
+        let naive = DateTime::from_timestamp(1_790_000_000 + current, 0).unwrap().naive_utc();
+        assert_eq!(shown, naive.format("%Y-%m-%d %H:%M:%S").to_string());
     }
 }
