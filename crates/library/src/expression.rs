@@ -149,7 +149,7 @@ mod tests {
     use super::*;
 
     fn eyes(x: Option<Expression>, g: Option<Gaze>) -> Eyes {
-        Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g }
+        Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None }
     }
     fn expr(smile: f32, open: f32, squint: f32, brows: f32) -> Expression {
         Expression { smile: [smile; 2], mouth_open: open, squint: [squint; 2], brows: [brows; 3] }

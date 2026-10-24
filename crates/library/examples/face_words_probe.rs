@@ -42,12 +42,18 @@ fn margins(e: &lib::subjects::Eyes) -> Vec<(&'static str, f32)> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut every, mut per_word, mut out) = (1usize, 10usize, PathBuf::from("face-words-out"));
+    let mut all_faces = false;
+    let mut time_frames = 0usize;
     let mut rest = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--every" => every = args.next().unwrap().parse().unwrap(),
             "--per-word" => per_word = args.next().unwrap().parse().unwrap(),
             "--out" => out = args.next().unwrap().into(),
+            // Write a crop of every face read, named with its two eye-sharpness numbers (#788 F3).
+            "--all-faces" => all_faces = true,
+            // Time the first N frames that have faces: the eye stage, the eye-sharpness work inside it, the decode.
+            "--time" => time_frames = args.next().unwrap().parse().unwrap(),
             _ => rest.push(a),
         }
     }
@@ -78,14 +84,26 @@ fn main() {
     // word -> candidates (margin, photo path, face index), kept to pick the nearest above and under
     let mut cands: BTreeMap<&'static str, Vec<(f32, String, usize)>> = BTreeMap::new();
     let mut read_faces = 0usize;
+    // (decode ms, eye stage ms, eye-sharpness ms) per frame with faces read
+    let mut timings: Vec<(f64, f64, f64)> = Vec::new();
     for p in &files {
         let path = p.to_string_lossy().to_string();
         let name = p.file_stem().unwrap().to_string_lossy().to_string();
-        let Some((Some(s), _, _)) = lib::subjects::subjects_probe(&path) else { continue };
+        let ns0 = lib::subjects::EYE_SHARP_NS.load(std::sync::atomic::Ordering::Relaxed);
+        let Some((Some(s), decode_ms, st)) = lib::subjects::subjects_probe(&path) else { continue };
+        let sharp_ms = (lib::subjects::EYE_SHARP_NS.load(std::sync::atomic::Ordering::Relaxed) - ns0) as f64 / 1e6;
+        if time_frames > 0 && st.eyes > 0.0 && timings.len() < time_frames {
+            timings.push((decode_ms, st.eyes, sharp_ms));
+        }
         for (i, f) in s.faces.iter().enumerate() {
             let Some(e) = &f.eyes else { continue };
             let (Some(x), Some(g)) = (&e.expression, &e.gaze) else { continue };
             read_faces += 1;
+            if all_faces {
+                if let Some(es) = e.eye_sharp {
+                    crop(&path, i, &out, "all", "faces", read_faces, es[0].min(es[1]) as f32);
+                }
+            }
             let words = ex::expression_words(e);
             let call = ex::gaze_call(e);
             let (gx, gy) = ex::gaze_degrees(e, g);
@@ -122,6 +140,15 @@ fn main() {
         }
     }
     std::fs::write(out.join("faces.csv"), &csv).unwrap();
+    if !timings.is_empty() {
+        let stat = |f: &dyn Fn(&(f64, f64, f64)) -> f64| {
+            let mut v: Vec<f64> = timings.iter().map(f).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            (v.iter().sum::<f64>() / v.len() as f64, v[((v.len() as f64 * 0.95).ceil() as usize).saturating_sub(1).min(v.len() - 1)])
+        };
+        let (d, e, s) = (stat(&|t| t.0), stat(&|t| t.1), stat(&|t| t.2));
+        println!("{} frames with faces: decode mean {:.0} p95 {:.0} ms; eye stage mean {:.0} p95 {:.0} ms; eye sharpness inside it mean {:.1} p95 {:.1} ms ({:.1}% of the stage without it)", timings.len(), d.0, d.1, e.0, e.1, s.0, s.1, s.0 / (e.0 - s.0) * 100.0);
+    }
 
     let mut summary = format!("{} frame(s) read, {read_faces} face(s) with eyes read\n\n", files.len());
     for (w, (faces, photos)) in &counts {
