@@ -4,8 +4,8 @@
 // click from reopening, and more than one may be open. The basket lives in the view-state store (view.import.basket), so it survives
 // leaving the Import screen and coming back (docs/design/view-state.md).
 //
-// Steps so far: what is in the import, the options (S2: delete from the card once the import is confirmed, and the target folder)
-// and the confirm. Rename, Auto WB and colour (S3, S4) and the go/stay choice (S5) come in later slices.
+// Steps so far: what is in the import, the options (delete from the card once the import is confirmed, the target folder, and Rename
+// images) and the confirm. Auto WB and colour (S4) and the go/stay choice (S5) come in later slices.
 
 /// The steps of the panel, in order: [id, title].
 const BASKET_STEPS = [
@@ -67,6 +67,8 @@ function basketRestore(snap) {
   if (snap.edited) SL.dispatch({ type: "import.basket.name.set", name: snap.name });
   SL.dispatch({ type: "import.basket.deleteAfter.set", on: snap.deleteAfter });
   SL.dispatch({ type: "import.basket.target.set", target: snap.target });
+  SL.dispatch({ type: "import.basket.renameOn.set", on: snap.renameOn });
+  SL.dispatch({ type: "import.basket.renameText.set", text: snap.renameText });
 }
 
 /// The first event was renamed on the left (beginRename): the import's name follows when the user had set one here.
@@ -113,6 +115,13 @@ function basketStepBodyHtml(id, gs, title) {
   if (id === "options") {
     return `<label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
       <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
+      <label class="basket-opt"><input type="checkbox" data-basket-rename ${b.renameOn ? "checked" : ""}> Rename images</label>
+      ${
+        b.renameOn
+          ? `<input id="basket-rename-text" class="event-title-input basket-rename-text" value="${esc(b.renameText)}" placeholder="a name, for colors-1.cr3, colors-2.cr3 …" aria-label="The name for the images" spellcheck="false">
+             <div id="basket-rename-preview" class="basket-note" role="status"></div>`
+          : ""
+      }
       <label class="basket-field" for="basket-target">Folder</label>
       <div class="basket-target-row">
         <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
@@ -123,8 +132,8 @@ function basketStepBodyHtml(id, gs, title) {
   const into = b.target.trim() || (settings.library_root ? settings.library_root.replace(/[\\/]+$/, "") : "your library folder");
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
-    b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
-  }</div>
+    b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
+  }${b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""}</div>
     <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`;
 }
 
@@ -145,6 +154,29 @@ function basketFillDefaultFolder(gs, title) {
     .catch(() => {});
 }
 
+/// Under the Rename images field: the first and last names the files would get, or why the text is refused (the same check the
+/// import makes). Asked of the backend, which orders the files by capture time and keeps a RAW+JPEG pair on one number.
+function basketRenamePreview(gs, text) {
+  const el = $("basket-rename-preview");
+  if (!el) return;
+  if (!text.trim()) {
+    el.textContent = "";
+    el.classList.remove("bad");
+    return;
+  }
+  // The latest question wins: a slow answer to an earlier text is dropped (the token rides on the element).
+  const ask = String((Number(el.dataset.ask) || 0) + 1);
+  el.dataset.ask = ask;
+  invoke("ingest_rename_preview", { base: text, shots: gs.flatMap((g) => g.shots || []) })
+    .then((p) => {
+      const now = $("basket-rename-preview");
+      if (!now || now.dataset.ask !== ask) return;
+      now.classList.toggle("bad", !!p.error);
+      now.textContent = p.error ? p.error : `${p.first} … ${p.last} (${p.count} ${p.count === 1 ? "file" : "files"})`;
+    })
+    .catch(() => {});
+}
+
 /// Draw the panel (and make room for it): called whenever the screen is drawn.
 function renderBasket() {
   const view = $("view-import");
@@ -161,7 +193,7 @@ function renderBasket() {
   const title = basketTitle(gs);
   // A field being typed in must not be redrawn from under the caret.
   const active = document.activeElement && aside.contains(document.activeElement) ? document.activeElement : null;
-  const typing = active && (active.id === "basket-title" || active.id === "basket-target") ? { id: active.id, value: active.value } : null;
+  const typing = active && ["basket-title", "basket-target", "basket-rename-text"].includes(active.id) ? { id: active.id, value: active.value } : null;
   aside.innerHTML = `
     <div class="basket-head">
       <input id="basket-title" class="event-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name">
@@ -212,6 +244,21 @@ function renderBasket() {
       SL.dispatch({ type: "import.basket.deleteAfter.set", on: del.checked });
       renderBasket();
     };
+  const rn = aside.querySelector("[data-basket-rename]");
+  if (rn)
+    rn.onchange = () => {
+      SL.dispatch({ type: "import.basket.renameOn.set", on: rn.checked });
+      renderBasket();
+    };
+  const rnText = $("basket-rename-text");
+  if (rnText) {
+    rnText.oninput = () => basketRenamePreview(gs, rnText.value); // the preview follows the typing; the store takes the text on change
+    rnText.onchange = () => {
+      SL.dispatch({ type: "import.basket.renameText.set", text: rnText.value.trim() });
+      renderBasket();
+    };
+    basketRenamePreview(gs, rnText.value);
+  }
   const target = $("basket-target");
   if (target) {
     target.onchange = () => {
@@ -265,6 +312,17 @@ async function importBasket() {
     return;
   }
   const snap = JSON.parse(JSON.stringify(basketState()));
+  const rename = snap.renameOn ? snap.renameText.trim() : "";
+  if (snap.renameOn) {
+    // The same check the import makes, before anything is merged: a name Windows refuses is refused with its reason, here.
+    const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => g.shots || []) }).catch(() => null) : null;
+    if (!rename || (p && p.error)) {
+      alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
+      const t = $("basket-rename-text");
+      if (t) t.focus();
+      return;
+    }
+  }
   const name = basketTitle(gs).trim();
   const keys = gs.map((g) => g.key);
   let target = gs[0];
@@ -293,7 +351,7 @@ async function importBasket() {
     if (merged) await basketUndoMerge(target.key, ownName, snap);
     return;
   }
-  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter };
+  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null };
   if (snap.deleteAfter) deleteAfter.set(target.key, target.shots);
   SL.dispatch({ type: "import.basket.clear" });
   render();

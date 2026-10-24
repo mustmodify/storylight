@@ -1404,11 +1404,54 @@ where
     import_group_via(key, shots, dest_dir, verify, on_progress, pace, on_landed, copy_to_temp)
 }
 
+/// [`import_group_landing`] with the copies given new names (#794, Rename images): `names[i]` is the file name `shots[i]` gets in
+/// `dest_dir` (from [`plan_renames`]); the source is untouched, and a name that turns out taken still moves on to a numbered slot
+/// (`colors-7-2.cr3`), as any copy does, never replacing a file.
+pub fn import_group_landing_named<F, P, L>(
+    key: &str,
+    shots: &[Shot],
+    names: &[String],
+    dest_dir: &Path,
+    verify: bool,
+    on_progress: F,
+    pace: P,
+    on_landed: L,
+) -> Result<ImportOutcome>
+where
+    F: FnMut(ImportProgress),
+    P: FnMut(),
+    L: FnMut(Landed),
+{
+    anyhow::ensure!(names.len() == shots.len(), "one name for each file");
+    import_group_core(key, shots, Some(names), dest_dir, verify, on_progress, pace, on_landed, copy_to_temp)
+}
+
 /// [`import_group_landing`] with the staging step passed in, so a test can make a
 /// copy go wrong between the write and the check.
 fn import_group_via<F, P, L, S>(
     key: &str,
     shots: &[Shot],
+    dest_dir: &Path,
+    verify: bool,
+    on_progress: F,
+    pace: P,
+    on_landed: L,
+    stage: S,
+) -> Result<ImportOutcome>
+where
+    F: FnMut(ImportProgress),
+    P: FnMut(),
+    L: FnMut(Landed),
+    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
+{
+    import_group_core(key, shots, None, dest_dir, verify, on_progress, pace, on_landed, stage)
+}
+
+/// The import itself: `names`, when given, are the destination names (one per shot); else each file keeps its own.
+fn import_group_core<F, P, L, S>(
+    key: &str,
+    shots: &[Shot],
+    names: Option<&[String]>,
     dest_dir: &Path,
     verify: bool,
     mut on_progress: F,
@@ -1436,7 +1479,8 @@ where
     let mut copied_files: Vec<CopiedFile> = Vec::new();
 
     let total = shots.len();
-    let plan = plan_slots(shots, dest_dir, |shot| {
+    let dest_name = |i: usize| names.map_or(shots[i].filename.as_str(), |n| n[i].as_str());
+    let plan = plan_slots(shots, names, dest_dir, |shot| {
         // Comparing against files already there is a read of both sides.
         on_progress(ImportProgress {
             key: key.to_string(),
@@ -1492,7 +1536,7 @@ where
             if slot > MAX_SLOT {
                 break Err("no free name left for this photo".to_string());
             }
-            let dest = dest_dir.join(slot_name(&shot.filename, slot));
+            let dest = dest_dir.join(slot_name(dest_name(i), slot));
             match slot_status(src, shot.size, &mut src_hash, &dest) {
                 Slot::Match => {
                     landed_at = Some(dest.clone());
@@ -1917,8 +1961,9 @@ fn is_already_exists(e: &anyhow::Error) -> bool {
 /// in one group (100CANON and 101CANON) are separate units, keyed by source
 /// folder, and get separate slots. `note` is called before reading a file that
 /// already exists.
-fn plan_slots(shots: &[Shot], dest_dir: &Path, mut note: impl FnMut(&Shot)) -> Vec<Result<u32, String>> {
+fn plan_slots(shots: &[Shot], names: Option<&[String]>, dest_dir: &Path, mut note: impl FnMut(&Shot)) -> Vec<Result<u32, String>> {
     use std::collections::HashSet;
+    let dn = |i: usize| names.map_or(shots[i].filename.as_str(), |n| n[i].as_str());
     let stem = |f: &str| f.rsplit_once('.').map(|(s, _)| s).unwrap_or(f).to_lowercase();
     // A unit is one shot's files: same stem in the same source folder. Two
     // folders that both hold IMG_0001 (100CANON, 101CANON) are two photos.
@@ -1946,7 +1991,7 @@ fn plan_slots(shots: &[Shot], dest_dir: &Path, mut note: impl FnMut(&Shot)) -> V
         for n in 1..=MAX_SLOT {
             let (mut diff, mut matched) = (false, false);
             for &i in &idxs {
-                let name = slot_name(&shots[i].filename, n);
+                let name = slot_name(dn(i), n);
                 let dest = dest_dir.join(&name);
                 let on_disk = listing.as_ref().map_or(true, |l| l.contains(&name.to_lowercase()));
                 if on_disk {
@@ -1985,7 +2030,7 @@ fn plan_slots(shots: &[Shot], dest_dir: &Path, mut note: impl FnMut(&Shot)) -> V
         };
         for &i in &idxs {
             if let Ok(n) = &result {
-                taken.insert(dest_dir.join(slot_name(&shots[i].filename, *n)).to_string_lossy().to_lowercase());
+                taken.insert(dest_dir.join(slot_name(dn(i), *n)).to_string_lossy().to_lowercase());
             }
             plan[i] = result.clone();
         }
@@ -2174,6 +2219,116 @@ pub fn on_card_volume(path: &Path, card_roots: &[PathBuf]) -> bool {
     card_roots.iter().filter_map(|r| fs::canonicalize(r).ok()).any(|r| prefix(&r).as_ref() == Some(&mine))
 }
 
+// ------------------------------------------------------------------ renaming the copies (#794)
+
+/// What an import that renamed its copies keeps: the name typed, and, for each card file, the name its copy was given. It is how
+/// Finish import, Verify, Import N new and Delete from card find a card file's copy afterwards; the copies are not matched by the
+/// card's names any more.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenameRecord {
+    pub base: String,
+    /// Card file (see [`card_key`]) -> the name of its copy.
+    pub names: BTreeMap<String, String>,
+}
+
+/// A card file's key in a [`RenameRecord`]: its folder on the card and its name, so the two IMG_0001.CR3 of 100CANON and 101CANON
+/// stay two files, and a card that comes back under another drive letter is the same card.
+pub fn card_key(shot: &Shot) -> String {
+    let folder = Path::new(&shot.path).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{folder}/{}", shot.filename)
+}
+
+/// The text typed for Rename images, as the base of every copy's name (`colors` gives `colors-1.cr3`): trimmed, or why Windows or
+/// the library would refuse it.
+pub fn check_rename_base(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("Type a name for the images.".into());
+    }
+    if let Some(c) = t.chars().find(|c| "<>:\"/\\|?*".contains(*c) || c.is_control()) {
+        return Err(format!("A name can't contain {}.", if c.is_control() { "a control character".to_string() } else { format!("\"{c}\"") }));
+    }
+    if t.ends_with('.') {
+        return Err("A name can't end with a dot.".into());
+    }
+    let stem = t.split('.').next().unwrap_or(t).to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| ('1'..='9').contains(&c)));
+    if reserved {
+        return Err(format!("{stem} is a name Windows keeps for itself."));
+    }
+    if t.chars().count() > 100 {
+        return Err("A name can be at most 100 characters.".into());
+    }
+    Ok(t.to_string())
+}
+
+/// The name each of `shots` gets when the import is renamed to `base`: `<base>-<n>.<the original extension, case kept>`, `n` counting
+/// from 1 with no padding, in capture time across all of them (the card's name breaks a tie). Files that are one shot (a RAW+JPEG
+/// pair, a raw and its sidecar: the same name apart from the extension, in the same card folder) share one number. A file the
+/// `prior` record already names keeps that name; a new one continues from the highest `n` already in `dest_dir` or in `prior`, and
+/// skips any number whose name is already taken, so no file is ever replaced. Returns the names in the order of `shots`.
+pub fn plan_renames(shots: &[Shot], base: &str, dest_dir: &Path, prior: &BTreeMap<String, String>) -> Vec<String> {
+    use std::collections::HashSet;
+    let stem = |f: &str| f.rsplit_once('.').map(|(s, _)| s).unwrap_or(f).to_lowercase();
+    let folder = |p: &str| Path::new(p).parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut units: Vec<((String, String), Vec<usize>)> = Vec::new();
+    for (i, s) in shots.iter().enumerate() {
+        let key = (folder(&s.path), stem(&s.filename));
+        match units.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => v.push(i),
+            None => units.push((key, vec![i])),
+        }
+    }
+    let ext = |f: &str| f.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(_, e)| format!(".{e}")).unwrap_or_default();
+    let prefix = format!("{}-", base.to_lowercase());
+    // The number in a name of this import (`colors-12.cr3` -> 12), if it is one.
+    let n_of = |name: &str| -> Option<u64> {
+        let l = name.to_lowercase();
+        let rest = l.strip_prefix(&prefix)?;
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after = &rest[digits.len()..];
+        if digits.is_empty() || !(after.is_empty() || after.starts_with('.')) {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    let mut taken: HashSet<String> = fs::read_dir(dest_dir)
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
+        .unwrap_or_default();
+    taken.extend(prior.values().map(|v| v.to_lowercase()));
+    let mut n = taken.iter().filter_map(|t| n_of(t)).max().unwrap_or(0);
+    let mut names = vec![String::new(); shots.len()];
+    let mut fresh: Vec<&((String, String), Vec<usize>)> = Vec::new();
+    for u in &units {
+        let known = u.1.iter().find_map(|&i| prior.get(&card_key(&shots[i])).and_then(|p| n_of(p)));
+        match known {
+            Some(k) => {
+                for &i in &u.1 {
+                    names[i] = prior.get(&card_key(&shots[i])).cloned().unwrap_or_else(|| format!("{base}-{k}{}", ext(&shots[i].filename)));
+                }
+            }
+            None => fresh.push(u),
+        }
+    }
+    let first_shot = |u: &((String, String), Vec<usize>)| u.1.iter().map(|&i| shots[i].epoch).min();
+    fresh.sort_by(|a, b| first_shot(a).cmp(&first_shot(b)).then(a.0 .1.cmp(&b.0 .1)).then(a.0 .0.cmp(&b.0 .0)));
+    for u in fresh {
+        loop {
+            n += 1;
+            if u.1.iter().all(|&i| !taken.contains(&format!("{base}-{n}{}", ext(&shots[i].filename)).to_lowercase())) {
+                break;
+            }
+        }
+        for &i in &u.1 {
+            let name = format!("{base}-{n}{}", ext(&shots[i].filename));
+            taken.insert(name.to_lowercase());
+            names[i] = name;
+        }
+    }
+    names
+}
+
 /// Remove from the card the photos that have an identical copy in `dest_dir`
 /// and keep the rest. Removable media has no Recycle Bin, so this is
 /// irreversible, and the only thing that makes it safe is the copy: each card
@@ -2192,6 +2347,13 @@ pub fn on_card_volume(path: &Path, card_roots: &[PathBuf]) -> bool {
 /// `missing` names the photos kept for want of a copy; `failed`, the ones that
 /// have a copy but could not be removed from the card.
 pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[PathBuf]) -> CardDelete {
+    delete_verified_from_card_named(shots, None, dest_dir, card_roots)
+}
+
+/// [`delete_verified_from_card`] for an import whose copies were renamed (#794): `names[i]` is the name `shots[i]`'s copy carries
+/// (from the import's rename record, [`RenameRecord`]), and each card file is deleted only after the file of THAT name holds
+/// its exact bytes. A renamed copy that differs, or is missing, keeps its original on the card.
+pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>, dest_dir: &Path, card_roots: &[PathBuf]) -> CardDelete {
     use std::collections::HashSet;
     let mut out = CardDelete::default();
     let Some(dest_canon) = fs::canonicalize(dest_dir).ok() else {
@@ -2209,15 +2371,16 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[
     let listing: HashSet<String> = fs::read_dir(&dest_canon)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
         .unwrap_or_default();
-    for s in shots {
+    for (i, s) in shots.iter().enumerate() {
         let src = Path::new(&s.path);
         if !on_card(src) {
             out.not_on_card.push(s.filename.clone());
             continue;
         }
         let mut src_hash = None;
+        let copy_name = names.map_or(s.filename.as_str(), |n| n[i].as_str());
         let has_copy = (1..=MAX_SLOT).any(|n| {
-            let name = slot_name(&s.filename, n);
+            let name = slot_name(copy_name, n);
             listing.contains(&name.to_lowercase())
                 && matches!(slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)), Slot::Match)
         });
@@ -4630,5 +4793,105 @@ mod card_time_tests {
         let current = Local::now().offset().local_minus_utc() as i64;
         let naive = DateTime::from_timestamp(1_790_000_000 + current, 0).unwrap().naive_utc();
         assert_eq!(shown, naive.format("%Y-%m-%d %H:%M:%S").to_string());
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-rename-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn shot(folder: &str, name: &str, epoch: i64) -> Shot {
+        Shot { path: format!("D:/DCIM/{folder}/{name}"), filename: name.into(), captured: String::new(), epoch, size: 4, is_raw: true }
+    }
+
+    /// n follows capture time across every file, not the card's order; the extension keeps its case; no padding.
+    #[test]
+    fn the_numbers_follow_capture_time_and_keep_the_extension_as_it_was() {
+        let shots = vec![shot("100CANON", "IMG_0003.CR3", 300), shot("100CANON", "IMG_0001.CR3", 100), shot("100CANON", "IMG_0002.jpg", 200)];
+        let names = plan_renames(&shots, "colors", &tmp("a"), &BTreeMap::new());
+        assert_eq!(names, vec!["colors-3.CR3", "colors-1.CR3", "colors-2.jpg"]);
+    }
+
+    /// A RAW+JPEG pair is one number; two photos of one name in two card folders are two numbers; a tie goes by the card's name.
+    #[test]
+    fn a_pair_shares_a_number_and_a_tie_goes_by_the_cards_name() {
+        let shots = vec![
+            shot("100CANON", "IMG_0001.CR3", 100),
+            shot("100CANON", "IMG_0001.JPG", 100),
+            shot("101CANON", "IMG_0001.CR3", 100),
+            shot("100CANON", "IMG_0002.CR3", 100),
+        ];
+        let names = plan_renames(&shots, "colors", &tmp("b"), &BTreeMap::new());
+        assert_eq!(names[0], "colors-1.CR3");
+        assert_eq!(names[1], "colors-1.JPG", "the pair keeps one number");
+        assert_eq!(names[2], "colors-3.CR3", "the same name in another folder is another photo; a tie goes by the name");
+        assert_eq!(names[3], "colors-2.CR3");
+    }
+
+    /// Import N new into a renamed import: the files the record names keep their names, a new one continues from the highest
+    /// number in the folder, and a name already taken is never used again.
+    #[test]
+    fn a_later_import_continues_from_the_highest_number_and_never_takes_a_name_in_use() {
+        let dest = tmp("c");
+        fs::write(dest.join("colors-1.CR3"), b"a").unwrap();
+        fs::write(dest.join("colors-7.cr3"), b"b").unwrap();
+        fs::write(dest.join("colors-8.jpg"), b"someone else's").unwrap();
+        let old = shot("100CANON", "IMG_0001.CR3", 100);
+        let prior: BTreeMap<String, String> = [(card_key(&old), "colors-1.CR3".to_string())].into();
+        let shots = vec![old, shot("100CANON", "IMG_0002.CR3", 200), shot("100CANON", "IMG_0003.CR3", 300)];
+        let names = plan_renames(&shots, "Colors", &dest, &prior);
+        assert_eq!(names, vec!["colors-1.CR3", "Colors-9.CR3", "Colors-10.CR3"], "the old one keeps its name, the new ones go after the highest in the folder (8)");
+    }
+
+    #[test]
+    fn a_name_windows_refuses_is_refused_with_the_reason() {
+        assert_eq!(check_rename_base("  colors  "), Ok("colors".to_string()));
+        assert!(check_rename_base("").is_err() && check_rename_base("   ").is_err());
+        for bad in ["a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "name.", "CON", "con.txt", "LPT3", "a\u{7}b"] {
+            assert!(check_rename_base(bad).is_err(), "{bad:?} is refused");
+        }
+        assert!(check_rename_base("COM0").is_ok() && check_rename_base("CONCERT").is_ok());
+        assert!(check_rename_base(&"x".repeat(101)).is_err() && check_rename_base(&"x".repeat(100)).is_ok());
+        assert!(check_rename_base("a/b").unwrap_err().contains('/'), "the reason names the character");
+    }
+
+    /// The copies are published under their new names and found again through the names; the card's files are untouched.
+    #[test]
+    fn an_import_publishes_the_new_names_and_delete_finds_each_copy_by_its_new_name() {
+        let root = tmp("d");
+        let card = root.join("card");
+        let dest = root.join("lib");
+        fs::create_dir_all(card.join("100CANON")).unwrap();
+        let (one, two) = (card.join("100CANON").join("IMG_0001.CR3"), card.join("100CANON").join("IMG_0002.CR3"));
+        fs::write(&one, sample::file("cr3", b"photo one")).unwrap();
+        fs::write(&two, sample::file("cr3", b"photo two")).unwrap();
+        let mk = |p: &Path| Shot {
+            path: p.to_string_lossy().into_owned(),
+            filename: p.file_name().unwrap().to_string_lossy().into_owned(),
+            captured: String::new(),
+            epoch: if p.ends_with("IMG_0001.CR3") { 100 } else { 200 },
+            size: fs::metadata(p).unwrap().len(),
+            is_raw: true,
+        };
+        let shots = vec![mk(&one), mk(&two)];
+        let names = plan_renames(&shots, "trip", &dest, &BTreeMap::new());
+        assert_eq!(names, vec!["trip-1.CR3", "trip-2.CR3"]);
+        let out = import_group_landing_named("k", &shots, &names, &dest, true, |_| {}, || {}, |_| {}).unwrap();
+        assert_eq!((out.copied, out.failures.len()), (2, 0), "{:?}", out.failures);
+        assert!(dest.join("trip-1.CR3").is_file() && dest.join("trip-2.CR3").is_file() && !dest.join("IMG_0001.CR3").exists());
+        // the copy of the second photo is damaged afterwards: it keeps its original, the other goes
+        fs::write(dest.join("trip-2.CR3"), b"damaged").unwrap();
+        let r = delete_verified_from_card_named(&shots, Some(&names), &dest, &[card.clone()]);
+        assert_eq!((r.deleted, r.missing.clone()), (1, vec!["IMG_0002.CR3".to_string()]), "{r:?}");
+        assert!(!one.exists() && two.exists(), "only the file whose RENAMED copy matched is gone");
+        // without the names the same copies are not found at all
+        let r = delete_verified_from_card(&shots, &dest, &[card]);
+        assert_eq!(r.deleted, 0);
     }
 }

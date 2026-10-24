@@ -69,6 +69,8 @@ const CANNED = {
   // the background verify ends): no events. A check sets CANNED.ingest_scan to
   // script the next re-read.
   ingest_scan: [],
+  // the names Rename images would give (#794): the first and last, or why the text is refused; a check sets it to say otherwise
+  ingest_rename_preview: { error: null, first: "colors-1.CR3", last: "colors-3.CR3", count: 3 },
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   // A small report in the shape of presenter.rs's Report.
   photo_analysis: {

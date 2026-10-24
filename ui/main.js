@@ -1417,6 +1417,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
       overrideDest: dest,
       extraCopy,
       forceVerify: !!opts.forceVerify,
+      rename: opts.rename || null,
     });
   } catch (e) {
     failed = e;

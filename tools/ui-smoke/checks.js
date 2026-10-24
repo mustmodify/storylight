@@ -11266,6 +11266,99 @@
       results.push({ name: "the import-action-view options (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the import-action-view's Rename images (#794 S3): a name for the copies, previewed, refused with its reason, passed to the import ---
+    try {
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, preview: CANNED.ingest_rename_preview, alert: window.alert, enter: enterCollection };
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        CANNED.ingest_devices = [{ volume_id: "v-ren", label: "CARD", root: "D:/", file_count: 3, total_bytes: 30 }];
+        showView("import");
+        await wait(60);
+        const shots = Array.from({ length: 3 }, (_, i) => ({ path: `D:/DCIM/100CANON/IMG_000${i}.CR3`, filename: `IMG_000${i}.CR3`, captured: `2026-10-05 10:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+        const a = { key: "smoke|ren|a", name: "Colors", start: shots[0].captured, end: shots[2].captured, count: 3, total_bytes: 30, shots, content_hash: "h", imported: null, changed_since_import: false };
+        CANNED.ingest_scan = [a];
+        await scan();
+        basketClear();
+        const panel = () => document.getElementById("import-basket");
+        const told = [];
+        window.alert = (m) => told.push(String(m));
+        enterCollection = async () => {};
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Colors" }) });
+        const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        ok("Rename images is off, with no field, by default", panel().querySelector("[data-basket-rename]").checked === false && !panel().querySelector("#basket-rename-text"));
+        const box = panel().querySelector("[data-basket-rename]");
+        box.checked = true;
+        box.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking it shows the name field", basketState().renameOn === true && !!panel().querySelector("#basket-rename-text"));
+        // typing shows the first and last names the backend gives
+        let n0 = window.__SL_CALLS.length;
+        const field = () => panel().querySelector("#basket-rename-text");
+        field().value = "colors";
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(40);
+        const asked = calls("ingest_rename_preview", n0).slice(-1)[0];
+        ok("the preview asks the backend with the text and the files", !!asked && asked.args.base === "colors" && asked.args.shots.length === 3, JSON.stringify(asked && asked.args.base));
+        ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(panel().querySelector("#basket-rename-preview").textContent), panel().querySelector("#basket-rename-preview").textContent);
+        // a name Windows refuses is shown with its reason, and the import is not made
+        CANNED.ingest_rename_preview = { error: "A name can't contain \"/\".", first: "", last: "", count: 0 };
+        field().value = "a/b";
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(40);
+        ok("a refused name shows why", panel().querySelector("#basket-rename-preview").classList.contains("bad") && /can't contain/.test(panel().querySelector("#basket-rename-preview").textContent));
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        n0 = window.__SL_CALLS.length;
+        told.length = 0;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(60);
+        ok("...and the import is refused with the reason, before anything is merged or copied", calls("ingest_import", n0).length === 0 && calls("ingest_merge", n0).length === 0 && told.some((m) => /can't contain/.test(m)), JSON.stringify(told));
+        // an empty name with the box ticked is asked for
+        field().value = "";
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        told.length = 0;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(40);
+        ok("an empty name with Rename images on is asked for", told.some((m) => /Type a name for the images/.test(m)) && calls("ingest_import", n0).length === 0, JSON.stringify(told));
+        // a good name goes to the import
+        CANNED.ingest_rename_preview = { error: null, first: "colors-1.CR3", last: "colors-3.CR3", count: 3 };
+        field().value = "colors";
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        ok("the name is kept in the view and shown in the confirm", basketState().renameText === "colors" && /renamed colors-1, colors-2/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp = calls("ingest_import", n0)[0];
+        ok("the import carries the name for the copies", !!imp && imp.args.rename === "colors", JSON.stringify(imp && imp.args.rename));
+        importing.delete(a.key);
+        // not ticked: no rename is sent
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp2 = calls("ingest_import", n0)[0];
+        ok("without the box ticked no rename is sent", !!imp2 && imp2.args.rename === null, JSON.stringify(imp2 && imp2.args.rename));
+        importing.delete(a.key);
+      } finally {
+        basketClear();
+        window.alert = saved.alert;
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        CANNED.ingest_rename_preview = saved.preview;
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan]]) {
+          if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
+        }
+        deleteAfter.clear();
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "the import-action-view rename (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
