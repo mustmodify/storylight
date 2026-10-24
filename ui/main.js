@@ -1245,7 +1245,11 @@ function beginRename(g, root) {
   el.replaceWith(input);
   input.focus();
   input.select();
+  let settled = false; // Enter, Escape and the blur of the input being removed all end the edit: the first one counts (as in the Library's renames)
   const commit = async (save) => {
+    if (settled) return;
+    settled = true;
+    input.onblur = null;
     if (save) {
       try {
         await Bus.request("ingest.name.set", { key: g.key, name: input.value });

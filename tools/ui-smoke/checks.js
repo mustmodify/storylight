@@ -11111,6 +11111,34 @@
           }
         }
 
+        // IMP-49: Escape in the event-name editor discards the typed name, and Enter saves it once (the removal of the focused input must not save it too)
+        {
+          const a = { ...ev, key: "smoke|675|a", name: "Event A" };
+          try {
+            CANNED.ingest_scan = [a];
+            await scan();
+            const nameSets = (from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.name.set").length;
+            const edit = (key, keyName) => {
+              document.querySelector(`.event[data-key='${key}'] .event-title`).click();
+              const inp = document.querySelector(".event-title-input");
+              inp.value = "Typed";
+              inp.dispatchEvent(new KeyboardEvent("keydown", { key: keyName, bubbles: true }));
+              inp.dispatchEvent(new Event("blur")); // WebView2 can fire blur as the focused input is removed: the edit has ended, so it must do nothing
+            };
+            let n = window.__SL_CALLS.length;
+            edit(a.key, "Escape");
+            await wait(60);
+            ok("Escape in the event-name editor sends nothing and keeps the name (IMP-49)", nameSets(n) === 0 && groups[0].name === "Event A", `${nameSets(n)} ${groups[0].name}`);
+            n = window.__SL_CALLS.length;
+            edit(a.key, "Enter");
+            await wait(60);
+            ok("Enter saves the name once (IMP-49)", nameSets(n) === 1 && groups[0].name === "Typed", `${nameSets(n)} ${groups[0].name}`);
+          } finally {
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
         // IMP-44: "Open collection" offers a relink only when the folder is missing; any other failure is reported plainly
         {
           const done = { ...ev, key: "smoke|675|done", name: "Done one", imported: { destination: "E:/Photography/2026/Done One", verified: true, imported_at: "2026-10-26 09:00:00", file_count: 1, copies: [] } };
