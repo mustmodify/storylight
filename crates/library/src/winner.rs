@@ -12,6 +12,8 @@ pub struct Contender {
     /// Its rank score (a hand score replaces the measured one), `None` for a frame that could not be measured.
     pub rank: Option<f32>,
     pub rejected: bool,
+    /// An Adobe DNG file: never an automatic cover while the stack has any other frame (#792).
+    pub dng: bool,
 }
 
 /// What the rule decides: the frames' indices best first, the winner and the cover.
@@ -38,7 +40,16 @@ pub fn decide(frames: &[Contender]) -> Outcome {
     });
     let measured = |i: &usize| frames[*i].rank.is_some();
     let winner = order.iter().copied().find(|i| measured(i) && !frames[*i].rejected);
-    let cover = winner.or_else(|| order.iter().copied().find(measured));
+    // The cover is the winner, or the best reject; but never a DNG while another kind of frame is in the stack (#792). With
+    // such a frame in the stack and none of those measured, there is no cover here: the caller's own pick is made from the
+    // non-DNG frames.
+    let has_other = frames.iter().any(|f| !f.dng);
+    let cover = if has_other {
+        let ok = |i: &usize| measured(i) && !frames[*i].dng;
+        order.iter().copied().find(|i| ok(i) && !frames[*i].rejected).or_else(|| order.iter().copied().find(ok))
+    } else {
+        winner.or_else(|| order.iter().copied().find(measured))
+    };
     Outcome { order, winner, cover }
 }
 
@@ -47,7 +58,33 @@ mod tests {
     use super::*;
 
     fn c(rank: Option<f32>, rejected: bool) -> Contender {
-        Contender { rank, rejected }
+        Contender { rank, rejected, dng: false }
+    }
+    fn dng(rank: Option<f32>, rejected: bool) -> Contender {
+        Contender { rank, rejected, dng: true }
+    }
+
+    /// #792: a DNG is never the automatic cover while the stack has another kind of frame; the cover is the best of those.
+    #[test]
+    fn a_dng_is_not_the_cover_while_another_frame_can_be() {
+        let o = decide(&[dng(Some(3.9), false), c(Some(2.0), false), c(Some(1.0), false)]);
+        assert_eq!(o.winner, Some(0), "the trophy still goes to the best frame");
+        assert_eq!(o.cover, Some(1), "but the cover is the best frame that is not a DNG");
+        // only a reject is not a DNG: it still beats a DNG as the cover
+        let o = decide(&[dng(Some(3.9), false), c(Some(2.0), true)]);
+        assert_eq!(o.cover, Some(1));
+        // the other frames not measured yet: no cover from here, never the DNG
+        let o = decide(&[dng(Some(3.9), false), c(None, false)]);
+        assert_eq!(o.cover, None);
+    }
+
+    /// #792: a stack of DNGs only has a DNG cover, as before.
+    #[test]
+    fn a_stack_of_only_dngs_covers_with_a_dng() {
+        let o = decide(&[dng(Some(2.0), false), dng(Some(3.0), false)]);
+        assert_eq!((o.winner, o.cover), (Some(1), Some(1)));
+        let o = decide(&[dng(Some(2.0), true), dng(Some(3.0), true)]);
+        assert_eq!((o.winner, o.cover), (None, Some(1)));
     }
 
     #[test]
