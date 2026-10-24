@@ -1109,7 +1109,7 @@ async function onStackFact(p) {
     const persisted = await invoke("library_open", { path });
     const wasOpen = stackOpen();
     if (adoptStacks(path, persisted)) {
-      if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: refreshOpenDrawer finds the stack that holds the frames)
+      if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: reconcile has moved the view to the stack that holds its photos)
       else {
         // the facts closed the open stack (no stack holds its frames any more): the drawer that showed it goes with it
         if (wasOpen) {
@@ -2533,7 +2533,7 @@ function refreshOpenDrawer() {
   const loupe = document.querySelector(".stack-loupe");
   const drawn = loupe ? [...loupe.querySelectorAll(".frame-grid figure[data-file]")].map((f) => f.dataset.file) : [];
   const live = openLoupeG;
-  const g = live && live.frames.length >= 2 ? live : stackHolding(drawn); // its key may have changed (a re-cluster): then the stack holding its frames
+  const g = live && live.frames.length >= 2 ? live : null; // (a stack whose key changed is already the open one: reconcile moved the view to the stack holding its photos)
   if (!g) {
     closeLoupe();
     renderCollectionLive();
