@@ -11111,6 +11111,21 @@
           }
         }
 
+        // IMP-41: the folder-template preview fills every placeholder and drops empty segments, as the destination does
+        {
+          const was = { tmpl: $("tmpl").value, root: $("lib-root").value };
+          try {
+            $("lib-root").value = "E:/Lib";
+            $("tmpl").value = "{yyyy}/{yyyy}-{mm} {name}//{dd}";
+            updateTmplPreview();
+            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:/Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
+          } finally {
+            $("tmpl").value = was.tmpl;
+            $("lib-root").value = was.root;
+            updateTmplPreview();
+          }
+        }
+
         // IMP-49: Escape in the event-name editor discards the typed name, and Enter saves it once (the removal of the focused input must not save it too)
         {
           const a = { ...ev, key: "smoke|675|a", name: "Event A" };

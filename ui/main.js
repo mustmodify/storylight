@@ -1911,13 +1911,17 @@ function devSettingsFromForm() {
 
 function updateTmplPreview() {
   const root = $("lib-root").value || "<library>";
+  // as `destination_for` does: every placeholder, and no empty segment
   const rel = $("tmpl")
-    .value.replace("{name}", "Oak Chorus Prom")
-    .replace("{yyyy}", "2026")
-    .replace("{mm}", "08")
-    .replace("{dd}", "29")
-    .replace("{date}", "2026-08-29");
-  $("tmpl-preview").textContent = `Example: ${root}\\${rel.replace(/\//g, "\\")}`;
+    .value.replaceAll("{name}", "Oak Chorus Prom")
+    .replaceAll("{yyyy}", "2026")
+    .replaceAll("{mm}", "08")
+    .replaceAll("{dd}", "29")
+    .replaceAll("{date}", "2026-08-29")
+    .split(/[\\/]/)
+    .filter((part) => part)
+    .join("\\");
+  $("tmpl-preview").textContent = `Example: ${root}\\${rel}`;
 }
 function syncGapPreset() {
   const v = String($("gap").value);
