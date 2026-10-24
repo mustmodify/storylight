@@ -1205,7 +1205,7 @@
     .filtered-out { display: none !important; }
     #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
       padding: 40px 0; text-align: center; color: var(--dim); }
-    #library-body.all-filtered.no-flags::after { content: "No flags chosen: tick Picked, Unflagged or Rejected in Filter."; }
+    #library-body.all-filtered.no-flags::after { content: "No flags chosen: showing everything in " var(--empty-secs, "7") " s. Tick Picked, Unflagged or Rejected in Filter to choose."; }
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it
        would push the content down, which can bounce the trigger back and

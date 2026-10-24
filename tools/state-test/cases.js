@@ -10,6 +10,8 @@
 const S = require("../../ui/state/transforms.js");
 require("../../ui/state/reconcile.js");
 require("../../ui/state/state.js");
+// reconcile orders the stacks and photos as the screen does (ui/sort.js, a classic script): load its functions as globals
+require("vm").runInThisContext(require("fs").readFileSync(require("path").join(__dirname, "../../ui/sort.js"), "utf8"));
 
 // ---- builders ------------------------------------------------------------------------------------------------------
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -289,6 +291,47 @@ const reconcileCases = [
   { name: "the last photo is removed: the cursor goes to the previous one", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a3.cr3"; },
     change: (d) => { d.stacks = Object.assign({}, d.stacks, { a: stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3"]) }); },
     expect: (o) => { eq(o.library.photo, "e:/x/a2.cr3"); } },
+  // ---- under a flag filter (#783) ----
+  // Unflagged only ("u"); a (a1 a2 a3) is open at level 2, a2 under the cursor and selected alone. The drawer shows a1 a2 a3 in that order.
+  { name: "filter: a flag takes the cursor's photo out and the NEXT photo inherits the cursor and the selection of one", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a2.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a2.cr3"]; l.selection.anchor = "e:/x/a2.cr3"; },
+    change: (d) => { d.photos = { "e:/x/a2.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo, o.library.selection.photos], ["a", 2, "e:/x/a3.cr3", ["e:/x/a3.cr3"]]); } },
+  { name: "filter: the flagged photo was the last one: the previous photo inherits", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a3.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a3.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a3.cr3": { flag: -1 } }; },
+    expect: (o) => { eq([o.library.photo, o.library.selection.photos], ["e:/x/a2.cr3", ["e:/x/a2.cr3"]]); } },
+  { name: "filter: the next photo that PASSES inherits (a flagged one between is skipped)", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 3; l.stack = "a"; l.photo = "e:/x/a1.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a1.cr3": { flag: 1 }, "e:/x/a2.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], ["a", 3, "e:/x/a3.cr3"]); } },
+  { name: "filter: in a multi-selection the flagged photo leaves it and the others stay selected", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a2.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a1.cr3", "e:/x/a2.cr3"]; l.selection.anchor = "e:/x/a1.cr3"; },
+    change: (d) => { d.photos = { "e:/x/a2.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.photo, o.library.selection.photos, o.library.selection.anchor], ["e:/x/a3.cr3", ["e:/x/a1.cr3"], "e:/x/a1.cr3"]); } },
+  { name: "filter: undo brings the flagged photo back (it passes again) and the view stays where it is (view moves are not undo steps)", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a3.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a3.cr3"]; s.data.photos = { "e:/x/a1.cr3": { flag: 1 } }; },
+    change: (d) => { d.photos = {}; },
+    expect: (o, b) => { is(o === b.view); } },
+  { name: "an EMPTY filter never moves the view: the open stack, level and cursor stay (#784)", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = ""; l.level = 3; l.stack = "a"; l.photo = "e:/x/a2.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a2.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a2.cr3": { flag: 1 } }; },
+    expect: (o, b) => { is(o === b.view); } },
+  { name: "filter: with no filter a flag moves nothing", build: (s) => { withStacks(s); const l = s.view.library; l.level = 2; l.stack = "a"; l.photo = "e:/x/a2.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a2.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a2.cr3": { flag: 1 } }; },
+    expect: (o, b) => { is(o === b.view); } },
+  { name: "filter: a flag that leaves the cursor's photo in the filter moves nothing", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a2.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a3.cr3": { flag: 1 } }; },
+    expect: (o, b) => { is(o === b.view); } },
+  { name: "filter: the stack empties: the NEXT stack opens at the same level on its first photo, selected alone", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 3; l.stack = "a"; l.photo = "e:/x/a1.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.selection.photos = ["e:/x/a1.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/a1.cr3": { flag: 1 }, "e:/x/a2.cr3": { flag: 1 }, "e:/x/a3.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo, o.library.selection.photos, o.library.drawerOrder], ["b", 3, "e:/x/b1.cr3", ["e:/x/b1.cr3"], ["b1.cr3", "b2.cr3"]]); } },
+  { name: "filter: the stack empties and there is no next stack with a passing photo: the previous one opens (a single is not a stack)", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "b"; l.photo = "e:/x/b1.cr3"; l.drawerOrder = ["b1.cr3", "b2.cr3"]; l.selection.photos = ["e:/x/b1.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/b1.cr3": { flag: 1 }, "e:/x/b2.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo], ["a", 2, "e:/x/a1.cr3"]); } },
+  { name: "filter: the stack empties and no stack has a passing photo: the grid", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "b"; l.photo = "e:/x/b1.cr3"; l.drawerOrder = ["b1.cr3", "b2.cr3"]; l.selection.photos = ["e:/x/b1.cr3"]; },
+    change: (d) => { d.photos = { "e:/x/b1.cr3": { flag: 1 }, "e:/x/b2.cr3": { flag: 1 }, "e:/x/a1.cr3": { flag: 1 }, "e:/x/a2.cr3": { flag: 1 }, "e:/x/a3.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.level, o.library.photo, o.library.selection.photos], [null, 1, null, []]); } },
+  { name: "filter: full-view follows: the next photo's place in its list, or the next stack's photos", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a1.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.full = { stack: "a", paths: ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"], index: 0, level: 2, cx: 0.2, cy: 0.9, fromPreview: false }; },
+    change: (d) => { d.photos = { "e:/x/a1.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.photo, o.library.full.index, o.library.full.level, o.library.full.cx], ["e:/x/a2.cr3", 1, 0, 0.5]); } },
+  { name: "filter: full-view on a stack that empties shows the next stack's first photo", build: (s) => { withStacks(s); const l = s.view.library; l.flagFilter = "u"; l.level = 2; l.stack = "a"; l.photo = "e:/x/a1.cr3"; l.drawerOrder = ["a1.cr3", "a2.cr3", "a3.cr3"]; l.full = { stack: "a", paths: ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"], index: 0, level: 1, cx: 0.2, cy: 0.9, fromPreview: true }; },
+    change: (d) => { d.photos = { "e:/x/a1.cr3": { flag: 1 }, "e:/x/a2.cr3": { flag: 1 }, "e:/x/a3.cr3": { flag: 1 } }; },
+    expect: (o) => { eq([o.library.stack, o.library.full.stack, o.library.full.paths, o.library.full.index, o.library.full.fromPreview], ["b", "b", ["e:/x/b1.cr3", "e:/x/b2.cr3"], 0, true]); } },
   { name: "selection members that are gone are dropped, the rest kept", build: (s) => { withStacks(s); s.view.library.selection = { stacks: ["a", "c"], photos: ["e:/x/b1.cr3", "e:/x/a1.cr3"], anchor: "a" }; },
     change: (d) => { d.stacks = { a: d.stacks.a, b: stack("b", ["e:/x/b2.cr3"]) }; d.order = { u1: ["a", "b"] }; },
     expect: (o) => { eq([o.library.selection.stacks, o.library.selection.photos], [["a"], ["e:/x/a1.cr3"]]); } },
@@ -339,6 +382,23 @@ const sequences = [
       { type: "request/confirmed", id: "r1" },
     ],
     expect: (s) => { eq(s.data.photos["e:/x/a1.cr3"].flag, 1); eq(s.data.pending, {}); } },
+  { name: "the empty filter leaves the view where it is (#784)",
+    steps: () => [
+      { type: "fact/stacks.loaded", collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"]), stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3"])] },
+      { type: "library.stack.open", key: "a", photo: "e:/x/a2.cr3" },
+      { type: "fact/photo.flag.changed", changes: [{ path: "e:/x/a3.cr3", after: -1 }] },
+      { type: "library.flagFilter.set", filter: "" },
+    ],
+    expect: (s) => { eq([s.view.library.stack, s.view.library.level, s.view.library.photo], ["a", 2, "e:/x/a2.cr3"]); } },
+  { name: "...and from the empty filter to Rejected only the cursor goes to the photo that passes",
+    steps: () => [
+      { type: "fact/stacks.loaded", collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3", "e:/x/a3.cr3"]), stack("b", ["e:/x/b1.cr3", "e:/x/b2.cr3"])] },
+      { type: "library.stack.open", key: "a", photo: "e:/x/a2.cr3" },
+      { type: "fact/photo.flag.changed", changes: [{ path: "e:/x/a3.cr3", after: -1 }] },
+      { type: "library.flagFilter.set", filter: "" },
+      { type: "library.flagFilter.set", filter: "r" },
+    ],
+    expect: (s) => { eq([s.view.library.stack, s.view.library.photo], ["a", "e:/x/a3.cr3"]); } },
   { name: "a merge while a stack is open lands on the stack that holds the cursor (reconcile through dispatch)",
     steps: () => [
       { type: "fact/stacks.loaded", collection: "u1", stacks: [stack("a", ["e:/x/a1.cr3", "e:/x/a2.cr3"]), stack("b", ["e:/x/b1.cr3"])] },

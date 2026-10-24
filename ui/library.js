@@ -3701,6 +3701,23 @@ function flipFrom(first, ms = SC_SLIDE_MS) {
   }
 }
 
+// How long a photo that left the flag filter takes to shrink away, and the others to slide into its place.
+const FLAG_SLIDE_MS = 200;
+/// A tile that left the filter, shrinking to nothing where it was: `node` is a clone of its figure (it has no data-file or data-key, so nothing
+/// looks it up), put in the body at `rect`, and removed when it has finished. Nothing renderer-owned is touched.
+function shrinkAway(rect, node) {
+  if (prefersReducedMotion()) return;
+  node.removeAttribute("data-file");
+  node.removeAttribute("data-path");
+  node.removeAttribute("data-key");
+  node.classList.add("flag-shrink");
+  Object.assign(node.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", pointerEvents: "none", zIndex: "60", transformOrigin: "50% 50%" });
+  document.body.appendChild(node);
+  const a = node.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(0)", opacity: 0 }], { duration: FLAG_SLIDE_MS, easing: "ease-out", fill: "forwards" });
+  a.onfinish = () => node.remove();
+  setTimeout(() => node.remove(), FLAG_SLIDE_MS + 100);
+}
+
 /// The drawer's frames and where they are, for the move between the drawer and the frame column.
 function frameRects(loupe) {
   const m = new Map();
@@ -4262,6 +4279,47 @@ function neighbourStack(fromKey, dir) {
   return (dir > 0 ? candidates[0] : candidates[candidates.length - 1]) || null;
 }
 
+/// The screen follows a move the store made under a flag filter (#783; the rule is in ui/state/reconcile.js): a flag took the cursor's photo
+/// out of the filter, so the next photo has the cursor (and the preview and the full picture), or took the last passing photo out of the
+/// open stack, so the next stack is open on its first photo, in the same view. Only what the screen does not already show is done: a switch
+/// the user made has set the drawer's key (or `switchTarget`) already.
+SL.render((next, prev) => {
+  const L = next.view.library, P = prev.view.library;
+  if (L.flagFilter === "all" && P.flagFilter === "all") return;
+  if (L.stack === P.stack && L.photo === P.photo && L.full === P.full) return;
+  if (!onScreen("library")) return;
+  const drawn = document.querySelector(".stack-loupe:not(.leaving)");
+  if (P.stack && L.stack !== P.stack) {
+    if (!drawn) return;
+    if (!L.stack) {
+      // no stack has a photo that passes: back to the grid, which says so
+      if (fullViewIsOpen()) fullViewClose(false);
+      closeLoupe();
+      renderCollectionLive();
+      return;
+    }
+    if (switchTarget === L.stack || drawn.dataset.key === L.stack) return; // the screen is there, or on its way
+    const target = groupings.find((x) => x.key === L.stack);
+    if (!target) return;
+    if (fullViewIsOpen()) {
+      // the drawer behind is switched at once, then full-view opens on the photo it landed on (Back returns to this stack)
+      const fromPreview = !!(P.full && P.full.fromPreview);
+      fullViewClose(false);
+      expandStack(target, null, { focus: "first", instant: true, select: true });
+      if (L.photo) fullViewOpen(L.photo, target, { fromPreview });
+      return;
+    }
+    switchStack(target, drawn, { focus: "first", preview: L.level === 3, select: true, winnow: !!P.winnow.on });
+    return;
+  }
+  // the same stack: the cursor moved to the next photo (Winnow shows the page that holds it)
+  if (L.photo !== P.photo) {
+    previewViewFollow();
+    if (winnowOn()) winnowShowFocus();
+  }
+  if (fullViewIsOpen()) fullViewFollow();
+});
+
 /// Say that Ctrl+Right or Ctrl+Left has nowhere to go: in the drawer's header, and as a hint.
 function sayStackEnd(dir) {
   const text = dir > 0 ? "Last stack" : "First stack";
@@ -4456,6 +4514,7 @@ function expandStack(g0, stackEl, keep) {
   const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
+  if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   markOpenStack(g.key);
@@ -4473,6 +4532,7 @@ function expandStack(g0, stackEl, keep) {
   $("crumb-coll").onclick = () => closeLoupe();
 
   const loupe = document.createElement("div");
+  loupe.dataset.key = g.key; // which stack this drawer shows (the store's open stack is compared with it)
   // a switch puts the new stack in the drawer as it was: no slide in, the same height, the photos faded in below
   loupe.className = keep ? "stack-loupe" : "stack-loupe entering";
   loupe.innerHTML = `
@@ -4594,6 +4654,7 @@ function expandStack(g0, stackEl, keep) {
     if (fig) fig.scrollIntoView({ block: "nearest" });
     const landed = loupeFrames.find((f) => f.filename === focusFile);
     if (keep.preview && landed) previewViewOpen(landed.path, g);
+    if (keep.winnow) winnowToggle(true); // Winnow stays on, on its first page (#783)
   }
   // the drawer slides in from the right (its `entering` class comes off a frame later)
   requestAnimationFrame(() => loupe.classList.remove("entering"));
@@ -4688,8 +4749,37 @@ function filterStacks(list, filter) {
 /// Does one frame survive the current filter?
 const framePasses = (path) => framePassesFilter(flagFilter, path);
 
+// The EMPTY filter (nothing ticked) lasts EMPTY_FILTER_SECONDS and then everything is ticked again (#784, JW: "let a 'nothing selected' filter
+// apply for seven seconds ... that way if a user really does want to switch from A to B they will have plenty of time"). Ticking any box cancels it.
+// loose: a tuning constant that a test shortens
+let EMPTY_FILTER_SECONDS = 7;
+// loose: the empty filter's countdown (its timer and the seconds left): mechanics, the empty filter itself is view state
+let emptyFilter = null;
+function stopEmptyFilter() {
+  if (emptyFilter) clearInterval(emptyFilter.timer);
+  emptyFilter = null;
+  document.getElementById("library-body")?.style.removeProperty("--empty-secs");
+}
+function startEmptyFilter() {
+  stopEmptyFilter();
+  const state = { left: EMPTY_FILTER_SECONDS, timer: 0 };
+  emptyFilter = state;
+  const paint = () => document.getElementById("library-body")?.style.setProperty("--empty-secs", `"${state.left}"`);
+  paint();
+  state.timer = setInterval(() => {
+    state.left -= 1;
+    if (state.left > 0) return paint();
+    stopEmptyFilter();
+    if (flagFilter !== "") return;
+    if (openCollection) setFlagFilter("all");
+    else flagFilter = "all";
+  }, 1000);
+}
+
 function setFlagFilter(v) {
   flagFilter = v;
+  if (v === "") startEmptyFilter();
+  else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
   renderCollectionLive(stackOpen());
   reorderOpenDrawer();
@@ -4760,10 +4850,18 @@ function paintFlags(panel, { selectionOnly = false } = {}) {
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {
-    const want = drawerFrames(openLoupeG.frames).map((f) => f.filename).join("|");
+    const wantNames = drawerFrames(openLoupeG.frames).map((f) => f.filename);
+    const want = wantNames.join("|");
     const have = [...panel.querySelectorAll("figure[data-file]")].map((f) => f.dataset.file).join("|");
     if (want !== have) {
+      // A photo that left the filter shrinks away and the ones after it slide into the space (#783). The shrinking tile is a CLONE in an
+      // overlay (the real figure leaves the list now, so no timer ever removes a node the renderer owns); the slide is the others' FLIP.
+      const loupeEl = panel.closest(".stack-loupe");
+      const first = loupeEl && !prefersReducedMotion() ? frameRects(loupeEl) : null;
+      const leaving = first ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => !wantNames.includes(f.dataset.file)).map((f) => ({ rect: f.getBoundingClientRect(), node: f.cloneNode(true) })) : [];
       reorderOpenDrawer();
+      for (const l of leaving) shrinkAway(l.rect, l.node);
+      if (first) flipFrom(first, FLAG_SLIDE_MS);
       if (focusFile && !loupeFrames.some((f) => f.filename === focusFile)) focusFile = loupeFrames[0] ? loupeFrames[0].filename : null;
     }
   }

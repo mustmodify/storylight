@@ -229,10 +229,20 @@ function fullViewAspect() {
 
 /// Put the photo at the current index on screen: the thumbnail at once, the rendered picture
 /// over it as it arrives, fitted (a new photo starts unzoomed).
+/// The photo full-view is showing right now, so a move of the store's index (a flag took the photo out of the filter) can tell it to follow.
+// loose: the path full-view's picture is showing: bookkeeping for the follow, not state
+let fvShown = null;
+function fullViewFollow() {
+  if (!fullView) return;
+  const f = fullView.frames[fullView.index];
+  if (f && f.path !== fvShown) fullViewShow();
+}
+
 function fullViewShow() {
   if (!fullView) return;
   const { frames, index } = fullView;
   const f = frames[index];
+  fvShown = f ? f.path : null;
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic");
   fullViewDeepRelease();

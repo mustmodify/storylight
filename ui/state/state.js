@@ -43,7 +43,7 @@
         if (!fn) throw new Error(`no transformation called ${action && action.type}`);
         const t0 = now();
         const out = fn(state.view, state.data, action);
-        const view = S.reconcile(out.view, out.data, state.data);
+        const view = S.reconcile(out.view, out.data, state.data, state.view);
         if (view !== state.view || out.data !== state.data) state = { view, data: out.data };
         if (o.onLog) o.onLog({ type: action.type, ms: now() - t0, frame });
         if (state !== drawn && !queued) {
