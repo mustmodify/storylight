@@ -52,13 +52,23 @@ pub async fn ingest_scan(
 fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &str) -> Result<Vec<ing::Group>, String> {
     let settings = cat.settings();
     let groups = ing::scan(root, volume_id, settings.gap_secs).map_err(err)?;
-    // Splits first: a split can create the event a later merge refers to.
     let splits = cat.splits(SCOPE).map_err(err)?;
     let merges = cat.merges(SCOPE).map_err(err)?;
-    let groups = ing::apply_splits(groups, &splits, volume_id);
     let names = cat.names(SCOPE).map_err(err)?;
-    let mut groups = ing::apply_merges(groups, &merges, volume_id, &names);
     let imports = cat.imports().map_err(err)?;
+    // An event the clocks moved an hour wears the key it was stored under (#796), before anything is looked up by key.
+    let stored: std::collections::BTreeSet<String> = imports
+        .keys()
+        .chain(names.keys())
+        .chain(merges.iter().flatten())
+        .chain(splits.iter().map(|(k, _)| k))
+        .cloned()
+        .collect();
+    let import_hashes: std::collections::BTreeMap<String, String> = imports.iter().map(|(k, r)| (k.clone(), r.content_hash.clone())).collect();
+    let groups = ing::adopt_stored_keys(groups, &stored, &import_hashes);
+    // Splits first: a split can create the event a later merge refers to.
+    let groups = ing::apply_splits(groups, &splits, volume_id);
+    let mut groups = ing::apply_merges(groups, &merges, volume_id, &names);
     ing::decorate(&mut groups, &names, &imports);
     Ok(groups)
 }
