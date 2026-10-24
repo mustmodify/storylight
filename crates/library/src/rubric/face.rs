@@ -225,6 +225,13 @@ pub fn blink_of(e: &Eyes) -> Option<f32> {
     (e.mesh_face >= MIN_MESH_FACE).then(|| e.blink[0].max(e.blink[1]))
 }
 
+/// Whether the eyes read as shut: the more-closed eye at [`BLINK_SHUT`] or more, on a mesh trusted to have followed the
+/// face. The one rule for the word, the `eyes-closed` tag and the issue's blink (#788): a one-eye blink is shut for all
+/// three. (The issue then asks the burst and the head's tilt whether it is a blink, a pose or a look down.)
+pub fn eyes_shut(e: &Eyes) -> bool {
+    blink_of(e).is_some_and(|b| b as f64 >= BLINK_SHUT)
+}
+
 /// The eyes' grade for a face, `None` without a trusted reading.
 pub fn eyes_score(f: &Face) -> Option<Score> {
     f.eyes.as_ref().and_then(blink_of).and_then(|b| EyesOpen.score(Quantity::new(b as f64, Unit::BlinkCoefficient)))

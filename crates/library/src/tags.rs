@@ -118,7 +118,7 @@ pub fn normalise_tag(word: &str) -> Result<String, String> {
 }
 
 /// The kinds' own words, for putting a hand-added tag where its kind already owns the word.
-const PEOPLE_WORDS: [&str; 4] = ["person", "people", "face", "no-people"];
+const PEOPLE_WORDS: [&str; 6] = ["person", "people", "face", "no-people", "smiling", "eyes-closed"];
 const LOOK_WORDS: [&str; 8] = ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast"];
 const CAMERA_WORDS: [&str; 9] = ["wide", "tall", "wide-angle", "telephoto", "low-light", "long-exposure", "action", "daylight", "night"];
 
@@ -265,6 +265,9 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "people" => Some("People: the person detector found two or more. Click to show the boxes.".into()),
         "face" => Some("Face: the face detector found at least one. Click to show the boxes and landmarks.".into()),
         "no-people" => Some("No people: the detectors ran and found nobody.".into()),
+        "smiling" => Some("Smiling: a face's smile coefficients (MediaPipe Blendshapes) average 0.45 or more.".into()),
+        "eyes-closed" => Some("Eyes closed: both of a face's blink coefficients are 0.7 or more.".into()),
+
         "animal" => Some("Animal: the object detector found an animal. Click to show the boxes.".into()),
         "wide" => Some("Wide: the photo is as wide as tall or wider.".into()),
         "tall" => Some("Tall: the photo is taller than wide.".into()),
