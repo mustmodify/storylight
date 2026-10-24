@@ -168,10 +168,17 @@ mod pipe_read {
     }
 }
 
+/// What a caller is told when a WRITE was sent to the app and the connection closed before any reply: the app may have applied it.
+/// The relay never sends it again (MCP-36).
+const WRITE_UNKNOWN: &str = "The connection to Storylight closed during this call, so the change may or may not have been applied. \
+    Check with a read (history_list, frame_list, ...) before trying again; the relay does not resend a write.";
+
 /// What to tell the caller when no request got through: the app is not running, or something else holds its pipe.
 fn down_text(e: &io::Error) -> String {
     if e.kind() == io::ErrorKind::PermissionDenied {
         e.to_string()
+    } else if e.kind() == io::ErrorKind::ConnectionAborted && e.to_string() == WRITE_UNKNOWN {
+        WRITE_UNKNOWN.to_string()
     } else {
         APP_DOWN.to_string()
     }
@@ -268,22 +275,39 @@ impl Pipe {
     /// Send one request line and read its single reply line (returned with its
     /// trailing newline). The app answers every request with exactly one line and
     /// never pushes unsolicited messages, so this stays in lock-step.
-    fn request(&mut self, line: &str) -> io::Result<String> {
+    ///
+    /// The error says whether the line was written: a request that was never written cannot have been applied, so it is safe to send
+    /// again; one that was written and got no reply may have been.
+    fn request(&mut self, line: &str) -> Result<String, (io::Error, bool)> {
         {
             let mut w = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-            w.write_all(format!("{line}\n").as_bytes())?;
-            w.flush()?;
+            w.write_all(format!("{line}\n").as_bytes()).map_err(|e| (e, false))?;
+            w.flush().map_err(|e| (e, false))?;
         }
         let mut reply = String::new();
-        if self.reader.read_line(&mut reply)? == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "pipe closed"));
+        match self.reader.read_line(&mut reply) {
+            Ok(0) => Err((io::Error::new(io::ErrorKind::UnexpectedEof, "pipe closed"), true)),
+            Ok(_) => Ok(reply),
+            Err(e) => Err((e, true)),
         }
-        Ok(reply)
     }
 }
 
-/// Forward `line` to the app, (re)connecting as needed. One reconnect retry covers
-/// an app that restarted since the last request; a failure here means it is down.
+/// Whether `line` is a request that changes something: a `tools/call` of a tool that is not a read. Tools are named noun first,
+/// verb last, and the reads end in `_get`, `_list`, `_search` or `_render`; any other tool, and anything unreadable, counts as a write.
+/// Every other method (initialize, tools/list, ping) reads.
+fn is_write(line: &str) -> bool {
+    let Ok(msg) = serde_json::from_str::<Value>(line) else { return true };
+    if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return false;
+    }
+    let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+    !(name.contains('_') && matches!(name.rsplit('_').next(), Some("get" | "list" | "search" | "render")))
+}
+
+/// Forward `line` to the app, (re)connecting as needed. One reconnect retry covers an app that restarted since the last request; a
+/// failure here means it is down. A request that was written and got no reply is sent again only if it reads: a write may have been
+/// applied before the connection dropped, and sending it twice would change things twice (MCP-36), so it ends in [`WRITE_UNKNOWN`].
 fn forward(slot: &mut Option<Pipe>, line: &str, connect: &Connect) -> io::Result<String> {
     let mut last = None;
     for _ in 0..2 {
@@ -292,8 +316,11 @@ fn forward(slot: &mut Option<Pipe>, line: &str, connect: &Connect) -> io::Result
         }
         match slot.as_mut().unwrap().request(line) {
             Ok(reply) => return Ok(reply),
-            Err(e) => {
+            Err((e, sent)) => {
                 *slot = None; // drop the broken handle and try one fresh connect
+                if sent && is_write(line) {
+                    return Err(io::Error::new(io::ErrorKind::ConnectionAborted, WRITE_UNKNOWN));
+                }
                 last = Some(e);
             }
         }
@@ -861,7 +888,7 @@ mod tests {
         });
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = done.send(pipe.request("request"));
+            let _ = done.send(pipe.request("request").map_err(|(e, _)| e));
         });
         let reply = answer.recv_timeout(std::time::Duration::from_secs(5)).expect("the cancel was held up by the read that waits for the reply").unwrap();
         assert_eq!(reply, "{\"id\":1}\n");
@@ -922,6 +949,75 @@ mod tests {
         assert!(dev.is_empty(), "the dev tools belong to storylight-dev-mcp, not tools.json: {dev:?}");
         assert!(shown.iter().any(|t| t["name"] == "collection_list"));
     }
+
+    /// A pipe whose app applies each line it is sent (`applied`) and then answers per `answer`: `Some(reply)` or `None` for a connection
+    /// that drops without replying.
+    fn pipe_that(applied: std::sync::Arc<std::sync::Mutex<Vec<String>>>, answer: Option<&'static str>) -> Pipe {
+        struct Rec(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+        impl Write for Rec {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().push(String::from_utf8_lossy(b).trim().to_string());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let reply: Vec<u8> = answer.map(|a| format!("{a}\n").into_bytes()).unwrap_or_default();
+        Pipe::new(Box::new(BufReader::new(io::Cursor::new(reply))), Box::new(Rec(applied)))
+    }
+
+    /// MCP-36: the app applied a write and the connection dropped before the reply. The relay must not send it again: the app has ONE
+    /// copy of it, and the caller is told it may or may not have happened. A read in the same position is retried and answered.
+    #[test]
+    fn a_write_whose_reply_was_lost_is_never_sent_again_but_a_read_is_retried() {
+        use std::sync::{Arc, Mutex};
+        let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}}).to_string();
+        let applied: Arc<Mutex<Vec<String>>> = Default::default();
+        let conns = Arc::new(Mutex::new(0usize));
+        // the first connection takes the line and drops; the second answers
+        let connect = {
+            let (applied, conns) = (applied.clone(), conns.clone());
+            move || {
+                let mut n = conns.lock().unwrap();
+                *n += 1;
+                Ok(pipe_that(applied.clone(), if *n == 1 { None } else { Some(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#) }))
+            }
+        };
+        let mut slot = None;
+        let e = forward(&mut slot, &call("stack_set"), &connect).unwrap_err();
+        assert_eq!(down_text(&e), WRITE_UNKNOWN, "the caller is told the write may have happened");
+        assert_eq!(applied.lock().unwrap().len(), 1, "the app saw the write ONCE");
+        assert_eq!(*conns.lock().unwrap(), 1, "and no second connection was made for it");
+        assert!(slot.is_none());
+
+        // a read that loses its reply is asked again, on a fresh connection
+        applied.lock().unwrap().clear();
+        *conns.lock().unwrap() = 0;
+        let mut slot = None;
+        let got = forward(&mut slot, &call("frame_list"), &connect).unwrap();
+        assert!(got.contains(r#""ok":true"#), "{got}");
+        assert_eq!(applied.lock().unwrap().len(), 2, "the read was sent twice: it changes nothing");
+
+        // a write that never reached the app (no connection) is not a lost write: the plain "not running"
+        let down = || Err(io::Error::new(io::ErrorKind::NotFound, "no pipe"));
+        let mut slot = None;
+        let e = forward(&mut slot, &call("stack_set"), &down).unwrap_err();
+        assert_eq!(down_text(&e), APP_DOWN);
+    }
+
+    #[test]
+    fn only_a_tools_call_of_a_non_read_tool_is_a_write() {
+        let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name}}).to_string();
+        for read in ["frame_list", "collection_list", "develop_get", "photo_search", "frame_render", "history_list"] {
+            assert!(!is_write(&call(read)), "{read} reads");
+        }
+        for write in ["stack_set", "photo_flag_set", "history_undo", "command_run", "library_sync_run", "mystery", "stack_name_set"] {
+            assert!(is_write(&call(write)), "{write} writes");
+        }
+        assert!(!is_write(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
+        assert!(is_write("not json"), "what cannot be read is treated as a write");
+    }
 }
 
 #[cfg(test)]
@@ -934,4 +1030,5 @@ mod list_tests {
         assert_eq!(first_sentence("Issues (e.g. 'soft') shown. More."), "Issues (e.g. 'soft') shown");
         assert_eq!(first_sentence("No full stop"), "No full stop");
     }
+
 }
