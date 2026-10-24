@@ -4309,11 +4309,14 @@ SL.render((next, prev) => {
       if (L.photo) fullViewOpen(L.photo, target, { fromPreview });
       return;
     }
-    switchStack(target, drawn, { focus: "first", preview: L.level === 3, select: true });
+    switchStack(target, drawn, { focus: "first", preview: L.level === 3, select: true, winnow: !!P.winnow.on });
     return;
   }
-  // the same stack: the cursor moved to the next photo
-  if (L.photo !== P.photo) previewViewFollow();
+  // the same stack: the cursor moved to the next photo (Winnow shows the page that holds it)
+  if (L.photo !== P.photo) {
+    previewViewFollow();
+    if (winnowOn()) winnowShowFocus();
+  }
   if (fullViewIsOpen()) fullViewFollow();
 });
 
@@ -4651,6 +4654,7 @@ function expandStack(g0, stackEl, keep) {
     if (fig) fig.scrollIntoView({ block: "nearest" });
     const landed = loupeFrames.find((f) => f.filename === focusFile);
     if (keep.preview && landed) previewViewOpen(landed.path, g);
+    if (keep.winnow) winnowToggle(true); // Winnow stays on, on its first page (#783)
   }
   // the drawer slides in from the right (its `entering` class comes off a frame later)
   requestAnimationFrame(() => loupe.classList.remove("entering"));
@@ -4745,8 +4749,37 @@ function filterStacks(list, filter) {
 /// Does one frame survive the current filter?
 const framePasses = (path) => framePassesFilter(flagFilter, path);
 
+// The EMPTY filter (nothing ticked) lasts EMPTY_FILTER_SECONDS and then everything is ticked again (#784, JW: "let a 'nothing selected' filter
+// apply for seven seconds ... that way if a user really does want to switch from A to B they will have plenty of time"). Ticking any box cancels it.
+// loose: a tuning constant that a test shortens
+let EMPTY_FILTER_SECONDS = 7;
+// loose: the empty filter's countdown (its timer and the seconds left): mechanics, the empty filter itself is view state
+let emptyFilter = null;
+function stopEmptyFilter() {
+  if (emptyFilter) clearInterval(emptyFilter.timer);
+  emptyFilter = null;
+  document.getElementById("library-body")?.style.removeProperty("--empty-secs");
+}
+function startEmptyFilter() {
+  stopEmptyFilter();
+  const state = { left: EMPTY_FILTER_SECONDS, timer: 0 };
+  emptyFilter = state;
+  const paint = () => document.getElementById("library-body")?.style.setProperty("--empty-secs", `"${state.left}"`);
+  paint();
+  state.timer = setInterval(() => {
+    state.left -= 1;
+    if (state.left > 0) return paint();
+    stopEmptyFilter();
+    if (flagFilter !== "") return;
+    if (openCollection) setFlagFilter("all");
+    else flagFilter = "all";
+  }, 1000);
+}
+
 function setFlagFilter(v) {
   flagFilter = v;
+  if (v === "") startEmptyFilter();
+  else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
   renderCollectionLive(stackOpen());
   reorderOpenDrawer();

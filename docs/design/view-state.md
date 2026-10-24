@@ -103,7 +103,9 @@ data = {                       // mirrors of the catalog, keyed; changed only by
     one, the preview at level 3 and the full-view picture; the flagged photo alone leaves a multi-selection. When no photo of the open
     stack passes, the next stack in the grid's order that has a passing photo (else the previous one, else the grid) opens at the
     same level on its first passing photo (a stack opens picks first), selected alone. Undo brings the photo or the stack back but
-    does not move the view back: view moves are not undo steps (§3.4). The screen's part is `SL.render` in ui/library.js (the next
+    does not move the view back: view moves are not undo steps (§3.4). An EMPTY filter (nothing ticked) moves nothing at all (#784): it lasts `EMPTY_FILTER_SECONDS` (7), nothing is shown, and then
+    everything is ticked again; ticking a box within the time is the switch from one filter to another, and the rule above then runs for
+    the new filter. The screen's part is `SL.render` in ui/library.js (the next
     stack is a stack switch; the photo that left shrinks away as a clone in an overlay and the others slide, 200 ms).
   - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
     dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the

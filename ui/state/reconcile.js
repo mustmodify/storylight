@@ -23,7 +23,9 @@
   S.filterLetters = (filter) => (FILTER_LETTERS[filter] !== undefined ? FILTER_LETTERS[filter] : String(filter));
 
   S.reconcile = (view, data, prev, prevView) => {
-    const filtering = view.library.flagFilter !== "all";
+    // An EMPTY filter ("": nothing ticked) never moves the view (#784): it lasts a few seconds and then resets, and the open stack, the level
+    // and the cursor are where they were when it ends.
+    const filtering = view.library.flagFilter !== "all" && view.library.flagFilter !== "";
     // A flag or the filter changed under a filter: the open stack's photos may have left it (#783).
     const filterMoved = filtering && !!prev && (prev.photos !== data.photos || (!!prevView && prevView.library.flagFilter !== view.library.flagFilter));
     // Nothing structural changed: nothing can have gone. (An identity test, so it is free on the many data changes that are only

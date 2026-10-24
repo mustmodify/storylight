@@ -14012,6 +14012,112 @@
       results.push({ name: "flagging out of the filter (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #784: the empty filter lasts a few seconds and then resets; it never moves the view; Winnow follows a flag out of the filter (#783) ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, filter: flagFilter, flags: { ...flagMap }, sel: frameSelection, secs: EMPTY_FILTER_SECONDS };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n, i) => ({ filename: n + ".cr3", path: "E:/em/" + n + ".cr3", captured: "10:" + String(10 + i) })) });
+      const lib = () => SL.getState().view.library;
+      const box = (c) => document.querySelector(`#card-filter input[data-flag="${c}"]`);
+      const untick = (c) => { if (box(c).checked) box(c).click(); };
+      const setup = async (level) => {
+        try { closeLoupe(); } catch (e) {}
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        groupings = [mk("em1", ["a1", "a2", "a3"]), mk("em2", ["b1", "b2"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        flagFilter = "all";
+        renderCollection();
+        if (level) {
+          expandStack(groupings[0], null);
+          await wait(40);
+          focusFile = "a2.cr3";
+          if (level === 3) { previewViewOpen("E:/em/a2.cr3", groupings[0]); await wait(40); }
+        }
+      };
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/em", name: "em", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        EMPTY_FILTER_SECONDS = 2;
+
+        await setup(0);
+        untick("p"); untick("u"); untick("r");
+        const text = () => getComputedStyle(body, "::after").content;
+        ok("unticking all three shows nothing and the empty state counts down (#784)", flagFilter === "" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text()), `${JSON.stringify(flagFilter)} ${text()}`);
+        await wait(1200);
+        ok("...the count goes down by whole seconds", /in .?1.? s/.test(text()), text());
+        await wait(1300);
+        ok("...and after the time all three are ticked again and the photos are back", flagFilter === "all" && box("p").checked && box("u").checked && box("r").checked && !!body.querySelector(".grouping"), `${JSON.stringify(flagFilter)}`);
+
+        await setup(0);
+        untick("p"); untick("u"); untick("r");
+        await wait(500);
+        box("r").click();
+        ok("ticking a box within the time is the A-to-B switch: Rejected only", flagFilter === "r", JSON.stringify(flagFilter));
+        await wait(2500);
+        ok("...and no reset follows it", flagFilter === "r", JSON.stringify(flagFilter));
+
+        await setup(3);
+        untick("p"); untick("r"); // Unflagged only: the cursor's photo passes
+        const before = [lib().stack, lib().level, lib().photo];
+        untick("u");
+        await wait(300);
+        ok("with a stack open at level 3, the empty filter does not move the view (#784)", [lib().stack, lib().level, lib().photo].join() === before.join() && stackOpen(), `${[lib().stack, lib().level, lib().photo]}`);
+        await wait(2400);
+        ok("...and after the reset the same stack and photo are shown", flagFilter === "all" && [lib().stack, lib().level, lib().photo].join() === before.join() && previewViewIsOpen() && previewView.path === "E:/em/a2.cr3", `${JSON.stringify(flagFilter)} ${[lib().stack, lib().level, lib().photo]}`);
+
+        await setup(0);
+        setFlagFilter(filterForLetters(paletteParseShow("none").letters));
+        ok("/show none is the same empty filter, with the countdown", flagFilter === "" && body.classList.contains("no-flags"));
+        await wait(2500);
+        ok("...and it resets too", flagFilter === "all");
+
+        // Winnow (#783): the next photo takes the focus on the same page; an emptied stack is replaced by the next one with Winnow still on
+        EMPTY_FILTER_SECONDS = saved.secs;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        groupings = [mk("em1", Array.from({ length: 12 }, (_, i) => "a" + (i + 1))), mk("em2", ["b1", "b2"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        flagFilter = "u";
+        renderCollection();
+        expandStack(groupings[0], null);
+        await wait(60);
+        winnowToggle(true);
+        await wait(60);
+        focusFile = "a3.cr3"; frameSelection = new Set(["a3.cr3"]);
+        applyFlag(1);
+        await wait(500);
+        const focusName = () => document.querySelector(".stack-loupe:not(.leaving) figure.focus")?.dataset.file;
+        ok("Winnow: the next photo takes the focus when the flagged one leaves the filter (#783)", winnowOn() && focusName() === "a4.cr3" && winnowState.page === 0, `${winnowOn()} ${focusName()} page ${winnowState.page}`);
+        focusFile = "a10.cr3"; frameSelection = new Set(["a10.cr3"]);
+        winnowShowFocus();
+        await wait(60);
+        const pageBefore = winnowState.page;
+        applyFlag(1);
+        await wait(500);
+        ok("Winnow: on the second page the next photo has the focus and the page still holds it", focusName() === "a11.cr3" && winnowState.page === pageBefore && pageBefore === 1, `${focusName()} page ${winnowState.page} (was ${pageBefore})`);
+        // empty the stack: the next stack opens with Winnow on
+        for (const f of groupings[0].frames) flagMap[pathKey(f.path)] = 1;
+        flagMap[pathKey("E:/em/a2.cr3")] = 0;
+        await wait(60);
+        focusFile = "a2.cr3"; frameSelection = new Set(["a2.cr3"]);
+        applyFlag(1);
+        await wait(900);
+        ok("Winnow: when the stack empties the next stack opens with Winnow still on, on its first page and first photo", lib().stack === "em2" && winnowOn() && winnowState.page === 0 && focusName() === "b1.cr3", `${lib().stack} ${winnowOn()} page ${winnowState.page} ${focusName()}`);
+      } finally {
+        stopEmptyFilter();
+        EMPTY_FILTER_SECONDS = saved.secs;
+        try { winnowLeave(); } catch (e) {}
+        try { closeLoupe(); } catch (e) {}
+        flagFilter = saved.filter;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, saved.flags);
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel;
+      }
+    } catch (e) {
+      results.push({ name: "empty filter and Winnow (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #782: photo border rules: colour from the flag only (green picked, red rejected), gold only for the ACTIVE unflagged photo, no colour of its own for the trophy or a selection ---
     try {
       const body = document.getElementById("library-body");
@@ -14244,7 +14350,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 139; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 141; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
