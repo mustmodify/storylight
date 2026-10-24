@@ -752,15 +752,26 @@ async function showLibrary() {
 
 /// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
 function libraryRootHeadHtml() {
+  // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
-    `<div class="screen-head"><h2 class="screen-name">Library</h2>` +
+    `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button>` +
-    `<button class="btn" id="sync-library">Synchronize</button></div></div>`
+    `<button class="btn" id="sync-library">Synchronize</button>` +
+    headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml()) +
+    `</div></div>`
   );
 }
 
+/// The root's header is drawn more than once while it reads: wire what it holds each time.
+function wireLibraryRootHead() {
+  wireAddCollection();
+  wireHeaderMenus($("library-body"));
+  wireViewCollections($("library-body"));
+}
+
 async function renderLibraryRoot() {
-  setWindowTitle("Library");
+  const showing = currentCollectionSet();
+  setWindowTitle(collectionSetLabel(showing));
   openCollection = null;
   scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
@@ -775,15 +786,15 @@ async function renderLibraryRoot() {
   $("library-crumbs").innerHTML = "";
   const rootHead = libraryRootHeadHtml();
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
-  wireAddCollection();
+  wireLibraryRootHead();
   let listed;
   try {
-    listed = await invoke("library_collections");
+    listed = await invoke("library_collections", { set: showing });
   } catch (e) {
     slog(`library_collections failed: ${e}`, "error");
     if (!openCollection) {
       $("library-body").innerHTML = rootHead + `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
-      wireAddCollection();
+      wireLibraryRootHead();
     }
     return;
   }
@@ -792,8 +803,11 @@ async function renderLibraryRoot() {
   collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
-      rootHead + '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
-    wireAddCollection();
+      rootHead +
+      (showing === "library"
+        ? '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>'
+        : `<div class="empty">No ${esc(collectionSetLabel(showing))} collections.<br><small>Tick ${esc(collectionSetLabel(showing))} in a collection's Utilities card to put it here.</small></div>`);
+    wireLibraryRootHead();
     return;
   }
   $("library-body").innerHTML =
@@ -802,9 +816,9 @@ async function renderLibraryRoot() {
     collections
       .map(
         (c, i) =>
-          `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
+          `<div class="coll-card ${c.present ? "" : "missing"}${c.locked && !c.unlocked_secs ? " locked" : ""}" data-i="${i}">
              <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
-             <h3>${esc(c.name)}</h3>
+             <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
              <small>${c.present ? "" : "Not found on disk · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
@@ -813,14 +827,16 @@ async function renderLibraryRoot() {
       )
       .join("") +
     "</div>";
-  wireAddCollection();
+  wireLibraryRootHead();
   document.querySelectorAll(".coll-card").forEach((el) => {
-    el.onclick = () => {
+    el.onclick = async () => {
       const c = collections[Number(el.dataset.i)];
       if (!c.present) {
         alert(`This folder is no longer at:\n${c.path}`);
         return;
       }
+      // A locked collection asks its password first (the backend keeps the unlock window; the page only asks)
+      if (!(await unlockCollectionIfNeeded(c))) return;
       enterCollection(c);
     };
   });
@@ -2858,6 +2874,7 @@ function renderCollection(keepLoupe = false) {
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
   // The header's cards (#593): the flag filter (#82), the sort and the rest.
   wireHeaderMenus($("library-body"));
+  loadPrivacyRows(c); // the Archived / Sensitive / Locked boxes of the Utilities card (#707)
   $("card-filter").onchange = () => {
     const letters = [...$("card-filter").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
     setFlagFilter(filterForLetters(letters));
