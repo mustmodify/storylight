@@ -39,7 +39,7 @@ it once — that is what Storylight is for — then:
   person's Develop shows it, with their edits and crop applied.
   **2048 px on the long edge** (its default) is crisp on
   screen; a 40–50 photo album
-  lands well under 15 MB, which Pages serves happily. A photo is never
+  lands well under 15 MB (an estimate, not a measured `frame_render` export), which Pages serves happily. A photo is never
   enlarged: a source smaller than `long_edge` is written at its own size, and
   the reply names it with that size.
 - **`frame_render` applies the person's Develop edits and crop** (for example
@@ -155,7 +155,7 @@ an Open Graph card. Get this right or the link shows as bare text.
 
 ## Quick checklist
 
-- [ ] Photos exported with `frame_render` (2048 px, `min_score` set); held-back frames and frames written below 2048 px (a small source is never enlarged) reported
+- [ ] Photos exported with `frame_render` (2048 px; `min_score` set, or deliberately skipped after reading the histogram); held-back frames and frames written below 2048 px (a small source is never enlarged) reported
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present
 - [ ] Single-weight display fonts set to `font-weight:normal; font-synthesis:none`

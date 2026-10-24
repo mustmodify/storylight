@@ -47,9 +47,10 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
   different scene.
 - **Grep every diff for mojibake** (`â€`, `Â§`, `Âµ`). PowerShell writes have
   corrupted UTF-8 more than once.
-- **Check MERGED claims with `git merge-base --is-ancestor <branch> main`.** A
+- **Check MERGED claims with `git merge-base --is-ancestor <branch-sha> main`**, using the branch sha the builder posted. A
   builder's script posted "MERGED" after its fast-forward failed. It quoted
-  another session's sha and deleted its own branch.
+  another session's sha and deleted its own branch. For a squash landing the branch is not an ancestor: check that
+  `git diff <branch-sha> main -- <files>` is empty, or find the squash commit by its message.
 
 ## Storylight-specific traps
 
@@ -117,6 +118,7 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
   - A QUEUED stands until that session takes the slot or withdraws.
   - Correct it on the board by name, then message the session directly.
   - Several Rust builds at once is what freezes JW's PC.
+  - Check `build_lease_list` as well as the board: a lease holder may not have posted a QUEUED.
 - **A builder refusing an action as unsafe on your say-so is correct.** For
   example, render-prep wouldn't unlock card deletes because the request came
   from you, not JW. Put the decision to JW; don't push.
