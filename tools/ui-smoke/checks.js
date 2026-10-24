@@ -11051,6 +11051,168 @@
         await wait(60);
         ok("...which looks for cards again", asked(n) === 1);
         ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
+
+        // IMP-43: an import that is running is not labelled "didn't finish", even though its record has no finish time yet
+        {
+          const running = { ...ev, key: "smoke|675|running", name: "Running one", imported: { destination: "D:/Photos/Running", verified: false, imported_at: null, file_count: 0, copies: [] } };
+          CANNED.ingest_scan = [running];
+          importing.set(running.key, null);
+          try {
+            await scan();
+            ok("a running import is not labelled 'didn't finish' after a rescan (IMP-43)", !document.querySelector(".event[data-key='smoke|675|running'] .import-unfinished"), $("groups").textContent.slice(0, 120));
+            importing.delete(running.key);
+            await scan();
+            ok("...but the same record, not running, is (a broken-off import)", !!document.querySelector(".event[data-key='smoke|675|running'] .import-unfinished"));
+          } finally {
+            importing.delete(running.key);
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
+        // IMP-45: merge, reset, split and rename say it when the command is refused, and leave the screen as it was
+        {
+          const a = { ...ev, key: "smoke|675|a", name: "Event A" }, b2 = { ...ev, key: "smoke|675|b", name: "Event B" };
+          const was = { alert: window.alert, fail: window.__SL_INVOKE_FAIL, failBus: window.__SL_BUS_FAIL };
+          const alerts = [];
+          try {
+            CANNED.ingest_scan = [a, b2];
+            await scan();
+            window.alert = (m) => alerts.push(String(m));
+            window.__SL_INVOKE_FAIL = { ingest_merge: "card pulled", ingest_forget_edits: "card pulled" };
+            selected.add(a.key);
+            selected.add(b2.key);
+            updateMergeBar();
+            $("do-merge").click();
+            await wait(60);
+            ok("a refused merge is said, and the events stay selected (IMP-45)", alerts.some((m) => /card pulled/.test(m)) && selected.size === 2, JSON.stringify(alerts));
+            selected.clear();
+            updateMergeBar();
+            alerts.length = 0;
+            document.querySelector(".event[data-key='smoke|675|a'] [data-act='forget']").click();
+            await wait(60);
+            ok("a refused reset is said (IMP-45)", alerts.some((m) => /card pulled/.test(m)), JSON.stringify(alerts));
+            alerts.length = 0;
+            window.__SL_BUS_FAIL = { "ingest.name.set": "name refused" };
+            document.querySelector(".event[data-key='smoke|675|a'] .event-title").click();
+            const inp = document.querySelector(".event-title-input");
+            inp.value = "Typed";
+            inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+            await wait(60);
+            ok("a refused rename is said and the title is not changed (IMP-45)", alerts.some((m) => /name refused/.test(m)) && groups[0].name === "Event A", JSON.stringify({ alerts, name: groups[0].name }));
+          } finally {
+            window.alert = was.alert;
+            window.__SL_INVOKE_FAIL = was.fail;
+            window.__SL_BUS_FAIL = was.failBus;
+            selected.clear();
+            updateMergeBar();
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
+        // IMP-41: the folder-template preview fills every placeholder and drops empty segments, as the destination does
+        {
+          const was = { tmpl: $("tmpl").value, root: $("lib-root").value };
+          try {
+            $("lib-root").value = "E:/Lib";
+            $("tmpl").value = "{yyyy}/{yyyy}-{mm} {name}//{dd}";
+            updateTmplPreview();
+            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:/Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
+          } finally {
+            $("tmpl").value = was.tmpl;
+            $("lib-root").value = was.root;
+            updateTmplPreview();
+          }
+        }
+
+        // IMP-49: Escape in the event-name editor discards the typed name, and Enter saves it once (the removal of the focused input must not save it too)
+        {
+          const a = { ...ev, key: "smoke|675|a", name: "Event A" };
+          try {
+            CANNED.ingest_scan = [a];
+            await scan();
+            const nameSets = (from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.name.set").length;
+            const edit = (key, keyName) => {
+              document.querySelector(`.event[data-key='${key}'] .event-title`).click();
+              const inp = document.querySelector(".event-title-input");
+              inp.value = "Typed";
+              inp.dispatchEvent(new KeyboardEvent("keydown", { key: keyName, bubbles: true }));
+              inp.dispatchEvent(new Event("blur")); // WebView2 can fire blur as the focused input is removed: the edit has ended, so it must do nothing
+            };
+            let n = window.__SL_CALLS.length;
+            edit(a.key, "Escape");
+            await wait(60);
+            ok("Escape in the event-name editor sends nothing and keeps the name (IMP-49)", nameSets(n) === 0 && groups[0].name === "Event A", `${nameSets(n)} ${groups[0].name}`);
+            n = window.__SL_CALLS.length;
+            edit(a.key, "Enter");
+            await wait(60);
+            ok("Enter saves the name once (IMP-49)", nameSets(n) === 1 && groups[0].name === "Typed", `${nameSets(n)} ${groups[0].name}`);
+          } finally {
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
+        // IMP-44: "Open collection" offers a relink only when the folder is missing; any other failure is reported plainly
+        {
+          const done = { ...ev, key: "smoke|675|done", name: "Done one", imported: { destination: "E:/Photography/2026/Done One", verified: true, imported_at: "2026-10-26 09:00:00", file_count: 1, copies: [] } };
+          const was = { describe: CANNED.library_describe, enter: enterCollection, alert: window.alert, answer: window.__SL_CONFIRM_ANSWER, confirms: window.__SL_CONFIRMS };
+          const alerts = [];
+          try {
+            CANNED.ingest_scan = [done];
+            await scan();
+            window.alert = (m) => alerts.push(String(m));
+            window.__SL_CONFIRM_ANSWER = false;
+            window.__SL_CONFIRMS = [];
+            const open = () => document.querySelector(".event[data-key='smoke|675|done'] [data-act='open']").click();
+            CANNED.library_describe = { path: done.imported.destination, name: "Done One", count: 1, present: true };
+            enterCollection = async () => { throw new Error("catalog busy"); };
+            open();
+            await wait(60);
+            ok("an open that fails for another reason does not offer to relink (IMP-44)", !window.__SL_CONFIRMS.some((c) => /moved/.test(c.message)) && alerts.some((m) => /catalog busy/.test(m)), JSON.stringify({ confirms: window.__SL_CONFIRMS.map((c) => c.message.slice(0, 40)), alerts }));
+            CANNED.library_describe = { path: done.imported.destination, name: "Done One", count: 1, present: false };
+            open();
+            await wait(60);
+            ok("...but a folder that is missing does (IMP-44)", window.__SL_CONFIRMS.some((c) => /moved/.test(c.message)));
+          } finally {
+            if (was.describe === undefined) delete CANNED.library_describe; else CANNED.library_describe = was.describe;
+            enterCollection = was.enter;
+            window.alert = was.alert;
+            window.__SL_CONFIRM_ANSWER = was.answer;
+            window.__SL_CONFIRMS = was.confirms;
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
+        // IMP-56: a count of one reads "1 file", not "1 files"
+        ok("a delete summary of one file says '1 file' (IMP-56)", /^Deleted 1 file from the card\./.test(deleteSummary({ deleted: 1, missing: [], failed: [] })) && /^Deleted 2 files /.test(deleteSummary({ deleted: 2, missing: [], failed: [] })));
+        CANNED.ingest_devices = [{ ...card, file_count: 1 }];
+        n = window.__SL_CALLS.length;
+        document.querySelector(`.device-chip[data-vol="v-675"]`).click();
+        await wait(80);
+        ok("...and a card with one file says '1 file' (IMP-56)", /· 1 file ·/.test(document.querySelector(".device-chip").textContent), document.querySelector(".device-chip").textContent);
+        CANNED.ingest_devices = [card];
+
+        // IMP-23: one click on a card's chip reads the card once and looks for cards once; a slow answer for an earlier read does not land over a later one
+        const scans = (from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "ingest_scan").length;
+        n = window.__SL_CALLS.length;
+        document.querySelector(`.device-chip[data-vol="v-675"]`).click();
+        await wait(80);
+        ok("a click on a card's chip reads the card once (IMP-23)", scans(n) === 1, String(scans(n)));
+        ok("...and looks for cards once", asked(n) === 1, String(asked(n)));
+        const slowEv = { ...ev, key: "smoke|675|slow", name: "Slow read" };
+        const fastEv = { ...ev, key: "smoke|675|fast", name: "Fast read" };
+        let release;
+        CANNED.ingest_scan = new Promise((r) => (release = r)).then(() => [slowEv]); // the first read answers late
+        const first = scan();
+        CANNED.ingest_scan = [fastEv]; // the second answers at once
+        await scan();
+        release();
+        await first;
+        await wait(30);
+        ok("a slow read that answers after a later one is dropped (IMP-23)", groups.length === 1 && groups[0].key === fastEv.key, JSON.stringify(groups.map((g) => g.key)));
       } finally {
         closeHeaderMenus();
         if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
@@ -13587,7 +13749,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 136; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 137; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

@@ -874,7 +874,7 @@ async function loadDevices() {
       (d) => `<div class="device-chip ${d.volume_id === device.volume_id ? "active" : ""}"
                    data-vol="${esc(d.volume_id)}">
         <b>${esc(d.label)}</b>
-        <small>${esc(d.root)} · ${d.file_count} files · ${fmtBytes(d.total_bytes)}</small>
+        <small>${esc(d.root)} · ${plural(d.file_count, "file")} · ${fmtBytes(d.total_bytes)}</small>
       </div>`
     )
     .join("");
@@ -882,7 +882,7 @@ async function loadDevices() {
     c.onclick = () => {
       device = devices.find((d) => d.volume_id === c.dataset.vol);
       groups = []; // another card: the events of the last one are not its own
-      loadDevices().then(scan);
+      loadDevices(); // (it ends by reading the chosen card)
     };
   });
   await scan();
@@ -923,15 +923,23 @@ function skippedDeleteWarning(list) {
     `${list.length === 1 ? "is" : "are"} not imported and not touched here. If you format the card afterwards, ${list.length === 1 ? "it is" : "they are"} lost.`;
 }
 
+// loose: a request token: the card read the screen is waiting for, so a slow answer for an earlier read does not land over a later one
+let scanSeq = 0;
 async function scan() {
   if (!device) return;
+  const mine = ++scanSeq;
   if (!groups.length) $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`; // events already shown stay until the read answers (#675)
   try {
-    groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
-    cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    const read = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    const skipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    if (mine !== scanSeq) return; // a later read has been asked for: its answer is the one to show
+    groups = read;
+    cardSkipped = skipped;
     await markRunningImports();
+    if (mine !== scanSeq) return;
     render();
   } catch (e) {
+    if (mine !== scanSeq) return;
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
   }
 }
@@ -960,6 +968,7 @@ function render() {
 /// off) is not unfinished.
 function importUnfinished(g) {
   const r = g.imported;
+  if (importing.has(g.key)) return false; // a running import has no finish time yet: it has not broken off
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 
@@ -1130,11 +1139,16 @@ function wireGroup(g) {
   const forget = act("forget");
   if (forget)
     forget.onclick = async () => {
-      groups = await invoke("ingest_forget_edits", {
-        root: device.root,
-        volumeId: device.volume_id,
-        key: g.key,
-      });
+      try {
+        groups = await invoke("ingest_forget_edits", {
+          root: device.root,
+          volumeId: device.volume_id,
+          key: g.key,
+        });
+      } catch (e) {
+        alert(`Could not reset this event: ${e}`);
+        return;
+      }
       render();
     };
 
@@ -1144,29 +1158,35 @@ function wireGroup(g) {
   const op = act("open");
   if (op)
     op.onclick = async () => {
+      let c;
       try {
-        const c = await invoke("library_describe", { path: g.imported.destination });
-        if (!c.present) throw new Error(`Folder is missing:
-${g.imported.destination}`);
-        await enterCollection(c);
-        showView("library");
+        c = await invoke("library_describe", { path: g.imported.destination });
+        if (c.present) {
+          await enterCollection(c);
+          showView("library");
+          return;
+        }
       } catch (e) {
-        // A moved or renamed folder is recoverable — offer to relink it.
-        const relink = await askUser(
-          `${e}
+        // not a missing folder: nothing moved, so there is nothing to relink
+        alert(`Could not open the collection: ${e}`);
+        return;
+      }
+      // A moved or renamed folder is recoverable — offer to relink it.
+      const relink = await askUser(
+        `Folder is missing:
+${g.imported.destination}
 
 Has this collection moved? Choose its new folder to relink it.`,
-          { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
-        );
-        if (!relink) return;
-        const dir = await open({ directory: true, title: "Locate this collection" });
-        if (!dir) return;
-        try {
-          await invoke("ingest_relink", { key: g.key, newPath: dir });
-          await scan();
-        } catch (e2) {
-          alert(e2);
-        }
+        { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
+      );
+      if (!relink) return;
+      const dir = await open({ directory: true, title: "Locate this collection" });
+      if (!dir) return;
+      try {
+        await invoke("ingest_relink", { key: g.key, newPath: dir });
+        await scan();
+      } catch (e2) {
+        alert(e2);
       }
     };
 
@@ -1179,12 +1199,17 @@ Has this collection moved? Choose its new folder to relink it.`,
     root.querySelectorAll(".thumbs.all img.thumb").forEach((img) => {
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
-        groups = await invoke("ingest_split", {
-          root: device.root,
-          volumeId: device.volume_id,
-          key: g.key,
-          filename: img.dataset.file,
-        });
+        try {
+          groups = await invoke("ingest_split", {
+            root: device.root,
+            volumeId: device.volume_id,
+            key: g.key,
+            filename: img.dataset.file,
+          });
+        } catch (e) {
+          alert(`Could not split this event: ${e}`);
+          return;
+        }
         expanded.delete(g.key);
         render();
       };
@@ -1220,10 +1245,18 @@ function beginRename(g, root) {
   el.replaceWith(input);
   input.focus();
   input.select();
+  let settled = false; // Enter, Escape and the blur of the input being removed all end the edit: the first one counts (as in the Library's renames)
   const commit = async (save) => {
+    if (settled) return;
+    settled = true;
+    input.onblur = null;
     if (save) {
-      await Bus.request("ingest.name.set", { key: g.key, name: input.value });
-      g.name = input.value.trim() || null;
+      try {
+        await Bus.request("ingest.name.set", { key: g.key, name: input.value });
+        g.name = input.value.trim() || null;
+      } catch (e) {
+        alert(`Could not rename this event: ${e}`);
+      }
     }
     render();
   };
@@ -1251,11 +1284,16 @@ function updateMergeBar() {
     <button class="btn" id="do-merge">Merge into one</button>
     <button class="link" id="clear-merge">Cancel</button>`;
   $("do-merge").onclick = async () => {
-    groups = await invoke("ingest_merge", {
-      root: device.root,
-      volumeId: device.volume_id,
-      keys: [...selected],
-    });
+    try {
+      groups = await invoke("ingest_merge", {
+        root: device.root,
+        volumeId: device.volume_id,
+        keys: [...selected],
+      });
+    } catch (e) {
+      alert(`Could not merge these events: ${e}`);
+      return;
+    }
     selected.clear();
     updateMergeBar();
     render();
@@ -1607,7 +1645,7 @@ const deletingFromCard = new Set();
 /// kept because no identical copy was found, or could not be removed.
 function deleteSummary(r) {
   const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
-  let msg = `Deleted ${r.deleted} files from the card.`;
+  let msg = `Deleted ${plural(r.deleted, "file")} from the card.`;
   if (r.missing.length)
     msg += `\n\nKept ${r.missing.length} on the card, because there is no identical copy of them in the imported folder: ${list(r.missing)}. They were left on the card.`;
   if ((r.not_on_card || []).length)
@@ -1873,13 +1911,17 @@ function devSettingsFromForm() {
 
 function updateTmplPreview() {
   const root = $("lib-root").value || "<library>";
+  // as `destination_for` does: every placeholder, and no empty segment
   const rel = $("tmpl")
-    .value.replace("{name}", "Oak Chorus Prom")
-    .replace("{yyyy}", "2026")
-    .replace("{mm}", "08")
-    .replace("{dd}", "29")
-    .replace("{date}", "2026-08-29");
-  $("tmpl-preview").textContent = `Example: ${root}\\${rel.replace(/\//g, "\\")}`;
+    .value.replaceAll("{name}", "Oak Chorus Prom")
+    .replaceAll("{yyyy}", "2026")
+    .replaceAll("{mm}", "08")
+    .replaceAll("{dd}", "29")
+    .replaceAll("{date}", "2026-08-29")
+    .split(/[\\/]/)
+    .filter((part) => part)
+    .join("\\");
+  $("tmpl-preview").textContent = `Example: ${root}\\${rel}`;
 }
 function syncGapPreset() {
   const v = String($("gap").value);
