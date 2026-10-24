@@ -102,7 +102,7 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
   hasn't reached it). *Placed* means it has a position from the user's drag.
 - **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
   on disk. Collections are a **tree** (folders nest), even though the Library
-  view currently flattens them (@TODO.md #61).
+  view currently flattens them (todo #61).
 - **catalog** — the whole library's SQLite store (`catalog.slcat`), one per
   library; the UI calls it *Library*. This is the container *above* collections,
   not a synonym for one — the hierarchy is **catalog → collection → stack →
@@ -471,7 +471,7 @@ skills are how it learns.
 ## How to compile and run
 
 You need the Rust toolchain (stable, MSVC), Node is **not** required at runtime
-(only for occasional `node -c` syntax checks during development), and WebView2
+(it is required for development: the ui-smoke check and the `node --check` syntax checks), and WebView2
 (ships with Windows 11).
 
 ```bash

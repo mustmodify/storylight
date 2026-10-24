@@ -4,7 +4,8 @@ The todo list is no longer in this file. Since 2026-08-29 it lives in
 Storylight's **dev store** (JW's decision), reached through the dev tools: the
 separate MCP server `storylight-dev` (registered in the repo's `.mcp.json`),
 which works with the app closed (CONTRIBUTING section 2). The numbers are the same ones this file used: #164 is still the
-focus map, and new todos continue from the highest number.
+focus map, and new todos continue from the highest number. Docs cite a todo as "todo #N" (read it with `todo_list {"id": N}`), never as a
+link into this file.
 
 | To | Call |
 |---|---|
