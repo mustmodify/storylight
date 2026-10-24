@@ -84,7 +84,8 @@ So every load-bearing decision in this doc carries three things, and the
 
 - **Who** — `JW`, `prior session` (the design-doc summary that predates this
   conversation), or `this session` (worked out in the 2026-08-09 design
-  conversation).
+  conversation). A later decision is labelled with its own dated session (for example `bus session 2026-08-16`); entries below that
+  still say `this session` predate that rule and mean the 2026-08-09 design session unless a date is given.
 - **Why** — the reason, if there is one. "Assumed, no reason recorded" is an
   honest and common answer, and it flags something to pressure-test.
 - **What would reverse it** — the evidence that should change our mind. A
