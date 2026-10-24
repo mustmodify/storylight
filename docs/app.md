@@ -930,8 +930,7 @@ by `collection path | first filename`.
 Forward-looking work (not started, or only partly) lives in @TODO.md instead
 of here — this list is what's built but incomplete or approximate.
 
-- **The catalog is new and lightly travelled.** Migration from the JSON ledger,
-  the corruption rebuild, and LR sidecar interop all work in tests and on this
+- **The catalog is new and lightly travelled.** The corruption rebuild, and LR sidecar interop all work in tests and on this
   machine, but haven't seen real-world mileage. The LR-import interop test
   (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
   against a real LR install yet.

@@ -334,7 +334,7 @@ mod tests {
             std::fs::write(a.join(f), vec![i as u8 + 1; 2048]).unwrap();
         }
         std::fs::write(a.join("IMG_1.xmp"), b"<x:xmpmeta>one</x:xmpmeta>").unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         for p in [&a, &b] {
             let path = pathkey::canon_keep_case(&p.to_string_lossy());
             cat.collection_add(&path, &storylight_ingest::pathkey::display_name(&path), "registered").unwrap();

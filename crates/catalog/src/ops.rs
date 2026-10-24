@@ -780,7 +780,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("storylight-ops-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+        Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
     }
 
     fn by() -> By {
@@ -1238,7 +1238,7 @@ mod tests {
             ungroup: vec![],
         };
         let inverse = {
-            let c = Catalog::open_at(&path, None, None).unwrap().0;
+            let c = Catalog::open_at(&path, None).unwrap().0;
             c.collection_add(COLL, "Shoot", "registered").unwrap();
             c.transaction(|tx| {
                 for p in [A, B] {
@@ -1249,7 +1249,7 @@ mod tests {
             .unwrap();
             c.transaction(|tx| forward.apply(tx, &by())).unwrap()
         };
-        let c = Catalog::open_at(&path, None, None).unwrap().0;
+        let c = Catalog::open_at(&path, None).unwrap().0;
         let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
         assert!(back.same_effect(&forward), "{back:?} vs {forward:?}");
     }

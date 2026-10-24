@@ -191,7 +191,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-tag-dry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let a = "c:/shoot/a.cr3";
         cat.set_flag(a, 1, Actor::User, SeqId::next()).unwrap();
         let steps = |c: &storylight_catalog::Catalog| c.history_list("library", 20).unwrap().len();

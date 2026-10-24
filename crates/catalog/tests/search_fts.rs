@@ -11,7 +11,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 fn open(name: &str) -> Catalog {
-    Catalog::open_at(&tmp(name), None, None).unwrap().0
+    Catalog::open_at(&tmp(name), None).unwrap().0
 }
 
 const LISBON: &str = "e:/photography/2026/lisbon";

@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn an_export_is_one_step_and_undo_recycles_what_it_wrote() {
         let d = temp("round");
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = (d.join("a.jpg"), d.join("b.jpg"));
         std::fs::write(&a, b"one").unwrap();
         std::fs::write(&b, b"two").unwrap();
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn undo_refuses_a_changed_file_and_skips_a_missing_one() {
         let d = temp("guard");
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = (d.join("a.jpg"), d.join("b.jpg"));
         std::fs::write(&a, b"one").unwrap();
         std::fs::write(&b, b"two").unwrap();

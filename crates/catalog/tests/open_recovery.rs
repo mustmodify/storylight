@@ -25,7 +25,7 @@ fn a_damaged_catalog_is_set_aside_and_a_fresh_one_opens() {
     let d = scratch("damaged");
     let db = d.join("catalog.slcat");
     std::fs::write(&db, GARBAGE).unwrap();
-    let (_cat, recovery) = Catalog::open_at(&db, None, None).unwrap();
+    let (_cat, recovery) = Catalog::open_at(&db, None).unwrap();
     let note = recovery.expect("the recovery note says so");
     assert!(note.contains("set aside"), "{note}");
     let all = names(&d);
@@ -41,7 +41,7 @@ fn a_catalog_that_cannot_be_read_is_left_alone_and_the_start_stops() {
     let d = scratch("unreadable");
     let db = d.join("catalog.slcat");
     std::fs::create_dir_all(&db).unwrap(); // SQLite cannot open a folder as a database
-    let r = Catalog::open_at(&db, None, None);
+    let r = Catalog::open_at(&db, None);
     let msg = r.err().expect("no fresh catalog on top of something that could not be checked").to_string();
     assert!(msg.contains("could not check its catalog") && msg.contains("catalog.slcat") && msg.contains("has not been changed"), "a plain message with the place: {msg}");
     assert_eq!(names(&d), vec!["catalog.slcat".to_string()], "nothing was moved or made");
@@ -59,7 +59,7 @@ fn a_set_aside_that_fails_stops_the_start_and_deletes_nothing() {
     std::fs::write(&db, GARBAGE).unwrap();
     // open without FILE_SHARE_DELETE: SQLite can still read and write the file, but nobody can rename it
     let _held = std::fs::OpenOptions::new().read(true).write(true).share_mode(1 | 2).open(&db).unwrap();
-    let r = Catalog::open_at(&db, None, None);
+    let r = Catalog::open_at(&db, None);
     let e = r.err().expect("the start stops").to_string();
     assert!(e.contains("could not be set aside"), "{e}");
     drop(_held);

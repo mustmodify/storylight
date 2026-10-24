@@ -19,7 +19,7 @@ fn exif(path: &str, at: i64) -> ExifRow {
 
 #[test]
 fn summary_counts_only_the_folders_own_photos() {
-    let (cat, _) = Catalog::open_at(&tmp("own"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("own"), None).unwrap();
     cat.collection_add("e:/photography/2025", "2025", "registered").unwrap();
     cat.collection_add("e:/photography/2025/aruba", "Aruba", "registered").unwrap();
 
@@ -44,7 +44,7 @@ fn summary_counts_only_the_folders_own_photos() {
 
 #[test]
 fn stack_counts_split_stacks_from_singles() {
-    let (cat, _) = Catalog::open_at(&tmp("stacks"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("stacks"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     let files = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

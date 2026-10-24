@@ -18,7 +18,7 @@ fn files(v: &[&str]) -> Vec<String> {
 const COLL: &str = "e:/photography/shoot";
 
 fn seeded(name: &str) -> Catalog {
-    let (cat, _) = Catalog::open_at(&tmp(name), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp(name), None).unwrap();
     cat.collection_add(COLL, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(
         COLL,

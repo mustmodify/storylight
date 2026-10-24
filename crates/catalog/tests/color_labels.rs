@@ -12,7 +12,7 @@ const A: &str = "e:/photography/2026/zoo/img_0001.cr3";
 
 fn catalog_with_photo(name: &str) -> (Catalog, std::path::PathBuf) {
     let db = tmp(name);
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.transaction(|tx| tx.set_flag(A, 0, Actor::User, SeqId::next())).unwrap();
     (cat, db)
 }
@@ -97,7 +97,7 @@ fn a_sidecar_label_lands_by_name_then_by_colour_word() {
     let dir = tmpdir("import");
     let shoot = dir.join("Shoot");
     std::fs::create_dir_all(&shoot).unwrap();
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     cat.label_rename(2, "Maybe").unwrap(); // yellow renamed: its name is now a meaning
     let photo = |n: &str, label: &str| {
         let media = shoot.join(n);
@@ -120,7 +120,7 @@ fn a_sidecar_label_lands_by_name_then_by_colour_word() {
 #[test]
 fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
     let db = tmp("v21");
-    drop(Catalog::open_at(&db, None, None).unwrap());
+    drop(Catalog::open_at(&db, None).unwrap());
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(
@@ -141,7 +141,7 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
         )
         .unwrap();
     }
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let names: Vec<String> = cat.labels().unwrap().into_iter().map(|l| l.name).collect();
     assert_eq!(names, vec!["Red", "Yellow", "Mine", "Blue", "Purple"]);
 }

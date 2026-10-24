@@ -7,7 +7,7 @@ use common::tmpdir;
 use storylight_catalog::{Actor, Catalog, SeqId};
 
 fn catalog() -> Catalog {
-    Catalog::open_at(&tmpdir("verify-failed").join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&tmpdir("verify-failed").join("catalog.slcat"), None).unwrap().0
 }
 
 #[test]

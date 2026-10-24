@@ -2086,68 +2086,9 @@ fn flush_and_stamp(writer: &fs::File, mtime: SystemTime) -> std::io::Result<()> 
     Ok(())
 }
 
-// -------------------------------------------------------------------- ledger
+// ------------------------------------------------------------------ stacks
 
-/// The retired JSON ledger's shape. Live state now lives in the SQLite
-/// catalog (`storylight-catalog`); this struct remains as the migration
-/// source type for old `ingest-ledger.json` files.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
-pub struct Ledger {
-    #[serde(default)]
-    pub names: BTreeMap<String, String>,
-    #[serde(default)]
-    pub imports: BTreeMap<String, ImportRecord>,
-    /// Group keys the user has merged together. Re-applied on every rescan so a
-    /// merge is not lost when the card is re-inserted.
-    #[serde(default)]
-    pub merges: Vec<Vec<String>>,
-    /// Events the user split, as (group key, filename the split happens before).
-    #[serde(default)]
-    pub splits: Vec<(String, String)>,
-    /// Optional names for groupings inside a collection, keyed by grouping key.
-    #[serde(default)]
-    pub grouping_names: BTreeMap<String, String>,
-    /// Grouping merges and splits the user has made, per collection.
-    #[serde(default)]
-    pub grouping_merges: Vec<Vec<String>>,
-    #[serde(default)]
-    pub grouping_splits: Vec<(String, String)>,
-    /// Manual stacks: authoritative sets of frames the user has carved out or
-    /// gathered, applied after automatic clustering. This is the mechanism
-    /// behind "create new stack" and drag-to-gather-frames, and unlike merges /
-    /// splits (which reference fragile auto keys) a stack is defined by the
-    /// filenames it contains, so it survives re-clustering.
-    #[serde(default)]
-    pub grouping_stacks: Vec<GroupingStack>,
-    /// Collections registered in the library that did not come from a card
-    /// import — folders the user added directly, or new collections carved out
-    /// of an existing one. Stored as {path, name}.
-    #[serde(default)]
-    pub collections: Vec<RegisteredCollection>,
-    /// Most-recently-viewed collection folder paths, newest first. Drives the
-    /// home screen.
-    #[serde(default)]
-    pub recent_collections: Vec<String>,
-    /// Most-recently-viewed photo paths, newest first.
-    #[serde(default)]
-    pub recent_photos: Vec<String>,
-    /// Pick/reject flags per photo, keyed by lowercased absolute path.
-    /// `1` = pick, `-1` = reject; an absent entry is unflagged. Keyed by path
-    /// (not grouping) so a flag survives re-clustering and follows the photo if
-    /// it moves between stacks.
-    #[serde(default)]
-    pub flags: BTreeMap<String, i8>,
-    #[serde(default)]
-    pub settings: Settings,
-}
-
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct RegisteredCollection {
-    pub path: String,
-    pub name: String,
-}
-
+/// A kept stack: the filenames the user gathered, in one collection.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GroupingStack {
     /// Lowercased collection folder path.
@@ -2274,11 +2215,6 @@ impl Default for Settings {
             select_wash: select_wash(),
         }
     }
-}
-
-pub fn ledger_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("ingest-ledger.json")
 }
 
 /// Resolve the destination folder for a group name using the settings template.

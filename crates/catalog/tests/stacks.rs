@@ -13,7 +13,7 @@ fn files(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn draft_stacks_persist_and_read_back() {
-    let (cat, _) = Catalog::open_at(&tmp("persist"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("persist"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -35,7 +35,7 @@ fn draft_stacks_persist_and_read_back() {
 
 #[test]
 fn update_stack_images_replaces_deletes_and_unstacks() {
-    let (cat, _) = Catalog::open_at(&tmp("update"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("update"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(
@@ -70,7 +70,7 @@ fn update_stack_images_replaces_deletes_and_unstacks() {
 
 #[test]
 fn load_stores_capture_time_incrementally_without_touching_flags() {
-    let (cat, _) = Catalog::open_at(&tmp("load"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("load"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -98,7 +98,7 @@ fn load_stores_capture_time_incrementally_without_touching_flags() {
 #[test]
 fn merge_is_just_set_the_union_exclusive_membership() {
     use storylight_catalog::Actor;
-    let (cat, _) = Catalog::open_at(&tmp("merge"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("merge"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(
@@ -143,7 +143,7 @@ fn merge_is_just_set_the_union_exclusive_membership() {
 
 #[test]
 fn add_draft_stacks_appends_without_wiping_existing() {
-    let (cat, _) = Catalog::open_at(&tmp("incremental"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("incremental"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -164,7 +164,7 @@ fn add_draft_stacks_appends_without_wiping_existing() {
 
 #[test]
 fn re_clustering_leaves_kept_stacks_alone() {
-    let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("kept"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -190,7 +190,7 @@ fn re_clustering_leaves_kept_stacks_alone() {
 /// them; `kept_stacks_all` is the kept ones alone, across collections, oldest first.
 #[test]
 fn kept_stacks_all_is_the_users_stacks_not_the_newest_drafts() {
-    let (cat, _) = Catalog::open_at(&tmp("kept-all"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("kept-all"), None).unwrap();
     let (old, new) = ("e:/photography/old-shoot", "e:/photography/new-import");
     cat.collection_add(old, "Old", "import").unwrap();
     cat.collection_add(new, "New", "import").unwrap();
@@ -219,7 +219,7 @@ fn kept_stacks_all_is_the_users_stacks_not_the_newest_drafts() {
 /// loose), and creating a stack from no files is refused.
 #[test]
 fn an_empty_membership_deletes_the_stack_and_a_stack_is_never_created_empty() {
-    let (cat, _) = Catalog::open_at(&tmp("empty-stack"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("empty-stack"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(

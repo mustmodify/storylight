@@ -24,7 +24,7 @@ fn names(db: &std::path::Path) -> Vec<String> {
 #[test]
 fn scratch_directories_and_app_output_are_unregistered() {
     let db = tmpdir("junk").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
 
     cat.collection_add("e:/photos/shoot", "Shoot", "registered").unwrap();
     cat.collection_add(
@@ -49,7 +49,7 @@ fn scratch_directories_and_app_output_are_unregistered() {
 #[test]
 fn an_import_is_never_unregistered() {
     let db = tmpdir("import").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("e:/photos/_odd name", "_odd name", "import").unwrap();
 
     let removed = cat.prune_excluded_collections().unwrap();
@@ -63,7 +63,7 @@ fn an_import_is_never_unregistered() {
 #[test]
 fn a_folder_with_a_kept_stack_is_never_unregistered() {
     let db = tmpdir("stacks").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("e:/photos/_scratch", "_scratch", "registered").unwrap();
 
     // Give it one kept stack, the way naming a draft does.
@@ -77,7 +77,7 @@ fn a_folder_with_a_kept_stack_is_never_unregistered() {
         .unwrap();
     }
 
-    let (cat2, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat2, _) = Catalog::open_at(&db, None).unwrap();
     let removed = cat2.prune_excluded_collections().unwrap();
     drop(cat);
     drop(cat2);
@@ -93,7 +93,7 @@ fn a_folder_with_a_kept_stack_is_never_unregistered() {
 #[test]
 fn draft_stacks_alone_do_not_keep_a_scratch_folder() {
     let db = tmpdir("drafts").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let scratch = "e:/photos/shoot/tempparent/temporary folder b39d9bc2";
     cat.collection_add(scratch, "temporary folder b39d9bc2", "registered").unwrap();
     cat.replace_draft_stacks(
@@ -112,7 +112,7 @@ fn draft_stacks_alone_do_not_keep_a_scratch_folder() {
 #[test]
 fn an_ordinary_collection_is_left_alone() {
     let db = tmpdir("ordinary").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("e:/photography/2025/safari", "Safari", "registered").unwrap();
     cat.collection_add("e:/photography/2025/safari/butterflies", "Butterflies", "registered")
         .unwrap();
@@ -129,7 +129,7 @@ fn an_ordinary_collection_is_left_alone() {
 #[test]
 fn a_library_root_under_an_underscore_folder_does_not_lose_its_collections() {
     let db = tmpdir("rootunder").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let mut s = cat.settings();
     s.library_root = "D:\\_Archive\\.photos".into();
     cat.save_settings(&s).unwrap();
@@ -154,7 +154,7 @@ fn a_library_root_under_an_underscore_folder_does_not_lose_its_collections() {
 #[test]
 fn a_collection_that_is_the_library_root_is_kept() {
     let db = tmpdir("rootself").join("catalog.slcat").to_path_buf();
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let mut s = cat.settings();
     s.library_root = "D:/_Archive/Photography".into();
     cat.save_settings(&s).unwrap();

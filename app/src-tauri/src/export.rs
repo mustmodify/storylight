@@ -868,7 +868,7 @@ mod tests {
         let img = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8, (y / 4) as u8, 90]));
         let src = dir.join("IMG_0001.jpg");
         img.save(&src).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         Fixture { src: storylight_ingest::pathkey::canon(&src.to_string_lossy()), dest: dir.join("dest"), cat, dir }
     }
 

@@ -225,7 +225,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-sidecar-backoff-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
         let media = dir.join("IMG_0001.CR3");
         std::fs::write(&media, b"raw").unwrap();
         let key = media.to_string_lossy().into_owned();
@@ -279,7 +279,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-sidecar-writer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let media = dir.join("IMG_0002.CR3");
         std::fs::write(&media, b"raw").unwrap();

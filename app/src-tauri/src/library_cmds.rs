@@ -2387,7 +2387,7 @@ mod grouping_marker_tests {
                 .save(dir.join(f))
                 .unwrap();
         }
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
         (TempRoot(root, cache), cat, dir, path)
@@ -2405,7 +2405,7 @@ mod grouping_marker_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         cat.collection_add(&shoot, "Sunrise", "registered").unwrap();
 
         let t = std::time::Instant::now();
@@ -2685,7 +2685,7 @@ mod new_collection_tests {
         }
         std::fs::write(src.join("img_0001.xmp"), b"<x:xmpmeta>one</x:xmpmeta>").unwrap();
         std::fs::write(src.join("IMG_0002.xmp"), b"<x:xmpmeta>two</x:xmpmeta>").unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         let sp = src.to_string_lossy().into_owned();
         cat.collection_add(&sp, "Shoot", "registered").unwrap();
         cat.replace_draft_stacks(
@@ -2985,7 +2985,7 @@ mod new_collection_tests {
             twin.save(dir.join(f)).unwrap();
         }
         other.save(dir.join("d.jpg")).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         // As the UI passes it: forward slashes.
         let path = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&path, "shoot", "registered").unwrap();
@@ -3017,7 +3017,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let media = shoot.join("IMG_000.CR3");
         std::fs::write(&media, b"raw").unwrap();
         storylight_catalog::xmp::write_sidecar(
@@ -3043,7 +3043,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let (a, b) = (shoot.join("IMG_000.CR3"), shoot.join("IMG_001.CR3"));
         for m in [&a, &b] {
             std::fs::write(m, b"raw").unwrap();
@@ -3074,7 +3074,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let mut keys = Vec::new();
         for (i, flag) in [1i8, -1].into_iter().enumerate() {
             let media = shoot.join(format!("IMG_00{i}.CR3"));
@@ -3191,7 +3191,7 @@ mod describe_known_tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("Zoo");
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let path = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&path, "Zoo with Mia", "registered").unwrap();
         cat.collection_set_cover(&path, Some(&format!("{path}/pin.cr3"))).unwrap();
@@ -3225,7 +3225,7 @@ mod tile_dates_tests {
         let _ = std::fs::remove_dir_all(&root);
         let parent = root.join("Parent").to_string_lossy().replace('\\', "/");
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let mut rows = Vec::new();
         for (name, shot, copied) in [("Old", SEP_2020, 2_000_000_000u64), ("New", NOV_2023, 1_900_000_000u64)] {
             let dir = format!("{parent}/{name}");
@@ -3281,7 +3281,7 @@ mod walk_tests {
             std::fs::create_dir_all(parent.join(dir)).unwrap();
             std::fs::write(parent.join(dir).join(file), b"raw").unwrap();
         }
-        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         add_collection_core(&cat, &parent.to_string_lossy()).unwrap();
         let rows = || {
             let walked = cat.walked_collections().unwrap();
@@ -3318,7 +3318,7 @@ mod stack_name_tests {
         let root = std::env::temp_dir().join(format!("sl-stack-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
         cat.collection_add(&dir, "shoot", "registered").unwrap();
         let rows: Vec<ExifRow> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"]
@@ -3351,7 +3351,7 @@ mod brackets_tests {
         let root = std::env::temp_dir().join(format!("sl-brackets-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
         let rows: Vec<ExifRow> = frames
             .iter()

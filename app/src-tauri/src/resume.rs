@@ -121,7 +121,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("storylight-resume-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        (Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap().0, root)
+        (Catalog::open_at(&root.join("catalog.slcat"), None).unwrap().0, root)
     }
 
     fn shoot(root: &std::path::Path, name: &str, n: usize) -> String {

@@ -712,7 +712,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-develop-set-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let req = |payload: Value| handle(&cat, &Message::backend(TOPIC, payload));
         let good = json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.5}});
         assert!(req(good).is_ok(), "no before: the defaults");

@@ -19,7 +19,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 pub mod backup;
-mod migrate;
 mod search;
 mod sync;
 
@@ -1525,11 +1524,7 @@ impl Catalog {
     pub fn open_default() -> Result<(Self, Option<String>)> {
         let dir = appdata_dir();
         std::fs::create_dir_all(&dir).ok();
-        Self::open_at(
-            &catalog_path(),
-            Some(&ing::ledger_path()),
-            Some(&dir.join("label-defaults.json")),
-        )
+        Self::open_at(&catalog_path(), Some(&dir.join("label-defaults.json")))
     }
 
     /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
@@ -1550,17 +1545,12 @@ impl Catalog {
                 db_path.display()
             );
         }
-        Self::open_at(db_path, None, None)
+        Self::open_at(db_path, None)
     }
 
-    /// Testable core of `open_default`. `ledger_json` is the JSON ledger to
-    /// migrate from if the catalog is new; `label_defaults` the app-level
+    /// Testable core of `open_default`. `label_defaults` is the app-level
     /// default label names file (seeded with built-ins when absent).
-    pub fn open_at(
-        db_path: &Path,
-        ledger_json: Option<&Path>,
-        label_defaults: Option<&Path>,
-    ) -> Result<(Self, Option<String>)> {
+    pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
@@ -1641,47 +1631,6 @@ impl Catalog {
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
         cat.seed_labels(label_defaults)?;
-
-        // Migrate from the JSON ledger when it is still present and this
-        // catalog has not recorded a migration. A crash mid-migration rolls the
-        // transaction back and leaves the JSON in place, so this retries.
-        if let Some(ledger) = ledger_json {
-            if ledger.exists() && cat.meta_get("migrated_from")?.is_none() {
-                // Record what came across. The counts were being computed and
-                // dropped (#105), which meant a one-shot, once-per-user
-                // migration of everything the app knows left no evidence of
-                // what it moved — exactly the thing you want in the log when
-                // somebody reports that a name or a stack went missing.
-                if let Some(s) = migrate::migrate_from_ledger(&cat, ledger)? {
-                    let _ = cat.meta_set(
-                        "migrated_summary",
-                        &format!(
-                            "{} collection(s), {} import(s), {} name(s), {} merge(s), \
-                             {} split(s), {} stack(s) ({} skipped), {} flag(s), {} recent(s)",
-                            s.collections, s.imports, s.names, s.merges, s.splits,
-                            s.stacks, s.stacks_skipped, s.flags, s.recents
-                        ),
-                    );
-                }
-            }
-            // Crash-after-commit-before-rename: complete the rename.
-            if ledger.exists() && cat.meta_get("migrated_from")?.is_some() {
-                let done = ledger.with_extension("json.migrated");
-                let _ = std::fs::rename(ledger, done);
-            }
-        }
-
-        // One-time backfill for catalogs migrated before migrated flags were
-        // marked dirty: those flags never got a sidecar written, so the
-        // sidecar safety net silently held none of them. Mark them dirty
-        // once so the drain writer catches up; guarded so it never re-fires.
-        if cat.meta_get("migrated_from")?.is_some()
-            && cat.meta_get("migrated_xmp_backfill")?.is_none()
-        {
-            cat.writer()
-                .execute("UPDATE photos SET xmp_dirty=1 WHERE flag != 0", [])?;
-            cat.meta_set("migrated_xmp_backfill", "1")?;
-        }
 
         // Grouping keys move to the canonical dir spelling (#214 / #509). A failure
         // rolls the step back and must not stop the catalog opening: it is noted
@@ -4988,7 +4937,7 @@ mod open_copy_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let live = dir.join("live.slcat");
-        let (cat, _) = Catalog::open_at(&live, None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&live, None).unwrap();
         drop(cat);
 
         let err = Catalog::open_copy_unless(&live, &live).err().expect("the live catalog is refused");
@@ -5026,7 +4975,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let shoot = dir.join("shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         for i in 1..=3 {
             let media = shoot.join(format!("IMG_000{i}.CR3"));
             std::fs::write(&media, b"raw").unwrap();
@@ -5085,7 +5034,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-poison-open-tx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let w = cat.writer();
             w.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -5104,7 +5053,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-bulk-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         cat.collection_add("c:/bench/shoot", "shoot", "registered").unwrap();
         let rows: Vec<super::StatsRow> =
             (0..n).map(|i| super::StatsRow { path: format!("c:/bench/shoot/img_{i:05}.cr3"), stats_json: "{}".into() }).collect();
@@ -5502,7 +5451,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-writer-wait-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let cat = std::sync::Arc::new(cat);
         // One thread holds the writer for 50 ms.
         let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
@@ -5564,7 +5513,7 @@ mod backup_tests {
     #[test]
     fn a_backup_does_not_need_the_writer() {
         let d = scratch("nowriter");
-        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
         let cat = std::sync::Arc::new(cat);
         let held = cat.lock_conn();
         let c = cat.clone();

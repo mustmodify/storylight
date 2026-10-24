@@ -17,7 +17,7 @@ fn record(destination: &str) -> ImportRecord {
 
 /// A catalog with the collection at OLD: a picked a.cr3, a rejected sub/b.cr3, an edit, a cover and a recent.
 fn shoot() -> Catalog {
-    let (cat, _) = Catalog::open_at(&tmpdir("relink-import").join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmpdir("relink-import").join("catalog.slcat"), None).unwrap();
     cat.collection_add(OLD, "Shoot", "registered").unwrap();
     cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
     cat.set_flag(r"E:\Photos\Shoot\sub\b.cr3", -1, Actor::User, SeqId::next()).unwrap();

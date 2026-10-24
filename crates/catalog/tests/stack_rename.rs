@@ -56,7 +56,7 @@ fn a_catalog_from_before_the_rename_keeps_its_stacks_and_its_undo() {
     let uuid = old_catalog(&db);
     assert_eq!(version_of(&db), 15);
 
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     assert_eq!(version_of(&db), schema::CURRENT_VERSION);
 
     // The stack, its name, its kept state and its members; the pick.

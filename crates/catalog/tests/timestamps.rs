@@ -72,7 +72,7 @@ INSERT INTO imports(key,destination,imported_at,file_count,verified,content_hash
 #[test]
 fn every_table_has_both_stamps() {
     let db = tmpdir("columns").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
 
     let conn = Connection::open(&db).unwrap();
@@ -93,7 +93,7 @@ fn every_table_has_both_stamps() {
 #[test]
 fn an_insert_is_stamped_and_only_a_real_update_bumps_it() {
     let db = tmpdir("stamps").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("e:/photos/shoot", "Shoot", "registered").unwrap();
     drop(cat);
 
@@ -115,7 +115,7 @@ fn an_insert_is_stamped_and_only_a_real_update_bumps_it() {
 #[test]
 fn a_writer_can_still_set_updated_at_itself() {
     let db = tmpdir("explicit").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("e:/photos/shoot", "Shoot", "registered").unwrap();
     drop(cat);
 
@@ -135,7 +135,7 @@ fn a_writer_can_still_set_updated_at_itself() {
 #[test]
 fn clearing_the_dirty_bit_touches_updated_at_but_never_edited_at() {
     let db = tmpdir("bookkeeping").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.set_flag("e:/photos/shoot/a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     cat.develop_set("e:/photos/shoot/a.cr3", "{}").unwrap();
     drop(cat);
@@ -189,7 +189,7 @@ fn clearing_the_dirty_bit_touches_updated_at_but_never_edited_at() {
 #[test]
 fn edited_at_is_fractional_seconds_not_milliseconds() {
     let db = tmpdir("subsec").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.develop_set("e:/photos/shoot/a.cr3", "{}").unwrap();
     drop(cat);
 
@@ -223,7 +223,7 @@ fn a_legacy_catalog_is_backfilled_from_the_stamps_it_already_had() {
         conn.execute_batch(LEGACY_SCHEMA).unwrap();
     }
 
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
 
     let conn = Connection::open(&db).unwrap();
@@ -283,7 +283,7 @@ fn stamps(conn: &Connection, sql: &str) -> (i64, i64) {
 #[test]
 fn placing_a_photo_never_counts_as_editing_it() {
     let db = tmpdir("placing").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("E:/Photos/Shoot", "Shoot", "registered").unwrap();
     {
         let conn = Connection::open(&db).unwrap();
@@ -319,7 +319,7 @@ fn placing_a_photo_never_counts_as_editing_it() {
 #[test]
 fn a_bookkeeping_row_is_never_newer_than_a_sidecar() {
     let db = tmpdir("bookkeeping-row").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.collection_add("E:/", "E", "registered").unwrap();
     cat.load_images(&[storylight_catalog::LoadedImage { path: "E:/root.cr3".into(), captured_at: Some(1) }]).unwrap();
     cat.place_loose("E:/", &["new.cr3".to_string()]).unwrap();
@@ -343,7 +343,7 @@ fn a_bookkeeping_row_is_never_newer_than_a_sidecar() {
 #[test]
 fn a_caption_change_moves_edited_at_and_marks_the_sidecar_dirty() {
     let db = tmpdir("caption-edit").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.set_flag("e:/photos/shoot/a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     drop(cat);
     let conn = Connection::open(&db).unwrap();

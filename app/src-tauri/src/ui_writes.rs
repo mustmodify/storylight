@@ -161,7 +161,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-ui-writes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
         let receivers = init_on(bus, cat.clone());
         (bus, cat, receivers)

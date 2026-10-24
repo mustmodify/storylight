@@ -3631,7 +3631,7 @@ mod tests {
         use windows::Win32::System::Pipes::ConnectNamedPipe;
         let dir = std::env::temp_dir().join(format!("sl-mcp-idle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let name = format!(r"\\.\pipe\storylight-mcp-test-idle-{}", std::process::id());
         let raw = crate::mcp_pipe::create_instance(&name, true).unwrap().0 as isize;
@@ -3722,7 +3722,7 @@ mod tests {
     fn every_listed_tool_is_dispatched() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         for t in listed_tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
@@ -3743,7 +3743,7 @@ mod tests {
     fn command_list_names_every_command_and_command_run_refuses_an_unknown_one() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let (listing, is_err) = call(&ctx, "command_list", json!({}));
         assert!(!is_err, "{listing}");
@@ -3811,7 +3811,7 @@ mod tests {
     fn connection() -> (std::sync::mpsc::Sender<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
         let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let (to_app, app_in) = std::sync::mpsc::channel::<Vec<u8>>();
         let (from_app, replies) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -3950,7 +3950,7 @@ mod tests {
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let link = root.join("harmless");
         let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&coll).output();
@@ -3980,7 +3980,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_pixel(32, 32, image::Rgb([90, 90, 90])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4022,7 +4022,7 @@ mod tests {
         std::fs::write(out.join("x.jpg"), b"keep me").unwrap(); // a file already in the output folder
         let original = std::fs::read(coll.join("a.jpg")).unwrap();
 
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let mut settings = cat.settings();
         settings.library_root = root.join("lib").to_string_lossy().into_owned();
@@ -4083,7 +4083,7 @@ mod tests {
         pic(512, 200).save(coll.join("big.png")).unwrap();
         pic(256, 100).save(coll.join("exact.png")).unwrap();
 
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4126,7 +4126,7 @@ mod tests {
         for (i, f) in ["plain.png", "cropped.png", "bright.png"].iter().enumerate() {
             pic(40 * i as u8).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4187,7 +4187,7 @@ mod tests {
         for f in ["_T1A9999.png", "_T1A0001.png", "_T1A0002.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 7])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         (root, cat, cid, dir)
@@ -4348,7 +4348,7 @@ mod tests {
             .save(coll.join(f))
             .unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4455,7 +4455,7 @@ mod tests {
         for f in ["ramp.png", "pushed.png"] {
             image::RgbImage::from_fn(256, 16, |x, _| image::Rgb([x as u8; 3])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4521,7 +4521,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::new(8, 8).save(coll.join("a.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4541,7 +4541,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sl-mcp-render-args-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Shoot")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&root.join("Shoot").to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4566,7 +4566,7 @@ mod tests {
         for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4614,7 +4614,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([200, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4653,7 +4653,7 @@ mod tests {
         for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
             image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 40])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4708,7 +4708,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::from_pixel(256, 192, image::Rgb([60, 60, 60])).save(coll.join("dark.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4745,7 +4745,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::from_pixel(32, 32, image::Rgb([120, 120, 120])).save(coll.join("a.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4771,7 +4771,7 @@ mod tests {
         image::RgbImage::from_fn(800, 600, |x, y| if x < 400 && y < 300 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) })
             .save(coll.join("a.png"))
             .unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4854,7 +4854,7 @@ mod tests {
         for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(coll.join(f), b"x").unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();

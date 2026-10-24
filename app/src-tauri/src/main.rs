@@ -2298,17 +2298,7 @@ fn main() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
                     }
                 }
-                if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
-                    // The counts the migration produced are stored beside the
-                    // source name (#105 — they used to be computed and dropped),
-                    // so a "my stack names are gone" report has something to read.
-                    match catalog.meta_get("migrated_summary").ok().flatten() {
-                        Some(s) => applog::sys(&format!("catalog open (migrated from {from}: {s})")),
-                        None => applog::sys(&format!("catalog open (migrated from {from})")),
-                    }
-                } else {
-                    applog::sys("catalog open");
-                }
+                applog::sys("catalog open");
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
                 // Retire collections today's scan rules would never have created —
                 // scratch directories and app output that were registered before
@@ -3059,7 +3049,7 @@ mod tests {
         let png = dir.join("a.png");
         image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(&png).unwrap();
         let path = png.to_string_lossy().into_owned();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy1.png"));
@@ -3124,7 +3114,7 @@ mod tests {
         let dir = scratch("open-portrait-jpeg");
         let jpg = dir.join("portrait.jpg");
         jpeg_with_orientation(&jpg, 16, 8, 6);
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, _, _) = pool_of_one();
         let (_, decoded, hit) = tauri::async_runtime::block_on(open(&cat, &pool, &jpg.to_string_lossy(), None))
@@ -3175,7 +3165,7 @@ mod tests {
         for p in [&a, &b] {
             image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(p).unwrap();
         }
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy.png"));
@@ -3217,7 +3207,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-stored-edit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         cat.develop_set("E:/Photos/a.cr3", r#"{"exposure":0.5,"crop_left":0.25}"#).unwrap();
         cat.develop_set("E:/Photos/bad.cr3", "{not json").unwrap();
 

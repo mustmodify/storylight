@@ -151,7 +151,6 @@ version: persistent state is a **WAL-mode SQLite catalog** at
 `%APPDATA%\Storylight\catalog.slcat` (@crates/catalog), mirrored to
 LR-compatible **XMP sidecars** next to each raw (flags + develop edits), plus
 on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
-The old JSON ledger migrates automatically on first run.
 
 ## How a photo flows through the system
 

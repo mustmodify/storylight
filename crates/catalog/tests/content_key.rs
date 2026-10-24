@@ -16,7 +16,7 @@ fn dir(tag: &str) -> std::path::PathBuf {
 #[test]
 fn a_content_key_is_hashed_once_remembered_and_the_same_for_a_copy() {
     let d = dir("once");
-    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
     let data: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
     let a = d.join("A.CR3");
     std::fs::write(&a, &data).unwrap();
@@ -52,7 +52,7 @@ fn a_content_key_is_hashed_once_remembered_and_the_same_for_a_copy() {
 #[test]
 fn a_peek_never_hashes_and_knows_only_what_is_remembered() {
     let d = dir("peek");
-    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
     let a = d.join("P.CR3");
     std::fs::write(&a, vec![5u8; 700_000]).unwrap();
     let before = storylight_ingest::contentkey::hashed_here();

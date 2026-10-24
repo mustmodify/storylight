@@ -20,7 +20,7 @@ fn names(cat: &Catalog, dir: &str) -> Vec<String> {
 
 #[test]
 fn a_parent_collection_lists_only_its_own_photos() {
-    let (cat, _) = Catalog::open_at(&tmp("own"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("own"), None).unwrap();
     cat.collection_add("e:/photography/2025/safari", "Safari", "registered").unwrap();
     cat.collection_add("e:/photography/2025/safari/butterflies", "Butterflies", "registered").unwrap();
     load(
@@ -52,7 +52,7 @@ fn a_parent_collection_lists_only_its_own_photos() {
 /// thumbnails by the mtime, and a reopened collection must still have it).
 #[test]
 fn the_files_mtime_is_kept_beside_its_capture_time() {
-    let (cat, _) = Catalog::open_at(&tmp("mtime"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("mtime"), None).unwrap();
     cat.collection_add("e:/photography/shoot", "Shoot", "registered").unwrap();
     load(&cat, &["e:/photography/shoot/a.cr3", "e:/photography/shoot/b.cr3"]);
     let mtime_of = |name: &str| {
@@ -72,7 +72,7 @@ fn the_files_mtime_is_kept_beside_its_capture_time() {
 /// failure is dropped (the file was replaced or repaired, so it is tried again); the same mtime keeps it.
 #[test]
 fn a_decode_failure_is_forgotten_when_the_files_mtime_changes() {
-    let (cat, _) = Catalog::open_at(&tmp("decodeerr"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("decodeerr"), None).unwrap();
     cat.collection_add("e:/photography/shoot", "Shoot", "registered").unwrap();
     load(&cat, &["e:/photography/shoot/a.cr3"]);
     let path = "e:/photography/shoot/a.cr3";

@@ -31,7 +31,7 @@ fn drain(cat: &Catalog, media: &std::path::Path) {
 fn a_seed_reports_the_flags_it_really_changed() {
     use storylight_catalog::FlagChange;
     let dir = scratch("report");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let (a, b) = (shoot.join("IMG_0010.CR3"), shoot.join("IMG_0011.CR3"));
@@ -64,7 +64,7 @@ fn a_seed_reports_the_flags_it_really_changed() {
 #[test]
 fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     let dir = scratch("own");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0001.CR3");
@@ -116,7 +116,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
 #[test]
 fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     let dir = scratch("caption");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0001.CR3");
@@ -163,7 +163,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
 #[test]
 fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
     let dir = scratch("caption-lr");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0001.CR3");
@@ -204,7 +204,7 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
 #[test]
 fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
     let dir = scratch("race");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0001.CR3");
@@ -237,7 +237,7 @@ fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
 #[test]
 fn an_unchanged_folder_is_not_parsed_again_but_every_change_is_seen() {
     let dir = scratch("gate");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let (a, b) = (shoot.join("IMG_0020.CR3"), shoot.join("IMG_0021.CR3"));
@@ -285,7 +285,7 @@ fn an_unchanged_folder_is_not_parsed_again_but_every_change_is_seen() {
 #[test]
 fn a_seed_takes_in_lightrooms_crop_and_rotation_for_a_photo_with_no_edit_of_ours() {
     let dir = scratch("lrgeometry");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     // The file is not a real raw, so its own orientation reads as 1: Lightroom's Orientation 6 is then a quarter-turn the user made.
@@ -337,7 +337,7 @@ fn a_seed_takes_in_lightrooms_crop_and_rotation_for_a_photo_with_no_edit_of_ours
 #[test]
 fn lightrooms_later_crop_wins_but_our_own_write_never_counts_as_an_outside_edit() {
     let dir = scratch("lrlater");
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     let shoot = dir.join("shoot");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0001.CR3");

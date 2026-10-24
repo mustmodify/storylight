@@ -981,7 +981,7 @@ mod verify_tests {
     /// A catalog in a fresh folder.
     fn catalog(tag: &str) -> (Catalog, PathBuf) {
         let d = scratch(tag);
-        (Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0, d)
+        (Catalog::open_at(&d.join("c.slcat"), None).unwrap().0, d)
     }
 
     fn copied(name: &str) -> ing::CopiedFile {
@@ -1383,7 +1383,7 @@ mod prepare_tests {
     }
 
     fn catalog(root: &std::path::Path) -> std::sync::Arc<Catalog> {
-        std::sync::Arc::new(Catalog::open_at(&root.join("c.slcat"), None, None).unwrap().0)
+        std::sync::Arc::new(Catalog::open_at(&root.join("c.slcat"), None).unwrap().0)
     }
 
     fn collection_names(cat: &Catalog) -> Vec<String> {

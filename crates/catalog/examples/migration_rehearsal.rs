@@ -112,7 +112,7 @@ fn main() -> Result<()> {
     println!("  columns still holding a backslash: {before_slashes:?}");
 
     // The real thing: open through the app's own code path.
-    let (cat, recovery) = storylight_catalog::Catalog::open_at(&copy, None, None)?;
+    let (cat, recovery) = storylight_catalog::Catalog::open_at(&copy, None)?;
     if let Some(r) = recovery {
         println!("\n!! recovery path taken: {r}");
     }

@@ -2,15 +2,13 @@
 
 Up: @ARCHITECTURE.md · Source: @crates/catalog/src/lib.rs (`Catalog`),
 @crates/catalog/src/schema.rs (`CURRENT_VERSION`, the migration ladder),
-@crates/catalog/src/xmp.rs (sidecars),
-@crates/catalog/src/migrate.rs (the one-shot JSON-ledger migration)
+@crates/catalog/src/xmp.rs (sidecars)
 
 The catalog is real now: **all persistent state lives in one WAL-mode SQLite
 database**, `%APPDATA%\Storylight\catalog.slcat` (SPEC's `.slcat`, @docs/SPEC.md
 §L-5.1), plus content-addressed caches and per-photo XMP sidecars. The old JSON
-ledger is retired; on first run after the update it is migrated in a single
-transaction and renamed to `ingest-ledger.json.migrated` (rename happens last,
-so a crash mid-migration retries losslessly).
+ledger is gone (nothing reads an `ingest-ledger.json` any more; the migration
+from it was deleted in the pre-release clean-up).
 
 ## The hierarchy
 
@@ -135,7 +133,7 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
 - `develop_edits` — per-photo `DevelopEdit` JSON (UI units; new sliders are
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
-- `meta` — `schema_version`, `migrated_from`.
+- `meta` — `schema_version` and small keyed values.
 
 **Every table also carries `created_at` and `updated_at`** (schema v5), in
 unix seconds, maintained by the database rather than by whoever is writing:
@@ -201,8 +199,8 @@ for after-commit effects, empty so far), with no migration of old rows — see
 Rails stamps timestamps in code because ActiveRecord is a single door every
 write passes through. There is no equivalent here — 44 hand-written write
 statements in this crate alone, four separate insert paths for `photos`
-(flagging, decode failures, sidecar seeding, ledger migration), reached from
-the app, `slcli`, the MCP server and migrations. A rule in one writer would not
+(flagging, decode failures, sidecar seeding), reached from
+the app, `slcli`, the MCP server and the schema ladder. A rule in one writer would not
 cover the others, which is the same reason v4 stamps `uuid` from a trigger.
 It is a hybrid rather than either/or: every trigger is guarded with
 `WHEN NEW.<col> IS OLD.<col>`, so a call site that sets the column explicitly

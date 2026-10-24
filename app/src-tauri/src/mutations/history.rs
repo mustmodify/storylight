@@ -363,7 +363,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("storylight-history-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+        Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
     }
 
     fn set(c: &Catalog, id: &str, paths: &[&str], f: i8) -> Vec<flag::Change> {
@@ -1024,10 +1024,10 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let path = d.join("catalog.slcat");
         {
-            let c = Catalog::open_at(&path, None, None).unwrap().0;
+            let c = Catalog::open_at(&path, None).unwrap().0;
             set(&c, "m1", &[A], -1);
         }
-        let c = Catalog::open_at(&path, None, None).unwrap().0;
+        let c = Catalog::open_at(&path, None).unwrap().0;
         assert_eq!(c.history_list(LIBRARY, 10).unwrap().len(), 1);
         step(&c, LIBRARY, false, Actor::User).unwrap();
         assert_eq!(flag_of(&c, A), 0);

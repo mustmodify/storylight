@@ -8,7 +8,7 @@ fn the_list_of_a_folder_has_its_own_files_and_its_subfolders_but_not_a_sibling_w
     let d = std::env::temp_dir().join(format!("storylight-decode-under-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    let (cat, _) = Catalog::open_at(&d.join("t.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&d.join("t.slcat"), None).unwrap();
     // a failure is recorded only for a photo of a registered collection (#261)
     for c in ["E:/Photos/Shoot", "E:/Photos/Shoot/sub", "E:/Photos/Shoot2", "E:/Photos/Shoo", "E:/Photos/Other"] {
         cat.collection_add(c, "c", "import").unwrap();

@@ -1082,7 +1082,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-lane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
@@ -1103,7 +1103,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-reset-lane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
         cat.collection_add("c:/shoot", "Shoot", "import").unwrap();
@@ -1155,7 +1155,7 @@ mod tests {
         })
         .save(d.join("hues.png"))
         .unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = d.join("hues.png").to_string_lossy().replace('\\', "/");
         let (blue, sat) = crate::mutations::develop::hue_at(&cat, &path, 1.0 / 6.0, 0.5).unwrap();
         assert!((blue - 218.6).abs() < 2.5, "a sky blue: {blue}");
@@ -1194,7 +1194,7 @@ mod tests {
         })
         .save(d.join("card.png"))
         .unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = d.join("card.png").to_string_lossy().replace('\\', "/");
         let pick = |x: f64, y: f64| {
             let m = Message::backend("develop.wb.eyedropper.run", json!({"path": path, "x": x, "y": y}));
@@ -1241,7 +1241,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-caption-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1278,7 +1278,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-tag-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1337,7 +1337,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-label-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1379,7 +1379,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
         assert_eq!(execute(&spec, &cat, storylight_bus::bus(), &msg), Err("not now".to_string()));
     }
@@ -1391,7 +1391,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-paths-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let history = |c: &Catalog| c.history_list("library", 10).unwrap().len();
         let flag = find("photo.flag.set").unwrap();
@@ -1445,7 +1445,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let spec = find("photo.flag.set").unwrap();
         let send = |flag: Value| {
@@ -1493,7 +1493,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
         let (r, events, _) = timing::scope(|| execute(&spec, &cat, storylight_bus::bus(), &msg));
         r.unwrap();

@@ -29,7 +29,7 @@ const IMG: &str = r"E:\Photography\2026\Backup\IMG_0001.CR3";
 #[test]
 fn a_backup_includes_a_write_still_in_the_wal() {
     let d = scratch("wal");
-    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
     cat.develop_set(IMG, r#"{"exposure":0.5}"#).unwrap();
     let file = cat.backup(Why::Exit).unwrap();
     let copy = rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -42,7 +42,7 @@ fn a_backup_includes_a_write_still_in_the_wal() {
 #[test]
 fn a_damaged_copy_fails_the_check_and_leaves_the_old_ones() {
     let d = scratch("damaged");
-    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
     let good = cat.backup(Why::Exit).unwrap();
     // a truncated copy of a real backup does not verify
     let bytes = std::fs::read(&good).unwrap();
@@ -67,7 +67,7 @@ fn a_damaged_copy_fails_the_check_and_leaves_the_old_ones() {
 fn ten_days_of_backups_keep_the_planned_set() {
     let d = scratch("ten-days");
     let db = d.join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
     let conn = rusqlite::Connection::open(&db).unwrap();
     let mut last = at("2026-10-01 00:00:00");
@@ -109,7 +109,7 @@ fn the_migration_copy_goes_into_the_folder() {
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         storylight_catalog::schema::migrate_to(&mut conn, &db, storylight_catalog::schema::CURRENT_VERSION - 1).unwrap();
     }
-    let (_cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (_cat, _) = Catalog::open_at(&db, None).unwrap();
     let found = backup::list(&backup::dir_of(&db));
     let pre: Vec<_> = found.iter().filter(|b| b.why == Why::Pre(storylight_catalog::schema::CURRENT_VERSION)).collect();
     assert_eq!(pre.len(), 1, "{found:?}");
@@ -128,7 +128,7 @@ fn the_old_files_move_into_the_folder_once_and_are_pruned() {
     }
     std::fs::write(d.join("catalog.slcat.corrupt-20260901-181738"), b"set aside").unwrap();
     let db = d.join("catalog.slcat");
-    let (_cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (_cat, _) = Catalog::open_at(&db, None).unwrap();
     let left: Vec<String> = names(&d).into_iter().filter(|n| n.starts_with("catalog.slcat.")).collect();
     assert_eq!(left, vec!["catalog.slcat.corrupt-20260901-181738".to_string()], "only the set-aside catalog stays beside it");
     let found = backup::list(&backup::dir_of(&db));

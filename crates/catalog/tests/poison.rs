@@ -8,7 +8,7 @@ fn a_panic_in_a_transaction_does_not_poison_later_writes() {
     let dir = std::env::temp_dir().join(format!("storylight-catalog-poison-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
 
     let lost = catch_unwind(AssertUnwindSafe(|| {
         let _ = cat.transaction(|tx| {
