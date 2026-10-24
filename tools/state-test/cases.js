@@ -95,6 +95,8 @@ const cases = [
   { type: "full.patch", name: "with full-view closed a patch changes nothing", before: state(), args: { patch: { cx: 0.2 } }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "full.close", name: "closes it; closed already changes nothing", before: state((s) => { s.view.library.full = { stack: "k1", paths: ["a"], index: 0, level: 0, cx: 0.5, cy: 0.5, fromPreview: false }; }),
     args: {}, touches: ["view.library"], expect: (o) => { eq(o.view.library.full, null); const again = S.transforms["full.close"](o.view, state().data, {}); is(again.view === o.view, "closing a closed one is the same view"); } },
+  { type: "library.collectionSet.set", name: "picks the collection-set-view; anything unknown is the Library; the same one changes nothing", before: state(), args: { set: "sensitive" }, touches: ["view.library"],
+    expect: (o) => { eq(o.view.library.set, "sensitive"); eq(S.transforms["library.collectionSet.set"](o.view, state().data, { set: "nonsense" }).view.library.set, "library"); is(S.transforms["library.collectionSet.set"](o.view, state().data, { set: "sensitive" }).view === o.view, "the same set is the same view"); } },
   { type: "library.menu.set", name: "opens a menu by id and closes it with null", before: state(), args: { id: "filter" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.menu, "filter"); } },
   { type: "library.menu.set", name: "null closes; closed already changes nothing", before: state(), args: { id: null }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "library.brackets.set", name: "replaces the opened brackets; the same list changes nothing", before: state((s) => { s.view.library.expandedBrackets = ["b1"]; }),

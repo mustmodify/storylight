@@ -97,7 +97,7 @@ function stackStatusText(total, drafts, kept) {
 }
 
 function utilitiesCardHtml() {
-  return `<button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>`;
+  return `<button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>` + privacyRowsHostHtml();
 }
 
 /// The Import screen's Utilities card (#675): look for camera cards again.
