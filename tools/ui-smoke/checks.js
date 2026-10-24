@@ -2075,19 +2075,19 @@
   });
 
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
-  // Red for a reject, green for a pick and for the trophy, gold for a selected or active unflagged photo, otherwise none;
-  // 2px on a SELECTED photo and on the ACTIVE (focus) one (#772), 1px on a photo that is only flagged; a SELECTED photo also has a
-  // gold wash (--select-wash), an active one only if it is also selected; always a 2px gap; nothing else (no outline, ring,
-  // shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
+  // Colour from the flag only (#782): red for a reject, green for a pick; gold only for the ACTIVE (focus) photo when it is unflagged;
+  // the trophy and a selection have no colour of their own; 2px on a SELECTED photo and on the ACTIVE one (#772), 1px on a photo that is
+  // only flagged; a SELECTED photo also has a gold wash (--select-wash), an active one only if it is also selected; always a 2px gap;
+  // nothing else (no outline, ring, shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
   section("photo borders", () => {
     const host = document.createElement("div");
     host.className = "stack-loupe";
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
-      ["", "none"], ["selected", "2 gold"], ["focus", "2 gold"], ["focus selected", "2 gold"],
+      ["", "none"], ["selected", "2 clear"], ["focus", "2 gold"], ["focus selected", "2 gold"],
       ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "2 green"],
       ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "2 red"],
-      ["trophy", "1 green"], ["trophy focus", "2 green"], ["pick trophy", "1 green"], ["trophy selected", "2 green"],
+      ["trophy", "none"], ["trophy focus", "2 gold"], ["pick trophy", "1 green"], ["trophy selected", "2 clear"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
       states.map(([c], i) => {
@@ -2095,7 +2095,7 @@
         return `<figure class="${c}" style="width:100px;height:80px"><img alt=""><div class="tile-line"><span class="tl-name">_T1A${1000 + i}.CR3</span><span class="tl-mark">${marks}</span></div></figure>`;
       }).join("") + "</div>").join("");
     document.body.appendChild(host);
-    const col = { gold: "rgb(217, 164, 65)", green: "rgb(111, 174, 122)", red: "rgb(205, 90, 85)" };
+    const col = { gold: "rgb(217, 164, 65)", green: "rgb(111, 174, 122)", red: "rgb(205, 90, 85)", clear: "rgba(0, 0, 0, 0)" };
     const read = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : `${parseFloat(cs.borderTopWidth)} ${cs.borderTopColor}`; };
     try {
       for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
@@ -2133,9 +2133,9 @@
         // nothing else: no outline, ring or shadow on a tile or its photo, at rest
         const extras = [...grid.children].filter((f) => { const cs = getComputedStyle(f), ci = getComputedStyle(f.querySelector("img")); return (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== "none" || (ci.outlineStyle !== "none" && parseFloat(ci.outlineWidth) > 0); });
         ok(`no outline, ring or shadow beside the border ${where}`, extras.length === 0, extras.map((f) => f.className).join(" | "));
-        // a flagged photo and a trophy are never gold
-        const gold = states.filter(([c], i) => /pick|reject|trophy/.test(c) && read(grid.children[i]).endsWith(col.gold)).map(([c]) => c);
-        ok(`a flagged photo and a trophy are never gold ${where}`, gold.length === 0, gold.join(" | "));
+        // a flagged photo is never gold, and neither is a selected one unless it is also the active one
+        const gold = states.filter(([c], i) => (/pick|reject/.test(c) || (/selected/.test(c) && !/focus/.test(c))) && read(grid.children[i]).endsWith(col.gold)).map(([c]) => c);
+        ok(`a flagged photo, and a selected one that is not active, are never gold ${where}`, gold.length === 0, gold.join(" | "));
       }
       // nothing grows or draws on hover: no rule of the sheet gives a tile or its photo an outline or a ring on :hover
       const hoverRules = [];
@@ -13910,6 +13910,71 @@
       }
     } catch (e) {
       results.push({ name: "library root and a late partial (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #782: photo border rules: colour from the flag only (green picked, red rejected), gold only for the ACTIVE unflagged photo, no colour of its own for the trophy or a selection ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/bd/" + n + ".cr3", captured: "10:0" + n.length })) });
+      const rgb = (name) => { const t = document.createElement("i"); t.style.color = `var(--${name})`; document.body.appendChild(t); const c = getComputedStyle(t).color; t.remove(); return c; };
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/bd", name: "bd", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("bd1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const fig = document.querySelector('.stack-loupe figure[data-file="a.cr3"]');
+        const good = rgb("good"), bad = rgb("bad"), gold = rgb("accent");
+        const look = (...classes) => {
+          fig.className = "";
+          fig.classList.add(...classes);
+          const cs = getComputedStyle(fig, "::before");
+          const has = cs.content !== "none" && parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== "none" && !/^rgba\(0, 0, 0, 0\)$|transparent/.test(cs.borderTopColor);
+          return { colour: has ? cs.borderTopColor : null, width: has ? parseFloat(cs.borderTopWidth) : 0, wash: /gradient/.test(cs.backgroundImage) };
+        };
+        const flagged = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--photo-border-w-flagged"));
+        const active = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--photo-border-w-active"));
+        const selected = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--photo-border-w-selected"));
+        let l = look("trophy");
+        ok("an unflagged trophy that is not active has no border colour (#782)", l.colour === null, JSON.stringify(l));
+        l = look("trophy", "pick");
+        ok("a picked trophy is green at the flagged width", l.colour === good && l.width === flagged, JSON.stringify(l));
+        l = look("focus");
+        ok("an active unflagged photo is gold at the active width", l.colour === gold && l.width === active, JSON.stringify(l));
+        l = look("focus", "trophy");
+        ok("...and an active unflagged trophy is gold too, not green", l.colour === gold, JSON.stringify(l));
+        l = look("focus", "pick");
+        ok("an active picked photo is green at the active width", l.colour === good && l.width === active, JSON.stringify(l));
+        l = look("selected");
+        ok("a selected unflagged photo that is not active has no border colour but has the wash", l.colour === null && l.wash, JSON.stringify(l));
+        l = look("selected", "reject");
+        ok("a selected rejected photo is red at the selected width", l.colour === bad && l.width === selected, JSON.stringify(l));
+        l = look("pick");
+        ok("a picked photo is green and a rejected one red at the flagged width", l.colour === good && l.width === flagged && look("reject").colour === bad);
+        // preview-view's picture
+        const pv = document.createElement("div");
+        pv.className = "preview-view";
+        pv.innerHTML = '<div class="pv-photo"></div>';
+        pv.setAttribute("data-trophy", "1");
+        pv.setAttribute("data-flag", "none");
+        document.body.appendChild(pv);
+        try {
+          const outline = () => { const cs = getComputedStyle(pv.querySelector(".pv-photo")); return cs.outlineStyle === "none" || parseFloat(cs.outlineWidth) === 0 ? null : cs.outlineColor; };
+          ok("preview-view's picture has no outline for an unflagged trophy (#782)", outline() === null, String(outline()));
+          pv.setAttribute("data-flag", "pick");
+          ok("...green when picked", outline() === good, String(outline()));
+          pv.setAttribute("data-flag", "reject");
+          ok("...red when rejected", outline() === bad, String(outline()));
+        } finally { pv.remove(); }
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "border rules (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #781: the Filter card: counts per flag, Picked/Unflagged/Rejected, no locked last box, none checked shows nothing, P/U/X toggle the rows ---
