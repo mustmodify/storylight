@@ -43,7 +43,7 @@ dataproducts/         # one file = one read-only product
   histogram.rs · sharpness.rs · edge_map.rs · saliency.rs · …
 ```
 
-A `#[tauri::command]` becomes a **thin caller** into `mutations::<name>`; the
+A change is a **request topic with one receiver** (messaging.md) that calls into `mutations::<name>`; the
 logic lives in the mutation file, not the handler. Adding a mutation = drop a
 file, list it in `mod.rs`.
 

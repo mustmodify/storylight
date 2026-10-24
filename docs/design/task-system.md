@@ -84,7 +84,8 @@ So every load-bearing decision in this doc carries three things, and the
 
 - **Who** — `JW`, `prior session` (the design-doc summary that predates this
   conversation), or `this session` (worked out in the 2026-08-09 design
-  conversation).
+  conversation). A later decision is labelled with its own dated session (for example `bus session 2026-08-16`); entries below that
+  still say `this session` predate that rule and mean the 2026-08-09 design session unless a date is given.
 - **Why** — the reason, if there is one. "Assumed, no reason recorded" is an
   honest and common answer, and it flags something to pressure-test.
 - **What would reverse it** — the evidence that should change our mind. A
@@ -451,9 +452,8 @@ JW's aggregation pattern: one metric per subsystem — `MemoryMetric`,
 plus a 0–4 score**. The score is a **decimal** (JW): it is routinely computed
 continuously ("4.0 less 0.1 for every…"), so an integer would throw the
 fractions away — the whole-point anchors are just where the letter grades land.
-The A–F letter is read off the score by rounding: ~4 = A / teal, 3 = B / green,
-2 = C / yellow, 1 = D / orange, 0 = F / red (4.0 rarely reached; the
-discrimination that matters is all at the bottom). JW has found this a good way
+The A–F letter is read off the score by cut points (`grade::letter`): A from 3.5, B from 2.5, C from 1.5, D from 0.7, F
+below 0.7 (A / teal, B / green, C / yellow, D / orange, F / red; the discrimination that matters is all at the bottom). JW has found this a good way
 to aggregate heterogeneous status into one comparable score. It matches the
 shape already in the app — the frame quality score is raw signal + a small
 0.0–4.0 score — and after the §11 remap both use **0–4 with high = good**, so a
