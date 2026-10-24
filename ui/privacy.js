@@ -5,13 +5,21 @@
 // in no message, log or history. The page holds a typed password only inside the box below, and clears the fields the moment the
 // command has answered. Whether a lock is open is the backend's (its unlock window lives in the app's memory); the page asks.
 
-/// Locked is not offered until its pictures are covered (S4): no "Allow Locked" in Settings and no Locked box on the Utilities card. S4 turns
-/// this on. (Board 1887: a green build between S3 and S4 would let a locked collection's pictures through the protocols.)
-const LOCKED_AVAILABLE = false;
+/// Whether Locked is offered: "Allow Locked" in Settings and the Locked box on the Utilities card. It was off between S3 and S4 (board 1887: a green
+/// build then would have let a locked collection's pictures through the protocols); S4 covers them and turns it on.
+const LOCKED_AVAILABLE = false; // (S4 refuses the pictures, but a locked collection still opens from search or a restored location: the page gate comes with the sha that turns this on)
 (() => {
   const row = document.getElementById("allow-locked-row");
   if (row) row.hidden = !LOCKED_AVAILABLE;
 })();
+
+/// The generic picture a Locked collection shows wherever it would show a cover (#707): a padlock, never a photo.
+const LOCK_ART_HTML = `<div class="thumb lock-art" role="img" aria-label="Locked"><svg viewBox="0 0 24 24" width="40%" height="40%" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>`;
+
+/// Is this collection (a root tile or a child tile) locked and not open: a name and an icon, nothing of what is inside.
+function isClosedTile(c) {
+  return !!c && c.locked === true && (c.closed === true || (c.closed === undefined && !c.unlocked_secs));
+}
 
 const COLLECTION_SETS = [
   { id: "library", label: "Library", hint: "Every collection that is neither Archived nor Sensitive" },

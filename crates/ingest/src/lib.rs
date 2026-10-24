@@ -1232,6 +1232,59 @@ pub fn thumbnail_cache_carry(from: &Path, to: &Path) {
     }
 }
 
+/// The blurred copy of a thumbnail's JPEG bytes (#707): the Sensitive set shows covers and thumbnails blurred. Kept beside the plain ones
+/// (`thumbs/blur/<hash of the plain bytes>.jpg`), so it is made once and goes stale with the plain thumbnail it came from.
+pub fn blurred_thumbnail(plain: &[u8]) -> Result<Vec<u8>> {
+    let dir = thumb_cache_dir().join("blur");
+    let key = blake3::hash(plain).to_hex().to_string();
+    let file = dir.join(format!("{key}.jpg"));
+    if let Ok(hit) = fs::read(&file) {
+        return Ok(hit);
+    }
+    let out = blur_jpeg(plain)?;
+    let _ = fs::create_dir_all(&dir);
+    let _ = write_atomic(&file, &out);
+    Ok(out)
+}
+
+/// A strongly blurred JPEG of `plain`: the sigma is a twentieth of the long edge, so the subject stays a colour and a shape and nothing more.
+pub fn blur_jpeg(plain: &[u8]) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(plain)?;
+    let sigma = (img.width().max(img.height()) as f32 / 20.0).max(4.0);
+    let blurred = image::DynamicImage::ImageRgba8(image::imageops::blur(&img.to_rgba8(), sigma)).to_rgb8();
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(blurred).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::*;
+
+    fn stripes() -> Vec<u8> {
+        // black and white vertical stripes, 8 px wide: the sharpest picture there is
+        let img = image::RgbImage::from_fn(160, 120, |x, _| if (x / 8) % 2 == 0 { image::Rgb([0, 0, 0]) } else { image::Rgb([255, 255, 255]) });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).unwrap();
+        out
+    }
+
+    /// #707: the blurred copy is a picture of the same size whose edges are gone (the stripes' contrast collapses toward grey).
+    #[test]
+    fn a_blurred_copy_keeps_the_size_and_loses_the_edges() {
+        let plain = stripes();
+        let blurred = blur_jpeg(&plain).unwrap();
+        let (a, b) = (image::load_from_memory(&plain).unwrap().to_luma8(), image::load_from_memory(&blurred).unwrap().to_luma8());
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        let spread = |im: &image::GrayImage| {
+            let row: Vec<u8> = (20..140).map(|x| im.get_pixel(x, 60).0[0]).collect();
+            row.iter().max().unwrap() - row.iter().min().unwrap()
+        };
+        assert!(spread(&a) > 200, "the plain stripes are black and white: {}", spread(&a));
+        assert!(spread(&b) < 60, "the blurred ones are nearly grey: {}", spread(&b));
+    }
+}
+
 fn store_thumb(key: &str, bytes: &[u8]) {
     let dir = thumb_cache_dir();
     let _ = fs::create_dir_all(&dir);
