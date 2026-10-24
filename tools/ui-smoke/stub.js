@@ -133,6 +133,10 @@ const CANNED = {
     border_selected: 2,
     border_active: 2,
     select_wash: 32,
+    allow_archiving: true,
+    allow_sensitive: true,
+    allow_locked: false,
+    unlock_minutes: 10,
   },
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
