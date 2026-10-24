@@ -11070,6 +11070,47 @@
           }
         }
 
+        // IMP-45: merge, reset, split and rename say it when the command is refused, and leave the screen as it was
+        {
+          const a = { ...ev, key: "smoke|675|a", name: "Event A" }, b2 = { ...ev, key: "smoke|675|b", name: "Event B" };
+          const was = { alert: window.alert, fail: window.__SL_INVOKE_FAIL, failBus: window.__SL_BUS_FAIL };
+          const alerts = [];
+          try {
+            CANNED.ingest_scan = [a, b2];
+            await scan();
+            window.alert = (m) => alerts.push(String(m));
+            window.__SL_INVOKE_FAIL = { ingest_merge: "card pulled", ingest_forget_edits: "card pulled" };
+            selected.add(a.key);
+            selected.add(b2.key);
+            updateMergeBar();
+            $("do-merge").click();
+            await wait(60);
+            ok("a refused merge is said, and the events stay selected (IMP-45)", alerts.some((m) => /card pulled/.test(m)) && selected.size === 2, JSON.stringify(alerts));
+            selected.clear();
+            updateMergeBar();
+            alerts.length = 0;
+            document.querySelector(".event[data-key='smoke|675|a'] [data-act='forget']").click();
+            await wait(60);
+            ok("a refused reset is said (IMP-45)", alerts.some((m) => /card pulled/.test(m)), JSON.stringify(alerts));
+            alerts.length = 0;
+            window.__SL_BUS_FAIL = { "ingest.name.set": "name refused" };
+            document.querySelector(".event[data-key='smoke|675|a'] .event-title").click();
+            const inp = document.querySelector(".event-title-input");
+            inp.value = "Typed";
+            inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+            await wait(60);
+            ok("a refused rename is said and the title is not changed (IMP-45)", alerts.some((m) => /name refused/.test(m)) && groups[0].name === "Event A", JSON.stringify({ alerts, name: groups[0].name }));
+          } finally {
+            window.alert = was.alert;
+            window.__SL_INVOKE_FAIL = was.fail;
+            window.__SL_BUS_FAIL = was.failBus;
+            selected.clear();
+            updateMergeBar();
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
         // IMP-44: "Open collection" offers a relink only when the folder is missing; any other failure is reported plainly
         {
           const done = { ...ev, key: "smoke|675|done", name: "Done one", imported: { destination: "E:/Photography/2026/Done One", verified: true, imported_at: "2026-10-26 09:00:00", file_count: 1, copies: [] } };

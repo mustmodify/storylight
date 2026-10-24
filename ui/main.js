@@ -1139,11 +1139,16 @@ function wireGroup(g) {
   const forget = act("forget");
   if (forget)
     forget.onclick = async () => {
-      groups = await invoke("ingest_forget_edits", {
-        root: device.root,
-        volumeId: device.volume_id,
-        key: g.key,
-      });
+      try {
+        groups = await invoke("ingest_forget_edits", {
+          root: device.root,
+          volumeId: device.volume_id,
+          key: g.key,
+        });
+      } catch (e) {
+        alert(`Could not reset this event: ${e}`);
+        return;
+      }
       render();
     };
 
@@ -1194,12 +1199,17 @@ Has this collection moved? Choose its new folder to relink it.`,
     root.querySelectorAll(".thumbs.all img.thumb").forEach((img) => {
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
-        groups = await invoke("ingest_split", {
-          root: device.root,
-          volumeId: device.volume_id,
-          key: g.key,
-          filename: img.dataset.file,
-        });
+        try {
+          groups = await invoke("ingest_split", {
+            root: device.root,
+            volumeId: device.volume_id,
+            key: g.key,
+            filename: img.dataset.file,
+          });
+        } catch (e) {
+          alert(`Could not split this event: ${e}`);
+          return;
+        }
         expanded.delete(g.key);
         render();
       };
@@ -1237,8 +1247,12 @@ function beginRename(g, root) {
   input.select();
   const commit = async (save) => {
     if (save) {
-      await Bus.request("ingest.name.set", { key: g.key, name: input.value });
-      g.name = input.value.trim() || null;
+      try {
+        await Bus.request("ingest.name.set", { key: g.key, name: input.value });
+        g.name = input.value.trim() || null;
+      } catch (e) {
+        alert(`Could not rename this event: ${e}`);
+      }
     }
     render();
   };
@@ -1266,11 +1280,16 @@ function updateMergeBar() {
     <button class="btn" id="do-merge">Merge into one</button>
     <button class="link" id="clear-merge">Cancel</button>`;
   $("do-merge").onclick = async () => {
-    groups = await invoke("ingest_merge", {
-      root: device.root,
-      volumeId: device.volume_id,
-      keys: [...selected],
-    });
+    try {
+      groups = await invoke("ingest_merge", {
+        root: device.root,
+        volumeId: device.volume_id,
+        keys: [...selected],
+      });
+    } catch (e) {
+      alert(`Could not merge these events: ${e}`);
+      return;
+    }
     selected.clear();
     updateMergeBar();
     render();
