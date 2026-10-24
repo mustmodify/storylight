@@ -3452,7 +3452,7 @@ function paintFrameSelection(panel) {
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
   if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
-  paintFlags(panel);
+  paintFlags(panel, { selectionOnly: true });
 }
 
 // ===================================================================== stack loupe
@@ -4726,7 +4726,7 @@ function loupeSubText(g) {
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
-function paintFlags(panel) {
+function paintFlags(panel, { selectionOnly = false } = {}) {
   if (drawerOwnsFigures(panel)) {
     drawerRefresh(panel);
   } else {
@@ -4741,6 +4741,8 @@ function paintFlags(panel) {
   paintLabels();
   previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
+  // A change of selection or cursor moves no flag: the filter (a pass over the whole collection) is for flag and filter changes (LIB-110).
+  if (selectionOnly) return;
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {

@@ -13723,6 +13723,37 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-110: a selection change does not re-run the whole-collection flag filter; a flag change does ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor, filter: applyFlagFilter };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/sf/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/sf", name: "sf", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("sf1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const panel = document.querySelector(".stack-loupe .frame-panel");
+        let filters = 0;
+        applyFlagFilter = function () { filters++; return saved.filter.apply(this, arguments); };
+        frameSelection = new Set(["b.cr3"]);
+        paintFrameSelection(panel);
+        ok("changing the selection does not re-run the flag filter (LIB-110)", filters === 0, String(filters));
+        ok("...and still paints the selection", panel.querySelector('figure[data-file="b.cr3"]').classList.contains("selected"));
+        paintFlags(panel);
+        ok("a flag change does (LIB-110)", filters === 1, String(filters));
+      } finally {
+        applyFlagFilter = saved.filter;
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "selection change and the flag filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-108: the undecodable list redraws when its FILES change, not only when its count does ---
     try {
       const saved = { u: undecodable, canned: CANNED.library_undecodable, redraw: renderCollectionLive, gen: scanGen };
