@@ -11000,6 +11000,15 @@
         enumerable: true,
         get: () => new Promise(() => {}), // still copying
       });
+      // Start an import the way the screen does now (#794): "Add to Import" on the event, then Import in the panel.
+      window.smokeImport = async (key) => {
+        const row = document.querySelector(`.event[data-key="${CSS.escape(key)}"]`);
+        const add = row && row.querySelector('[data-act="basket-add"]');
+        if (add && !add.disabled) add.click();
+        await new Promise((r) => setTimeout(r, 5));
+        const go = document.querySelector("[data-basket-import]");
+        if (go) go.click();
+      };
       const savedGroups = groups;
       settings = { ...(settings || {}), library_root: "E:/Photography" };
       const shot = { path: "D:/DCIM/100CANON/_T1A0001.CR3", filename: "_T1A0001.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
@@ -11008,8 +11017,8 @@
       window.render();
       const imports = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_import").length;
       const n0 = imports();
-      const btn = () => document.querySelector(`.event[data-key="smoke|imp|1"] [data-act="import"]`);
-      btn().click();
+      const btn = () => document.querySelector(`.event[data-key="smoke|imp|1"] [data-act="basket-add"]`);
+      await smokeImport("smoke|imp|1");
       await new Promise((r) => setTimeout(r, 10));
       window.render(); // leaving and coming back to the screen, a rescan
       ok("a re-rendered group that is importing keeps Import disabled", btn() && btn().disabled === true, String(btn() && btn().disabled));
@@ -11025,6 +11034,110 @@
       window.render();
     } catch (e) {
       results.push({ name: "one import per group (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the import-action-view (#794): "Add to Import" builds a basket in a panel; everything in it is ONE import ---
+    try {
+      const saved = { groups, settings, merge: CANNED.ingest_merge, name: CANNED.ingest_name_set, view: activeViewName(), device, devs: devices };
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        saved.devices = CANNED.ingest_devices;
+        CANNED.ingest_devices = [{ volume_id: "v-basket", label: "CARD", root: "D:/", file_count: 6, total_bytes: 60 }];
+        showView("import");
+        await wait(60);
+        const mk = (key, name, hh, n) => {
+          const shots = Array.from({ length: n }, (_, i) => ({ path: `D:/DCIM/100CANON/${key}-${i}.CR3`, filename: `${key}-${i}.CR3`, captured: `2026-10-05 ${hh}:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+          return { key, name, start: shots[0].captured, end: shots[n - 1].captured, count: n, total_bytes: 10 * n, shots, content_hash: "h-" + key, imported: null, changed_since_import: false };
+        };
+        const a = mk("smoke|basket|a", "Zoo", "10", 3), b = mk("smoke|basket|b", null, "14", 2), c = mk("smoke|basket|c", "Beach", "16", 1);
+        saved.scan = CANNED.ingest_scan;
+        CANNED.ingest_scan = [a, b, c]; // a rename rescans the card: the same events come back
+        await scan();
+        basketClear();
+        window.render();
+        const g = (k) => groups.find((x) => x.key === k);
+        const row = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        const panel = () => document.getElementById("import-basket");
+        ok("an event offers Add to Import and no Import button, no merge box", !!row(a.key).querySelector('[data-act="basket-add"]') && !row(a.key).querySelector('[data-act="import"]') && !row(a.key).querySelector('[data-act="select"]'));
+        ok("the event row's buttons have space below them, the same as above (#797)", getComputedStyle(row(a.key).querySelector(".actions")).marginBottom === getComputedStyle(row(a.key).querySelector(".actions")).marginTop && parseFloat(getComputedStyle(row(a.key).querySelector(".actions")).marginBottom) >= 14);
+        ok("with nothing added there is no panel", panel().hidden === true && !document.getElementById("view-import").classList.contains("has-basket"));
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        ok("adding opens the panel beside the events", panel().hidden === false && document.getElementById("view-import").classList.contains("has-basket"));
+        ok("the panel is titled with the first event's name, and counts its photos", panel().querySelector("#basket-title").value === "Zoo" && /3 photos/.test(panel().querySelector(".basket-stats").textContent), panel().querySelector(".basket-stats").textContent);
+        row(b.key).querySelector('[data-act="basket-add"]').click();
+        ok("a second event joins: 5 photos, both listed, the title stays the first event's", /5 photos/.test(panel().querySelector(".basket-stats").textContent) && panel().querySelectorAll(".basket-sets li").length === 2 && panel().querySelector("#basket-title").value === "Zoo");
+        ok("an event that is in the import says so and can be taken out", !!row(a.key).querySelector('[data-act="basket-remove"]') && !row(a.key).querySelector('[data-act="basket-add"]'));
+        // the name: one name, from either place
+        const input = panel().querySelector("#basket-title");
+        input.value = "Zoo and lunch";
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(40);
+        ok("a name typed in the panel is the first event's name on the left too", g(a.key)?.name === "Zoo and lunch" && !!row(a.key) && row(a.key).querySelector(".event-title").textContent.trim() === "Zoo and lunch", `${g(a.key)?.name} | ${groups.map((x) => x.key)}`);
+        row(a.key).querySelector(".event-title").click();
+        const left = document.querySelector(".event-title-input");
+        left.value = "Zoo day";
+        left.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await wait(60);
+        ok("a rename on the left shows in the panel", panel().querySelector("#basket-title").value === "Zoo day", panel().querySelector("#basket-title").value);
+        // the accordion: a step can close and reopen, more than one open
+        const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
+        ok("both steps start open", stepOpen("contents") && stepOpen("confirm"));
+        panel().querySelector('[data-basket-step="contents"]').click();
+        ok("a step folds on its header, the other stays open", !stepOpen("contents") && stepOpen("confirm"));
+        panel().querySelector('[data-basket-step="contents"]').click();
+        ok("...and opens again: more than one open at once", stepOpen("contents") && stepOpen("confirm"));
+        // taking one out, and the first one out
+        panel().querySelector(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();
+        ok("taking the first event out leaves the rest; the typed name stays the import's", basketState().keys.join() === b.key && panel().querySelector("#basket-title").value === "Zoo day");
+        // the whole import is one: merge, name, one ingest_import
+        row(c.key).querySelector('[data-act="basket-add"]').click();
+        const merged = { ...mk(b.key, null, "14", 2), count: 3, total_bytes: 30, shots: [...b.shots, ...c.shots] };
+        CANNED.ingest_merge = [a, merged];
+        const bus0 = window.__SL_CALLS.length;
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Zoo day" }) });
+        const entered = enterCollection;
+        enterCollection = async () => {};
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        enterCollection = entered;
+        const calls = window.__SL_CALLS.slice(bus0);
+        const mergeCall = calls.find((x) => x.cmd === "ingest_merge");
+        const importCall = calls.find((x) => x.cmd === "ingest_import");
+        ok("Import merges the events in the basket into one", !!mergeCall && mergeCall.args.keys.join() === [b.key, c.key].join(), JSON.stringify(mergeCall && mergeCall.args));
+        ok("...and imports the merged event once, under the import's name", !!importCall && importCall.args.key === b.key && importCall.args.name === "Zoo day" && importCall.args.shots.length === 3, JSON.stringify(importCall && importCall.args.name));
+        ok("...and the basket is empty and the panel closed once it has started", basketState().keys.length === 0 && panel().hidden === true);
+        importing.delete(b.key);
+        // Clear import
+        groups = [a, b, c];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        panel().querySelector("#basket-clear").click();
+        ok("Clear import empties the basket and closes the panel", basketState().keys.length === 0 && panel().hidden === true);
+        // an unnamed import is asked for a name, not imported
+        groups = [mk("smoke|basket|u", null, "09", 1)];
+        window.render();
+        document.querySelector('.event [data-act="basket-add"]').click();
+        const told = [];
+        const alertWas = window.alert;
+        window.alert = (m) => told.push(String(m));
+        const n1 = window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(30);
+        window.alert = alertWas;
+        ok("an import with no name asks for one and imports nothing", told.some((m) => /Name this import/.test(m)) && window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length === n1, JSON.stringify(told));
+      } finally {
+        basketClear();
+        if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
+        if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        if (saved.merge === undefined) delete CANNED.ingest_merge; else CANNED.ingest_merge = saved.merge;
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "the import-action-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a primary import answers at once; the Library opens its collection (#559) ---
@@ -11045,7 +11158,7 @@
         groups = [g, g2];
         window.render();
         const at = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
-        at(g.key).querySelector('[data-act="import"]').click();
+        await smokeImport(g.key);
         await wait(60);
         ok("the Library opens on the collection as soon as the import has started", entered[0] === dest && activeViewName() === "library", `${entered} ${activeViewName()}`);
         ok("...and the event stays busy until the import has ended", importing.has(g.key) && !doneCards.has(g.key));
@@ -11064,13 +11177,13 @@
         CANNED.ingest_scan = [{ ...g }, { ...g2 }];
         showView("import");
         await wait(60);
-        at(g2.key).querySelector('[data-act="import"]').click();
+        await smokeImport(g2.key);
         await wait(60);
         ok("a second import is busy too", importing.has(g2.key));
         window.__SL_EMIT("ingest://done", { key: g2.key, destination: dest, error: "disk full" });
         await wait(60);
         ok("a failed import says so", /Import failed: disk full/.test(at(g2.key).querySelector(".progress-note").textContent), at(g2.key).querySelector(".progress-note").textContent);
-        ok("...and can be started again", !importing.has(g2.key) && at(g2.key).querySelector('[data-act="import"]').disabled === false);
+        ok("...and can be started again", !importing.has(g2.key) && at(g2.key).querySelector('[data-act="basket-add"]').disabled === false);
       } finally {
         enterCollection = saved.enter;
         if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
@@ -11174,14 +11287,13 @@
             await scan();
             window.alert = (m) => alerts.push(String(m));
             window.__SL_INVOKE_FAIL = { ingest_merge: "card pulled", ingest_forget_edits: "card pulled" };
-            selected.add(a.key);
-            selected.add(b2.key);
-            updateMergeBar();
-            $("do-merge").click();
+            settings = { ...(settings || {}), library_root: "E:/Photography" };
+            basketAdd(a.key);
+            basketAdd(b2.key);
+            document.querySelector("[data-basket-import]").click();
             await wait(60);
-            ok("a refused merge is said, and the events stay selected (IMP-45)", alerts.some((m) => /card pulled/.test(m)) && selected.size === 2, JSON.stringify(alerts));
-            selected.clear();
-            updateMergeBar();
+            ok("a refused merge is said, and the events stay in the import (IMP-45)", alerts.some((m) => /card pulled/.test(m)) && basketState().keys.length === 2, JSON.stringify(alerts));
+            basketClear();
             alerts.length = 0;
             document.querySelector(".event[data-key='smoke|675|a'] [data-act='forget']").click();
             await wait(60);
@@ -11198,8 +11310,7 @@
             window.alert = was.alert;
             window.__SL_INVOKE_FAIL = was.fail;
             window.__SL_BUS_FAIL = was.failBus;
-            selected.clear();
-            updateMergeBar();
+            basketClear();
             CANNED.ingest_scan = [ev];
             await scan();
           }
@@ -11486,12 +11597,12 @@
       groups = [{ key: "smoke|resumed|1", name: "Resumed", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false }];
       window.render();
       const sel = `.event[data-key="smoke|resumed|1"]`;
-      document.querySelector(`${sel} [data-act="import"]`).click();
+      await smokeImport("smoke|resumed|1");
       await new Promise((r) => setTimeout(r, 20));
-      ok("an import already running (started before a reload) keeps Import disabled", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
+      ok("an import already running (started before a reload) keeps Import disabled", document.querySelector(`${sel} [data-act="basket-add"]`).disabled === true);
       ok("...and says it is already importing, not that it failed", /Already importing/.test(document.querySelector(`${sel} .progress-note`).textContent), document.querySelector(`${sel} .progress-note`).textContent);
       window.render();
-      ok("...through a re-render too", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
+      ok("...through a re-render too", document.querySelector(`${sel} [data-act="basket-add"]`).disabled === true);
       Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: real });
       CANNED.ingest_importing = savedRunning;
       groups = savedGroups;
@@ -11530,7 +11641,7 @@
         groups = [g];
         window.render();
         replyWith(reply);
-        part(key, '[data-act="import"]').click();
+        await smokeImport(key);
         await wait(30);
         return g;
       };
@@ -11638,7 +11749,7 @@
       window.render();
       let release;
       replyWith(new Promise((r) => (release = r)));
-      part(K8, '[data-act="import"]').click();
+      await smokeImport(K8);
       await wait(10);
       scanGives(g8, rec({ verified: true }));
       emitVerified(K8, {});

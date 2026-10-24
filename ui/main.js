@@ -951,10 +951,12 @@ function render() {
   noteThumbVersions(groups.flatMap((g) => g.shots || []));
   if (!groups.length) {
     $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + `<div class="empty">No photos on this card.</div>`;
+    renderBasket();
     return;
   }
   $("groups").innerHTML = skippedNoticeHtml(cardSkipped) + groups.map(groupHtml).join("");
   groups.forEach(wireGroup);
+  renderBasket();
 }
 
 /// An import of `g` broke off: it never finished (no finish time: the app
@@ -1029,9 +1031,6 @@ function groupHtml(g) {
         }</button>`
       : "";
 
-  const mergeBox = `<label style="display:flex;gap:6px;align-items:center;color:var(--dim)">
-      <input type="checkbox" data-act="select" ${selected.has(g.key) ? "checked" : ""}> merge</label>`;
-
   let actions;
   if (importUnfinished(g)) {
     // The import broke off (closed, crashed, a copy failed): the folder may
@@ -1041,7 +1040,7 @@ function groupHtml(g) {
       <div class="import-unfinished" style="flex-basis:100%;color:var(--bad)">This import didn't finish. Some photos may be missing or incomplete in the folder.</div>
       <button class="btn primary" data-act="finish">Finish import</button>
       <button class="btn" data-act="open">Open collection</button>
-      ${more} ${mergeBox}
+      ${more}
       <span class="dest">${esc(imported.destination)}</span>`;
   } else if (imported) {
     // Finished and complete but not verified, and no verify running: it never
@@ -1066,12 +1065,19 @@ function groupHtml(g) {
       }
       <button class="btn" data-act="copy">Make another copy</button>
       <button class="btn danger" data-act="delete">Delete from card</button>
-      ${more} ${mergeBox}
+      ${more}
       <span class="dest">${esc(imported.destination)}</span>`;
   } else {
+    // "Add to Import" collects the event into the import-action-view's basket (ui/import_basket.js, #794); the Import itself is
+    // started from the panel, once, for everything collected.
+    const inBasket = basketState().keys.includes(g.key);
     actions = `
-      <button class="btn primary" data-act="import">Import ${others ? plural(g.count, "file") : plural(g.count, "photo")}</button>
-      ${more} ${mergeBox}
+      ${
+        inBasket
+          ? `<button class="btn" data-act="basket-remove" title="Take this event out of the import">In the import · remove</button>`
+          : `<button class="btn primary" data-act="basket-add" title="Collect this event, with the others you add, into one import">Add to Import</button>`
+      }
+      ${more}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
   }
@@ -1116,15 +1122,10 @@ function wireGroup(g) {
       render();
     };
 
-  const sel = act("select");
-  if (sel)
-    sel.onchange = () => {
-      sel.checked ? selected.add(g.key) : selected.delete(g.key);
-      updateMergeBar();
-    };
-
-  const imp = act("import");
-  if (imp) imp.onclick = () => runImport(g, root, false);
+  const add = act("basket-add");
+  if (add) add.onclick = () => basketAdd(g.key);
+  const out = act("basket-remove");
+  if (out) out.onclick = () => basketRemove(g.key);
   const fin = act("finish");
   if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
   const more = act("more");
@@ -1250,6 +1251,7 @@ function beginRename(g, root) {
       try {
         await Bus.request("ingest.name.set", { key: g.key, name: input.value });
         g.name = input.value.trim() || null;
+        basketNameFromEvent(g.key, input.value); // the import's name follows its first event (ui/import_basket.js)
       } catch (e) {
         alert(`Could not rename this event: ${e}`);
       }
@@ -1263,43 +1265,7 @@ function beginRename(g, root) {
   input.onblur = () => commit(true);
 }
 
-// ------------------------------------------------------------------ merge
-
-function updateMergeBar() {
-  let bar = $("merge-bar");
-  if (selected.size < 2) {
-    if (bar) bar.remove();
-    return;
-  }
-  if (!bar) {
-    bar = document.createElement("div");
-    bar.id = "merge-bar";
-    document.body.appendChild(bar);
-  }
-  bar.innerHTML = `<span>${selected.size} events selected</span>
-    <button class="btn" id="do-merge">Merge into one</button>
-    <button class="link" id="clear-merge">Cancel</button>`;
-  $("do-merge").onclick = async () => {
-    try {
-      groups = await invoke("ingest_merge", {
-        root: device.root,
-        volumeId: device.volume_id,
-        keys: [...selected],
-      });
-    } catch (e) {
-      alert(`Could not merge these events: ${e}`);
-      return;
-    }
-    selected.clear();
-    updateMergeBar();
-    render();
-  };
-  $("clear-merge").onclick = () => {
-    selected.clear();
-    updateMergeBar();
-    render();
-  };
-}
+// (the old merge bar is gone: an event is added to the import-action-view instead, ui/import_basket.js, #794)
 
 // ------------------------------------------------------------------ import
 

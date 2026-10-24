@@ -55,7 +55,9 @@
         merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
         preview: { status: "idle", task: null, image: null } },
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
-      import: { device: null, expanded: [], selected: [] }, // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge
+      // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge, and the import-action-view's
+      // basket (#794): the events added, in order (their keys), the import's name when the user typed one (`edited`), the steps open
+      import: { device: null, expanded: [], selected: [], basket: { keys: [], name: "", edited: false, open: ["contents", "confirm"] } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
@@ -391,6 +393,26 @@
   });
   def("import.device.set", (v, d, { volumeId }) => same(with_(v, { import: with_(v.import, { device: volumeId || null }) }), d));
   def("import.expanded.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { expanded: sameList(v.import.expanded, keys) ? v.import.expanded : keys.slice() }) }), d));
+  // The import-action-view's basket (#794).
+  const emptyBasket = { keys: [], name: "", edited: false, open: ["contents", "confirm"] };
+  const bsk = (v, patch) => with_(v, { import: with_(v.import, { basket: with_(v.import.basket, patch) }) });
+  def("import.basket.add", (v, d, { key }) => same(v.import.basket.keys.includes(key) ? v : bsk(v, { keys: v.import.basket.keys.concat([key]) }), d));
+  def("import.basket.remove", (v, d, { key }) => {
+    const b = v.import.basket;
+    if (!b.keys.includes(key)) return same(v, d);
+    const keys = b.keys.filter((k) => k !== key);
+    return same(keys.length ? bsk(v, { keys }) : with_(v, { import: with_(v.import, { basket: emptyBasket }) }), d);
+  });
+  def("import.basket.clear", (v, d) => same(v.import.basket.keys.length || v.import.basket.edited ? with_(v, { import: with_(v.import, { basket: emptyBasket }) }) : v, d));
+  def("import.basket.name.set", (v, d, { name }) => {
+    const b = v.import.basket;
+    const edited = !!name;
+    return same(b.name === (name || "") && b.edited === edited ? v : bsk(v, { name: name || "", edited }), d);
+  });
+  def("import.basket.step.toggle", (v, d, { id }) => {
+    const open = v.import.basket.open;
+    return same(bsk(v, { open: open.includes(id) ? open.filter((x) => x !== id) : open.concat([id]) }), d);
+  });
   def("import.selected.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { selected: sameList(v.import.selected, keys) ? v.import.selected : keys.slice() }) }), d));
   def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));
   def("settings.section.set", (v, d, { section }) => same(with_(v, { settings: with_(v.settings, { section }) }), d));

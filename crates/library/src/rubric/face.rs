@@ -491,7 +491,7 @@ mod tests {
     }
 
     fn eyes(blink: [f32; 2], mesh_face: f32) -> Option<Eyes> {
-        Some(Eyes { mesh_face, blink, look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None })
+        Some(Eyes { mesh_face, blink, look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None, eye_sharp: None })
     }
 
     #[test]
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn lowered_lids_are_called_by_the_burst_then_the_head_tilt() {
         let mut f = face();
-        f.eyes = Some(Eyes { mesh_face: 1.0, blink: [0.8, 0.8], look_down: [0.9; 2], aspect: [0.05; 2], pitch: Some(0.0), expression: None, gaze: None });
+        f.eyes = Some(Eyes { mesh_face: 1.0, blink: [0.8, 0.8], look_down: [0.9; 2], aspect: [0.05; 2], pitch: Some(0.0), expression: None, gaze: None, eye_sharp: None });
         let closed = eyes_call(&f, Burst::Alone).unwrap();
         assert!(matches!(closed, EyesCall::Closed(s) if s == Score::MIN), "{closed:?}");
         assert_eq!(eyes_call(&f, Burst::Held), Some(EyesCall::Held));

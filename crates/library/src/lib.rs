@@ -2103,7 +2103,7 @@ mod rank_tests {
     }
 
     fn eyes(blink: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None, eye_sharp: None })
     }
 
     /// The burst JW described: frame A has the sharper background, frame B the
@@ -2159,7 +2159,7 @@ mod rank_tests {
     }
 
     fn eyes_pitched(blink: f32, pitch: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch), expression: None, gaze: None })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch), expression: None, gaze: None, eye_sharp: None })
     }
 
     /// In a stack, lowered lids held across the burst are a pose (no cost);
