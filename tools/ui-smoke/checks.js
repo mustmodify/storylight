@@ -3636,7 +3636,7 @@
       ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("u").checked);
       box("u").checked = false;
       box("u").dispatchEvent(new Event("change", { bubbles: true }));
-      ok("two boxes off leaves Pick only, and the last box cannot be cleared", flagFilter === "picks" && box("p").disabled, `${flagFilter} ${box("p").disabled}`);
+      ok("two boxes off leaves Picked only, and no box is disabled", flagFilter === "picks" && !box("p").disabled, `${flagFilter} ${box("p").disabled}`);
       press("Escape");
 
       // Sort: one radio per order, and choosing one does not touch the filter.
@@ -4316,17 +4316,17 @@
       ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
       ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "keep");
       ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
-      ok("alone or all clears", letters("") === "pur" && letters("all") === "pur" && filterForLetters("pur") === "all");
-      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /pick, unflagged, reject/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      ok("all clears; none, or /show alone, shows nothing", letters("all") === "pur" && filterForLetters("pur") === "all" && letters("none") === "" && letters("") === "" && filterForLetters("") === "");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /picked, unflagged, rejected, all, none/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
-      ok("the Filter card checks the flags shown, and keeps the last one checked", /data-flag="r" checked disabled/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("ur")));
+      ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/checked/.test(filterCardHtml("")));
       r.open("show picked unflagged");
       r.key("Enter");
       ok("/show picked unflagged is the Hide rejects preset", flagFilter === "keep", flagFilter);
       ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
-      ok("the Filter card reads Pick, Unflagged and Rejected, with no Normal", /Pick/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
+      ok("the Filter card reads Picked, Unflagged and Rejected, with no Normal", /Picked/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
       flagMap["e:/x/_t1a5812.cr3"] = 1;
       ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("u", "E:/x/_T1A5813.CR3") && !framePassesFilter("u", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
@@ -4335,7 +4335,10 @@
       ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
       r.open("show");
       r.key("Enter");
-      ok("/show alone clears it", flagFilter === "all", flagFilter);
+      ok("/show alone shows nothing (#781)", flagFilter === "", JSON.stringify(flagFilter));
+      r.open("show all");
+      r.key("Enter");
+      ok("/show all shows everything again", flagFilter === "all", flagFilter);
     } finally { r.done(); }
   });
 
@@ -13907,6 +13910,66 @@
       }
     } catch (e) {
       results.push({ name: "library root and a late partial (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #781: the Filter card: counts per flag, Picked/Unflagged/Rejected, no locked last box, none checked shows nothing, P/U/X toggle the rows ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, filter: flagFilter, flags: { ...flagMap } };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: names.length > 1, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/fc/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/fc", name: "fc", count: 6, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("fc1", ["a", "b", "c"]), mk("fc2", ["d", "e"]), mk("fc3", ["f"])];
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        flagMap["e:/fc/a.cr3"] = 1; flagMap["e:/fc/b.cr3"] = 1; flagMap["e:/fc/d.cr3"] = -1; flagMap["e:/fc/e.cr3"] = -1; flagMap["e:/fc/f.cr3"] = -1;
+        flagFilter = "all";
+        renderCollection();
+        const box = (c) => document.querySelector(`#card-filter input[data-flag="${c}"]`);
+        const count = (c) => document.querySelector(`#card-filter .hcount[data-count="${c}"]`).textContent;
+        const shownText = () => document.querySelector(".collection-head .event-meta span:nth-child(2)")?.textContent;
+        const cardText = () => document.getElementById("card-filter").textContent.replace(/\s+/g, " ");
+        ok("the card's words are Picked, Unflagged and Rejected (#781)", /Picked/.test(cardText()) && /Unflagged/.test(cardText()) && /Rejected/.test(cardText()) && !/\bPick\b/.test(cardText()), cardText());
+        ok("each row shows its flag's count for the whole collection (#781)", count("p") === "2" && count("u") === "1" && count("r") === "3", `${count("p")} ${count("u")} ${count("r")}`);
+        // open the card, then use the keys
+        document.getElementById("menu-filter").click();
+        ok("(the check is set up: the Filter card is open)", !document.getElementById("card-filter").hidden);
+        const key = (k) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+        key("x");
+        ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("u").checked && flagFilter === "keep", `${flagFilter}`);
+        key("p"); key("u");
+        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
+        ok("...and the grid says why it is empty", body.classList.contains("no-flags") && body.classList.contains("all-filtered") && !body.querySelector(".grouping"));
+        // Unflagged only -> Rejected only, both orders
+        box("u").click();
+        ok("(none, then Unflagged)", flagFilter === "u");
+        box("u").click(); box("r").click();
+        ok("uncheck then check: Unflagged-only to Rejected-only works (#781)", flagFilter === "r", flagFilter);
+        box("u").click(); box("r").click();
+        ok("(Unflagged-only again)", flagFilter === "u");
+        box("r").click(); box("u").click();
+        ok("check then uncheck: Unflagged-only to Rejected-only works (#781)", flagFilter === "r", flagFilter);
+        // counts follow a flag change
+        const before = count("p");
+        flagMap["e:/fc/c.cr3"] = 1;
+        applyFlagFilter();
+        ok("a flag change updates the counts without a rebuild (#781)", count("p") === String(Number(before) + 1) && count("u") === "0", `${count("p")} ${count("u")}`);
+        flagFilter = "all";
+        // the keys do nothing to the filter with the card closed
+        closeHeaderMenus();
+        key("x");
+        ok("with the card closed X is not the card's key", flagFilter === "all", flagFilter);
+      } finally {
+        closeHeaderMenus();
+        flagFilter = saved.filter;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, saved.flags);
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "filter card (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- LIB-80: "Clear selection" in the drawer's frame menu clears the selection in place: the drawer stays and the grid is not rebuilt ---
