@@ -93,9 +93,10 @@ cheap; a bare decision can only be overturned by authority.
 JW (and photographers generally) use these interchangeably. The code
 standardizes on the **bold** one — match it in code, tests, and MCP tools.
 
-- **stack** — also *stack*. A run of visually similar frames inside a collection.
-  (Legacy note: the code and some catalog scopes still carry the older word
-  *grouping* for compatibility — read it as "stack".)
+- **stack** — also *pile* (the older word; JW settled on "stack", and P is Pick: @docs/naming.md). A run of visually
+  similar frames inside a collection. (Legacy note: some code identifiers, catalog scopes and the frozen docs in `docs/old`
+  still carry the older words *pile* and *grouping* — read both as "stack".)
+- **frame** — one photo as a stack holds it. The MCP tools say *frame* and *stack*; the file itself is an *image*.
 - **entry** — an element's place in the catalog tree (schema v14): its parent
   (a collection or a stack) and its *position* there. A photo is *in a stack*,
   *loose* (placed directly in the collection), or has *no entry* (grouping
