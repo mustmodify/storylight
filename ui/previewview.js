@@ -491,7 +491,7 @@ function previewViewPaintFlag() {
   if (!previewView) return;
   const root = document.getElementById("preview-view");
   if (!root) return;
-  // The flag control says it in words (#731); the photo's outline (green for a pick and the trophy, red for a reject,
+  // The flag control says it in words (#731); the photo's outline (green for a pick, red for a reject,
   // none unflagged) and the trophy after the name follow the flag and the stack's winner (#719). No glow here (that is
   // full-view's).
   const word = flagWord(previewView.path);
