@@ -20,6 +20,7 @@ use storylight_ingest as ing;
 
 pub mod backup;
 mod search;
+pub mod privacy;
 mod sync;
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
