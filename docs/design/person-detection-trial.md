@@ -156,7 +156,7 @@ like a real pass over a collection), median of 55 frames:
 | RT-DETR 640 | 160 | 137 | 188 | 182 |
 | YOLO11n 640 | 88 (partly on CPU, below) | 25 | 116 | 54 |
 
-**Back-to-back** (30 runs in a row on one frame, so the GPU stays clocked
+**Back-to-back** (30 rounds of all the detectors on one frame, interleaved, so the GPU stays clocked
 up), median:
 
 | Detector | DirectML run | CPU run |

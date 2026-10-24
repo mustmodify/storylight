@@ -197,7 +197,8 @@ detectors.
 ## Winner + ordering behavior
 
 - **Trophy** on `rank_score` #1 within a stack (corner badge, like the quality
-  badge). Ties broken by sharpness, then filename (stable).
+  badge). Ties are broken by capture order (the order the frames are in: `winner::decide`, crates/library/src/winner.rs); a frame
+  with no measurement sorts last, and a rejected frame is never the winner.
 - **Default order** = `rank_score` desc, applied at display time in the drawer
   (and, if cheap, the stack's cover becomes the winner — a nice "the stack shows
   its best frame" touch).
