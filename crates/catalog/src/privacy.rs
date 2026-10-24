@@ -15,7 +15,7 @@ use anyhow::{bail, Result};
 use rusqlite::params;
 use storylight_ingest::pathkey;
 
-use crate::Catalog;
+use crate::{Catalog, CatalogTx};
 
 /// What a collection's privacy is, own and inherited.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,12 +46,7 @@ struct Row {
 
 impl Catalog {
     fn privacy_rows(&self) -> Result<Vec<Row>> {
-        let conn = self.reader();
-        let mut st = conn.prepare("SELECT path, archived, sensitive, lock_hash FROM collections WHERE removed_at IS NULL ORDER BY id")?;
-        let rows = st
-            .query_map([], |r| Ok(Row { path: r.get(0)?, archived: r.get::<_, i64>(1)? != 0, sensitive: r.get::<_, i64>(2)? != 0, lock_hash: r.get(3)? }))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        rows_from(&self.reader())
     }
 
     /// The privacy of every collection, by canonical path (own flags and what they inherit).
@@ -68,15 +63,8 @@ impl Catalog {
     /// is not touched (clearing the own flag leaves the inherited one). A collection that is Sensitive through a folder above it cannot also
     /// be Archived; one that is Archived through a folder can be made Sensitive (the stricter), and Sensitive then wins.
     pub fn set_collection_privacy(&self, path: &str, archived: bool, sensitive: bool) -> Result<()> {
-        if archived && sensitive {
-            bail!("a collection is Archived or Sensitive, not both");
-        }
-        let key = pathkey::canon(path);
         let now = self.collection_privacy_all()?;
-        let Some(p) = now.get(&key) else { bail!("no collection at {path}") };
-        if archived && p.sensitive_from.is_some() {
-            bail!("{path} is Sensitive through {}; it cannot also be Archived", p.sensitive_from.as_deref().unwrap_or(""));
-        }
+        check_flags(path, archived, sensitive, now.get(&pathkey::canon(path)))?;
         self.writer().execute(
             "UPDATE collections SET archived=?2, sensitive=?3 WHERE path=?1 COLLATE NOCASE",
             params![pathkey::canon_keep_case(path), archived, sensitive],
@@ -108,6 +96,44 @@ impl Catalog {
             let ok = pathkey::canon(&o);
             rows.into_iter().find(|r| pathkey::canon(&r.path) == ok).and_then(|r| r.lock_hash.map(|h| (r.path, h)))
         }))
+    }
+}
+
+fn rows_from(conn: &rusqlite::Connection) -> Result<Vec<Row>> {
+    let mut st = conn.prepare("SELECT path, archived, sensitive, lock_hash FROM collections WHERE removed_at IS NULL ORDER BY id")?;
+    let rows = st
+        .query_map([], |r| Ok(Row { path: r.get(0)?, archived: r.get::<_, i64>(1)? != 0, sensitive: r.get::<_, i64>(2)? != 0, lock_hash: r.get(3)? }))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The rules for a collection's own Archived and Sensitive flags (`now` is its privacy before the change; `None`: no such collection).
+fn check_flags(path: &str, archived: bool, sensitive: bool, now: Option<&CollectionPrivacy>) -> Result<()> {
+    if archived && sensitive {
+        bail!("a collection is Archived or Sensitive, not both");
+    }
+    let Some(p) = now else { bail!("no collection at {path}") };
+    if archived && p.sensitive_from.is_some() {
+        bail!("{path} is Sensitive through {}; it cannot also be Archived", p.sensitive_from.as_deref().unwrap_or(""));
+    }
+    Ok(())
+}
+
+impl CatalogTx<'_> {
+    /// A collection's own Archived and Sensitive flags within this transaction; `None` when there is no such collection.
+    pub fn collection_own_flags(&self, path: &str) -> Result<Option<(bool, bool)>> {
+        Ok(resolve(&rows_from(&self.tx)?).remove(&pathkey::canon(path)).map(|p| (p.own_archived, p.own_sensitive)))
+    }
+
+    /// [`Catalog::set_collection_privacy`] within a transaction (the Op that makes the flags undoable).
+    pub fn set_collection_flags(&self, path: &str, archived: bool, sensitive: bool) -> Result<()> {
+        let now = resolve(&rows_from(&self.tx)?);
+        check_flags(path, archived, sensitive, now.get(&pathkey::canon(path)))?;
+        self.tx.execute(
+            "UPDATE collections SET archived=?2, sensitive=?3 WHERE path=?1 COLLATE NOCASE",
+            params![pathkey::canon_keep_case(path), archived, sensitive],
+        )?;
+        Ok(())
     }
 }
 

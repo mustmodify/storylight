@@ -1475,6 +1475,15 @@
     .hdr-undo h2 { margin: 0 0 8px; font-size: 15px; }
     .hdr-undo p { margin: 0 0 10px; color: var(--dim); font-size: 13px; }
     .hdr-undo .checkline { margin-bottom: 12px; font-size: 12px; }
+    .privacy-dialog [hidden] { display: none !important; }
+    .privacy-dialog .privacy-field { display: block; margin: 6px 0; font-size: 12px; color: var(--dim); }
+    .privacy-dialog .privacy-field input { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; }
+    .privacy-dialog .privacy-warning { font-size: 12px; }
+    .privacy-dialog .field-error { min-height: 1.2em; margin: 6px 0; font-size: 12px; }
+    .coll-card.locked img { opacity: .5; }
+    .lock-mark { font-size: 12px; }
+    .hrow-title { margin: 8px 0 3px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
+    .hrow-btn[aria-pressed="true"] { border-color: var(--accent, #c9a227); }
     .hdr-undo-buttons { display: flex; justify-content: flex-end; gap: 8px; }
     .hdr-views { display: flex; gap: 3px; padding: 3px; background: #1a1a1d; border-radius: 7px; margin: 12px 0 8px; }
     .hdr-view { flex: 1 1 0; border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 4px 8px; font: inherit; cursor: pointer; }
@@ -2013,6 +2022,20 @@
     </div>
   </section>
 
+  <!-- A collection's password (ui/privacy.js, askPassword #707): set it (twice), unlock, take it off. The fields are cleared when the command answers. -->
+  <dialog id="privacy-dialog" class="hdr-undo privacy-dialog">
+    <h2 id="privacy-title"></h2>
+    <p id="privacy-text"></p>
+    <p id="privacy-warning" class="privacy-warning" hidden></p>
+    <label class="privacy-field">Password <input type="password" id="privacy-password" autocomplete="off" spellcheck="false" /></label>
+    <label class="privacy-field" id="privacy-again-label" hidden>Password again <input type="password" id="privacy-password-again" autocomplete="off" spellcheck="false" /></label>
+    <p id="privacy-error" class="field-error" role="alert"></p>
+    <div class="row hdr-undo-buttons">
+      <button class="btn" id="privacy-cancel" type="button">Cancel</button>
+      <button class="primary" id="privacy-ok" type="button">OK</button>
+    </div>
+  </dialog>
+
   <!-- Undoing an HDR merge deletes its file (ui/hdr.js, hdrAskUndo): asked first -->
   <dialog id="hdr-undo-dialog" class="hdr-undo">
     <h2 id="hdr-undo-title"></h2>
@@ -2316,6 +2339,7 @@
   <script src="./nav.js"></script>
   <script src="./main.js"></script>
   <script src="./library.js"></script>
+  <script src="./privacy.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
   <script src="./scores.js"></script>

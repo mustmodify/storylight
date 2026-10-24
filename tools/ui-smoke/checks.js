@@ -3501,7 +3501,7 @@
       const n0 = calls();
       for (const k of ["flag", "rating", "hand", "time"]) setSortKey("collection", k);
       const made = window.__SL_CALLS.slice(n0).map((c) => c.cmd + ":" + (c.args && c.args.topic));
-      ok("switching sort keys sends nothing to the catalog and leaves the stored order alone", keys(groupings) === "d,c,b,a" && made.every((m) => /ui\.log\.add|set_window_title/.test(m)), `${keys(groupings)} ${made.join(" ")}`);
+      ok("switching sort keys sends nothing to the catalog and leaves the stored order alone", keys(groupings) === "d,c,b,a" && made.every((m) => /ui\.log\.add|set_window_title|collection_privacy_get/.test(m)), `${keys(groupings)} ${made.join(" ")}`); // (collection_privacy_get is a read: the Utilities card's privacy boxes, #707)
 
       sortKeys.collection = "flag";
       ok("flag: stacks with a pick first (shoot time inside), then unflagged, then all-rejected", keys(visibleStacks(groupings)) === "b,d,a,c", keys(visibleStacks(groupings)));
@@ -14068,6 +14068,98 @@
       } finally {
         settings = was;
         try { fillSettingsForm(); } catch (e) {}
+      }
+    }
+
+    // --- #707 S3b: the collection-set-views, the password box and the Utilities boxes ---
+    {
+      const savedList = CANNED.library_collections;
+      const savedPrivacy = CANNED.collection_privacy_get;
+      const savedSettings = settings;
+      const lbNow = $("library-body");
+      const saved707 = { html: lbNow.innerHTML, coll: openCollection, collections, scan: scanActive, screen: SL.getState().view.screen, kids: childCollections };
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const tile = (path, name, extra) => ({ path, name, count: 2, total_bytes: 10, start: "", end: "", present: true, cover: null, archived: false, sensitive: false, locked: false, unlocked_secs: null, ...extra });
+      try {
+        settings = { ...(settings || {}), allow_archiving: true, allow_sensitive: false, allow_locked: true };
+        CANNED.library_collections = [tile("E:/priv/open", "Open"), tile("E:/priv/secret", "Secret", { locked: true })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        window.__SL_CALLS.length = 0;
+        await renderLibraryRoot();
+        ok("the library root asks for the set it shows", window.__SL_CALLS.some((c) => c.cmd === "library_collections" && c.args && c.args.set === "library"), JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "library_collections")));
+        const sets = [...document.querySelectorAll("#library-body [data-collection-set]")].map((b) => b.dataset.collectionSet);
+        ok("Utilities > View Collections offers the Library and Archived, not Sensitive while that feature is off", sets.join() === "library,archived", sets.join());
+        ok("the root is named for the set", document.querySelector("#library-body .screen-name").textContent === "Library");
+        const lockedCard = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
+        ok("a locked collection shows a lock and no cover", lockedCard && lockedCard.classList.contains("locked") && !!lockedCard.querySelector(".lock-mark") && !lockedCard.querySelector("img[src]"));
+
+        // switching the set
+        window.__SL_CALLS.length = 0;
+        document.querySelector('#library-body [data-collection-set="archived"]').click();
+        await wait(30);
+        ok("choosing Archived stores the set, names the page and asks for it", SL.getState().view.library.set === "archived" && document.querySelector("#library-body .screen-name").textContent === "Archived" && window.__SL_CALLS.some((c) => c.cmd === "library_collections" && c.args && c.args.set === "archived"));
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        await renderLibraryRoot();
+
+        // the password box: a wrong password stays in the box and is cleared; the right one closes it
+        const dlg = $("privacy-dialog");
+        lockedCard.click();
+        await wait(20);
+        const cardNow = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
+        ok("opening a locked collection asks for its password first", dlg.open && /Unlock Secret/.test($("privacy-title").textContent) && $("privacy-password-again").hidden && !openCollection, String(dlg.open));
+        window.__SL_INVOKE_FAIL = { collection_unlock: "That password doesn't match" };
+        $("privacy-password").value = "wrong one";
+        $("privacy-ok").click();
+        await wait(20);
+        ok("a wrong password shows the one sentence, empties the field and keeps the box open", dlg.open && $("privacy-error").textContent === "That password doesn't match" && $("privacy-password").value === "", $("privacy-error").textContent);
+        window.__SL_INVOKE_FAIL = null;
+        window.__SL_CALLS.length = 0;
+        $("privacy-password").value = "right one";
+        $("privacy-ok").click();
+        await wait(60);
+        const unlockCall = window.__SL_CALLS.find((c) => c.cmd === "collection_unlock");
+        ok("the right one is sent to the unlock command (not the bus) and the box closes with its field empty", !dlg.open && unlockCall && unlockCall.args.password === "right one" && $("privacy-password").value === "" && !window.__SL_CALLS.some((c) => c.cmd === "bus_request" && JSON.stringify(c.args).includes("right one")));
+        // setting a lock asks twice
+        let sent = null;
+        const pending = askPassword({ title: "Lock this collection", text: "t", warning: PRIVACY_LOCK_WARNING, twice: true, okLabel: "Lock", submit: async (a, b) => { sent = [a, b]; } });
+        ok("setting a lock asks the password twice and shows the ruled warning", !$("privacy-password-again").hidden && $("privacy-warning").textContent === "Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk." && !/encrypt/i.test($("privacy-dialog").textContent));
+        $("privacy-password").value = "pw1";
+        $("privacy-password-again").value = "pw1";
+        $("privacy-ok").click();
+        ok("...and sends both", (await pending) === true && sent && sent[0] === "pw1" && sent[1] === "pw1");
+        const cancelled = askPassword({ title: "x", text: "y", submit: async () => {} });
+        $("privacy-cancel").click();
+        ok("cancel resolves false", (await cancelled) === false && !dlg.open);
+
+        // the Utilities boxes of an open collection
+        CANNED.collection_privacy_get = { archived: true, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: "E:/priv", sensitive_from: null, lock_owner: null, unlocked_secs: null };
+        // (the Utilities card of an open collection holds #privacy-rows; here a stand-in host, so no scan starts)
+        const host707 = document.createElement("div");
+        host707.id = "privacy-rows";
+        document.body.appendChild(host707);
+        openCollection = tile("E:/priv/open", "Open");
+        await loadPrivacyRows(openCollection);
+        const boxes = Object.fromEntries([...document.querySelectorAll("#privacy-rows input[data-privacy]")].map((i) => [i.dataset.privacy, i]));
+        ok("the Utilities card has a box for each feature that is on (Archived, Locked; Sensitive is off)", Object.keys(boxes).sort().join() === "archived,locked", Object.keys(boxes).join());
+        ok("a flag inherited from a folder above is ticked and disabled, saying where from", boxes.archived && boxes.archived.checked && boxes.archived.disabled && /from priv/.test($("privacy-rows").textContent) && !boxes.locked.checked);
+        CANNED.collection_privacy_get = { ...CANNED.collection_privacy_get, archived: false, archived_from: null };
+        await loadPrivacyRows(openCollection);
+        window.__SL_CALLS.length = 0;
+        const arch = document.querySelector('#privacy-rows input[data-privacy="archived"]');
+        arch.checked = true;
+        arch.onchange();
+        await wait(30);
+        ok("ticking Archived is the bus request collection.privacy.set", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "collection.privacy.set" && c.args.payload.path === "E:/priv/open" && c.args.payload.archived === true));
+      } finally {
+        window.__SL_INVOKE_FAIL = null;
+        CANNED.library_collections = savedList;
+        CANNED.collection_privacy_get = savedPrivacy;
+        settings = savedSettings;
+        if ($("privacy-dialog").open) $("privacy-dialog").close();
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        document.getElementById("privacy-rows")?.remove();
+        lbNow.innerHTML = saved707.html; openCollection = saved707.coll; collections = saved707.collections; scanActive = saved707.scan; childCollections = saved707.kids;
+        setScreen(saved707.screen);
       }
     }
 

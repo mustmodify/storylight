@@ -17,6 +17,7 @@
       screen: "home", // home | import | library | develop | analysis | hdr | settings | dev; "" when none is showing (a check can ask for that)
       library: {
         collection: null, // the open collection's uuid; null at the library root
+        set: "library", // the collection-set-view the library root lists: library | archived | sensitive (#707)
         level: 1, // 1 grid, 2 stack column + drawer, 3 + preview
         stack: null, // the open stack's key
         photo: null, // the cursor (focusFile today); the previewed photo at level 3
@@ -190,6 +191,7 @@
   });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
+  def("library.collectionSet.set", (v, d, { set }) => same(lib(v, { set: set === "archived" || set === "sensitive" ? set : "library" }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
   def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
