@@ -1241,12 +1241,20 @@ function onPhotoAdded(p) {
     updateGroupingMergeBar();
     paintGridFlags();
     applyFlagFilter();
-    const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-    if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+    paintStacksCount(container);
   }
   scheduleRegroup(p.collection);
 }
 if (window.Bus) window.Bus.on("photo.added", onPhotoAdded);
+
+/// The header's count of stacks, from the cards in `container` that are not going away (a card collapsed into another stays in the
+/// list until the next render, hidden and marked `__away`).
+function paintStacksCount(container) {
+  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+  if (!stacksEl) return;
+  const n = [...container.children].filter((c) => !c.__away).length;
+  stacksEl.textContent = plural(n, "stack");
+}
 
 /// Group what has landed: once ARRIVE_FIRST_PASS_AT photos are in, then at most
 /// one pass per ARRIVE_REGROUP_EVERY_MS, and one when the import has ended.
@@ -2479,8 +2487,7 @@ function applyPartialLive(next0) {
   paintQualityBadges();
   paintGridFlags();
   applyFlagFilter();
-  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-  if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+  paintStacksCount(container);
   paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
@@ -2735,7 +2742,7 @@ function renderCollection(keepLoupe = false) {
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
-        <span>${shown.length} stacks</span>
+        <span>${plural(shown.length, "stack")}</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       ${scanActive ? `
@@ -6000,7 +6007,7 @@ function updateGroupingMergeBar() {
     document.body.appendChild(bar);
   }
   bar.innerHTML =
-    `<span>${selectedGroupings.size} stacks selected</span>` +
+    `<span>${plural(selectedGroupings.size, "stack")} selected</span>` +
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {

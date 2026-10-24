@@ -13700,6 +13700,27 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-105: the header's stack count leaves out cards that are going away, and says "1 stack" ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = body.innerHTML;
+      try {
+        body.innerHTML = '<div class="collection-head"><div class="event-meta"><span>a</span><span>b</span><span>c</span></div></div><div class="groupings"><div class="grouping"></div><div class="grouping"></div><div class="grouping"></div></div>';
+        const container = body.querySelector(".groupings");
+        container.children[2].__away = true; // collapsed into another stack: still in the list, no longer a card
+        paintStacksCount(container);
+        const span = body.querySelector(".event-meta span:nth-child(3)");
+        ok("the header counts the cards that are not going away (LIB-105)", span.textContent === "2 stacks", span.textContent);
+        container.children[1].__away = true;
+        paintStacksCount(container);
+        ok("...and says '1 stack' for one", span.textContent === "1 stack", span.textContent);
+      } finally {
+        body.innerHTML = saved;
+      }
+    } catch (e) {
+      results.push({ name: "stack count (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-116: a refused Dissolve or grid-menu Merge is said, not left as an unhandled rejection ---
     try {
       const body = document.getElementById("library-body");
