@@ -321,7 +321,7 @@ the DNG spec does.
 ## The default look (display encode)
 
 A raw has no look of its own, and shown through a plain gamma it reads duller
-and darker than Lightroom shows it (JW, 2026-08-23; @TODO.md #167). So the last
+and darker than Lightroom shows it (JW, 2026-08-23; todo #167). So the last
 step of the display and histogram shaders, `display_encode` in
 @crates/pipeline/src/shaders/pipeline_common.wgsl, applies **Lightroom's default
 rendering, measured**: a curve from scene-linear to display-linear luminance
@@ -544,7 +544,7 @@ restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
   #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
   and the overlay fork #142 is settled: overlays draw in the wgpu layer, pointer
   input is forwarded from `viewport_wndproc`. Still missing: perspective (#145),
-  masks and HDR merge (@docs/SPEC.md §6–8, @TODO.md #145–#152, design in
+  masks and HDR merge (@docs/SPEC.md §6–8, todo #145–#152, design in
   @docs/design/masking.md). No geometry-parameter hash exists yet;
   @docs/design/masking.md recommendation 6 wants one before AI-mask embeddings
   are cached.
