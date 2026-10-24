@@ -26,6 +26,7 @@ pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
     Some(s.persons.iter().map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).collect())
 }
 pub mod subjects;
+pub mod expression;
 pub mod ai_mask;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
@@ -2077,7 +2078,7 @@ mod rank_tests {
     }
 
     fn eyes(blink: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None })
     }
 
     /// The burst JW described: frame A has the sharper background, frame B the
@@ -2116,7 +2117,7 @@ mod rank_tests {
     }
 
     fn eyes_pitched(blink: f32, pitch: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch) })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch), expression: None, gaze: None })
     }
 
     /// In a stack, lowered lids held across the burst are a pose (no cost);

@@ -44,6 +44,14 @@ pub mod blendshape {
     pub const EYE_BLINK_RIGHT: usize = 10;
     pub const EYE_LOOK_DOWN_LEFT: usize = 11;
     pub const EYE_LOOK_DOWN_RIGHT: usize = 12;
+    pub const BROW_INNER_UP: usize = 3;
+    pub const BROW_OUTER_UP_LEFT: usize = 4;
+    pub const BROW_OUTER_UP_RIGHT: usize = 5;
+    pub const EYE_SQUINT_LEFT: usize = 19;
+    pub const EYE_SQUINT_RIGHT: usize = 20;
+    pub const JAW_OPEN: usize = 25;
+    pub const MOUTH_SMILE_LEFT: usize = 44;
+    pub const MOUTH_SMILE_RIGHT: usize = 45;
     pub const COUNT: usize = 52;
 }
 
@@ -59,6 +67,13 @@ pub struct EyePoints {
 pub const EYE_VIEWER_LEFT: EyePoints = EyePoints { corners: (33, 133), upper: [160, 159, 158], lower: [144, 145, 153] };
 /// The eye on the right of a level crop (the subject's left eye).
 pub const EYE_VIEWER_RIGHT: EyePoints = EyePoints { corners: (362, 263), upper: [385, 386, 387], lower: [380, 374, 373] };
+
+/// The iris centres: 468 in the viewer's left eye, 473 in the viewer's right (the eye whose corners are
+/// [`EYE_VIEWER_LEFT`] and [`EYE_VIEWER_RIGHT`]).
+pub const IRIS_VIEWER_LEFT: usize = 468;
+pub const IRIS_VIEWER_RIGHT: usize = 473;
+/// The cheek edges (viewer's left, viewer's right) the head's turn is read from.
+const CHEEKS: (usize, usize) = (234, 454);
 
 /// One face's mesh.
 #[derive(Debug, Clone)]
@@ -90,6 +105,33 @@ impl Mesh {
     pub fn pitch_deg(&self) -> f32 {
         let (top, chin) = (self.points[10], self.points[152]);
         (chin[2] - top[2]).atan2(chin[1] - top[1]).to_degrees()
+    }
+
+    /// Head yaw against the camera, degrees, from the mesh's relative depth like [`Mesh::pitch_deg`]: positive when
+    /// the viewer's right cheek is further from the camera than the left (the face turned towards the viewer's right),
+    /// negative when turned left, 0 for a face square on. Rough: the depth is the mesh's guess.
+    pub fn yaw_deg(&self) -> f32 {
+        let (l, r) = (self.points[CHEEKS.0], self.points[CHEEKS.1]);
+        (r[2] - l[2]).atan2(r[0] - l[0]).to_degrees()
+    }
+
+    /// Where each iris sits in its eye, viewer's left eye first, as (across, down): across is the iris centre's
+    /// distance from the middle of the two corners over the eye's width (positive towards the viewer's right, about
+    /// 0 for an eye looking straight ahead, +-0.2 for an eye turned far to a side); down is the iris centre's height
+    /// below the middle of the lid points over the same width (positive down). The crop is level, so no turning is
+    /// needed.
+    pub fn iris_offsets(&self) -> [(f32, f32); 2] {
+        let one = |e: &EyePoints, iris: usize| {
+            // Both eyes' corners run from the viewer's left to the viewer's right (33 to 133, 362 to 263).
+            let (a, b) = (self.points[e.corners.0], self.points[e.corners.1]);
+            let width = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-6);
+            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let lids = e.upper.iter().chain(&e.lower).map(|i| self.points[*i][1]).sum::<f32>() / 6.0;
+            let c = self.points[iris];
+            let dir = [(b[0] - a[0]) / width, (b[1] - a[1]) / width];
+            (((c[0] - mid[0]) * dir[0] + (c[1] - mid[1]) * dir[1]) / width, (c[1] - lids) / width)
+        };
+        [one(&EYE_VIEWER_LEFT, IRIS_VIEWER_LEFT), one(&EYE_VIEWER_RIGHT, IRIS_VIEWER_RIGHT)]
     }
 }
 
@@ -307,6 +349,44 @@ mod tests {
         }
         let m = Mesh { points, face: 1.0 };
         assert!((m.aspect(e) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn yaw_is_positive_when_the_viewers_right_cheek_is_further_away() {
+        let mut points = vec![[0.0f32; 3]; 478];
+        points[234] = [60.0, 128.0, 0.0];
+        points[454] = [200.0, 128.0, 0.0];
+        assert!(Mesh { points: points.clone(), face: 1.0 }.yaw_deg().abs() < 1e-4, "square on");
+        points[454][2] = 140.0;
+        assert!((Mesh { points: points.clone(), face: 1.0 }.yaw_deg() - 45.0).abs() < 1e-3);
+        points[454][2] = -140.0;
+        assert!((Mesh { points, face: 1.0 }.yaw_deg() + 45.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_iris_offset_is_across_the_eye_and_down_from_the_lids() {
+        let mut points = vec![[0.0f32; 3]; 478];
+        for (e, iris, x0) in [(&EYE_VIEWER_LEFT, IRIS_VIEWER_LEFT, 40.0f32), (&EYE_VIEWER_RIGHT, IRIS_VIEWER_RIGHT, 160.0)] {
+            points[e.corners.0] = [x0, 100.0, 0.0];
+            points[e.corners.1] = [x0 + 40.0, 100.0, 0.0];
+            for (u, l) in e.upper.iter().zip(&e.lower) {
+                points[*u] = [x0 + 20.0, 94.0, 0.0];
+                points[*l] = [x0 + 20.0, 106.0, 0.0];
+            }
+            points[iris] = [x0 + 20.0, 100.0, 0.0];
+        }
+        let m = Mesh { points: points.clone(), face: 1.0 };
+        for (across, down) in m.iris_offsets() {
+            assert!(across.abs() < 1e-6 && down.abs() < 1e-6, "centred iris: ({across}, {down})");
+        }
+        // Both irises 8 px to the viewer's right and 4 px down in a 40 px wide eye.
+        for iris in [IRIS_VIEWER_LEFT, IRIS_VIEWER_RIGHT] {
+            points[iris][0] += 8.0;
+            points[iris][1] += 4.0;
+        }
+        for (across, down) in (Mesh { points, face: 1.0 }).iris_offsets() {
+            assert!((across - 0.2).abs() < 1e-5 && (down - 0.1).abs() < 1e-5, "({across}, {down})");
+        }
     }
 
     #[test]
