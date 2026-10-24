@@ -13723,6 +13723,14 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the startup line says only what the app is doing (DOC-28): the splash cycles on a timer, so every line it can show must be true while the Home data is still being read ---
+    {
+      const src = [...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "loading.js");
+      const list = src && (src.textContent.match(/const STATUS = \[([^\]]*)\]/) || [])[1];
+      ok("the splash's timed status lines are found", !!list, String(list));
+      ok("...none says 'Warming thumbnails' (nothing warms them at startup) or 'Ready' (only finish() says that)", !!list && !/Warming thumbnails|Ready/.test(list), String(list));
+    }
+
     // --- SHL-63: prettyDate degrades to "" on a missing capture time, like dayPart and timePart, instead of throwing ---
     {
       let threw = null, empty, full, noTime;

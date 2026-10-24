@@ -201,7 +201,9 @@
   }
 
   // ---- lifecycle -------------------------------------------------------
-  const STATUS = ["Preparing your library", "Reading catalog", "Warming thumbnails", "Ready"];
+  // The timer cycles these whatever the app is doing, so each must be true while it waits: it opens the window and then reads the catalog's
+  // Home data (home_data), and nothing else (no thumbnail is warmed). "Ready" is not here: only finish() says that, when Home has drawn.
+  const STATUS = ["Preparing your library", "Reading the catalog"];
   let statusI = 0, statusTimer = 0;
   function cycleStatus() { if (statusEl && statusI < STATUS.length - 1) { statusEl.textContent = STATUS[++statusI]; } }
 
