@@ -250,6 +250,35 @@ fn old_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(path), mtime, len)))
 }
 
+/// `m` as the bytes a record file holds. A float that is not finite is written by serde_json as `null`, which no `f32` reads back, so one NaN
+/// anywhere in a field made the whole record unreadable and the frame was decoded again on every pass (QLT-78). A measurement that would not
+/// read back is left out here (the next pass that wants it measures it again) and the rest of the record is kept.
+fn encode(m: &Measured) -> Option<Vec<u8>> {
+    fn reads_back<T: Serialize + serde::de::DeserializeOwned>(x: &Option<T>) -> bool {
+        x.as_ref().map_or(true, |v| serde_json::to_vec(v).ok().and_then(|b| serde_json::from_slice::<T>(&b).ok()).is_some())
+    }
+    let mut m = m.clone();
+    if !reads_back(&m.sharp) {
+        m.sharp = None;
+    }
+    if !reads_back(&m.stats) {
+        m.stats = None;
+    }
+    if !reads_back(&m.tone) {
+        m.tone = None;
+    }
+    if !reads_back(&m.blown) {
+        m.blown = None;
+    }
+    if !reads_back(&m.subjects) {
+        m.subjects = None;
+    }
+    if !reads_back(&m.raw_blown) {
+        m.raw_blown = None;
+    }
+    serde_json::to_vec(&m).ok()
+}
+
 fn read_record(file: &Path) -> Option<Measured> {
     serde_json::from_slice::<Measured>(&fs::read(file).ok()?).ok().filter(|r| r.v == ANALYSIS_VERSION)
 }
@@ -323,7 +352,7 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     let mut m = stored(path).unwrap_or_default();
     m.subjects = Some(s);
     let _ = fs::create_dir_all(cache_dir());
-    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    let Some(bytes) = encode(&m) else { return false };
     storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
 }
 
@@ -343,7 +372,7 @@ pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>)
     }
     m.raw_blown = raw;
     let _ = fs::create_dir_all(cache_dir());
-    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    let Some(bytes) = encode(&m) else { return false };
     storylight_ingest::write_atomic(&file, &bytes).is_ok()
 }
 
@@ -474,7 +503,7 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
 
     if m != before || moved {
         let _ = fs::create_dir_all(cache_dir());
-        if let Ok(bytes) = serde_json::to_vec(&m) {
+        if let Some(bytes) = encode(&m) {
             let _ = storylight_ingest::write_atomic(file, &bytes);
         }
     }
@@ -483,6 +512,21 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// QLT-78: a measurement with a non-finite number in it is left out of the stored record; the record still reads back, with the rest.
+    #[test]
+    fn a_non_finite_number_costs_its_measurement_not_the_whole_record() {
+        let m = Measured { tone: Some((f32::NAN, 0.5, 0.5)), undecodable: false, ..Measured::default() };
+        // as it was written before: unreadable
+        assert!(serde_json::from_slice::<Measured>(&serde_json::to_vec(&m).unwrap()).is_err(), "the premise: a NaN does not read back");
+        let kept = Measured { raw_blown: Some(crate::rawcheck::RawBlown::Unavailable), ..m.clone() };
+        let back: Measured = serde_json::from_slice(&super::encode(&kept).unwrap()).unwrap();
+        assert!(back.tone.is_none(), "the bad measurement is dropped");
+        assert_eq!(back.raw_blown, Some(crate::rawcheck::RawBlown::Unavailable), "the rest of the record is kept");
+        // a record with nothing wrong is written as it is
+        let fine = Measured { tone: Some((0.1, 0.2, 0.3)), ..Measured::default() };
+        assert_eq!(super::encode(&fine).unwrap(), serde_json::to_vec(&fine).unwrap());
+    }
+
     use super::*;
 
     /// Every frame `measure` decoded, by canonical path.
