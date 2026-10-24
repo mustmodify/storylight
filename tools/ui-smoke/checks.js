@@ -13700,6 +13700,37 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-80: "Clear selection" in the drawer's frame menu clears the selection in place: the drawer stays and the grid is not rebuilt ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/cs/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/cs", name: "cs", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("cs1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const card = body.querySelector(".grouping");
+        frameSelection = new Set(["a.cr3", "b.cr3"]);
+        paintFrameSelection(document.querySelector(".stack-loupe .frame-panel"));
+        ok("(the check is set up: two frames show as selected)", document.querySelectorAll(".stack-loupe figure.selected").length === 2);
+        showFrameMenu(10, 10, openLoupeG);
+        document.querySelector('#frame-menu [data-mact="clear"]').click();
+        ok("Clear selection keeps the drawer open (LIB-80)", !!document.querySelector(".stack-loupe") && stackOpen());
+        ok("...clears the selection and the marks on the figures", frameSelection.size === 0 && document.querySelectorAll(".stack-loupe figure.selected").length === 0);
+        ok("...without rebuilding the grid", body.querySelector(".grouping") === card);
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        hideFrameMenu();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "clear selection in place (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-74: the compact header's resize listener is added once per bar and removed with it, not once per render ---
     try {
       const body = document.getElementById("library-body");

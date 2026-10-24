@@ -5338,7 +5338,10 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="clear"]').onclick = () => {
     hideFrameMenu();
     clearFrameSelection();
-    renderCollection();
+    // in place: the drawer stays and the grid is not rebuilt (LIB-80)
+    const panel = stackOpen() ? document.querySelector(".stack-loupe .frame-panel") : null;
+    if (panel) paintFrameSelection(panel);
+    else renderCollection();
   };
 }
 
