@@ -289,6 +289,10 @@ pub struct Eyes {
     pub eye_sharp: Option<[f64; 2]>,
 }
 
+/// Nanoseconds spent in [`eye_sharpness`] since the process began, for the timing probe (#788 F3).
+#[doc(hidden)]
+pub static EYE_SHARP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// An eye patch is brought to this many px across the eye before its sharpness is read.
 pub const EYE_PATCH_PX: u32 = 48;
 /// An eye narrower than this in the full-size preview, px, is too small to read a sharpness from.
@@ -315,6 +319,13 @@ impl CropGeom {
 
 /// Each eye's sharpness (see [`Eyes::eye_sharp`]) from `rgb`, the full-size stored preview the crop was cut from.
 pub fn eye_sharpness(rgb: &RgbImage, g: &CropGeom, mesh: &facemesh::Mesh) -> Option<[f64; 2]> {
+    let started = Instant::now();
+    let out = eye_sharpness_inner(rgb, g, mesh);
+    EYE_SHARP_NS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
+fn eye_sharpness_inner(rgb: &RgbImage, g: &CropGeom, mesh: &facemesh::Mesh) -> Option<[f64; 2]> {
     let one = |e: &facemesh::EyePoints| -> Option<f64> {
         let ((u, v), w_crop) = mesh.eye_centre_width(e);
         let (x, y) = g.to_image(u, v);
