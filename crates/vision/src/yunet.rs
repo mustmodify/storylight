@@ -32,13 +32,20 @@ pub struct Level<'a> {
 }
 
 /// Decode raw outputs for an input of `in_w` x `in_h` into detections in
-/// input pixels, keeping scores >= `score_threshold`, then NMS.
-pub fn decode(levels: &[Level<'_>], in_w: u32, in_h: u32, score_threshold: f32) -> Vec<Detection> {
+/// input pixels, keeping scores >= `score_threshold`, then NMS. An error when a level's outputs are
+/// shorter than its grid needs: the model is not the one this decodes (QLT-70), and slicing them would panic.
+pub fn decode(levels: &[Level<'_>], in_w: u32, in_h: u32, score_threshold: f32) -> Result<Vec<Detection>, String> {
     let mut dets = Vec::new();
     for l in levels {
         let s = l.stride as f32;
         let cols = (in_w / l.stride) as usize;
         let rows = (in_h / l.stride) as usize;
+        let cells = cols * rows;
+        for (what, have, want) in [("cls", l.cls.len(), cells), ("obj", l.obj.len(), cells), ("bbox", l.bbox.len(), cells * 4), ("kps", l.kps.len(), cells * 10)] {
+            if have < want {
+                return Err(format!("YuNet output {what} at stride {} has {have} values, a {cols}x{rows} grid needs {want}", l.stride));
+            }
+        }
         for r in 0..rows {
             for c in 0..cols {
                 let i = r * cols + c;
@@ -63,7 +70,7 @@ pub fn decode(levels: &[Level<'_>], in_w: u32, in_h: u32, score_threshold: f32) 
             }
         }
     }
-    nms(dets, NMS_IOU)
+    Ok(nms(dets, NMS_IOU))
 }
 
 pub struct YuNet {
@@ -195,7 +202,7 @@ impl YuNet {
         let t = Instant::now();
         let levels: Vec<Level<'_>> =
             raw.iter().map(|(s, cls, obj, bbox, kps)| Level { stride: *s, cls, obj, bbox, kps }).collect();
-        let dets = decode(&levels, cw, ch, score_threshold);
+        let dets = decode(&levels, cw, ch, score_threshold).map_err(anyhow::Error::msg)?;
         Ok((dets, Timing { pre_ms, run_ms, post_ms: ms_since(t) }))
     }
 }
@@ -204,7 +211,13 @@ fn map_detection(d: Detection, fit: &Fit, img: &RgbImage) -> Detection {
     Detection {
         bbox: fit.box_to_image(d.bbox).clamp(img.width() as f32, img.height() as f32),
         score: d.score,
-        landmarks: d.landmarks.map(|lm| lm.map(|(x, y)| fit.to_image(x, y))),
+        // clamped to the image as the box is, so a stored landmark fraction stays within 0..1 (QLT-69)
+        landmarks: d.landmarks.map(|lm| {
+            lm.map(|(x, y)| {
+                let (x, y) = fit.to_image(x, y);
+                (x.clamp(0.0, img.width() as f32), y.clamp(0.0, img.height() as f32))
+            })
+        }),
     }
 }
 
@@ -246,7 +259,7 @@ mod tests {
         kps[i * 10] = 0.25;
         kps[i * 10 + 1] = 0.75;
         let level = Level { stride: 8, cls: &cls, obj: &obj, bbox: &bbox, kps: &kps };
-        let dets = decode(&[level], 16, 16, 0.5);
+        let dets = decode(&[level], 16, 16, 0.5).unwrap();
         assert_eq!(dets.len(), 1, "{dets:?}");
         let d = &dets[0];
         assert!((d.score - 0.9).abs() < 1e-6, "score {}", d.score);
@@ -268,6 +281,42 @@ mod tests {
         assert_eq!(tile_origins(640, 300, 640, 160), vec![(0, 0)]);
     }
 
+    /// QLT-70: outputs shorter than the grid needs are an error naming which and how short, not an index panic (which reopened the pair
+    /// and panicked again on every frame).
+    #[test]
+    fn outputs_shorter_than_the_grid_are_an_error_not_a_panic() {
+        let (cls, obj) = (vec![0.0f32; 4], vec![0.0f32; 4]);
+        let (bbox, kps) = (vec![0.0f32; 16], vec![0.0f32; 40]);
+        let ok = Level { stride: 8, cls: &cls, obj: &obj, bbox: &bbox, kps: &kps };
+        assert!(decode(&[ok], 16, 16, 0.5).is_ok());
+        let short_bbox = vec![0.0f32; 8];
+        let e = decode(&[Level { stride: 8, cls: &cls, obj: &obj, bbox: &short_bbox, kps: &kps }], 16, 16, 0.5).unwrap_err();
+        assert!(e.contains("bbox") && e.contains("needs 16"), "{e}");
+        let short_kps = vec![0.0f32; 39];
+        let e = decode(&[Level { stride: 8, cls: &cls, obj: &obj, bbox: &bbox, kps: &short_kps }], 16, 16, 0.5).unwrap_err();
+        assert!(e.contains("kps"), "{e}");
+        let short_cls = vec![0.0f32; 3];
+        assert!(decode(&[Level { stride: 8, cls: &short_cls, obj: &obj, bbox: &bbox, kps: &kps }], 16, 16, 0.5).is_err());
+    }
+
+    /// QLT-69: a landmark the model puts beyond the picture's edge is held at the edge, as the box is.
+    #[test]
+    fn landmarks_are_held_inside_the_image() {
+        let img = RgbImage::new(100, 50);
+        let (_canvas, fit) = letterbox(&img, 160, 160, Pad::TopLeft, [0, 0, 0]);
+        let d = Detection {
+            bbox: BBox { x1: 10.0, y1: 10.0, x2: 40.0, y2: 40.0 },
+            score: 0.9,
+            landmarks: Some([(-5.0, 500.0), (20.0, 20.0), (900.0, -3.0), (0.0, 0.0), (159.0, 159.0)]),
+        };
+        let lm = map_detection(d, &fit, &img).landmarks.unwrap();
+        for (x, y) in lm {
+            assert!((0.0..=100.0).contains(&x) && (0.0..=50.0).contains(&y), "({x}, {y}) is outside 100x50");
+        }
+        assert_eq!(lm[0], (0.0, 50.0));
+        assert_eq!(lm[2], (100.0, 0.0));
+    }
+
     #[test]
     fn scores_below_threshold_and_out_of_range_values_are_handled() {
         // cls 1.7 clamps to 1; obj 0.16 -> score 0.4: dropped at 0.5, kept at 0.3.
@@ -276,8 +325,8 @@ mod tests {
         let bbox = vec![0.0f32; 4];
         let kps = vec![0.0f32; 10];
         let mk = || Level { stride: 32, cls: &cls, obj: &obj, bbox: &bbox, kps: &kps };
-        assert!(decode(&[mk()], 32, 32, 0.5).is_empty());
-        let kept = decode(&[mk()], 32, 32, 0.3);
+        assert!(decode(&[mk()], 32, 32, 0.5).unwrap().is_empty());
+        let kept = decode(&[mk()], 32, 32, 0.3).unwrap();
         assert_eq!(kept.len(), 1);
         assert!((kept[0].score - 0.4).abs() < 1e-6);
     }
