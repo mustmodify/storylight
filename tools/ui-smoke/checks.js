@@ -11052,6 +11052,15 @@
         ok("...which looks for cards again", asked(n) === 1);
         ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
 
+        // IMP-56: a count of one reads "1 file", not "1 files"
+        ok("a delete summary of one file says '1 file' (IMP-56)", /^Deleted 1 file from the card\./.test(deleteSummary({ deleted: 1, missing: [], failed: [] })) && /^Deleted 2 files /.test(deleteSummary({ deleted: 2, missing: [], failed: [] })));
+        CANNED.ingest_devices = [{ ...card, file_count: 1 }];
+        n = window.__SL_CALLS.length;
+        document.querySelector(`.device-chip[data-vol="v-675"]`).click();
+        await wait(80);
+        ok("...and a card with one file says '1 file' (IMP-56)", /· 1 file ·/.test(document.querySelector(".device-chip").textContent), document.querySelector(".device-chip").textContent);
+        CANNED.ingest_devices = [card];
+
         // IMP-23: one click on a card's chip reads the card once and looks for cards once; a slow answer for an earlier read does not land over a later one
         const scans = (from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "ingest_scan").length;
         n = window.__SL_CALLS.length;

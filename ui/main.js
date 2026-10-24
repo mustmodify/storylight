@@ -874,7 +874,7 @@ async function loadDevices() {
       (d) => `<div class="device-chip ${d.volume_id === device.volume_id ? "active" : ""}"
                    data-vol="${esc(d.volume_id)}">
         <b>${esc(d.label)}</b>
-        <small>${esc(d.root)} · ${d.file_count} files · ${fmtBytes(d.total_bytes)}</small>
+        <small>${esc(d.root)} · ${plural(d.file_count, "file")} · ${fmtBytes(d.total_bytes)}</small>
       </div>`
     )
     .join("");
@@ -1615,7 +1615,7 @@ const deletingFromCard = new Set();
 /// kept because no identical copy was found, or could not be removed.
 function deleteSummary(r) {
   const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
-  let msg = `Deleted ${r.deleted} files from the card.`;
+  let msg = `Deleted ${plural(r.deleted, "file")} from the card.`;
   if (r.missing.length)
     msg += `\n\nKept ${r.missing.length} on the card, because there is no identical copy of them in the imported folder: ${list(r.missing)}. They were left on the card.`;
   if ((r.not_on_card || []).length)
