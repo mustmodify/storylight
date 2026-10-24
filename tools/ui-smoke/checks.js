@@ -15218,12 +15218,14 @@
     WRITE_SETTLE_MS = settleWas;
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
+    document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)
     window.__SL_DONE = true;
     render();
   })().catch((e) => {
     // the async part threw outside any check's own try: the suite stopped here, and says so
     results.push({ name: `the suite stopped after ${results.length} checks`, pass: false, detail: String((e && e.stack) || e) });
     window.__SL_STOPPED = results.length;
+    document.documentElement.setAttribute("data-sl-stopped", String(results.length));
     window.__SL_DONE = true;
     render();
   });
