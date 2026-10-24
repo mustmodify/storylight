@@ -4,7 +4,8 @@
 //
 //   - the cursor's photo is gone, or (at level 2 or 3, while its stack is still open) no longer in the open stack, because it was
 //     dragged into another one: it moves to its neighbour in the open stack, or to the grid if that stack is now empty;
-//   - the open stack is gone: open the stack that now holds the cursor's photo, else go back to the grid;
+//   - the open stack is gone: open the stack that now holds the cursor's photo; with no cursor, the stack (of two photos or more) that holds
+//     the MOST of the open stack's photos, a tie going to the earliest in order; else go back to the grid;
 //   - the selection loses members that are gone.
 //
 // Pure, like the transformations: (view, data, prevData) -> view, the very same object when nothing needed fixing. Every lookup is
@@ -49,7 +50,24 @@
     }
 
     if (stack && !data.stacks[stack]) {
-      const owner = photo ? stackOf[k(photo)] : null;
+      let owner = photo ? stackOf[k(photo)] : null;
+      if (!owner && prev && prev.stacks[stack]) {
+        // no cursor: a merge or a re-cluster moved the open stack's photos; land on the stack that holds most of them
+        const count = {};
+        for (const p of S.stackPhotos(prev.stacks[stack])) {
+          const o = stackOf[k(p)];
+          if (o) count[o] = (count[o] || 0) + 1;
+        }
+        const position = {};
+        let n = 0;
+        for (const keys of Object.values(data.order)) for (const key of keys) position[key] = n++;
+        let best = null;
+        for (const o of Object.keys(count)) {
+          if (S.stackPhotos(data.stacks[o]).length < 2) continue;
+          if (!best || count[o] > count[best] || (count[o] === count[best] && position[o] < position[best])) best = o;
+        }
+        owner = best;
+      }
       if (owner) stack = owner;
       else {
         stack = null;

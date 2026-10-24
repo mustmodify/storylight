@@ -95,7 +95,7 @@ data = {                       // mirrors of the catalog, keyed; changed only by
   - an optimistic data change tagged with the request's id.
   The reply or fact for that id confirms it, and a refusal rolls it back.
 - **Reconcile**: after every data change, one rule fixes the view.
-  - If the open stack no longer exists, open the stack that now holds `view.library.photo`.
+  - If the open stack no longer exists, open the stack that now holds `view.library.photo` With no cursor, open the stack (of two photos or more) that holds the MOST of the old open stack's photos, a tie going to the earliest in order; none survives, the grid (Tech Lead 1630; this replaced the drawer's own `stackHolding` fallback, VS8 7c).
   - If the cursor's photo is gone, move it to its neighbour.
   - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
     dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the
