@@ -13,7 +13,10 @@
 //! and any URL it appears in. Each of those is a separate chance to get the
 //! escaping wrong, and the format cannot survive a port or a web surface at
 //! all. Forward slashes cost nothing to adopt: **Windows file APIs accept them
-//! natively**, so nothing between here and the filesystem needs to convert.
+//! natively**, so no Win32 or `std` file call needs a converted path. The exceptions are
+//! what is not a file API: the shell (opening Explorer on a path), `\\?\` extended-length
+//! paths, and command lines handed to other programs, which want native separators
+//! (see `display`).
 //!
 //! ## Why ASCII lowercasing
 //!

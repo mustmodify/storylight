@@ -1,10 +1,6 @@
 // Storylight Develop panel — the Basic sliders and friends.
 // Loaded after main.js; owns the right-hand panel and the render pump.
 
-/// Every develop control. `k` is the key sent to the backend; `min/max/def`
-/// are UI units; `fmt` renders the readout. Labels favour plain language over
-/// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
-/// name kept as a tooltip so muscle memory still finds it.
 // The Develop panel's six groups, in JW's order (2026-08-23), shown as a nav
 // directly under the histogram. One group is visible at a time.
 //
@@ -28,7 +24,7 @@ const DEVELOP_TABS = [
   { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
-let developTab = "light"; // where you actually start editing; overridden below
+// (developTab, where you actually start editing, is view.develop.tab; overridden below)
 
 /// Which group is currently being **held back** from the render, or null.
 ///
@@ -39,7 +35,7 @@ let developTab = "light"; // where you actually start editing; overridden below
 ///
 /// Cleared whenever the group or the photo changes, because a bypass you have
 /// forgotten looks exactly like an edit that was lost.
-let bypassTab = null;
+// (bypassTab is view.develop.bypassTab; null when nothing is held back)
 
 /// Lightroom's defaults for a raw: sharpening Amount and colour noise
 /// reduction. Must equal DEFAULT_RAW_SHARPEN and DEFAULT_RAW_COLOR_NR in
@@ -48,6 +44,10 @@ let bypassTab = null;
 const RAW_SHARPEN_DEFAULT = 40;
 const RAW_COLOR_NR_DEFAULT = 25;
 
+/// Every develop control. `k` is the key sent to the backend; `min/max/def`
+/// are UI units; `fmt` renders the readout. Labels favour plain language over
+/// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
+/// name kept as a tooltip so muscle memory still finds it.
 const DEVELOP_SECTIONS = [
   {
     tab: "color",
@@ -185,10 +185,9 @@ function isRawPath(path) {
 
 /// The lens profile the open photo's lens has (its name, or null) and whether the correction is on for it now (#688).
 /// Set from the open reply; the viewport shows `lensOn`.
-let lensProfile = null;
-let lensOn = false;
+// (lensProfile, the photo's lens profile name or null, and lensOn are view.develop.shown: ui/state/page.js)
 
-const developState = SL.editProxy; // data.edit in the store; this is the old object as a view over it (until VS8)
+const developState = SL.editProxy; // data.edit in the store; this is the page's name for it, a view over the store
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
 // The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only
@@ -227,18 +226,18 @@ const CROP_ASPECTS = [
 // Composition guides drawn inside the crop. Index is what the shader reads
 // (bits 3-4 of the geometry flags), so the order here is load-bearing.
 const CROP_GUIDES = [["Thirds"], ["Golden"], ["Diagonals"], ["No guide"]];
-let cropGuide = 0;
+// (cropGuide is view.develop.cropGuide)
 
-let cropAspect = ""; // the select's current value, not part of the saved edit
-let cropToolOn = false;
+// (cropAspect, the select's current value and not part of the saved edit, is view.develop.cropAspect)
+// (cropToolOn is view.develop.cropOn)
 // Full-resolution, display-oriented pixel dimensions of the open photo, from
 // open_image. The crop readout speaks in output pixels, and the working texture
 // is half-res — reporting those would halve the number in each axis.
-let fullDims = null;
+// (fullDims is data.photos[path].shape: w and h)
 // Display aspect (w/h) of the open photo with no user quarter-turn, from
 // open_image. Needed to undo the viewport's letterboxing when mapping a pointer
 // position into the frame.
-let baseDisplayAspect = 1.5;
+// (baseDisplayAspect is data.photos[path].shape.aspect, 1.5 until the open reply says)
 
 // Slider curvature: the DOM <input type="range"> always holds a plain 0..1
 // "position" t; posToValue/valueToPos convert to and from the slider's real
@@ -307,8 +306,7 @@ function valueToPos(row, v) {
 
 // The colour profile the open photo is rendered with, and what's available for
 // its camera. Filled in by every open_image reply.
-let currentProfile = null;
-let availableProfiles = [];
+// (currentProfile is view.develop.shown.profile; availableProfiles is data.profiles[the camera model])
 
 /// Show which profile rendered this photo, and let the user pick another.
 ///
@@ -376,9 +374,11 @@ async function setProfile(name) {
 }
 
 /// Record what an open_image reply says about profiles, and redraw the picker.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let profilesAsk = 0; // which noteProfile a late list_profiles answer belongs to
 
 function noteProfile(res) {
+  SL.dispatch({ type: "develop.set", path: ["model"], value: res?.camera_model || "" }); // the list below is this camera model's
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
   // The open did not wait for the startup DCP scan (it never should — the
@@ -554,7 +554,7 @@ function resetGeometry() {
 // Click something that should be neutral; the backend reads a small patch there (before any white
 // balance, clipped and black pixels left out) and answers the Warmth and Tint that make it grey.
 // The click then sets the two sliders as one gesture: one undo step, like moving them.
-let wbEyedropperOn = false;
+// (wbEyedropperOn is view.develop.wbOn)
 
 /// Auto's strength (#71): the sliders Auto sets, and the proposal it kept for them.
 const AUTO_SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"];
@@ -771,7 +771,7 @@ function updateCropPreview() {
   if (box) box.style.aspectRatio = `${A}`;
 
   if (img) {
-    const src = thumbSrc(currentDevelopPath, 200);
+    const src = thumbSrc(currentDevelopPath); // the grid's own size: already cached, where a 200 px one is a cold decode of the raw (DEV-52)
     if (img.getAttribute("src") !== src) img.setAttribute("src", src);
     // The cached thumbnail is EXIF-rotated but knows nothing about the user's
     // quarter-turns, so turn it here. On an odd turn the image's own aspect is
@@ -879,6 +879,7 @@ function wireGeometry(host) {
 // fresh rectangle.
 
 const CROP_GRAB = 0.035; // how near an edge counts as grabbing it, in frame units
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let cropDrag = null;
 
 /// Client pixels inside the viewport -> position in the frame (0..1 over the
@@ -984,6 +985,7 @@ const ZONE_CURSOR = {
   move: "move", lt: "nwse", rb: "nwse", rt: "nesw", lb: "nesw",
   l: "we", r: "we", t: "ns", b: "ns", new: "cross",
 };
+// loose: the cursor last set on the viewport, to skip a repeat write
 let lastCursor = "";
 function setViewportCursor(kind) {
   if (kind === lastCursor) return; // one call per zone change, not per mouse move
@@ -1050,10 +1052,14 @@ const ZOOM_MAX_DEPTH = 3; // 2×, 4×, 8× — the working image is half-res (#7
 const ZOOM_STRIP = 0.2;   // the trail's share of the viewport
 const ZOOM_GAP_PX = 6;    // between and around context panes, in client px
 
-let zoomCentres = [];      // level 1..n: {cx, cy} in frame space; level 0 is the whole frame
+// (zoomCentres, level 1..n: {cx, cy} in frame space, level 0 being the whole frame, is view.develop.zoomCentres)
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomVp = { w: 0, h: 0 }; // viewport client px, from the last pointer event
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomPan = null;        // an in-progress drag on the easel
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let zoomPoppedAt = -Infinity; // when a strip click last zoomed out (see dblclick)
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let zoomSendQueued = false;
 
 /// Output-frame aspect (w/h): the crop's shape, in display terms. The
@@ -1317,6 +1323,7 @@ function onZoomPointer(e) {
 // A press on the photo while the command palette is open closes the palette and does nothing else (#698): the photo is
 // a native window above the page, so the page's own press-away listener never hears it. The rest of that press (its
 // moves and its release) is dropped too.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let paletteClickAway = false;
 
 listen("viewport://pointer", (ev) => {
@@ -1506,8 +1513,8 @@ function paintInfoQuality() {
 // The Info card's caption field: loaded from the catalog when the card is built, saved on blur through
 // `photo.caption.set` (one undo step, the same command Claude uses), and kept current when the caption
 // changes any other way (an undo, Claude, a sidecar reseed) through `photo.caption.changed`.
-let captionPath = null; // the photo whose caption the Info card's field shows
-let captionSaved = ""; // what the catalog holds for it, to tell an edit from a blur with nothing new
+// (captionPath, the photo whose caption the Info card's field shows, and captionSaved, what the catalog holds for it, to tell an edit from a
+// blur with nothing new, are view.develop.caption)
 
 // The caption's catalog side, one function each for every place that shows or edits it (the Info card here, preview-view's
 // caption in ui/previewview.js): read it, write it (one undo step), and hear when it changed any other way.
@@ -1515,6 +1522,7 @@ const captionFetch = (path) => invoke("photo_caption_get", { path }).then((c) =>
 function captionWrite(path, text) {
   return Bus.request("photo.caption.set", { paths: [path], caption: text || null }).catch((e) => slog(`caption: ${e}`, "warn"));
 }
+// loose: listeners registered by other cards: a subscription list
 const captionListeners = new Set();
 const onCaptionChanged = (fn) => captionListeners.add(fn);
 
@@ -1573,8 +1581,9 @@ onCaptionChanged((p) => {
 // only for what the file carries, so this lays them out in the user's order
 // (Settings → Develop). Same collapse memory as the Info card.
 const TECH_CARD_KEY = "sl.techCard.collapsed";
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let techAsk = 0; // which photo a late answer belongs to
-let techRows = []; // the open photo's rows, as Rust sent them, for re-sorting
+// (techRows, the open photo's rows as Rust sent them, for re-sorting, is view.develop.techRows)
 
 // Every row the card can show, by the label Rust gives it (`read_shot_info`),
 // in JW's default order (2026-08-23): "iso, aperture, shutter, focal length,
@@ -1908,7 +1917,7 @@ function wireDevelopUtilities(card) {
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
 /// panel is rebuilt on every group switch, so the choice lives here rather than
 /// on the DOM; a section never toggled falls back to its own default.
-const sectionCollapsed = new Map();
+// (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
 function buildDevelopPanel() {
   const host = $("develop-controls");
@@ -2044,7 +2053,8 @@ function buildDevelopPanel() {
 // Edits save per photo into the catalog: debounced ~400 ms after a slider
 // release (never per drag pixel), flushed before switching photos.
 
-let currentDevelopPath = null;
+// (currentDevelopPath, the photo open, is view.develop.photo; the four below are view.develop.life)
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let saveTimer = null;
 /// True once the current photo's stored edit has been applied to the panel.
 /// Opening a photo puts the sliders at defaults until open_image replies with
@@ -2052,10 +2062,8 @@ let saveTimer = null;
 /// that one change" as the photo's whole edit, wiping its crop and white
 /// balance (audit DEV-1). While false, no develop_save and no develop.set is
 /// made for the photo, and undo/redo are refused.
-let developEditLoaded = false;
 /// A change to the photo that arrived (develop.changed) before its edit loaded.
 /// It is newer than what the open reply read, so it wins over the reply's edit.
-let pendingDevelopEdit = null;
 
 // ---- the edit before the picture (#251) ----------------------------------
 // JW: "Start loading the photo settings on mouseover or for items in develop that
@@ -2067,21 +2075,24 @@ let pendingDevelopEdit = null;
 /// Whether the open photo's picture is on screen. Until it is, a change to the
 /// panel is kept and shown but not rendered (there is nothing to render it on,
 /// or the previous photo is still up); the open reply renders it.
-let developPictureReady = true;
 /// A change was made (or arrived) while the picture was not ready: the reply
 /// must render the panel as it stands rather than replace it with the stored edit.
-let touchedBeforePicture = false;
 
 const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
 const PEEK_MAX = 12; // ...and only this many are kept
 const peekKey = (p) => pathKey(p);
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const peekCache = new Map(); // key -> { edit, at }
+// loose: a queue or set of work in flight: bookkeeping, not state
 const peekInflight = new Map(); // key -> Promise
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
 
 /// Writes of a photo's edit that have been sent and not yet answered, by key. A
 /// read of that photo in the gap would see the OLD edit, so none is made or kept.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const writesInFlight = new Map();
+// loose: a queue or set of work in flight: bookkeeping, not state
 const writePromises = new Map(); // key -> the writes' promises, for writesSettled
 
 /// Note a write of `path`'s edit until it settles; its answer drops anything
@@ -2110,6 +2121,7 @@ function trackWrite(path, promise) {
 /// How long an open waits for a save of its photo, and for the re-read after it,
 /// before using the reply as it is. Long enough for a slow drive; ui-smoke sets
 /// it low for its run so fixtures that never answer don't eat its time budget.
+// loose: a tuning constant that a test shortens
 let WRITE_SETTLE_MS = 2000;
 
 /// Bounded: a write that never answers must not hold an open for ever.
@@ -2337,9 +2349,13 @@ function applyDevelop(edit) {
 // records only the settings that gesture changed. Ctrl+Z is a history.undo
 // request for this photo; the result comes back as a develop.changed fact.
 
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let dragUndoSnapshot = null; // captured at drag-start, committed at drag-end
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let historyPath = null; // the photo whose gesture is being recorded
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let gestureBefore = null; // the state before the gesture not yet sent
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let gestureTimer = null;
 
 /// Send the pending gesture, if any, as a develop.set request — now. The after
@@ -2451,7 +2467,9 @@ function resetDevelop() {
   resetZoom();
 }
 
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devRendering = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
 async function pushDevelop() {
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
@@ -2495,10 +2513,15 @@ async function pushDevelop() {
 // with it stays under 6.3 ms (docs/design/unmeasured.md #8, JW "ok, do that"), so during a
 // drag it is read on every third render; the 150 ms after the last one is the trailing update.
 
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let histogramTimer = null;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramRetries = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramBusy = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramFrames = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);

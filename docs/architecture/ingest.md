@@ -120,8 +120,7 @@ them in 250 ms batches (`app/src-tauri/src/landing.rs`, #559).
 Import records, event names/merges/splits, and settings live in the SQLite
 catalog (@docs/architecture/data.md); the commands in
 @app/src-tauri/src/ingest_cmds.rs read and write it through typed accessors.
-`struct Ledger` (@crates/ingest/src/lib.rs) is the retired JSON ledger's
-shape, kept only as the migration source type; the pure helpers here
+The pure helpers here
 (`apply_splits`, `apply_merges`, `decorate`, `record_*`) take plain maps and
 vecs the command fetches.
 

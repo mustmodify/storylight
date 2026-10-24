@@ -74,7 +74,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-name-canon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let msg = Message::backend(
             TOPIC,
             json!({"key": r"E:\Photography\Shoot\|a.cr3", "name": "Sunset"}),

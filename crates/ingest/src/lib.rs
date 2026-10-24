@@ -4,10 +4,12 @@
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
 pub mod capture;
+pub mod contentkey;
 pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
 pub mod multiexp;
+pub mod password;
 pub mod pathkey;
 pub mod rendered;
 
@@ -664,10 +666,8 @@ pub fn thumbnail_jpeg_from_rgb(path: &str, rgb: image::RgbImage, max_px: u32) ->
     let img = image::DynamicImage::ImageRgb8(rgb);
     let img = if img.width().max(img.height()) > max_px { img.thumbnail(max_px, max_px) } else { img };
     let img = match orientation_of(Path::new(path)) {
-        3 => img.rotate180(),
-        6 => img.rotate90(),
-        8 => img.rotate270(),
-        _ => img,
+        1 => img,
+        o => image::DynamicImage::ImageRgb8(orient(img.into_rgb8(), o)),
     };
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
@@ -705,7 +705,7 @@ fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
 const MAX_PREVIEW_PX: u32 = 2048;
 
 /// `rgb` (as the camera stored it) shrunk to at most `max` px on its long side, then turned upright for EXIF
-/// `orientation` (3, 6 or 8; the rare transposes are left as stored). Shrinking first turns the 45 MP image's
+/// `orientation` (any of the 8). Shrinking first turns the 45 MP image's
 /// second ~134 MB buffer and its 100-250 ms into a 2048 px one's few milliseconds (#345); the result is the picture
 /// the other order gives, to resampling rounding.
 fn shrink_then_orient(rgb: image::RgbImage, orientation: u32, max: u32) -> image::RgbImage {
@@ -717,13 +717,19 @@ fn shrink_then_orient(rgb: image::RgbImage, orientation: u32, max: u32) -> image
     orient(small, orientation)
 }
 
-/// `rgb` turned upright for EXIF `orientation` (the 5/7 transposes are rare and left as stored, matching the
-/// thumbnail path).
-fn orient(rgb: image::RgbImage, orientation: u32) -> image::RgbImage {
+/// `rgb` turned upright for EXIF `orientation`, all 8 tags (the one helper every thumbnail, preview and crop goes through, #IMP-39):
+/// 2 mirrors left-right, 3 turns half a way round, 4 mirrors top-bottom, 5 transposes (mirror, then 90 degrees anticlockwise), 6 turns
+/// 90 degrees clockwise, 7 transverses (mirror, then 90 degrees clockwise), 8 turns 90 degrees anticlockwise; anything else is left.
+pub fn orient(rgb: image::RgbImage, orientation: u32) -> image::RgbImage {
+    use image::imageops;
     match orientation {
-        3 => image::imageops::rotate180(&rgb),
-        6 => image::imageops::rotate90(&rgb),
-        8 => image::imageops::rotate270(&rgb),
+        2 => imageops::flip_horizontal(&rgb),
+        3 => imageops::rotate180(&rgb),
+        4 => imageops::flip_vertical(&rgb),
+        5 => imageops::rotate270(&imageops::flip_horizontal(&rgb)),
+        6 => imageops::rotate90(&rgb),
+        7 => imageops::rotate90(&imageops::flip_horizontal(&rgb)),
+        8 => imageops::rotate270(&rgb),
         _ => rgb,
     }
 }
@@ -786,15 +792,19 @@ pub fn preview_crop_rgb(path: &str, cx: f32, cy: f32, size: u32) -> Result<(imag
 /// crop is turned.
 pub fn crop_oriented(rgb: &image::RgbImage, orientation: u32, cx: f32, cy: f32, size: u32) -> (image::RgbImage, (u32, u32), (u32, u32)) {
     let (wu, hu) = (rgb.width(), rgb.height());
-    let (w, h) = if matches!(orientation, 6 | 8) { (hu, wu) } else { (wu, hu) };
+    let (w, h) = if matches!(orientation, 5..=8) { (hu, wu) } else { (wu, hu) };
     let side = size.max(64).min(w.min(h));
     let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
     let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
-    // The same square, where the camera stored it. Turning clockwise (6) takes stored (x, y) to upright (hu-1-y, x),
-    // anticlockwise (8) to (y, wu-1-x), a half turn (3) to (wu-1-x, hu-1-y).
+    // The same square, where the camera stored it. Stored (x, y) goes upright to: 2 (wu-1-x, y), 3 (wu-1-x, hu-1-y), 4 (x, hu-1-y),
+    // 5 (y, x), 6 (hu-1-y, x), 7 (hu-1-y, wu-1-x), 8 (y, wu-1-x).
     let (sx, sy) = match orientation {
+        2 => (wu - left - side, top),
         3 => (wu - left - side, hu - top - side),
+        4 => (left, hu - top - side),
+        5 => (top, left),
         6 => (top, hu - left - side),
+        7 => (wu - top - side, hu - left - side),
         8 => (wu - top - side, left),
         _ => (left, top),
     };
@@ -898,6 +908,13 @@ pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
     sweep_dir(&thumb_cache_dir(), max_bytes)
 }
 
+/// [`thumb_cache_sweep`] for any flat cache folder: the analysis and signature records use it (#50, XC-15). Oldest written first;
+/// a folder under its cap is not touched. These caches hold small records and are bounded only so that the entries of changed and
+/// deleted files (orphans) cannot pile up for ever.
+pub fn sweep_cache_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
+    sweep_dir(dir, max_bytes)
+}
+
 /// [`thumb_cache_sweep`] for any flat cache folder (the rendered-preview cache shares it).
 pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
     sweep_dir_keeping(dir, max_bytes, None)
@@ -955,7 +972,43 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
 /// Mixed into a DNG thumbnail's cache key (#723): the copies made when the thumbnail route returned the small reduced image.
 const DNG_PREVIEW_MARKER: &[u8] = b"dng-preview-1";
 
+/// The thumbnail cache key for `path` at `max_px` (#50): the file's CONTENT key ([`contentkey`]: its size and a hash of its first and
+/// last 256 KB), the size asked for and the markers, not the path, so a copy of a photo finds the thumbnails its original has. An entry
+/// that exists only under the older, path+mtime+size key ([`thumb_cache_key_stamped`]) is linked under this one the first time it is
+/// asked for ([`adopt_thumb`]), so the switch decodes nothing again.
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
+    let p = Path::new(path);
+    // The FOREGROUND never waits for a hash when an older entry is valid (#50): the key is not remembered yet, but the entry the file
+    // had under its path+mtime+size key is there, so that key is returned (the entry is served as it is) and the file is queued for
+    // the background chore, which hashes it and links the entries under the content key. Only a file with no entry hashes here: it is
+    // being decoded anyway.
+    let content = match contentkey::peek(p) {
+        Some(c) => c,
+        None => {
+            if let Some(old) = thumb_cache_key_stamped(path, max_px) {
+                if thumb_cache_dir().join(format!("{old}.jpg")).exists() {
+                    contentkey::queue(p);
+                    return Some(old);
+                }
+            }
+            contentkey::resolve(p)?
+        }
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(b"content-key-1");
+    h.update(content.as_bytes());
+    h.update(&max_px.to_le_bytes());
+    if let Some(m) = multiexp::marker(path) {
+        h.update(&m);
+    }
+    if ext_of(Path::new(path)).as_deref() == Some("dng") {
+        h.update(DNG_PREVIEW_MARKER);
+    }
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// The key a thumbnail had before #50: the path, the modified time, the size and the size asked for. Kept to adopt what is cached.
+fn thumb_cache_key_stamped(path: &str, max_px: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut h = blake3::Hasher::new();
@@ -980,11 +1033,47 @@ fn read_thumb_cache(key: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
+/// [`read_thumb_cache`], and on a miss the entry the file had under its older path+mtime+size key is hard-linked (a copy where a link is
+/// not possible) under `key` first: nothing already cached is decoded again (#50). The old entry stays; it ages out in the sweep.
+fn read_thumb_cache_adopting(path: &str, max_px: u32, key: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = read_thumb_cache(key) {
+        return Some(bytes);
+    }
+    adopt_thumb(path, max_px, key)?;
+    read_thumb_cache(key)
+}
+
+/// Link the entry `path` had at `max_px` under its older key to `key` (a copy where a link is not possible). `None` when there is
+/// nothing to adopt; the older entry is never touched.
+fn adopt_thumb(path: &str, max_px: u32, key: &str) -> Option<()> {
+    let dir = thumb_cache_dir();
+    let old = dir.join(format!("{}.jpg", thumb_cache_key_stamped(path, max_px)?));
+    let new = dir.join(format!("{key}.jpg"));
+    if old == new || new.exists() || !old.exists() {
+        return None;
+    }
+    if fs::hard_link(&old, &new).is_err() {
+        fs::copy(&old, &new).ok()?;
+    }
+    Some(())
+}
+
+/// The background chore's thumbnail half ([`contentkey::run_queue`]): every size `path` has cached under its older key is linked
+/// under its content key.
+pub(crate) fn adopt_thumbs(path: &Path) {
+    let spelled = pathkey::from_path(path);
+    for px in THUMB_SIZES {
+        if let Some(key) = thumb_cache_key(&spelled, px) {
+            let _ = adopt_thumb(&spelled, px, &key);
+        }
+    }
+}
+
 /// Cache-read-only half of `thumbnail_cached`: the bytes if they are already
 /// on disk, no generation. Lets the thumb protocol serve warm tiles without
 /// queueing behind cold decodes.
 pub fn thumbnail_cache_try(path: &str, max_px: u32) -> Option<Vec<u8>> {
-    read_thumb_cache(&thumb_cache_key(path, max_px)?)
+    read_thumb_cache_adopting(path, max_px, &thumb_cache_key(path, max_px)?)
 }
 
 /// Thumbnail bytes, from cache when possible.
@@ -993,7 +1082,7 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
     // and the write, instead of recomputing it on a miss (finding #28).
     let key = thumb_cache_key(path, max_px);
     if let Some(k) = &key {
-        if let Some(bytes) = read_thumb_cache(k) {
+        if let Some(bytes) = read_thumb_cache_adopting(path, max_px, k) {
             return Ok(bytes);
         }
     }
@@ -1998,68 +2087,9 @@ fn flush_and_stamp(writer: &fs::File, mtime: SystemTime) -> std::io::Result<()> 
     Ok(())
 }
 
-// -------------------------------------------------------------------- ledger
+// ------------------------------------------------------------------ stacks
 
-/// The retired JSON ledger's shape. Live state now lives in the SQLite
-/// catalog (`storylight-catalog`); this struct remains as the migration
-/// source type for old `ingest-ledger.json` files.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
-pub struct Ledger {
-    #[serde(default)]
-    pub names: BTreeMap<String, String>,
-    #[serde(default)]
-    pub imports: BTreeMap<String, ImportRecord>,
-    /// Group keys the user has merged together. Re-applied on every rescan so a
-    /// merge is not lost when the card is re-inserted.
-    #[serde(default)]
-    pub merges: Vec<Vec<String>>,
-    /// Events the user split, as (group key, filename the split happens before).
-    #[serde(default)]
-    pub splits: Vec<(String, String)>,
-    /// Optional names for groupings inside a collection, keyed by grouping key.
-    #[serde(default)]
-    pub grouping_names: BTreeMap<String, String>,
-    /// Grouping merges and splits the user has made, per collection.
-    #[serde(default)]
-    pub grouping_merges: Vec<Vec<String>>,
-    #[serde(default)]
-    pub grouping_splits: Vec<(String, String)>,
-    /// Manual stacks: authoritative sets of frames the user has carved out or
-    /// gathered, applied after automatic clustering. This is the mechanism
-    /// behind "create new stack" and drag-to-gather-frames, and unlike merges /
-    /// splits (which reference fragile auto keys) a stack is defined by the
-    /// filenames it contains, so it survives re-clustering.
-    #[serde(default)]
-    pub grouping_stacks: Vec<GroupingStack>,
-    /// Collections registered in the library that did not come from a card
-    /// import — folders the user added directly, or new collections carved out
-    /// of an existing one. Stored as {path, name}.
-    #[serde(default)]
-    pub collections: Vec<RegisteredCollection>,
-    /// Most-recently-viewed collection folder paths, newest first. Drives the
-    /// home screen.
-    #[serde(default)]
-    pub recent_collections: Vec<String>,
-    /// Most-recently-viewed photo paths, newest first.
-    #[serde(default)]
-    pub recent_photos: Vec<String>,
-    /// Pick/reject flags per photo, keyed by lowercased absolute path.
-    /// `1` = pick, `-1` = reject; an absent entry is unflagged. Keyed by path
-    /// (not grouping) so a flag survives re-clustering and follows the photo if
-    /// it moves between stacks.
-    #[serde(default)]
-    pub flags: BTreeMap<String, i8>,
-    #[serde(default)]
-    pub settings: Settings,
-}
-
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct RegisteredCollection {
-    pub path: String,
-    pub name: String,
-}
-
+/// A kept stack: the filenames the user gathered, in one collection.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GroupingStack {
     /// Lowercased collection folder path.
@@ -2069,7 +2099,10 @@ pub struct GroupingStack {
     pub name: Option<String>,
 }
 
+/// `#[serde(default)]` on the struct: a stored blob that lacks (or cannot give) a field reads that field as its default and keeps the
+/// others, so one new or damaged key does not reset the library root and every other setting with it (CAT-41).
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct Settings {
     /// Root of the photo library, e.g. `E:\Photography`
     pub library_root: String,
@@ -2142,6 +2175,23 @@ pub struct Settings {
     /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
     #[serde(default = "select_wash")]
     pub select_wash: u8,
+    /// Collection privacy (Settings > Organize > Privacy, #707): which of the three features exist. A collection's Utilities card has a
+    /// checkbox only for a feature that is on here. Archiving and Sensitive default on, Locked off (it has a warning to read first).
+    /// Switching a feature off does not clear the flags already set on collections; it only takes the checkbox away.
+    #[serde(default = "yes")]
+    pub allow_archiving: bool,
+    #[serde(default = "yes")]
+    pub allow_sensitive: bool,
+    #[serde(default)]
+    pub allow_locked: bool,
+    /// How long a Locked collection stays open after its password is entered, in minutes (1..=240, default 10). The window is held in the
+    /// app's memory only: a restart locks everything again.
+    #[serde(default = "unlock_minutes")]
+    pub unlock_minutes: u32,
+}
+
+fn unlock_minutes() -> u32 {
+    10
 }
 
 fn border_flagged() -> u8 {
@@ -2181,13 +2231,12 @@ impl Default for Settings {
             border_selected: border_selected(),
             border_active: border_selected(),
             select_wash: select_wash(),
+            allow_archiving: true,
+            allow_sensitive: true,
+            allow_locked: false,
+            unlock_minutes: unlock_minutes(),
         }
     }
-}
-
-pub fn ledger_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("ingest-ledger.json")
 }
 
 /// Resolve the destination folder for a group name using the settings template.
@@ -2270,8 +2319,10 @@ pub fn forget_edits(merges: &mut Vec<Vec<String>>, splits: &mut Vec<(String, Str
     splits.retain(|(k, _)| k != key);
 }
 
-/// Re-apply every stored merge to a fresh scan.
-pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &str) -> Vec<Group> {
+/// Re-apply every stored merge to a fresh scan. `names` are the stored names by event key: a merged event has its earliest member's
+/// key, so the name of the earliest NAMED member is carried onto it (a name stored under a later member's key would otherwise be
+/// lost when the names are put on after the merge, IMP-38).
+pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &str, names: &BTreeMap<String, String>) -> Vec<Group> {
     for set in merges {
         let present: Vec<String> = groups
             .iter()
@@ -2279,6 +2330,9 @@ pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &
             .map(|g| g.key.clone())
             .collect();
         if present.len() > 1 {
+            for g in groups.iter_mut().filter(|g| present.contains(&g.key)) {
+                g.name = names.get(&g.key).cloned();
+            }
             groups = merge_groups(groups, &present, volume_id);
         }
     }
@@ -2301,11 +2355,6 @@ pub fn record_merge(merges: &mut Vec<Vec<String>>, keys: &[String]) {
     merges.push(combined);
 }
 
-/// Undo a merge involving this key.
-pub fn forget_merge(merges: &mut Vec<Vec<String>>, key: &str) {
-    merges.retain(|set| !set.contains(&key.to_string()));
-}
-
 /// Apply stored names and import records onto a fresh scan.
 pub fn decorate(
     groups: &mut [Group],
@@ -2313,11 +2362,41 @@ pub fn decorate(
     imports: &BTreeMap<String, ImportRecord>,
 ) {
     for g in groups.iter_mut() {
-        g.name = names.get(&g.key).cloned();
+        // the name stored under this key, else the one a merge carried onto it (see `apply_merges`)
+        g.name = names.get(&g.key).cloned().or(g.name.take());
         if let Some(rec) = imports.get(&g.key) {
             g.changed_since_import = rec.content_hash != g.content_hash;
             g.imported = Some(rec.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_name_tests {
+    use super::*;
+
+    fn group(first_file: &str, epoch: i64) -> Group {
+        let shot = Shot { path: format!("D:/card/{first_file}"), filename: first_file.into(), captured: "2026-01-01 10:00:00".into(), epoch, size: 10, is_raw: true };
+        build_group(vec![shot], "vol")
+    }
+
+    /// IMP-38: merging an unnamed earlier event with a named later one keeps the name. The merged event has the earlier event's key, so
+    /// a name stored under the later one's key used to vanish when the names were put on after the merge.
+    #[test]
+    fn merging_an_unnamed_earlier_event_with_a_named_later_one_shows_the_name() {
+        let (a, b) = (group("a.cr3", 1000), group("b.cr3", 900_000));
+        let names: BTreeMap<String, String> = [(b.key.clone(), "Sunset".to_string())].into();
+        let merges = vec![vec![a.key.clone(), b.key.clone()]];
+        let mut groups = apply_merges(vec![a.clone(), b.clone()], &merges, "vol", &names);
+        decorate(&mut groups, &names, &BTreeMap::new());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].key, a.key, "the merged event keeps the earlier key");
+        assert_eq!(groups[0].name.as_deref(), Some("Sunset"));
+        // a name under the earlier key wins over the later one's
+        let both: BTreeMap<String, String> = [(a.key.clone(), "Dawn".to_string()), (b.key.clone(), "Sunset".to_string())].into();
+        let mut groups = apply_merges(vec![a, b], &merges, "vol", &both);
+        decorate(&mut groups, &both, &BTreeMap::new());
+        assert_eq!(groups[0].name.as_deref(), Some("Dawn"));
     }
 }
 
@@ -2340,7 +2419,7 @@ mod thumb_key_tests {
         let b = thumb_cache_key(&forward, 320).unwrap();
         assert_eq!(a, b, "the same file spelled two ways must share a key");
 
-        // The old formula, for a forward-slash path: unchanged.
+        // The key before #50, for a forward-slash path: unchanged, so that what is cached under it can be adopted.
         let md = fs::metadata(&forward).unwrap();
         let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
         let mut h = blake3::Hasher::new();
@@ -2348,7 +2427,7 @@ mod thumb_key_tests {
         h.update(&mtime.as_secs().to_le_bytes());
         h.update(&md.len().to_le_bytes());
         h.update(&320u32.to_le_bytes());
-        assert_eq!(b, h.finalize().to_hex().to_string(), "existing forward-slash keys must not move");
+        assert_eq!(thumb_cache_key_stamped(&forward, 320).unwrap(), h.finalize().to_hex().to_string(), "the older key must not move");
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -2406,6 +2485,51 @@ mod thumb_size_tests {
         let _ = fs::remove_dir_all(Path::new(&missing).parent().unwrap());
     }
 
+    /// IMP-39 / LIB-93: a picture whose stored top-left block is red and top-right block green comes out upright with the blocks where
+    /// the EXIF spec puts them for each of the 8 orientation tags (the camera's row 0 / column 0 land on these sides), at the sizes the
+    /// tag implies, through the thumbnail and through the preview path. `0` is top-left, `1` top-right, `2` bottom-right, `3` bottom-left.
+    #[test]
+    fn all_eight_exif_orientations_put_the_marked_corners_where_the_spec_says() {
+        let dir = scratch("eight");
+        // tag -> (corner of the stored top-left, red block; corner of the stored top-right, green block)
+        let want: [(u16, usize, usize); 8] = [(1, 0, 1), (2, 1, 0), (3, 2, 3), (4, 3, 2), (5, 0, 3), (6, 1, 2), (7, 2, 1), (8, 3, 0)];
+        let marked = || {
+            image::RgbImage::from_fn(60, 40, |x, y| {
+                if x < 12 && y < 12 {
+                    image::Rgb([255, 0, 0])
+                } else if x >= 48 && y < 12 {
+                    image::Rgb([0, 255, 0])
+                } else {
+                    image::Rgb([40, 40, 200])
+                }
+            })
+        };
+        let at = |img: &image::RgbImage, corner: usize| {
+            let (w, h) = img.dimensions();
+            let (x, y) = match corner {
+                0 => (6, 6),
+                1 => (w - 7, 6),
+                2 => (w - 7, h - 7),
+                _ => (6, h - 7),
+            };
+            *img.get_pixel(x, y)
+        };
+        let is = |p: image::Rgb<u8>, red: bool| if red { p.0[0] > 200 && p.0[1] < 80 } else { p.0[1] > 200 && p.0[0] < 80 };
+        for (tag, red_at, green_at) in want {
+            let path = jpeg_with_orientation(&dir.join(format!("t{tag}.jpg")), tag);
+            let sides = if tag >= 5 { (40, 60) } else { (60, 40) };
+            for (how, img) in [
+                ("thumbnail", image::load_from_memory(&thumbnail_jpeg_from_rgb(&path, marked(), 2048).unwrap()).unwrap().into_rgb8()),
+                ("preview", orient(marked(), tag as u32)),
+            ] {
+                assert_eq!(img.dimensions(), sides, "{how}, tag {tag}: size");
+                assert!(is(at(&img, red_at), true), "{how}, tag {tag}: red should be in corner {red_at}, got {:?}", at(&img, red_at));
+                assert!(is(at(&img, green_at), false), "{how}, tag {tag}: green should be in corner {green_at}, got {:?}", at(&img, green_at));
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The EXIF rotation still applies after the size guard: orientation 6
     /// swaps the two sides, for a source that was not resized and one that was.
     #[test]
@@ -2448,6 +2572,18 @@ mod settings_tests {
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");
+    }
+
+    #[test]
+    fn the_privacy_settings_default_to_archiving_and_sensitive_on_locked_off_ten_minutes() {
+        let d = Settings::default();
+        assert!(d.allow_archiving && d.allow_sensitive && !d.allow_locked);
+        assert_eq!(d.unlock_minutes, 10);
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.allow_archiving && old.allow_sensitive && !old.allow_locked && old.unlock_minutes == 10, "a blob from before #707 reads as the defaults");
+        let on = Settings { allow_locked: true, unlock_minutes: 25, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.allow_locked && back.unlock_minutes == 25, "a choice survives a round trip");
     }
 }
 
@@ -2574,8 +2710,8 @@ mod cr3_prvw_tests {
         let (dng, jpg) = (dir.join("a-SL-HDR.dng"), dir.join("b.jpg"));
         fs::write(&dng, b"x").unwrap();
         fs::write(&jpg, b"y").unwrap();
-        assert_ne!(thumb_cache_key(&dng.to_string_lossy(), 1024).unwrap(), old_key(&dng, 1024), "a DNG's cached 120 px copy misses");
-        assert_eq!(thumb_cache_key(&jpg.to_string_lossy(), 1024).unwrap(), old_key(&jpg, 1024), "another photo's key is unchanged");
+        assert_ne!(thumb_cache_key_stamped(&dng.to_string_lossy(), 1024).unwrap(), old_key(&dng, 1024), "a DNG's cached 120 px copy misses (and is not adopted)");
+        assert_eq!(thumb_cache_key_stamped(&jpg.to_string_lossy(), 1024).unwrap(), old_key(&jpg, 1024), "another photo's older key is unchanged, so what is cached under it is adopted");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3776,7 +3912,6 @@ mod cache_carry_tests {
         thumbnail_cache_put(&s(&from), 320, b"grid");
         thumbnail_cache_put(&s(&from), 1024, b"big");
         copy_verified(&from, &to).unwrap();
-        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "a new path starts cold");
         thumbnail_cache_carry(&from, &to);
         assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"grid"[..]));
         assert_eq!(thumbnail_cache_try(&s(&to), 1024).as_deref(), Some(&b"big"[..]));
@@ -3793,6 +3928,7 @@ mod cache_carry_tests {
         copy_verified(&from, &to).unwrap();
         thumbnail_cache_put(&s(&to), 320, b"fresh");
         thumbnail_cache_carry(&from, &to);
+        // (the entry is keyed by content now: `to` has the same bytes as `from`, so the "fresh" bytes replaced the shared entry)
         assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"fresh"[..]));
         let _ = fs::remove_dir_all(&root);
     }
@@ -3803,7 +3939,7 @@ mod cache_carry_tests {
         let _cache = localdata::redirect_local_data(root.join("cache"));
         copy_verified(&from, &to).unwrap();
         thumbnail_cache_carry(&from, &to);
-        assert!(thumbnail_cache_try(&s(&to), 320).is_none());
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "nothing cached, nothing found");
         thumbnail_cache_carry(&root.join("shoot").join("gone.jpg"), &root.join("moved").join("gone.jpg"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -3962,7 +4098,7 @@ mod orient_tests {
     /// middle, with the frame size and corner in the upright frame as before.
     #[test]
     fn a_crop_cut_before_turning_is_the_crop_of_the_turned_frame() {
-        for o in [1u32, 3, 6, 8] {
+        for o in 1u32..=8 {
             for (w, h) in [(300u32, 200u32), (200, 300), (120, 120)] {
                 let stored = pic(w, h);
                 let upright = orient(stored.clone(), o);
@@ -3981,7 +4117,7 @@ mod orient_tests {
     #[test]
     fn a_preview_shrunk_before_turning_is_the_picture_of_turning_first() {
         let stored = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x * 255 / 399) as u8, (y * 255 / 299) as u8, 128]));
-        for o in [3u32, 6, 8] {
+        for o in 2u32..=8 {
             let first = shrink_then_orient(stored.clone(), o, 100);
             let turned = orient(stored.clone(), o);
             let after = image::DynamicImage::ImageRgb8(turned).thumbnail(100, 100).into_rgb8();
@@ -4039,5 +4175,94 @@ mod raw_header_tests {
         assert!(!is_raw_header(b"FUJIFILM"));
         assert!(!is_raw_header(b"II"));
         assert!(!is_raw_header(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01"));
+    }
+}
+
+/// The sweep of the record caches (#50, XC-15): a folder over its cap loses its oldest files, one under it loses nothing.
+#[cfg(test)]
+mod sweep_cache_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_under_its_cap_is_untouched_and_over_it_loses_its_oldest() {
+        let dir = std::env::temp_dir().join(format!("sl-sweepcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let p = dir.join(name);
+            fs::write(&p, vec![0u8; 100]).unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(1000 - i as u64 * 100)).unwrap();
+        }
+        assert_eq!(sweep_cache_dir(&dir, 300), (0, 0), "at its cap: nothing goes");
+        let (n, freed) = sweep_cache_dir(&dir, 150);
+        assert!(n >= 1 && freed >= 100);
+        assert!(!dir.join("old").exists(), "the oldest goes first");
+        assert!(dir.join("new").exists(), "the newest stays");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// #50: the thumbnail cache is keyed by content; what was cached under the older key is adopted, not decoded again.
+#[cfg(test)]
+mod thumb_content_key_tests {
+    use super::*;
+
+    fn shoot(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-thumbcontent-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        let from = root.join("a").join("IMG_1.jpg");
+        let data: Vec<u8> = (0..4000u32).map(|i| (i % 253) as u8).collect();
+        fs::write(&from, &data).unwrap();
+        fs::File::options().write(true).open(&from).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400)).unwrap();
+        (root.clone(), from)
+    }
+
+    /// A cache filled under the older keys serves every entry after the switch, with nothing decoded: the entry is adopted (linked
+    /// under the content key) by the first ask, and the second ask finds it there.
+    #[test]
+    fn a_cache_filled_under_the_older_keys_serves_after_the_switch_without_a_decode() {
+        let (root, file) = shoot("adopt");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        let path = pathkey::from_path(&file);
+        // what the app had stored before #50
+        let old = thumb_cache_key_stamped(&path, 320).unwrap();
+        fs::create_dir_all(thumb_cache_dir()).unwrap();
+        fs::write(thumb_cache_dir().join(format!("{old}.jpg")), b"cached-before").unwrap();
+        // `thumbnail_cached` would decode the (not-a-jpeg) file and fail if it did not find the entry
+        let hashed = contentkey::hashed_here();
+        assert_eq!(thumbnail_cached(&path, 320).unwrap(), b"cached-before", "served from the older entry, no decode");
+        assert_eq!(thumbnail_cache_try(&path, 320).as_deref(), Some(&b"cached-before"[..]));
+        assert_eq!(contentkey::hashed_here(), hashed, "no hash in the foreground for a file with a valid older entry");
+        assert!(contentkey::queued() >= 1, "the file is queued for the background chore");
+        // the chore: hash the file and link its entries under the content key
+        contentkey::run_queue(None);
+        assert!(contentkey::hashed_here() > hashed, "the chore hashed it");
+        let new = thumb_cache_key(&path, 320).unwrap();
+        assert_ne!(new, old);
+        assert!(thumb_cache_dir().join(format!("{new}.jpg")).exists(), "now also under the content key");
+        assert!(thumb_cache_dir().join(format!("{old}.jpg")).exists(), "the older entry is never deleted by the switch (it ages out in the sweep)");
+        assert_eq!(thumbnail_cache_try(&path, 320).as_deref(), Some(&b"cached-before"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A copy of the file (another folder, a newer modified time, the same bytes) hits the original's thumbnail by content.
+    #[test]
+    fn a_copy_with_a_new_modified_time_hits_the_cache_by_content() {
+        let (root, file) = shoot("copy");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&pathkey::from_path(&file), 320, b"original's tile");
+        let copy = root.join("b").join("IMG_1 copy.jpg");
+        fs::copy(&file, &copy).unwrap();
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(SystemTime::now()).unwrap();
+        assert_eq!(thumbnail_cache_try(&pathkey::from_path(&copy), 320).as_deref(), Some(&b"original's tile"[..]));
+        // another size is its own entry
+        assert!(thumbnail_cache_try(&pathkey::from_path(&copy), 200).is_none());
+        // and a file with other bytes does not
+        let other = root.join("b").join("other.jpg");
+        fs::write(&other, b"different bytes").unwrap();
+        assert!(thumbnail_cache_try(&pathkey::from_path(&other), 320).is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }

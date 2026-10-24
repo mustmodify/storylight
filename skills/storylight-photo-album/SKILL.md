@@ -9,8 +9,8 @@ A static site: one `index.html`, an `images/` folder, a `README.md`. No build
 step, no framework. Published on GitHub Pages.
 
 Installed by Storylight's "Set up Storylight for Claude Code" button; it is
-overwritten on the next setup, so don't edit it here - edit
-`skills/storylight-photo-album/SKILL.md` in the Storylight repo.
+overwritten on the next setup, so don't edit it here. (For Storylight developers: its source is
+`skills/storylight-photo-album/SKILL.md` in the Storylight repo.)
 
 ## 1. The images come from Storylight. Only from Storylight.
 
@@ -26,7 +26,8 @@ describes every tool.
   for. There is no MCP import tool: ask the user to add the folder (Library ->
   "+ Add collection", or Import from a card) and open it once, so the
   grouping, EXIF and analysis passes run. Then `collection_list`.
-- **Storylight not running?** Every tool says so. Ask the user to open it.
+- **Storylight not running?** Every tool says so. Ask the user to open it. Nobody to ask? Stop and report; never launch, kill or
+  restart Storylight yourself (see the `storylight` skill).
 
 Workflow:
 

@@ -1,10 +1,7 @@
 //! The numbered migration ladder.
 //!
-//! Replaces the arrangement CODE-REVIEW-FINDINGS.md #12 called "decorative and
-//! self-clobbering": `meta.schema_version` was stamped `"1"` unconditionally at
-//! the end of every open and never read, so a catalog written by a newer build
-//! was silently downgraded in place, and upgrades were ad-hoc
-//! `pragma_table_info` probes scattered through `open_at`.
+//! `meta.schema_version` records how far the catalog has been migrated. It is read at every open, and every structural change is
+//! a numbered step of this ladder; nothing else probes the schema to decide what to alter.
 //!
 //! The rules here:
 //!
@@ -27,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 28;
+pub const CURRENT_VERSION: i64 = 29;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -91,7 +88,12 @@ fn read_version(conn: &Connection) -> Result<i64> {
     let raw: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
         .optional()?;
-    Ok(raw.and_then(|v| v.parse().ok()).unwrap_or(0))
+    // 0 means the row is absent. A value that is there but not a number is an error: reading it as 0 would run the whole ladder over
+    // a catalog that is already migrated, and fail at a later step (CAT-43).
+    match raw {
+        None => Ok(0),
+        Some(v) => v.trim().parse().map_err(|_| anyhow::anyhow!("the catalog's schema_version is {v:?}, not a number: the file is damaged")),
+    }
 }
 
 fn apply(tx: &Transaction, version: i64) -> Result<()> {
@@ -127,6 +129,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         26 => v26_collection_removed(tx),
         27 => v27_photos_collection_index(tx),
         28 => v28_collection_walked(tx),
+        29 => v29_collection_privacy(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -179,9 +182,9 @@ fn v3_portable_paths(tx: &Transaction) -> Result<()> {
         ("names", "key"),
         ("splits", "key"),
     ] {
-        // UNIQUE constraints can collide if two rows differed only by
-        // separator or case; keep the first and drop the rest rather than
-        // failing the whole migration on a duplicate that was already broken.
+        // UNIQUE constraints can collide if two rows differed only by separator or case. `OR IGNORE` skips the row that would
+        // collide, so it keeps its backslashes (it is NOT dropped and not converted): the migration does not fail on a duplicate
+        // that was already broken.
         tx.execute(
             &format!("UPDATE OR IGNORE {table} SET {column} = replace({column}, '\\', '/')"),
             [],
@@ -1107,6 +1110,25 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v29 — collection privacy (#707): `collections.archived`, `.sensitive` (0 or 1) and `.lock_hash` (the salted slow hash of the collection's
+/// own password, `NULL` for not locked; the password itself is never stored). A collection is Archived or Sensitive, never both: SQLite cannot
+/// add a CHECK across two columns to a table that exists, so two triggers refuse the pair. The flags inherit down the folder tree on read
+/// (`privacy.rs`); a row keeps only its own.
+fn v29_collection_privacy(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE collections ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE collections ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE collections ADD COLUMN lock_hash TEXT;
+         CREATE TRIGGER collections_privacy_xor_update BEFORE UPDATE OF archived, sensitive ON collections
+           WHEN NEW.archived <> 0 AND NEW.sensitive <> 0
+           BEGIN SELECT RAISE(ABORT, 'a collection is Archived or Sensitive, not both'); END;
+         CREATE TRIGGER collections_privacy_xor_insert BEFORE INSERT ON collections
+           WHEN NEW.archived <> 0 AND NEW.sensitive <> 0
+           BEGIN SELECT RAISE(ABORT, 'a collection is Archived or Sensitive, not both'); END;",
+    )?;
     Ok(())
 }
 

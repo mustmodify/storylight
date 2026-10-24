@@ -1,8 +1,5 @@
-//! Tests for the migration ladder (CODE-REVIEW-FINDINGS.md #12).
-//!
-//! The properties here are the ones whose absence caused the original bug: a
-//! version that is actually read, stamped only on success, never lowered, and
-//! never applied twice.
+//! Tests for the migration ladder. The properties: the version is read at open, stamped only on success, never lowered, never applied
+//! twice, and a catalog from a newer build is refused untouched.
 
 mod common;
 use common::{tmpdir, version_of};
@@ -40,7 +37,7 @@ const V1_SCHEMA: &str = r#"
 #[test]
 fn a_fresh_catalog_lands_on_the_current_version() {
     let db = tmpdir("fresh").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
     assert_eq!(version_of(&db), schema::CURRENT_VERSION);
 }
@@ -48,13 +45,13 @@ fn a_fresh_catalog_lands_on_the_current_version() {
 #[test]
 fn reopening_is_a_no_op_and_never_lowers_the_version() {
     let db = tmpdir("reopen").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     cat.meta_set("probe", "e:/photography").unwrap();
     drop(cat);
     let first = version_of(&db);
 
     // The original bug: a second open re-stamped the version to "1".
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let kept: String = cat.meta_get("probe").unwrap().unwrap_or_default();
     drop(cat);
 
@@ -65,7 +62,7 @@ fn reopening_is_a_no_op_and_never_lowers_the_version() {
 #[test]
 fn a_catalog_from_a_newer_build_is_refused_not_downgraded() {
     let db = tmpdir("newer").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
 
     // Pretend a future Storylight wrote it.
@@ -79,7 +76,7 @@ fn a_catalog_from_a_newer_build_is_refused_not_downgraded() {
         .unwrap();
     }
 
-    let err = match Catalog::open_at(&db, None, None) {
+    let err = match Catalog::open_at(&db, None) {
         Ok(_) => panic!("must refuse a catalog from a newer build"),
         Err(e) => e,
     };
@@ -87,6 +84,21 @@ fn a_catalog_from_a_newer_build_is_refused_not_downgraded() {
     assert!(msg.contains("newer version"), "unhelpful message: {msg}");
     // And it must be left exactly as found, not written to.
     assert_eq!(version_of(&db), schema::CURRENT_VERSION + 5);
+}
+
+/// CAT-43: a schema_version that is present but not a number is a damaged file and is said so; it is not read as "no version" (0),
+/// which would run the whole ladder over a catalog that is already migrated.
+#[test]
+fn a_schema_version_that_is_not_a_number_is_refused_by_name() {
+    let db = tmpdir("badversion").join("catalog.slcat");
+    drop(Catalog::open_at(&db, None).unwrap());
+    Connection::open(&db).unwrap().execute("UPDATE meta SET value='twenty' WHERE key='schema_version'", []).unwrap();
+    let err = match Catalog::open_at(&db, None) {
+        Ok(_) => panic!("must refuse a damaged schema_version"),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(msg.contains("schema_version") && msg.contains("not a number"), "{msg}");
 }
 
 #[test]
@@ -124,7 +136,7 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
         .unwrap();
     }
 
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
 
     let conn = Connection::open(&db).unwrap();
@@ -193,7 +205,7 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
 #[test]
 fn v4_ids_are_distinct() {
     let db = tmpdir("uuids").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     for i in 0..5 {
         cat.collection_add(&format!("e:/photos/shoot{i}"), &format!("Shoot {i}"), "registered")
             .unwrap();
@@ -214,7 +226,7 @@ fn v4_ids_are_distinct() {
 #[test]
 fn relink_moves_photos_and_edits_with_the_collection() {
     let db = tmpdir("relink").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
 
     cat.collection_add(r"E:\Photos\Shoot", "Shoot", "registered").unwrap();
     cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
@@ -268,7 +280,7 @@ fn v14_moves_memberships_into_entries_without_touching_edited_at() {
         )
         .unwrap();
     }
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     drop(cat);
     let conn = Connection::open(&db).unwrap();
 
@@ -358,14 +370,14 @@ fn shape_of(db: &std::path::Path) -> Vec<String> {
 #[test]
 fn a_catalog_migrated_from_v1_has_the_shape_of_a_fresh_one() {
     let fresh_db = tmpdir("shape-fresh").join("catalog.slcat");
-    drop(Catalog::open_at(&fresh_db, None, None).unwrap());
+    drop(Catalog::open_at(&fresh_db, None).unwrap());
     let old_db = tmpdir("shape-v1").join("catalog.slcat");
     {
         let conn = Connection::open(&old_db).unwrap();
         conn.execute_batch(V1_SCHEMA).unwrap();
         conn.execute_batch("INSERT INTO meta(key,value) VALUES('schema_version','1');").unwrap();
     }
-    drop(Catalog::open_at(&old_db, None, None).unwrap());
+    drop(Catalog::open_at(&old_db, None).unwrap());
     assert_eq!(version_of(&old_db), schema::CURRENT_VERSION);
     // The known difference (measured 2026-10-11; #386 closed on it 2026-10-11, Tech Lead and Code Reviewer): the base text gave every
     // table `created_at` and `updated_at` as NOT NULL with a `unixepoch()` default (and photos `edited_at`), which the v1 shape never had

@@ -133,6 +133,10 @@ const CANNED = {
     border_selected: 2,
     border_active: 2,
     select_wash: 32,
+    allow_archiving: true,
+    allow_sensitive: true,
+    allow_locked: false,
+    unlock_minutes: 10,
   },
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
@@ -273,6 +277,21 @@ window.__TAURI__ = {
       // real one: `<topic>/done` (or `/failed`) with reply_to = the request id.
       // A check can set __SL_BUS_FAIL[topic] = "why" or __SL_BUS_SILENT[topic]
       // = true to exercise the failure and no-reply paths.
+      // grouping.ensure (#168): the owner's job, played from the canned value. CANNED["grouping.ensure"] is the folder's stacks, or a
+      // promise of them (a rejection is grouping/failed); when it settles, the end is heard as grouping/done or grouping/failed,
+      // with this ask's job number (window.__SL_JOBS[path]). Each ask is its own job, as each scan command was.
+      if (cmd === "bus_request" && args && args.topic === "grouping.ensure") {
+        const payload = args.payload || {};
+        window.__SL_CALLS.push({ cmd: "grouping.ensure", args: payload });
+        const jobs = (window.__SL_JOBS = window.__SL_JOBS || {});
+        const job = (jobs[payload.path] = (jobs[payload.path] || 0) + 1);
+        const value = Object.prototype.hasOwnProperty.call(CANNED, "grouping.ensure") ? CANNED["grouping.ensure"] : [];
+        Promise.resolve(value).then(
+          (stacks) => window.__SL_FACT("grouping/done", { path: payload.path, job, stacks: stacks || [], skipped: false }),
+          (error) => window.__SL_FACT("grouping/failed", { path: payload.path, job, error: String(error) })
+        );
+        return Promise.resolve(args.id);
+      }
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
         if (!(window.__SL_BUS_SILENT || {})[t]) {
@@ -359,5 +378,7 @@ window.__TAURI__ = {
 };
 window.__SL_LISTENERS = {};
 window.__SL_SYNC_DRAW = true; // the store draws at the end of each dispatch, so a check reads the screen right after a key press
+// A backend fact on the bus, as the bridge delivers it: window.__SL_FACT("grouping/partial", { path, job, groupings }).
+window.__SL_FACT = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
 window.__SL_EMIT = (topic, payload) =>
   (window.__SL_LISTENERS[topic] || []).forEach((f) => f({ payload }));

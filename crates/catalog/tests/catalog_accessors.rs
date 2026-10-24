@@ -1,5 +1,4 @@
-//! Migration + accessor tests against a fixture ledger shaped like the real
-//! one (same struct, synthetic data).
+//! Catalog accessor tests against a fresh catalog in a scratch folder.
 
 use std::path::PathBuf;
 
@@ -16,164 +15,20 @@ fn scratch_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn fixture_ledger() -> ing::Ledger {
-    let mut l = ing::Ledger::default();
-    l.settings.library_root = r"E:\Photography".into();
-    l.names.insert("VOL1|IMG_0001.CR3|1700000000".into(), "Concert Night".into());
-    l.imports.insert(
-        "VOL1|IMG_0001.CR3|1700000000".into(),
-        ing::ImportRecord {
-            destination: r"E:\Photography\2026\Concert".into(),
-            imported_at: "2026-08-01 20:00:00".into(),
-            file_count: 678,
-            verified: true,
-            content_hash: "abc123".into(),
-            copies: vec![r"F:\Backup\Concert".into()],
-        },
-    );
-    l.collections.push(ing::RegisteredCollection {
-        path: r"E:\Photography\2026\Safari".into(),
-        name: "Safari".into(),
-    });
-    // A registered collection that duplicates an import destination (NOCASE).
-    l.collections.push(ing::RegisteredCollection {
-        path: r"e:/photography/2026/concert".into(),
-        name: "concert-dupe".into(),
-    });
-    l.grouping_names
-        .insert(r"e:/photography/2026/concert|IMG_0042.CR3".into(), "Finale".into());
-    l.merges.push(vec!["k1".into(), "k2".into()]);
-    l.grouping_merges.push(vec!["g1".into(), "g2".into(), "g3".into()]);
-    l.splits.push(("k3".into(), "IMG_0100.CR3".into()));
-    l.grouping_splits.push(("g4".into(), "IMG_0200.CR3".into()));
-    l.grouping_stacks.push(ing::GroupingStack {
-        collection: r"e:/photography/2026/concert".into(),
-        files: vec!["IMG_0042.CR3".into(), "IMG_0043.CR3".into()],
-        name: Some("Finale".into()),
-    });
-    // Orphan stack: collection not in imports or registered.
-    l.grouping_stacks.push(ing::GroupingStack {
-        collection: r"e:/photography/2026/gone".into(),
-        files: vec!["IMG_9999.CR3".into()],
-        name: None,
-    });
-    l.recent_collections = vec![
-        r"E:\Photography\2026\Concert".into(),
-        r"E:\Photography\2026\Safari".into(),
-    ];
-    l.recent_photos = vec![r"E:\Photography\2026\Concert\IMG_0042.CR3".into()];
-    l.flags
-        .insert(r"e:/photography/2026/concert/img_0042.cr3".into(), 1);
-    l.flags
-        .insert(r"e:/photography/2026/concert/img_0050.cr3".into(), -1);
-    l.flags.insert(r"c:\elsewhere\loose.cr3".into(), 1);
-    l
-}
-
-fn open_migrated(dir: &PathBuf) -> Catalog {
-    let ledger_path = dir.join("ingest-ledger.json");
-    std::fs::write(&ledger_path, serde_json::to_string_pretty(&fixture_ledger()).unwrap())
-        .unwrap();
-    let (cat, recovery) =
-        Catalog::open_at(&dir.join("catalog.slcat"), Some(&ledger_path), None).unwrap();
+fn open_fresh(dir: &PathBuf) -> Catalog {
+    let (cat, recovery) = Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap();
     assert!(recovery.is_none());
-    assert!(!ledger_path.exists(), "ledger renamed after migration");
-    assert!(dir.join("ingest-ledger.json.migrated").exists());
     cat
-}
-
-#[test]
-fn migrates_every_concern() {
-    let dir = scratch_dir("migrate");
-    let cat = open_migrated(&dir);
-
-    // Settings survive.
-    assert_eq!(cat.settings().library_root, r"E:\Photography");
-    // Breadcrumb written.
-    assert_eq!(
-        std::fs::read_to_string(dir.join("library-root.txt")).unwrap(),
-        r"E:\Photography"
-    );
-
-    // Collections: import + registered, deduped NOCASE (concert-dupe lost).
-    let colls = cat.collections().unwrap();
-    assert_eq!(colls.len(), 2);
-    assert!(colls
-        .iter()
-        .any(|(p, n, s, _)| p.contains("Concert") && n == "Concert Night" && s == "import"));
-    assert!(colls.iter().any(|(p, _, s, _)| p.contains("Safari") && s == "registered"));
-
-    // Imports round-trip, copies included.
-    let imports = cat.imports().unwrap();
-    let rec = &imports["VOL1|IMG_0001.CR3|1700000000"];
-    assert_eq!(rec.file_count, 678);
-    assert!(rec.verified);
-    assert_eq!(rec.copies, vec![r"F:\Backup\Concert".to_string()]);
-
-    // Names in both scopes.
-    assert_eq!(cat.names("event").unwrap().len(), 1);
-    assert_eq!(
-        cat.names("grouping").unwrap()[r"e:/photography/2026/concert|IMG_0042.CR3"],
-        "Finale"
-    );
-
-    // Merges/splits verbatim per scope.
-    assert_eq!(cat.merges("event").unwrap(), vec![vec!["k1".to_string(), "k2".to_string()]]);
-    assert_eq!(cat.merges("grouping").unwrap().len(), 1);
-    assert_eq!(cat.splits("event").unwrap(), vec![("k3".into(), "IMG_0100.CR3".into())]);
-    assert_eq!(cat.splits("grouping").unwrap().len(), 1);
-
-    // Stacks: the orphan was skipped, the real one kept files + name.
-    let stacks = cat.stacks_all().unwrap();
-    assert_eq!(stacks.len(), 1);
-    assert_eq!(stacks[0].name.as_deref(), Some("Finale"));
-    assert_eq!(stacks[0].files.len(), 2);
-    assert_eq!(stacks[0].collection, r"e:/photography/2026/concert");
-
-    // Flags: prefix query, lowercased keys; the loose flag is outside.
-    let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
-    assert_eq!(flags.len(), 2);
-    assert_eq!(flags[r"e:/photography/2026/concert/img_0042.cr3"], 1);
-    assert_eq!(flags[r"e:/photography/2026/concert/img_0050.cr3"], -1);
-
-    // Recents keep their order.
-    assert_eq!(
-        cat.recents("collection", 10).unwrap(),
-        vec![
-            "e:/photography/2026/concert".to_string(),
-            "e:/photography/2026/safari".to_string()
-        ]
-    );
-    assert_eq!(cat.recents("photo", 10).unwrap().len(), 1);
-
-    // Labels seeded from built-ins (no defaults file passed).
-    assert!(cat.labels().unwrap().len() >= 5);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn migration_runs_once() {
-    let dir = scratch_dir("once");
-    let cat = open_migrated(&dir);
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-    drop(cat);
-
-    // Put a NEW ledger where the old one was: it must be ignored (migrated_from
-    // is recorded), not slurped over the live catalog.
-    let ledger_path = dir.join("ingest-ledger.json");
-    std::fs::write(&ledger_path, serde_json::to_string(&fixture_ledger()).unwrap()).unwrap();
-    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), Some(&ledger_path), None).unwrap();
-    let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
-    assert_eq!(flags.len(), 1, "cleared flag stays cleared; stray ledger not re-migrated");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn accessors_round_trip() {
     let dir = scratch_dir("accessors");
-    let cat = open_migrated(&dir);
+    let cat = open_fresh(&dir);
+    // A concert collection with one stack, "Finale", of two photos.
+    cat.collection_add(r"E:\Photography\2026\Concert", "Concert", "import").unwrap();
+    cat.stack_create(r"E:\Photography\2026\Concert", &["IMG_0042.CR3".into(), "IMG_0043.CR3".into()], Some("Finale")).unwrap();
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
 
     // set_flag UPSERT + clear.
     cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
@@ -258,7 +113,7 @@ fn accessors_round_trip() {
 fn a_failed_backup_keeps_every_earlier_one() {
     use storylight_catalog::backup::Why;
     let dir = scratch_dir("backup-keeps");
-    let cat = open_migrated(&dir);
+    let cat = open_fresh(&dir);
     let (a, b) = (cat.backup(Why::Exit).unwrap(), cat.backup(Why::Startup).unwrap());
     let (ba, bb) = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
     // The new copy cannot be made (its working name is taken by a folder): the backup fails, and nothing was touched.
@@ -276,7 +131,7 @@ fn a_failed_backup_keeps_every_earlier_one() {
 #[test]
 fn seeded_edits_are_stored_under_the_canonical_key() {
     let dir = scratch_dir("seed-key");
-    let cat = open_migrated(&dir);
+    let cat = open_fresh(&dir);
     let shoot = dir.join("Shoot Mixed");
     std::fs::create_dir_all(&shoot).unwrap();
     let media = shoot.join("IMG_0100.CR3");
@@ -308,7 +163,7 @@ fn seeded_edits_are_stored_under_the_canonical_key() {
 #[test]
 fn seeds_from_sidecars_unless_db_is_fresher() {
     let dir = scratch_dir("seed");
-    let cat = open_migrated(&dir);
+    let cat = open_fresh(&dir);
 
     // A fake collection folder with one "raw" and a Storylight sidecar.
     let shoot = dir.join("shoot");
@@ -357,7 +212,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
 #[test]
 fn corrupt_catalog_set_aside_and_rebuilt() {
     let dir = scratch_dir("corrupt");
-    let cat = open_migrated(&dir);
+    let cat = open_fresh(&dir);
     drop(cat);
 
     // A fake library root the rebuild can walk: root/2026/Shoot with one raw.
@@ -367,12 +222,14 @@ fn corrupt_catalog_set_aside_and_rebuilt() {
     std::fs::write(shoot.join("IMG_0001.CR3"), b"not a real raw").unwrap();
     std::fs::write(dir.join("library-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
 
-    // Truncate the DB mid-file: integrity_check must fail.
+    // Truncate the DB mid-file: integrity_check must fail. First fold the write-ahead log into the file, or the content may still be
+    // in the -wal and the truncated main file is not damaged at all.
     let db = dir.join("catalog.slcat");
+    rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
     let bytes = std::fs::read(&db).unwrap();
     std::fs::write(&db, &bytes[..bytes.len() / 3]).unwrap();
 
-    let (cat, recovery) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, recovery) = Catalog::open_at(&db, None).unwrap();
     assert!(recovery.is_some(), "recovery note expected");
     assert!(
         std::fs::read_dir(&dir)

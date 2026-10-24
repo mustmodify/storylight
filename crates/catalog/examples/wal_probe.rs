@@ -148,7 +148,7 @@ fn main() {
             let dir = root.join(format!("r{round}-{k}"));
             std::fs::create_dir_all(&dir).unwrap();
             let db = dir.join("t.slcat");
-            let cat = Arc::new(Catalog::open_at(&db, None, None).unwrap().0);
+            let cat = Arc::new(Catalog::open_at(&db, None).unwrap().0);
             if let Some(p) = auto {
                 cat.set_wal_autocheckpoint(*p).unwrap();
             }

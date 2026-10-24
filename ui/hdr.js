@@ -189,17 +189,11 @@ function hdrSources(frames, bracketFor, bracketId) {
   return mine;
 }
 
-const hdrState = {
-  bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false,
-  // The merge: idle, running (a task id and its last progress), done (the file) or failed.
-  merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
-  // Which picture the main area shows once there is a merge: photo, problems or compare.
-  view: "photo",
-  // The lower-resolution merge made on opening (#723 step 6): idle, running (a task id), done (a picture's path) or failed.
-  preview: { status: "idle", task: null, image: null },
-  // The camera's own HDR JPG of the bracket, if it has one (a finished picture: role "result").
-  camera: null,
-};
+// The screen's session is view.hdr in the store (its shape and defaults: ui/state/transforms.js): the bracket, its sources, the tab and layout,
+// the merge (idle, running with a task id and its last progress, done with the file, or failed), which picture the main area shows once there is a
+// merge (photo, problems or compare), the lower-resolution merge made on opening (#723 step 6), and the camera's own HDR JPG of the bracket if it
+// has one. `hdrState` is a deep proxy over it, so the code below reads and changes it as it always did and every change is a dispatch.
+const hdrState = SL.hdrProxy;
 
 /// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
 const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, crop: null, selected: null, picked: [], dragUntil: 0, note: "", sources: 0, filter: null, weights: null, bias: [1, 1], behind: false, saving: null, savingDone: 0, savingTotal: 0 });

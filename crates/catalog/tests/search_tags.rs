@@ -6,7 +6,7 @@ fn open(name: &str) -> Catalog {
     let d = std::env::temp_dir().join(format!("storylight-search-tags-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
 }
 
 const A: &str = "e:/photography/2026/a";

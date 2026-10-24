@@ -15,7 +15,7 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("sl-destination-cost-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let cat = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap().0;
+    let cat = Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0;
     cat.save_settings(&ing::Settings {
         library_root: "E:\\Photography\\2026".into(),
         folder_template: "{name}".into(),

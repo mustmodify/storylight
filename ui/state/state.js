@@ -37,22 +37,15 @@
       /// The state the renderers last drew (for tests and the dev log).
       drawn: () => drawn,
       frame: () => frame,
-      /// `opts.silent`: apply the change without drawing it (the renderers never hear of it): for fixtures and checks that set a state
-      /// up, as the old loose variables could be written without anything repainting.
-      dispatch(action, dopts) {
+      /// Every dispatch runs reconcile (the view follows the data) and is drawn at the next frame: there is no way to change the state unseen.
+      dispatch(action) {
         const fn = action && S.transforms[action.type];
         if (!fn) throw new Error(`no transformation called ${action && action.type}`);
         const t0 = now();
         const out = fn(state.view, state.data, action);
-        // A silent dispatch is the old way of writing a loose variable: it changes what it says and nothing else, so reconcile (which
-        // moves the view to follow the data) does not run for it.
-        const view = dopts && dopts.silent ? out.view : S.reconcile(out.view, out.data, state.data);
+        const view = S.reconcile(out.view, out.data, state.data, state.view);
         if (view !== state.view || out.data !== state.data) state = { view, data: out.data };
         if (o.onLog) o.onLog({ type: action.type, ms: now() - t0, frame });
-        if (dopts && dopts.silent) {
-          drawn = state;
-          return state;
-        }
         if (state !== drawn && !queued) {
           queued = true;
           schedule(draw);

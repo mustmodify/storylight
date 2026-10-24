@@ -19,8 +19,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 pub mod backup;
-mod migrate;
 mod search;
+pub mod privacy;
 mod sync;
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
@@ -59,6 +59,7 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
 pub use sync::SyncReport;
 pub mod ops;
 pub mod timing;
+pub mod writer;
 pub mod xmp;
 
 pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
@@ -922,8 +923,8 @@ impl CatalogTx<'_> {
         collection: Option<&str>,
     ) -> Result<Option<String>> {
         match (uuid, images) {
-            // Delete: its members become unstacked.
-            (Some(u), None) => {
+            // Delete: its members become unstacked. A stack set to no members is deleted too: an empty stack is not kept (LIB-90).
+            (Some(u), None) | (Some(u), Some([])) => {
                 if let Some(id) =
                     self.tx.query_row("SELECT id FROM stacks WHERE uuid=?1", [u], |r| r.get::<_, i64>(0)).optional()?
                 {
@@ -945,6 +946,8 @@ impl CatalogTx<'_> {
                 self.delete_emptied(coll, id)?;
                 Ok(Some(u.to_string()))
             }
+            // A stack made from no files would be an empty one.
+            (None, Some([])) => anyhow::bail!("update_stack: a stack needs at least one image"),
             // Create a new stack.
             (None, Some(files)) => {
                 let cp = collection.context("update_stack: creating a stack needs a collection")?;
@@ -1522,11 +1525,7 @@ impl Catalog {
     pub fn open_default() -> Result<(Self, Option<String>)> {
         let dir = appdata_dir();
         std::fs::create_dir_all(&dir).ok();
-        Self::open_at(
-            &catalog_path(),
-            Some(&ing::ledger_path()),
-            Some(&dir.join("label-defaults.json")),
-        )
+        Self::open_at(&catalog_path(), Some(&dir.join("label-defaults.json")))
     }
 
     /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
@@ -1547,17 +1546,12 @@ impl Catalog {
                 db_path.display()
             );
         }
-        Self::open_at(db_path, None, None)
+        Self::open_at(db_path, None)
     }
 
-    /// Testable core of `open_default`. `ledger_json` is the JSON ledger to
-    /// migrate from if the catalog is new; `label_defaults` the app-level
+    /// Testable core of `open_default`. `label_defaults` is the app-level
     /// default label names file (seeded with built-ins when absent).
-    pub fn open_at(
-        db_path: &Path,
-        ledger_json: Option<&Path>,
-        label_defaults: Option<&Path>,
-    ) -> Result<(Self, Option<String>)> {
+    pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
@@ -1638,47 +1632,6 @@ impl Catalog {
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
         cat.seed_labels(label_defaults)?;
-
-        // Migrate from the JSON ledger when it is still present and this
-        // catalog has not recorded a migration. A crash mid-migration rolls the
-        // transaction back and leaves the JSON in place, so this retries.
-        if let Some(ledger) = ledger_json {
-            if ledger.exists() && cat.meta_get("migrated_from")?.is_none() {
-                // Record what came across. The counts were being computed and
-                // dropped (#105), which meant a one-shot, once-per-user
-                // migration of everything the app knows left no evidence of
-                // what it moved — exactly the thing you want in the log when
-                // somebody reports that a name or a stack went missing.
-                if let Some(s) = migrate::migrate_from_ledger(&cat, ledger)? {
-                    let _ = cat.meta_set(
-                        "migrated_summary",
-                        &format!(
-                            "{} collection(s), {} import(s), {} name(s), {} merge(s), \
-                             {} split(s), {} stack(s) ({} skipped), {} flag(s), {} recent(s)",
-                            s.collections, s.imports, s.names, s.merges, s.splits,
-                            s.stacks, s.stacks_skipped, s.flags, s.recents
-                        ),
-                    );
-                }
-            }
-            // Crash-after-commit-before-rename: complete the rename.
-            if ledger.exists() && cat.meta_get("migrated_from")?.is_some() {
-                let done = ledger.with_extension("json.migrated");
-                let _ = std::fs::rename(ledger, done);
-            }
-        }
-
-        // One-time backfill for catalogs migrated before migrated flags were
-        // marked dirty: those flags never got a sidecar written, so the
-        // sidecar safety net silently held none of them. Mark them dirty
-        // once so the drain writer catches up; guarded so it never re-fires.
-        if cat.meta_get("migrated_from")?.is_some()
-            && cat.meta_get("migrated_xmp_backfill")?.is_none()
-        {
-            cat.writer()
-                .execute("UPDATE photos SET xmp_dirty=1 WHERE flag != 0", [])?;
-            cat.meta_set("migrated_xmp_backfill", "1")?;
-        }
 
         // Grouping keys move to the canonical dir spelling (#214 / #509). A failure
         // rolls the step back and must not stop the catalog opening: it is noted
@@ -1932,8 +1885,10 @@ impl Catalog {
     // ------------------------------------------------------------------ meta
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
+        // A reader, not the write lock: the keymap, the last location and the MCP tools list read meta, and none should wait behind a
+        // long write transaction (CAT-17).
         Ok(self
-            .writer()
+            .reader()
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
             .optional()?)
     }
@@ -1983,6 +1938,33 @@ impl Catalog {
         self.meta_set(&key, &serde_json::json!({ "max_distance": max_distance, "gap_secs": gap_secs }).to_string())
     }
 
+    /// The content key of the file at `path` (#50, [`ing::contentkey`]), remembered beside the file's modified time and size, so a
+    /// normal call is one lookup and a file whose stamp changed pays the ~12 ms to hash its ends again. `fresh` is true when this call
+    /// computed it (the first time for the file, or after its stamp changed): the moment a cache adopts the entries it holds under
+    /// the file's older key.
+    pub fn content_key(&self, path: &Path) -> Result<ContentKey> {
+        let md = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let slot = format!("content_key:{}", pathkey::canon(&path.to_string_lossy()));
+        let stamp = format!("{mtime}:{}:", md.len());
+        if let Some(stored) = self.meta_get(&slot)? {
+            if let Some(key) = stored.strip_prefix(&stamp) {
+                return Ok(ContentKey { key: key.to_string(), fresh: false });
+            }
+        }
+        let key = ing::contentkey::content_key(path).with_context(|| format!("read {}", path.display()))?;
+        self.meta_set(&slot, &format!("{stamp}{key}"))?;
+        Ok(ContentKey { key, fresh: true })
+    }
+
+    /// The content key of `path` if it is remembered and the file is as it was stamped; never reads the file's contents (#50).
+    pub fn content_key_peek(&self, path: &Path) -> Option<String> {
+        let md = std::fs::metadata(path).ok()?;
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let stored = self.meta_get(&format!("content_key:{}", pathkey::canon(&path.to_string_lossy()))).ok()??;
+        stored.strip_prefix(&format!("{mtime}:{}:", md.len())).map(str::to_string)
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
@@ -1995,13 +1977,20 @@ impl Catalog {
     // -------------------------------------------------------------- settings
 
     pub fn settings(&self) -> ing::Settings {
-        self.reader()
-            .query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        // Defaults when there is nothing stored; and when something is stored but cannot be read, the defaults AND a line in the
+        // log, so a reset library root is not a mystery (CAT-41).
+        let stored = match self.reader().query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0)).optional() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("settings: could not read the stored settings ({e}); using the defaults");
+                return ing::Settings::default();
+            }
+        };
+        let Some(json) = stored else { return ing::Settings::default() };
+        serde_json::from_str(&json).unwrap_or_else(|e| {
+            eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
+            ing::Settings::default()
+        })
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
@@ -2015,7 +2004,12 @@ impl Catalog {
         // library lives (it's what a corruption rebuild starts from).
         if !s.library_root.trim().is_empty() {
             if let Some(dir) = self.db_path.parent() {
-                let _ = std::fs::write(dir.join("library-root.txt"), &s.library_root);
+                // Whole or not at all: a temp file renamed into place, so a crash cannot leave half a path that a rebuild would
+                // then walk (CAT-23). A failure is logged, not fatal: the breadcrumb is a backup of the setting, not the setting.
+                let (tmp, to) = (dir.join("library-root.txt.tmp"), dir.join("library-root.txt"));
+                if let Err(e) = std::fs::write(&tmp, &s.library_root).and_then(|_| std::fs::rename(&tmp, &to)) {
+                    eprintln!("settings: could not write the library-root breadcrumb {}: {e}", to.display());
+                }
             }
         }
         Ok(())
@@ -2322,7 +2316,9 @@ impl Catalog {
                 |r| r.get::<_, Option<String>>(0),
             )
             .optional()?
-            .flatten())
+            .flatten()
+            // an empty reason is the recycle's "forget" (set_decode_error with ""): no error, so a restored file is probed again
+            .filter(|why| !why.is_empty()))
     }
 
     /// Every file in the catalog the decoder has refused. Home shows tiles
@@ -4900,6 +4896,13 @@ fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
 /// column `col` (`ExifFacts.captured_at`, unix seconds), or NULL. `json_valid`
 /// first, so one malformed blob reads as "no EXIF time" instead of failing the
 /// whole statement (and the transaction around it).
+/// A file's content key and whether this call had to compute it ([`Catalog::content_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentKey {
+    pub key: String,
+    pub fresh: bool,
+}
+
 /// The `meta` key that holds the stamp (modified time and size) our own last write left on the sidecar of `media_key`.
 fn sidecar_stamp_key(media_key: &str) -> String {
     format!("sidecar_stamp:{}", pathkey::canon(&xmp::sidecar_path(Path::new(media_key)).to_string_lossy()))
@@ -4935,7 +4938,7 @@ mod open_copy_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let live = dir.join("live.slcat");
-        let (cat, _) = Catalog::open_at(&live, None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&live, None).unwrap();
         drop(cat);
 
         let err = Catalog::open_copy_unless(&live, &live).err().expect("the live catalog is refused");
@@ -4973,7 +4976,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let shoot = dir.join("shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         for i in 1..=3 {
             let media = shoot.join(format!("IMG_000{i}.CR3"));
             std::fs::write(&media, b"raw").unwrap();
@@ -5032,7 +5035,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-poison-open-tx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let w = cat.writer();
             w.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -5051,7 +5054,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-bulk-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         cat.collection_add("c:/bench/shoot", "shoot", "registered").unwrap();
         let rows: Vec<super::StatsRow> =
             (0..n).map(|i| super::StatsRow { path: format!("c:/bench/shoot/img_{i:05}.cr3"), stats_json: "{}".into() }).collect();
@@ -5449,7 +5452,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-writer-wait-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let cat = std::sync::Arc::new(cat);
         // One thread holds the writer for 50 ms.
         let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
@@ -5463,8 +5466,8 @@ mod tests {
         };
         held_rx.recv().unwrap();
         super::timing::begin();
-        let _ = cat.meta_get("x"); // takes the writer, waits for the holder
-        let _ = cat.meta_get("y"); // a second acquisition: not the first
+        let _ = cat.meta_take("x"); // takes the writer, waits for the holder
+        let _ = cat.meta_take("y"); // a second acquisition: not the first
         let e = super::timing::take();
         holder.join().unwrap();
         let names: Vec<&str> = e.iter().map(|x| x.0).collect();
@@ -5475,7 +5478,7 @@ mod tests {
         assert!(super::timing::take().is_empty(), "take closes the slot");
 
         // No slot open: nothing is stamped, and nothing fails.
-        let _ = cat.meta_get("z");
+        let _ = cat.meta_take("z");
         assert!(super::timing::take().is_empty());
     }
 }
@@ -5511,7 +5514,7 @@ mod backup_tests {
     #[test]
     fn a_backup_does_not_need_the_writer() {
         let d = scratch("nowriter");
-        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&d.join("catalog.slcat"), None).unwrap();
         let cat = std::sync::Arc::new(cat);
         let held = cat.lock_conn();
         let c = cat.clone();

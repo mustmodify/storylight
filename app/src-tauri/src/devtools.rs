@@ -14,13 +14,16 @@ pub use storylight_devtools::{DevSettings, SettingsView};
 
 const META_KEY: &str = "dev_settings";
 
-pub fn settings(cat: &Catalog) -> DevSettings {
-    cat.meta_get(META_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str::<DevSettings>(&j).ok())
-        .unwrap_or_default()
-        .normalised()
+/// The stored settings: the defaults when none were ever saved, an ERROR when the row cannot be read or parsed. Reading a failure as
+/// "the defaults" made `dev_settings_get` unable to fail, so the Settings screen's guard (an unread form is not saved over the stored
+/// settings) never fired and a save after one failed read wiped the repo, worktree folder and build places (DVT-18).
+pub fn settings(cat: &Catalog) -> Result<DevSettings, String> {
+    match cat.meta_get(META_KEY).map_err(|e| format!("the developer settings could not be read: {e}"))? {
+        None => Ok(DevSettings::default().normalised()),
+        Some(j) => serde_json::from_str::<DevSettings>(&j)
+            .map(|s| s.normalised())
+            .map_err(|e| format!("the stored developer settings could not be read: {e}")),
+    }
 }
 
 /// Save the settings: in the catalog (the tab, the repo folder), and the two
@@ -41,7 +44,7 @@ pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
 /// What the dev tab shows (see `storylight_devtools::overview`); refused while
 /// dev mode is off.
 pub fn overview(cat: &Catalog, status: &str, query: &str, priority: &str) -> Result<Value, String> {
-    let s = settings(cat);
+    let s = settings(cat)?;
     if !s.dev_mode {
         return Err("The dev tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
     }
@@ -49,8 +52,8 @@ pub fn overview(cat: &Catalog, status: &str, query: &str, priority: &str) -> Res
 }
 
 /// The settings screen's view: the stored settings and what they resolve to.
-pub fn view(cat: &Catalog) -> SettingsView {
-    storylight_devtools::view(&settings(cat))
+pub fn view(cat: &Catalog) -> Result<SettingsView, String> {
+    Ok(storylight_devtools::view(&settings(cat)?))
 }
 
 #[cfg(test)]
@@ -79,7 +82,7 @@ mod tests {
                 .output()
                 .expect("git runs");
             assert!(git.status.success());
-            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
             Scratch { root, ctx: McpCtx { catalog: Arc::new(cat), screen: Default::default() } }
         }
         fn set(&self, dev_mode: bool, max_builds: u32) {
@@ -136,13 +139,27 @@ mod tests {
     fn settings_round_trip_through_the_catalog_and_max_builds_is_capped() {
         let w = Scratch::new("settings");
         w.set(true, 9);
-        let s = settings(&w.ctx.catalog);
+        let s = settings(&w.ctx.catalog).unwrap();
         assert!(s.dev_mode);
         assert_eq!(s.max_builds, storylight_devtools::MAX_BUILDS_CAP, "never more than the cap, however high it is asked");
         assert!(s.repo.ends_with("repo"), "{}", s.repo);
         w.set(false, 0);
-        assert!(!settings(&w.ctx.catalog).dev_mode);
-        assert_eq!(settings(&w.ctx.catalog).max_builds, 1, "at least one build place");
+        assert!(!settings(&w.ctx.catalog).unwrap().dev_mode);
+        assert_eq!(settings(&w.ctx.catalog).unwrap().max_builds, 1, "at least one build place");
+    }
+
+    /// DVT-18: no row is the defaults; a row that cannot be parsed is an error, so the Settings screen leaves its form unsaved instead of
+    /// overwriting the stored repo, worktree folder and build places with blanks.
+    #[test]
+    fn unreadable_stored_settings_are_an_error_not_the_defaults() {
+        let w = Scratch::new("unreadable");
+        let fresh = settings(&w.ctx.catalog).unwrap();
+        assert!(!fresh.dev_mode && fresh.max_builds >= 1, "never saved: the defaults");
+        w.ctx.catalog.meta_set(META_KEY, "{not json").unwrap();
+        let e = settings(&w.ctx.catalog).unwrap_err();
+        assert!(e.contains("could not be read"), "{e}");
+        assert!(view(&w.ctx.catalog).is_err(), "and the view the screen reads says so too");
+        assert!(overview(&w.ctx.catalog, "active", "", "").is_err());
     }
 
     #[test]
@@ -156,6 +173,6 @@ mod tests {
         assert_eq!(value("worktree_root"), Some(w.root.join("wt").to_string_lossy().into_owned()));
         // And a settings save with no repo to write into still saves.
         save_settings(&w.ctx.catalog, &DevSettings { dev_mode: true, repo: w.root.join("nope").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
-        assert!(settings(&w.ctx.catalog).dev_mode);
+        assert!(settings(&w.ctx.catalog).unwrap().dev_mode);
     }
 }

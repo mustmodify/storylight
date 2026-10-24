@@ -13,7 +13,7 @@ fn files(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn draft_stacks_persist_and_read_back() {
-    let (cat, _) = Catalog::open_at(&tmp("persist"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("persist"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -35,7 +35,7 @@ fn draft_stacks_persist_and_read_back() {
 
 #[test]
 fn update_stack_images_replaces_deletes_and_unstacks() {
-    let (cat, _) = Catalog::open_at(&tmp("update"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("update"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(
@@ -70,7 +70,7 @@ fn update_stack_images_replaces_deletes_and_unstacks() {
 
 #[test]
 fn load_stores_capture_time_incrementally_without_touching_flags() {
-    let (cat, _) = Catalog::open_at(&tmp("load"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("load"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -98,7 +98,7 @@ fn load_stores_capture_time_incrementally_without_touching_flags() {
 #[test]
 fn merge_is_just_set_the_union_exclusive_membership() {
     use storylight_catalog::Actor;
-    let (cat, _) = Catalog::open_at(&tmp("merge"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("merge"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(
@@ -143,7 +143,7 @@ fn merge_is_just_set_the_union_exclusive_membership() {
 
 #[test]
 fn add_draft_stacks_appends_without_wiping_existing() {
-    let (cat, _) = Catalog::open_at(&tmp("incremental"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("incremental"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -164,7 +164,7 @@ fn add_draft_stacks_appends_without_wiping_existing() {
 
 #[test]
 fn re_clustering_leaves_kept_stacks_alone() {
-    let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("kept"), None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
@@ -190,7 +190,7 @@ fn re_clustering_leaves_kept_stacks_alone() {
 /// them; `kept_stacks_all` is the kept ones alone, across collections, oldest first.
 #[test]
 fn kept_stacks_all_is_the_users_stacks_not_the_newest_drafts() {
-    let (cat, _) = Catalog::open_at(&tmp("kept-all"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("kept-all"), None).unwrap();
     let (old, new) = ("e:/photography/old-shoot", "e:/photography/new-import");
     cat.collection_add(old, "Old", "import").unwrap();
     cat.collection_add(new, "New", "import").unwrap();
@@ -213,4 +213,27 @@ fn kept_stacks_all_is_the_users_stacks_not_the_newest_drafts() {
     assert_eq!(names, vec!["Mine", "Also mine"], "only the kept stacks, oldest first");
     assert_eq!(kept[0].collection, old);
     assert_eq!(kept[1].collection, new);
+}
+
+/// LIB-90: a stack with no members is not kept. Setting an existing stack's members to nothing deletes it (its frames become
+/// loose), and creating a stack from no files is refused.
+#[test]
+fn an_empty_membership_deletes_the_stack_and_a_stack_is_never_created_empty() {
+    let (cat, _) = Catalog::open_at(&tmp("empty-stack"), None).unwrap();
+    let coll = "e:/photography/shoot";
+    cat.collection_add(coll, "Shoot", "import").unwrap();
+    cat.replace_draft_stacks(
+        coll,
+        &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3"]) }, NewDraftStack { name: None, files: files(&["c.cr3", "d.cr3"]) }],
+    )
+    .unwrap();
+    let before = cat.stacks_of(coll).unwrap();
+    let x = before[0].uuid.clone();
+    cat.update_stack_images(&[(x.clone(), Some(Vec::new()))]).unwrap();
+    let after = cat.stacks_of(coll).unwrap();
+    assert_eq!(after.len(), 1, "the emptied stack is gone: {after:?}");
+    assert_ne!(after[0].uuid, x);
+    let created = cat.update_stack(None, Some(&[]), storylight_catalog::Actor::User, Some(coll));
+    assert!(created.is_err(), "no stack from no files");
+    assert_eq!(cat.stacks_of(coll).unwrap().len(), 1);
 }

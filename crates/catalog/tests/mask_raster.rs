@@ -30,7 +30,7 @@ fn a_v17_catalog_opens_keeps_its_photos_and_gains_the_raster_table() {
     v17_catalog(&db);
     assert_eq!(version_of(&db), 17);
 
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
     assert_eq!(version_of(&db), schema::CURRENT_VERSION);
     let conn = Connection::open(&db).unwrap();
     let photos: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
@@ -44,7 +44,7 @@ fn a_v17_catalog_opens_keeps_its_photos_and_gains_the_raster_table() {
 fn a_raster_is_written_once_sized_right_and_goes_with_its_photo() {
     let db = tmp("mask-raster-rules");
     v17_catalog(&db);
-    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
 
     cat.mask_raster_put("r1", 1, 2, 2, &[9, 9, 9, 9], "sky").unwrap();
     cat.mask_raster_put("r1", 1, 2, 2, &[1, 1, 1, 1], "again").unwrap();

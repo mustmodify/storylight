@@ -82,6 +82,7 @@ pub fn render_with(
     source: &dyn Fn(&str, u32) -> Option<Vec<u8>>,
 ) -> Result<Sheet> {
     anyhow::ensure!(!frames.is_empty(), "no frames to render");
+    anyhow::ensure!(tile > 0, "tile must be at least 1 px");
     let font = load_font()?;
     let cols = cols.max(1);
     let rows = (frames.len() as u32).div_ceil(cols);
@@ -275,6 +276,14 @@ fn load_font() -> Result<FontVec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MCP-50: a tile of 0 px is refused, not a placeholder that panics.
+    #[test]
+    fn a_tile_of_zero_pixels_is_refused() {
+        let frames = [SheetFrame { path: "c:/x/a.cr3".into(), filename: "a.cr3".into(), flag: 0 }];
+        let e = render_with(&frames, "t", 0, 2, &|_, _| None).err().expect("a zero tile is an error");
+        assert!(e.to_string().contains("tile"), "{e}");
+    }
 
     /// #623: crops laid side by side keep each panel's pixels at 100%, in reading order,
     /// numbered and named, in the grid asked for.

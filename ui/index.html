@@ -286,6 +286,9 @@
     .an-gradehead span { width: 30px; text-align: right; }
     .an-row-plain { grid-template-columns: minmax(0, 1fr) auto; }
     .an-status { color: #e8a87c; font-size: 12px; line-height: 1.4; }
+    /* While a frame is measured (#535): the cards' shapes without values, and, when the machine is the hold-up, one plain line. */
+    .an-skel-card { height: 64px; border-radius: 8px; background: var(--faint); opacity: 0.12; margin-bottom: 8px; }
+    .an-wait { color: var(--faint); font-size: 12px; line-height: 1.4; margin-bottom: 8px; }
 
     /* import */
     #view-import { grid-template-rows: 1fr; overflow-y: auto; }
@@ -982,8 +985,7 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure .tile-line { left: 0; right: 0; bottom: 0; padding: 0 6px; background: linear-gradient(transparent, rgba(0,0,0,.6)); opacity: 0; transition: opacity .15s; pointer-events: none; }
     .stack-loupe.wv-bare .frame-grid.winnow figure:hover .tile-line { opacity: .9; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before, .stack-loupe.wv-bare .frame-grid.winnow figure.focus::before,
-    .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before,
-    .stack-loupe.wv-bare .frame-grid.winnow figure.trophy::before { left: 0; top: 0; right: 0; bottom: 0; }
+    .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before { left: 0; top: 0; right: 0; bottom: 0; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
@@ -1043,8 +1045,8 @@
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
     /* The shown photo is the active one (#719, #731): a 2px outline with a 2px gap on the picture's own box, green for a
-       pick and the trophy, red for a reject, none when unflagged. */
-    .preview-view[data-trophy="1"] .pv-photo, .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
+       pick, red for a reject, none when unflagged (the trophy has no colour of its own, #782). */
+    .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
     .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
     .preview-view .pv-info { position: absolute; display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; color: var(--text); }
     .preview-view .pv-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1195,6 +1197,8 @@
     .hrow:hover { background: rgba(255,255,255,.07); }
     .hrow input[type="checkbox"], .hrow input[type="radio"] { accent-color: var(--accent); }
     .hrow kbd { margin-left: auto; color: var(--dim); font: inherit; font-size: 12px; }
+    .hrow .hcount { margin-left: auto; padding-left: 14px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .hrow .hcount + kbd { margin-left: 10px; min-width: 1ch; }
     .hrow-col { flex-direction: column; align-items: stretch; gap: 6px; cursor: default; }
     .hrow-col input[type="range"] { width: 100%; }
     .hrow-btn { margin: 4px 8px; text-align: left; }
@@ -1204,6 +1208,7 @@
     .filtered-out { display: none !important; }
     #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
       padding: 40px 0; text-align: center; color: var(--dim); }
+    #library-body.all-filtered.no-flags::after { content: "No flags chosen: showing everything in " var(--empty-secs, "7") " s. Tick Picked, Unflagged or Rejected in Filter to choose."; }
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it
        would push the content down, which can bounce the trigger back and
@@ -1227,6 +1232,9 @@
     .coll-compact .scan-strip { margin: 0; flex: 1; }
     .coll-compact .spacer { flex: 1; }
     .coll-compact .btn { padding: 5px 10px; }
+    /* The docked bar's header menus (#785): the header's compact buttons; their cards open under them, right-aligned to the bar's edge. */
+    .coll-compact .dock-hmenu .hbtn { padding: 3px 9px; font-size: 12px; }
+    .coll-compact .dock-hmenu .hcard { left: auto; right: 0; }
 
     /* Import's action bar once two or more events are selected (updateMergeBar in main.js);
        z-index 40 is the drawer tier's number (STYLE.md). */
@@ -1639,9 +1647,10 @@
        that"): the width below is now 2px for a SELECTED photo as well as the ACTIVE one, 1px for a photo that is only flagged, and
        a SELECTED photo also gets a flat gold wash over the picture (--select-wash, an alpha; 0 drops it). The active photo has no
        wash unless it is also selected. Widths are variables: --photo-border-w-flagged, -selected, -active.
-         colour: red (--bad) for a rejected photo; green (--good) for a picked photo and for the trophy, whatever its flag
-                 (a reject never wins, #710, so there is no red trophy); gold (--accent) for a selected photo and for the
-                 active one (the focus cursor) when it is unflagged; otherwise no border. A flagged photo is never gold.
+         colour: from the FLAG only (JW 2026-10-18, #782): red (--bad) for a rejected photo, green (--good) for a picked one;
+                 gold (--accent) only for the ACTIVE photo (the focus cursor) when it is unflagged; otherwise no border. A
+                 flagged photo is never gold. The trophy has no colour of its own (its icon on the line under the photo is
+                 its mark), and a selection is shown by the wash and the width, not by gold.
          width:  2px on every SELECTED photo and on the ACTIVE photo (the focus cursor), whatever its colour, 1px on a photo
                  that is only flagged.
                  Nothing thicker, no growth on hover, no outline, ring or shadow besides it.
@@ -1669,20 +1678,19 @@
     .stack-loupe .frame-grid .tl-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .stack-loupe .frame-grid figure.reject .tl-name { color: var(--bad); }
     .stack-loupe .frame-grid .tl-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
-    .stack-loupe .frame-grid figure.selected, .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
+    .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
     :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32;
       /* the photo's inset in its tile: the 2px gap plus the widest border, so nothing moves when a flag, a selection or the focus changes (#719);
          the widths are Settings > Culling and the palette's /border (#773), set on <html> by applyBorderSettings (main.js) */
       --photo-inset: calc(2px + max(var(--photo-border-w-flagged), var(--photo-border-w-selected), var(--photo-border-w-active))); }
-    .stack-loupe .frame-grid figure { --bw: var(--photo-border-w-flagged); }
+    .stack-loupe .frame-grid figure { --bw: var(--photo-border-w-flagged); --photo-border: transparent; }
     .stack-loupe .frame-grid figure.selected { --bw: var(--photo-border-w-selected); }
     .stack-loupe .frame-grid figure.focus { --bw: var(--photo-border-w-active); }
     .stack-loupe .frame-grid figure.selected.focus { --bw: max(var(--photo-border-w-selected), var(--photo-border-w-active)); }
-    .stack-loupe .frame-grid figure.pick, .stack-loupe .frame-grid figure.trophy { --photo-border: var(--good); }
+    .stack-loupe .frame-grid figure.pick { --photo-border: var(--good); }
     .stack-loupe .frame-grid figure.reject { --photo-border: var(--bad); }
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
-    .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before,
-    .stack-loupe .frame-grid figure.trophy::before {
+    .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before {
       /* the border's inner edge is always 2px from the photo box: its outer edge is 2px less its width from the box's edge */
       content: ""; position: absolute; left: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); top: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); right: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
       border: var(--bw) solid var(--photo-border); border-radius: calc(var(--bw) + 4px);
@@ -2088,6 +2096,30 @@
                   reject shows on the picture itself. It is never shown in Develop.</small>
               </label>
             </div>
+            <h3 id="privacy-heading">Privacy</h3>
+            <p class="hint">Which privacy features a collection's Utilities card offers. Switching one off does not clear what is already set.</p>
+            <div class="checkline">
+              <input type="checkbox" id="allow-archiving" />
+              <label for="allow-archiving" style="margin:0">Allow Archiving
+                <small>An Archived collection is kept off Welcome and the Library view and is listed under Utilities &rsaquo; View Collections &rsaquo; Archived. Its photos stay fully searchable.</small>
+              </label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="allow-sensitive" />
+              <label for="allow-sensitive" style="margin:0">Allow Sensitive Collections
+                <small>A Sensitive collection is kept off Welcome and the Library view, shown with blurred pictures under Utilities &rsaquo; View Collections &rsaquo; Sensitive, and its search results wait behind an &ldquo;Other Results&rdquo; banner.</small>
+              </label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="allow-locked" />
+              <label for="allow-locked" style="margin:0">Allow Locked
+                <small id="locked-warning" class="privacy-warning">Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk.</small>
+              </label>
+            </div>
+            <div class="border-setting"><label for="unlock-minutes">Unlock for</label>
+              <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
+              <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
+            <p class="field-error" data-error="unlock_minutes" hidden></p>
           </section>
 
           <section class="settings-pane" data-section="culling" hidden>
@@ -2104,7 +2136,7 @@
               <div class="dest" style="margin:0 0 6px">The border drawn round a photo in the stack drawer, the frame column and Winnow. The palette sets the same values: <code>/border active 3</code>.</div>
               <div class="border-setting"><label for="border-flagged">Flagged photo</label>
                 <input type="number" id="border-flagged" min="1" max="4" step="1" /> <span class="unit">px</span>
-                <small>The border of a picked, rejected or trophy photo that is neither selected nor active. 1-4.</small></div>
+                <small>The border of a picked or rejected photo that is neither selected nor active. 1-4.</small></div>
               <p class="field-error" data-error="border_flagged" hidden></p>
               <div class="border-setting"><label for="border-selected">Selected photo</label>
                 <input type="number" id="border-selected" min="1" max="4" step="1" /> <span class="unit">px</span>
@@ -2278,6 +2310,7 @@
   <!-- the store and the navigation come first: main.js and the rest ask them (onScreen, SL) from timers and IPC replies that can arrive between two scripts -->
   <script src="./state/transforms.js"></script>
   <script src="./state/reconcile.js"></script>
+  <script src="./state/restore.js"></script>
   <script src="./state/state.js"></script>
   <script src="./state/page.js"></script>
   <script src="./nav.js"></script>

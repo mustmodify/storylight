@@ -1,9 +1,10 @@
 //! Storylight image pipeline.
 //!
-//! Scope: decode a raw file (rawler), upload the Bayer plane, half-size WGSL
-//! compute demosaic into a linear-light f16 texture, then GPU exposure/contrast
-//! + display on a native window surface. The proven seam is
-//! raw → texture → compute → shader → HWND; the full op graph comes later.
+//! The photo path from file to screen, on the GPU (wgpu): decode a raw (rawler) or a JPEG/TIFF/PNG, upload the Bayer plane, demosaic
+//! it with the camera profile into a linear-light f16 working image (`demosaic.wgsl`, `color`, `dcp`), then the develop passes
+//! (`pipeline_common.wgsl`: tone, colour, local contrast; `DenoisePass`; the default look in `base_tone`) and the display pass
+//! (`display.wgsl`: crop, rotation, zoom panes) onto a native window surface, or into an image for export and the analysis.
+//! `Viewport` is the window; `PipelineParams` is what an edit becomes.
 
 pub mod acr3_curve;
 pub mod auto;
@@ -72,12 +73,10 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
-/// The Basic-panel edit state. All fields are the UI's own units (mostly
-/// -100..100 or -1..1); the shader does the scaling. Texture/Clarity/Dehaze
-/// are the local-contrast ops: they read the working image's GPU mip chain
-/// (built once per `load_image`) as a real neighbour-pixel blur, not a
-/// per-pixel fake. Noise reduction and sharpening read the pixel's neighbours
-/// directly (`denoise` and `sharpen_ratio` in display.wgsl).
+/// An edit as the passes read it: the Develop sliders' values, mapped from the UI's units by `apply_edit` (the app) to the
+/// ranges the shaders use. Texture/Clarity/Dehaze are the local-contrast ops: they read the working image's GPU mip chain (built
+/// once per `load_image`) as a real neighbour-pixel blur, not a per-pixel fake. Noise reduction is `DenoisePass`, a pass of its
+/// own before the display; sharpening reads the pixel's neighbours in display.wgsl.
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
     pub exposure_ev: f32, // EV, roughly -5..5
@@ -8804,5 +8803,35 @@ mod profile_request_tests {
         assert_eq!(profile_request(Some(color::DEFAULT_PROFILE)), (false, None), "by name or not, the default");
         assert_eq!(profile_request(Some(color::CAMERA_NEUTRAL)), (true, None));
         assert_eq!(profile_request(Some("Camera Standard")), (false, Some("Camera Standard")), "another DCP waits for the index");
+    }
+}
+
+#[cfg(test)]
+mod orientation_agreement_tests {
+    use super::*;
+
+    /// XC-14: the eight EXIF orientations are applied in two places, ingest's `orient` (thumbnails, previews, crops, subject detection)
+    /// and the display's coordinate swizzle that `FrameGeometry` mirrors. They must put the same stored pixel at the same place for every
+    /// tag. A stored picture of distinct pixels is turned by `orient`; for each upright pixel the geometry names the stored pixel it
+    /// samples, and that pixel must be the one `orient` put there.
+    #[test]
+    fn the_display_and_ingests_orient_agree_on_every_pixel_for_all_eight_tags() {
+        let (w, h) = (6u32, 4u32);
+        let stored = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8 * 30, y as u8 * 40, 7]));
+        for o in 1u32..=8 {
+            let upright = storylight_ingest::orient(stored.clone(), o);
+            let (uw, uh) = upright.dimensions();
+            assert_eq!((uw, uh) == (h, w), o >= 5, "tag {o}: the sides swap exactly for the transposing tags");
+            let aspect = uw as f32 / uh as f32;
+            let g = FrameGeometry::new(&PipelineParams::default(), aspect, o, None);
+            for v in 0..uh {
+                for u in 0..uw {
+                    let t = [(u as f32 + 0.5) / uw as f32, (v as f32 + 0.5) / uh as f32];
+                    let [sx, sy] = g.to_image(t);
+                    let (px, py) = (((sx * w as f32).floor() as u32).min(w - 1), ((sy * h as f32).floor() as u32).min(h - 1));
+                    assert_eq!(stored.get_pixel(px, py), upright.get_pixel(u, v), "tag {o}: upright ({u},{v}) samples stored ({px},{py})");
+                }
+            }
+        }
     }
 }

@@ -839,7 +839,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("storylight-hdr-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+        Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
     }
 
     const COLL: &str = "e:/photography/shoot";
@@ -950,7 +950,7 @@ mod tests {
         let dir = root.join("shoot");
         std::fs::create_dir_all(&dir).unwrap();
         let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-        let c = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap().0;
+        let c = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap().0;
         let coll = dir.to_string_lossy().replace('\\', "/");
         c.collection_add(&coll, "Shoot", "registered").unwrap();
         c.replace_draft_stacks(
@@ -1215,7 +1215,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
             for (name, path) in [("merged_develop_render", &dng), ("base_develop_render", &base)] {
                 match crate::rendered::render(&cat, &pathkey::from_path(path), 1024) {
                     Ok((bytes, _)) => report(name, &image::load_from_memory(&bytes).unwrap().to_rgb8()),
@@ -1253,7 +1253,7 @@ mod tests {
         }
         // Everything the merge keeps in the app's local data (the recipe, the thumbnails) goes to the scratch folder.
         let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let collection = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&collection, "shoot", "registered").unwrap();

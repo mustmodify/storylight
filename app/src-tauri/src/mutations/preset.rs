@@ -557,11 +557,11 @@ mod tests {
         let moody = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None, neutral: None };
         let airy = Preset { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None, neutral: None };
         {
-            let cat = Catalog::open_at(&file, None, None).unwrap().0;
+            let cat = Catalog::open_at(&file, None).unwrap().0;
             assert!(load(&cat).is_empty());
             store(&cat, &[moody.clone(), airy.clone()]).unwrap();
         }
-        let cat = Catalog::open_at(&file, None, None).unwrap().0;
+        let cat = Catalog::open_at(&file, None).unwrap().0;
         let all = load(&cat);
         assert_eq!(all, vec![airy.clone(), moody.clone()], "both are back, sorted by name whatever the case");
         assert_eq!(find(&cat, " MOODY "), Some(moody), "found by name, trimmed and case-blind");
@@ -648,7 +648,7 @@ mod tests {
         let file = root.join("a.jpg");
         img.save(&file).unwrap();
         let path = file.to_string_lossy().into_owned();
-        let cat = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
         let bright: crate::DevelopEdit = serde_json::from_value(json!({ "exposure": 0.5 })).unwrap();
         let cancel = CancelFlag::default();
         let look = crate::export::measure_look(&cat, &path, &cancel, Some(bright)).unwrap_or_else(|f| panic!("{}", f.message()));

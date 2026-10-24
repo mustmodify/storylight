@@ -1,26 +1,26 @@
 // Storylight library view — catalog → collection → grouping → image.
 // Loaded after main.js and shares its helpers.
 
-let collections = [];
-let openCollection = null;
+// (collections, the listing, and openCollection, the open collection's object, are data.library.collections and .open: ui/state/page.js. Change the
+// open collection's fields with patchOpenCollection, never by assignment.)
 // Collections that live inside the open one. A collection is a folder, so a
 // folder can hold frames of its own and other collections both (Safari has
 // 4022 frames and twelve children carved out of the same shoot).
-let childCollections = [];
+// (childCollections is data.library.children)
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
-let groupingParams = { gap_secs: 120, max_distance: 12 };
+// (groupingParams is data.library.params)
 
 // Files in the open collection the decoder refused: lowercased full canonical
 // PATH -> reason. Populated per collection; empty for everything else. No thumbnail
 // will ever appear for these, and a bare placeholder just looks broken.
-let undecodable = {};
+// (undecodable, the files that cannot be decoded, canonical path -> reason, is data.photos[path].undecodable: ui/state/page.js)
 /// Photos whose copy failed the background verify after an import (#565): canonical path -> reason. A bad
 /// copy is still the best file there is, so nothing is blocked; the badge says so and offers to copy again.
-let verifyFailed = {};
+// (verifyFailed is data.photos[path].verifyFailed)
 
 /// Plain-language explanation for a file we can't open, and an honest guess at
 /// whose fault it is. The stored reason is a decoder message ("thumbnail decode
@@ -244,15 +244,17 @@ async function refreshUndecodable(path, gen, rerender) {
     return;
   }
   if (gen !== scanGen) return; // user moved on
-  const before = Object.keys(undecodable).length;
+  const before = new Set(Object.keys(undecodable));
   undecodable = m || {};
-  if (rerender && Object.keys(undecodable).length !== before) renderCollectionLive(true);
+  // a file fixed while another fails keeps the count and changes the list: compare the files
+  const now = Object.keys(undecodable);
+  const changed = now.length !== before.size || now.some((k) => !before.has(k));
+  if (rerender && changed) renderCollectionLive(true);
 }
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
 // (reject). Loaded when a collection opens; kept in sync as the user flags.
-// The mirror now lives in the store (SL.getState().data.photos); this is the old object as a view over it, for code and checks that
-// still read or write by key (removed with the other loose variables in step VS8).
+// The mirror lives in the store (SL.getState().data.photos); this is the page's name for it, a view over the store that reads and writes by key.
 const flagMap = SL.flagProxy;
 // Stored, display-oriented dimensions for the open collection: lowercased path
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
@@ -261,10 +263,10 @@ const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in
 // Exposure brackets in the open collection: lowercased path -> { id, role, size }
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
-let bracketMap = {};
+// (bracketMap, a photo's bracket role, is data.photos[path].bracket)
 const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: view.library.expandedBrackets in the store, with the Set calls this file makes
   () => SL.getState().view.library.expandedBrackets,
-  (ids) => SL.dispatch({ type: "library.brackets.set", ids }, { silent: true })
+  (ids) => SL.dispatch({ type: "library.brackets.set", ids })
 );
 const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
@@ -290,7 +292,7 @@ function loadBrackets(dir, still) {
 // keys. Distinct from the multi-frame `frameSelection` used for stacks: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
 // `focusFile`, the cursor's file name, is an accessor over view.library.photo (ui/state/page.js).
-let loupeFrames = []; // frame objects of the open stack, in display order
+// (loupeFrames, the frame objects of the open stack in display order, is displayedStack().frames: derived and live; ui/state/page.js)
 
 // Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
 // overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
@@ -346,6 +348,7 @@ function flagForRequest(n) {
 /// and sent as a request. Nothing waits for the answer; the reply confirms it, and a refusal puts the flags back as they were and
 /// logs why, so the screen never keeps a flag the catalog never took. A path is put back only if it still holds the flag this send
 /// set: press P then X fast and let the P fail, and the photo keeps the X (request/refused).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let flagRequests = 0;
 function flagSet(paths, flag, what) {
   const id = `flag${++flagRequests}`;
@@ -373,8 +376,7 @@ function rankingAfterFlag(paths) {
 // (Rust, `command_list`) is its source: when its reply arrives it overlays the
 // defaults and labels, then the user's own rebinds go back on top. If the call
 // fails or is slow the table stays as it is; the keyboard never waits on it.
-let keymapOverrides = {};
-let registryBindings = [];
+// (keymapOverrides, the user's key overrides by action, and registryBindings are data.app: ui/state/page.js)
 function applyKeymap() {
   for (const b of registryBindings) {
     KEYMAP[b.action] = b.keys;
@@ -490,6 +492,7 @@ function keyOf(e) {
 /// A key in the keymap, spelled the way `keyOf` spells it.
 const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b);
 
+// loose: the action listening for a keypress in the keymap editor: a modal capture
 let keymapCapture = null; // the action currently listening for a keypress
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
@@ -647,11 +650,50 @@ function stackSheets(paths, seed) {
 // Restoring is best-effort by design. A remembered folder can be gone, renamed
 // or on an unplugged drive, and the right answer then is the root, silently —
 // the same place you would have landed before this existed.
+// loose: one restore attempt per session (VS7 replaces it)
 let restoredLocation = false;
 
+// loose: the last location blob sent to the catalog, to skip a repeat
+let locationSent = "";
+// loose: the 1 s debounce of the location save
+let locationTimer = null;
+
+/// Save where the user is (the identity only: collection, stack, level, photo, Winnow's page and pass; ui/state/restore.js) to the catalog.
+/// Opening or leaving a collection saves at once; any other change of the view saves after a second without another.
+function sendLocation() {
+  clearTimeout(locationTimer);
+  locationTimer = null;
+  const json = JSON.stringify(SLState.restore.identity(SL.getState().view, openCollection && openCollection.path));
+  if (json === locationSent) return;
+  locationSent = json;
+  Bus.send("ui.location.set", { json });
+}
 function rememberLocation() {
-  const path = openCollection && openCollection.path;
-  Bus.send("ui.location.set", { json: JSON.stringify(path ? { path } : {}) });
+  sendLocation();
+}
+SL.render((next, prev) => {
+  if (next.view.library === prev.view.library) return;
+  if (!restoredLocation) return; // until the saved location has been read (or the user went somewhere), what is on screen is not where they were
+  clearTimeout(locationTimer);
+  locationTimer = setTimeout(sendLocation, 1000);
+});
+
+/// Put back what a saved location says inside the collection that is now open: the stack, its level, the photo, Winnow's page and pass. A piece
+/// that is gone was already dropped by the plan.
+function applyRestorePlan(plan) {
+  if (!plan.stack) return;
+  const g = groupings.find((x) => x.key === plan.stack);
+  if (!g) return;
+  const frame = g.frames.find((f) => pathKey(f.path) === pathKey(plan.photo));
+  expandStack(g, null);
+  if (frame) focusFile = frame.filename;
+  if (plan.level === 3 && frame) {
+    previewViewOpen(frame.path, g);
+  } else if (plan.winnow) {
+    winnowToggle(true);
+    if (plan.winnow.pass === 2) winnowSetPass(2);
+    if (plan.winnow.page > 0) winnowMovePage(plan.winnow.page);
+  }
 }
 
 async function restoreLocationOnce() {
@@ -662,7 +704,7 @@ async function restoreLocationOnce() {
   const wentElsewhere = () => !!openCollection || !onScreen("library");
   let saved = null;
   try {
-    saved = JSON.parse((await invoke("ui_location_get")) || "{}");
+    saved = SLState.restore.parse(await invoke("ui_location_get"));
   } catch (_) {
     return false;
   }
@@ -680,6 +722,15 @@ async function restoreLocationOnce() {
     if (!c.present) return false;
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
+    if (onScreen("library") && openCollection && openCollection.path === c.path) {
+      const plan = SLState.restore.plan(saved, SL.getState().data);
+      try {
+        applyRestorePlan(plan);
+        if (plan.stack) slog(`restored the stack and ${plan.level === 3 ? "its preview" : "its drawer"}`);
+      } catch (e) {
+        slog(`the saved stack could not be opened again: ${e}`, "warn");
+      }
+    }
     return true;
   } catch (e) {
     slog(`last location no longer available (${saved.path}); showing the library root`);
@@ -706,6 +757,7 @@ function libraryRootHeadHtml() {
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
   invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
@@ -775,7 +827,7 @@ async function renderLibraryRoot() {
 // M" and is Cancel. The report is a toast when the task ends.
 
 /// The running Synchronize's task id, or null.
-let syncTask = null;
+// (syncTask, the running library sync task, is data.tasks.sync)
 const SYNC_LAST_KEY = "sl.sync.last";
 
 function syncLastRun() {
@@ -861,13 +913,15 @@ function wireAddCollection() {
 // and result carries the generation it belongs to, so a collection the user has
 // left can never repaint the current view — while its scan still runs to
 // completion in the background and banks the fingerprint cache.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let scanGen = 0;
 // Issues scan ids and nothing else. scanGen is the id the screen is showing: going
 // back to a collection whose scan is running sets it back to that scan's id, so
 // issuing the next id from scanGen could hand out one another running scan owns,
 // and that scan's events would then paint into the new collection (#306).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let nextScanId = 0;
-let scanActive = false;
+// scanActive (a scan of the open collection is running) is data.library.scanning, read and written through page.js
 
 /// What an open collection with nothing to group says, in one place to reword.
 const EMPTY_COLLECTION_TEXT = {
@@ -937,6 +991,7 @@ function loadChildStrip(c) {
 }
 // A structural change (or the final result) arrived while a loupe was open —
 // re-render the grid underneath when the loupe closes.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let pendingRegroup = false;
 
 /// Tell the background scan of the open collection to pause (the user is acting)
@@ -948,6 +1003,7 @@ function pauseBackground(paused, path = openCollection && openCollection.path) {
 
 /// How often a held pause is renewed. The backend lets a pause lapse after 10 s without a renewal (#255), so a screen
 /// that goes away mid-request cannot leave the scan parked; while the request is out this keeps the pause up.
+// loose: a tuning constant that a test shortens
 let PAUSE_RENEW_MS = 3000;
 
 /// Pause the collection's background work and keep it paused until the returned function is called (the resume).
@@ -990,12 +1046,14 @@ function reconcileMidScan(local, persisted) {
 // edit, records it for undo, and replies with the collection's new stack-state.
 // While one of ours is in flight, its own stack.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let stackRequestsInFlight = 0;
 // Ids of this screen's own requests whose reply has not arrived. A fact whose
 // `by` is one of them was caused by this screen, which has already painted it;
 // reading the catalog for it could show an older state of a later, unsaved
 // change (two quick drops: A's fact arrives while B is painted but not yet
 // committed). The fact is published before the reply, so the id is still here.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const ownStackRequests = new Set();
 function sendOwnStackRequest(topic, payload) {
   const p = Bus.request(topic, payload);
@@ -1041,6 +1099,7 @@ function adoptStacks(path, stacks) {
 // stack.added and a stack.changed, both published after the commit): the first
 // reload already sees the whole change, so a fact from the same message for the
 // same collection does not read and repaint again.
+// loose: the last stack fact heard, to tell our own from another's
 let lastStackFact = { by: null, path: null };
 async function onStackFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
@@ -1051,9 +1110,16 @@ async function onStackFact(p) {
   const path = openCollection.path;
   try {
     const persisted = await invoke("library_open", { path });
+    const wasOpen = stackOpen();
     if (adoptStacks(path, persisted)) {
-      if (openLoupeG && stackOpen()) refreshOpenDrawer();
-      else renderCollection(true);
+      if (stackOpen()) refreshOpenDrawer(); // (the stack's key may be gone: reconcile has moved the view to the stack that holds its photos)
+      else {
+        // the facts closed the open stack (no stack holds its frames any more): the drawer that showed it goes with it
+        if (wasOpen) {
+          closeLoupe();
+          renderCollectionLive();
+        } else renderCollection(true);
+      }
     }
   } catch (e) {
     slog(`reload after stack change failed: ${e}`, "error");
@@ -1070,6 +1136,7 @@ if (window.Bus) for (const topic of ["stack.added", "stack.changed", "stack.remo
 // runs at most once per ARRIVE_REGROUP_EVERY_MS, and once more when the import
 // ends. The two numbers are meant to be tuned; they sit side by side.
 const ARRIVE_FIRST_PASS_AT = 10;
+// loose: a tuning constant that a test shortens
 let ARRIVE_REGROUP_EVERY_MS = 2000;
 /// Collections an import is filling, by path: { key (the event), done, total
 /// (files copied of files to copy), frames (path -> frame of each photo that has
@@ -1172,17 +1239,25 @@ function onPhotoAdded(p) {
       if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
       el.innerHTML = groupingInnerHtml(g);
       container.appendChild(el);
-      wireGrouping(g);
+      wireGrouping(g, el);
     });
     updateGroupingMergeBar();
     paintGridFlags();
     applyFlagFilter();
-    const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-    if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+    paintStacksCount(container);
   }
   scheduleRegroup(p.collection);
 }
 if (window.Bus) window.Bus.on("photo.added", onPhotoAdded);
+
+/// The header's count of stacks, from the cards in `container` that are not going away (a card collapsed into another stays in the
+/// list until the next render, hidden and marked `__away`).
+function paintStacksCount(container) {
+  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+  if (!stacksEl) return;
+  const n = [...container.children].filter((c) => !c.__away).length;
+  stacksEl.textContent = plural(n, "stack");
+}
 
 /// Group what has landed: once ARRIVE_FIRST_PASS_AT photos are in, then at most
 /// one pass per ARRIVE_REGROUP_EVERY_MS, and one when the import has ended.
@@ -1210,7 +1285,7 @@ async function regroupImporting(path) {
       const gen = ++nextScanId;
       scanGen = gen;
       inflightScans.set(path, gen);
-      const result = await invoke("library_scan_progress", { path, params: groupingParams, scanId: gen });
+      const result = await ensureGrouping(path, groupingParams);
       if (inflightScans.get(path) === gen) inflightScans.delete(path);
       const next = withLanded(st, result || []);
       groupingsCache.set(path, next);
@@ -1236,7 +1311,7 @@ function finishImporting(path) {
   clearTimeout(st.timer);
   importingColls.delete(path);
   if (openCollection && samePath(openCollection.path, path)) {
-    openCollection.count = groupings.reduce((n, g) => n + g.frames.length, 0);
+    patchOpenCollection({ count: groupings.reduce((n, g) => n + g.frames.length, 0) });
     renderCollection(stackOpen());
     afterGrouping(path); // ranking and the develop-state stats, as after any scan
   }
@@ -1292,7 +1367,7 @@ if (window.Bus) window.Bus.on("collection.changed", () => {
 // in step; the tiles themselves refetch whenever Home / the library root open.
 if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
   if (!p) return;
-  if (openCollection && samePath(p.collection, openCollection.path)) openCollection.cover = p.cover;
+  if (openCollection && samePath(p.collection, openCollection.path)) patchOpenCollection({ cover: p.cover });
   for (const c of collections) if (samePath(c.path, p.collection)) c.cover = p.cover;
 });
 
@@ -1373,9 +1448,8 @@ async function mergeAndActivate(keys, preferKey) {
   }
   selectedGroupings.add(merged.key);
   paintGroupingSelection();
-  if (inColumn && openLoupeG) {
+  if (inColumn) {
     refreshOpenDrawer();
-    if (previewViewIsOpen()) previewView.g = openLoupeG; // level 3 keeps its photo, now in the survivor
     keepColumnOpenStack();
     return merged;
   }
@@ -1413,7 +1487,7 @@ function reorderGroupings(list, movedKeys, targetKey, after) {
 /// order info in the UI until you're done" — no entry is made for a photo
 /// grouping hasn't handled): per collection path (lowercased), each
 /// grouping's filenames in the order the user left them.
-const heldOrders = new Map();
+// (heldOrders, the hand orders held during a scan by collection path key, is data.library.held)
 const heldKey = (path) => pathKey(path);
 
 /// Re-impose a held order on a fresh list of groupings (a partial, or the
@@ -1638,11 +1712,7 @@ async function enterCollection(c, focusFrame) {
     refreshVerifyFailed(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     await loadGroupingParams(c.path, here); // the Similarity value this collection was last grouped with (#304), before the scan asks
-    const scanP = invoke("library_scan_progress", {
-      path: c.path,
-      params: groupingParams,
-      scanId: gen,
-    });
+    const scanP = ensureGrouping(c.path, groupingParams);
     const flags = await flagsP;
     if (here()) SL.dispatch({ type: "fact/flags.loaded", flags: flags || {} });
     loadLabels(c.path, here);
@@ -1708,11 +1778,7 @@ function scanProgressHtml(count) {
 // sidecar read — naming a step that had not started (#113). The backend now
 // says which phase it is in; this swaps the wording, and the bar goes
 // indeterminate while there is no count to show.
-listen("library://scan-phase", (ev) => {
-  const [sid, phase] = ev.payload || [0, ""];
-  if (sid !== scanGen) return;
-  showScanPhase(phase);
-});
+// (the grouping facts are heard below, by folder)
 
 /// A bar that has counted nothing after this long is waiting behind other work (the first open of folders just
 /// registered by Synchronize reads camera info first, and the machine-load throttle holds background work), not
@@ -1749,40 +1815,134 @@ function showScanPhase(phase) {
   }
 }
 
-// A scan event whose id is not the one on screen is dropped (a departed collection's ticker). Said once per
-// pair of ids in the log, so a bar stuck at "Grouping 0 of N" with a scan running shows which ids disagreed (#186).
-const droppedScanIds = new Set();
-function noteDroppedScan(what, sid) {
-  const k = `${what}:${sid}:${scanGen}`;
-  if (droppedScanIds.has(k) || droppedScanIds.size > 50) return;
-  droppedScanIds.add(k);
-  try { Bus.send("ui.log.add", { level: "info", msg: `${what} for scan ${sid} dropped: the screen is on scan ${scanGen}` }); } catch (_) {}
+// Grouping by message (#168). One request, `grouping.ensure {path, params}`, asks for a folder's grouping to be made sure of; the
+// owner (grouping.rs) answers with facts keyed by the folder and its job number: grouping/phase, progress, partial (a whole
+// snapshot of the stacks so far), alive (a heartbeat every 2 s while the job runs), and the end, grouping/done or grouping/failed.
+// This screen listens for the folder it shows. Bus.request is not used: it gives up at 60 s and a scan can take minutes.
+const groupingWaits = new PathMap(); // folder -> { resolvers, heard, strikes, timer, params }: asked, no end yet
+const groupingEnded = new PathMap(); // folder -> the number of the last job whose end was heard; anything older is late
+/// A silent job is looked into after this long without a word from it, and the ask is repeated (harmless: the owner joins).
+const GROUPING_SILENCE_MS = 10000;
+/// After this many silent spells in a row the bar says it stalled and the wait ends in an error.
+const GROUPING_STALL_STRIKES = 3;
+
+/// Ask for `path` to be grouped; resolves with its stacks at grouping/done, rejects with grouping/failed's error.
+function ensureGrouping(path, params) {
+  return new Promise((resolve, reject) => {
+    let w = groupingWaits.get(path);
+    if (!w) {
+      w = { resolvers: [], heard: performance.now(), strikes: 0, timer: null, params };
+      w.timer = setInterval(() => checkGroupingAlive(path), GROUPING_SILENCE_MS / 4);
+      groupingWaits.set(path, w);
+    }
+    w.resolvers.push({ resolve, reject });
+    Bus.send("grouping.ensure", { path, params });
+  });
 }
 
-listen("library://scan-progress", (ev) => {
-  const [sid, done, total] = ev.payload || [0, 0, 0];
-  if (sid !== scanGen) return noteDroppedScan("scan-progress", sid); // a departed collection's ticker
-  if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
-  // The big bar (before the first partial) and the slim strip (after) — update
-  // whichever is on screen.
-  for (const [fillId, numId] of [
-    ["scan-fill", "scan-num"],
-    ["scan-strip-fill", "scan-strip-num"],
-    ["scan-compact-fill", "scan-compact-num"],
-  ]) {
-    const fill = document.getElementById(fillId);
-    const num = document.getElementById(numId);
-    if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
-    if (num) num.textContent = done;
+function endGroupingWait(path) {
+  const w = groupingWaits.get(path);
+  if (!w) return null;
+  clearInterval(w.timer);
+  groupingWaits.delete(path);
+  return w;
+}
+
+/// Quiet for GROUPING_SILENCE_MS: say so, ask the task list whether the job is alive, ask again if it is not, and give up after
+/// GROUPING_STALL_STRIKES such spells.
+async function checkGroupingAlive(path) {
+  const w = groupingWaits.get(path);
+  if (!w || performance.now() - w.heard < GROUPING_SILENCE_MS) return;
+  w.heard = performance.now();
+  w.strikes++;
+  const base = String(path).split(/[\\/]/).filter(Boolean).pop() || path;
+  slog(`grouping ${base}: no word from the job for ${GROUPING_SILENCE_MS / 1000} s (${w.strikes} of ${GROUPING_STALL_STRIKES})`, "warn");
+  if (w.strikes >= GROUPING_STALL_STRIKES) {
+    endGroupingWait(path);
+    if (openCollection && samePath(openCollection.path, path)) {
+      const label = $("scan-label");
+      if (label) label.textContent = "Grouping stalled";
+      const fill = $("scan-fill");
+      if (fill) fill.classList.add("indeterminate");
+    }
+    slog(`grouping ${base} stalled: ${GROUPING_STALL_STRIKES} silent spells in a row`, "error");
+    for (const r of w.resolvers) r.reject(`grouping stalled: no word from the job for ${(GROUPING_SILENCE_MS * GROUPING_STALL_STRIKES) / 1000} s`);
+    return;
+  }
+  let running = false;
+  try {
+    const tasks = await invoke("tasks_list");
+    running = (tasks || []).some((t) => t.kind === "grouping" && t.state === "running" && String(t.label || "").includes(base));
+  } catch (_) {}
+  if (!groupingWaits.get(path)) return; // it ended while we asked
+  if (running) {
+    slog(`grouping ${base}: the job is still running, waiting`, "info");
+  } else {
+    slog(`grouping ${base}: no job is running, asking again`, "warn");
+    Bus.send("grouping.ensure", { path, params: w.params });
+  }
+}
+
+// A fact about a folder that is not on screen is for a scan going on in the background: nothing to paint. Said once per folder and
+// kind in the log, so a bar stuck at "Grouping 0 of N" with a job running shows what the screen was listening to (#186).
+// loose: a queue or set of work in flight: bookkeeping, not state
+const droppedScanIds = new Set();
+function noteDroppedScan(what, path) {
+  const k = `${what}:${path}`;
+  if (droppedScanIds.has(k) || droppedScanIds.size > 50) return;
+  droppedScanIds.add(k);
+  try { Bus.send("ui.log.add", { level: "info", msg: `${what} for ${path} dropped: the screen is on ${openCollection ? openCollection.path : "no collection"}` }); } catch (_) {}
+}
+
+Bus.on("grouping/", (p, m) => {
+  const path = p && p.path;
+  if (!path) return;
+  const w = groupingWaits.get(path);
+  const last = groupingEnded.get(path) || 0;
+  const late = (p.job || 0) <= last;
+  const isEnd = m.topic === "grouping/done" || m.topic === "grouping/failed";
+  if (w && (isEnd || !late)) {
+    w.heard = performance.now();
+    w.strikes = 0;
+  }
+  if (isEnd) {
+    if (!late) groupingEnded.set(path, p.job || 0);
+    const asked = endGroupingWait(path);
+    if (!asked) return; // a job nobody here asked for (a reset, MCP): its own flow shows it
+    for (const r of asked.resolvers) m.topic === "grouping/done" ? r.resolve(p.stacks || []) : r.reject(p.error || "grouping failed");
+    return;
+  }
+  if (late) return; // a job that has already ended: whatever it still says is old
+  const shown = openCollection && samePath(openCollection.path, path);
+  if (m.topic === "grouping/phase") {
+    if (shown) showScanPhase(p.phase);
+  } else if (m.topic === "grouping/progress") {
+    if (!shown) return noteDroppedScan("grouping/progress", path);
+    const done = p.done || 0;
+    const total = p.total || 0;
+    if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
+    // The big bar (before the first partial) and the slim strip (after) — update
+    // whichever is on screen.
+    for (const [fillId, numId] of [
+      ["scan-fill", "scan-num"],
+      ["scan-strip-fill", "scan-strip-num"],
+      ["scan-compact-fill", "scan-compact-num"],
+    ]) {
+      const fill = document.getElementById(fillId);
+      const num = document.getElementById(numId);
+      if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
+      if (num) num.textContent = done;
+    }
+  } else if (m.topic === "grouping/partial") {
+    if (!shown) return noteDroppedScan("grouping/partial", path);
+    applyGroupingPartial(p);
   }
 });
 
 // Partial groupings streamed while the scan runs: stacks appear and merge live,
 // so a 1300-frame import is browsable within seconds. Fully interactive — the
 // user can open a stack and start culling while the rest keeps arriving.
-listen("library://scan-partial", (ev) => {
-  const p = ev.payload || {};
-  if (p.scanId !== scanGen) return noteDroppedScan("scan-partial", p.scanId);
+function applyGroupingPartial(p) {
   if (!scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
@@ -1810,7 +1970,7 @@ listen("library://scan-partial", (ev) => {
   // highlight-then-collapse. (renderCollectionLive still does the full-rebuild
   // FLIP settle for the final render and one-off post-edit re-renders.)
   applyPartialLive(groupings);
-});
+}
 
 /// Above this many stacks the fly-together animation is skipped: it reads two
 /// getBoundingClientRect() per stack (forced layout, twice over) plus a ghost
@@ -2118,8 +2278,11 @@ function tagGroupingFrames() {
 // few at a time; the rest collapse quietly.
 const STACK_HIGHLIGHT_MS = 2200; // how long a to-be-stacked stack glows first
 const MAX_LIVE_HIGHLIGHTS = 3;   // concurrent highlight-then-collapse beats
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let liveHighlights = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let userScrolled = false; // set once the user takes over scrolling mid-scan
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let autoScrolling = false; // guards our own smooth-scrolls from tripping the above
 
 function frameSetOf(g) {
@@ -2322,13 +2485,12 @@ function applyPartialLive(next0) {
     requestAnimationFrame(() => el.classList.remove("arriving"));
   }
 
-  for (const g of touched) wireGrouping(g);
+  for (const g of touched) wireGrouping(g, homeOf.get(g));
   updateGroupingMergeBar();
   paintQualityBadges();
   paintGridFlags();
   applyFlagFilter();
-  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-  if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+  paintStacksCount(container);
   paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
@@ -2376,17 +2538,24 @@ function stackHolding(names) {
 /// out the same is left alone, so a change elsewhere does not clear the user's
 /// selection in it (#584).
 function refreshOpenDrawer() {
-  const g = stackHolding(openLoupeG.frames.map((f) => f.filename));
-  const same = g && g.frames.length === openLoupeG.frames.length && g.frames.every((f) => openLoupeG.frames.some((o) => o.filename === f.filename));
-  if (same) {
-    openLoupeG = g;
-    openGrouping = g.key;
-    renderCollection(true);
-  } else if (g) {
-    refreshLoupeAfterMove(g.frames.map((f) => f.filename), [], null);
-  } else {
+  // What is on the drawer's screen, against the live stack: the open stack is read from the store, which has already taken the change, so the
+  // comparison is with the figures the drawer is showing.
+  const loupe = document.querySelector(".stack-loupe");
+  const drawn = loupe ? [...loupe.querySelectorAll(".frame-grid figure[data-file]")].map((f) => f.dataset.file) : [];
+  const live = openLoupeG;
+  const g = live && live.frames.length >= 2 ? live : null; // (a stack whose key changed is already the open one: reconcile moved the view to the stack holding its photos)
+  if (!g) {
     closeLoupe();
     renderCollectionLive();
+    return;
+  }
+  const want = drawerFrames(g.frames).map((f) => f.filename);
+  const same = want.length === drawn.length && want.every((f) => drawn.includes(f));
+  if (same) {
+    openGrouping = g.key;
+    renderCollection(true);
+  } else {
+    refreshLoupeAfterMove(g.frames.map((f) => f.filename), [], null);
   }
 }
 
@@ -2418,16 +2587,16 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     });
     const scrollTop = scroll.scrollTop;
 
-    openGrouping = g.key;
-    // The open stack is now this one. reorderOpenDrawer rebuilds the drawer from
-    // openLoupeG whenever scores arrive, so leaving the old stack there put the
-    // dragged-out frames back (#316).
-    openLoupeG = g;
-    const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-    loupeFrames = gd.frames;
+    openGrouping = g.key; // the open stack is now this one (openLoupeG follows the key; #316)
+    if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
+    settleDrawerOrder();
+    const gd = displayedStack();
     frameSelection = new Set();
     frameAnchor = null;
-    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
+    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) {
+      // the cursor's photo is not in this stack: at level 3 preview-view stays open on the stack's first photo, otherwise there is no cursor
+      focusFile = previewViewIsOpen() && gd.frames.length ? gd.frames[0].filename : null;
+    }
 
     const newPanel = drawerRender(loupe, gd);
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
@@ -2442,6 +2611,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     layoutDrawer();
     paintQualityBadges();
     paintTrophy(newPanel);
+    previewViewFollow(); // an open preview-view shows the photo the cursor is on
 
     newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
       const old = before.get(fig.dataset.file);
@@ -2470,6 +2640,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 /// one element for as long as its stack is in the grid: a flag, a rename or a re-ranked cover changes the bindings that depend on it and
 /// nothing else, so its handlers, its decoded pictures and its place in a running animation stay. No code writes into a card's lit parts.
 /// While a scan runs (or if lit did not load) the streaming code owns the cards: the grid is let go of and drawn as markup, as before.
+// loose: wired-once marker: which DOM nodes already have their handlers
 const wiredCards = new WeakSet();
 
 /// Let go of a grid lit drew: the streaming code (a landing, a partial) is about to change its cards by hand. lit's record of the grid and its
@@ -2480,6 +2651,30 @@ function releaseGrid(grid) {
   grid.__lit = false;
   grid.__tpl = null;
   for (const n of [...grid.childNodes]) if (n.nodeType === 8) n.remove();
+}
+
+/// A card's template, remembered while its inputs are the same objects (view-state step VS6): the stack itself, the photos' entries for its frames
+/// (flags, hand scores, brackets, files that cannot be decoded, failed verifies: each a field of data.photos[path], so an entry's identity changes when
+/// any of them does), the quality scores, the opened brackets, the flag filter and the thumbnail versions. An unchanged stack costs those
+/// comparisons and nothing more; lit then sees the very same template object and skips it.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
+const cardMemo = new Map();
+function memoCardT(g) {
+  const st = SL.getState();
+  const photos = st.data.photos;
+  const q = st.data.quality;
+  const ex = st.view.library.expandedBrackets;
+  const epoch = thumbVersionsEpoch;
+  const frames = g.frames || [];
+  const m = cardMemo.get(g.key);
+  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.entries.length === frames.length) {
+    let same = true;
+    for (let i = 0; i < frames.length; i++) if (photos[SLState.keyOf(frames[i].path)] !== m.entries[i]) { same = false; break; }
+    if (same) return m.tpl;
+  }
+  const tpl = groupingCardT(g);
+  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
+  return tpl;
 }
 
 function renderGridCards(grid, shown, only = null) {
@@ -2501,17 +2696,22 @@ function renderGridCards(grid, shown, only = null) {
   const made = new Map();
   const was = grid.__tpl || new Map();
   const card = (g) => {
-    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : groupingCardT(g);
+    const t = only && !only.has(g.key) && was.has(g.key) ? was.get(g.key) : memoCardT(g);
     made.set(g.key, t);
     return t;
   };
   lit.render(lit.html`${lit.repeat(shown, (g) => g.key, card)}`, grid);
+  if (cardMemo.size > shown.length + 64) {
+    const keep = new Set(shown.map((g) => g.key));
+    for (const k of [...cardMemo.keys()]) if (!keep.has(k)) cardMemo.delete(k);
+  }
   grid.__tpl = made;
+  const byKey = new Map(shown.map((x) => [x.key, x]));
   for (const n of grid.children) {
     if (wiredCards.has(n)) continue;
     wiredCards.add(n);
-    const g = shown.find((x) => x.key === n.dataset.key);
-    if (g) wireGrouping(g);
+    const g = byKey.get(n.dataset.key);
+    if (g) wireGrouping(g, n);
   }
   for (const n of grid.children) {
     n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
@@ -2524,6 +2724,7 @@ function renderGridCards(grid, shown, only = null) {
 }
 
 function renderCollection(keepLoupe = false) {
+  if (!openCollection) return; // the user left the collection while a rename or a request was pending: nothing to draw
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
   if (openCollection && onScreen("library")) setWindowTitle(openCollection.name);
@@ -2545,7 +2746,7 @@ function renderCollection(keepLoupe = false) {
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
-        <span>${shown.length} stacks</span>
+        <span>${plural(shown.length, "stack")}</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       ${scanActive ? `
@@ -2557,7 +2758,7 @@ function renderCollection(keepLoupe = false) {
            header's right edge. -->
       <div class="actions actions-split">
         <div class="actions-main">
-          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
+          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
             distance: groupingParams.max_distance,
@@ -2637,7 +2838,7 @@ function renderCollection(keepLoupe = false) {
         groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
         return;
       }
-      SL.dispatch({ type: "fact/stacks.loaded", collection: c.path, stacks: r.groupings }, { silent: true });
+      SL.dispatch({ type: "fact/stacks.loaded", collection: c.path, stacks: r.groupings });
     } catch (e) {
       slog(`similarity change failed: ${e}`, "error");
       paintSimilarity(); // the slider goes back to the value in use
@@ -2720,8 +2921,10 @@ const qualityScores = SL.qualityProxy; // data.quality in the store; this is the
 // Collections whose sharpness pass is in flight. Per collection, not one global
 // flag: with a single flag, opening collection B while A's pass ran started
 // nothing for B (#165).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRunning = new Set();
 // Collections whose pass was asked for once more because scores were missing.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRerun = new Set();
 
 /// Kick off (or reuse) the sharpness pass for the open collection. The backend
@@ -2878,6 +3081,28 @@ function setSortKey(which, key) {
     renderCollectionLive(stackOpen());
   }
 }
+// loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until the stack or the order shown changes
+let displayedMemo = { g: null, order: null, gd: null };
+/// The open stack as the drawer shows it: the LIVE stack's frames in the order the drawer was last sorted into (view.library.drawerOrder), or null when
+/// no stack is open. The frames are live (a frame that left the stack is gone from it); the ORDER changes only when the drawer is built or sorted again
+/// (settleDrawerOrder), so a flag does not move a photo under the user's hand.
+function displayedStack() {
+  const g = openLoupeG;
+  if (!g) return null;
+  const order = SL.getState().view.library.drawerOrder;
+  const m = displayedMemo;
+  if (m.gd && m.g === g && m.order === order) return m.gd;
+  const byName = new Map(g.frames.map((f) => [f.filename, f]));
+  const gd = Object.assign({}, g, { frames: order.map((n) => byName.get(n)).filter(Boolean) });
+  displayedMemo = { g, order, gd };
+  return gd;
+}
+/// Sort the open stack's frames afresh (the sort, the flag filter, tucked brackets, the ranks) and keep that as the order the drawer shows. Called where the
+/// drawer is built, sorted again or rebuilt; the drawer is drawn from displayedStack() after it.
+function settleDrawerOrder() {
+  const g = openLoupeG;
+  SL.dispatch({ type: "library.drawerOrder.set", names: g ? drawerFrames(g.frames).map((f) => f.filename) : [] });
+}
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
@@ -3018,7 +3243,6 @@ try {
 /// Returns the panel. Without lit the markup of framePanel is used.
 function drawerRender(loupe, gd) {
   const scroll = loupe.querySelector(".loupe-scroll");
-  openDrawerGd = gd;
   if (!window.lit) scroll.innerHTML = framePanel(gd);
   else window.lit.render(framePanelT(gd), scroll);
   return scroll.querySelector(".frame-panel");
@@ -3089,8 +3313,8 @@ function framePanel(g) {
 
 // Wire a compact stack: rename, drag-to-merge, hover-scrub. Click-to-open the
 // loupe is handled inside wireStackDrag (a click is a drag that never moved).
-function wireGrouping(g) {
-  const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+function wireGrouping(g, card) {
+  const root = card instanceof Element ? card : document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`); // (`card`: the caller has the element, so no search of the document)
   if (!root) return;
   // The stack as it is when the handler runs, not as it was when wired (#310; see wireStackDrag).
   const cur = () => groupings.find((x) => x.key === root.dataset.key) || g;
@@ -3112,16 +3336,16 @@ function wireGrouping(g) {
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
 /// also moves the focus cursor), double-click to edit, right-click for actions,
 /// and drag-to-stack. Shared shape with the old inline panel so stacks etc. work.
+// loose: wired-once marker: which DOM nodes already have their handlers
 const wiredFigures = new WeakSet();
 /// The stack the drawer shows now (its frames in the order shown): what a figure's handler acts on. The drawer's figures are lit's and are kept
 /// across a re-sort, a re-rank or a filter, so a handler reads this when it runs, not the stack it was wired with.
-let openDrawerGd = null;
+// (openDrawerGd, the drawer's stack with its frames in the order shown, is displayedStack(); derived and live)
 function drawerG() {
   return openDrawerGd;
 }
 
 function wireFrameFigures(g0, panel) {
-  openDrawerGd = g0;
   panel.querySelectorAll("figure").forEach((fig) => {
     if (wiredFigures.has(fig)) return;
     wiredFigures.add(fig);
@@ -3229,7 +3453,7 @@ function paintFrameSelection(panel) {
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
   if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
-  paintFlags(panel);
+  paintFlags(panel, { selectionOnly: true });
 }
 
 // ===================================================================== stack loupe
@@ -3268,12 +3492,15 @@ function publishLibraryAttention() {
     Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, collection, open, visible });
   }
 }
+// loose: the last attention message sent, to skip a repeat
 let lastOpenStack = "";
 
 /// The frame the user has rested on in the open drawer, once they have paused on it
 /// (STACK_FOCUS_PAUSE_MS): arrowing through a stack decodes nothing on the way.
 const STACK_FOCUS_PAUSE_MS = 400;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stackFocusSettled = null;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stackFocusTimer = null;
 function noteStackFocus() {
   clearTimeout(stackFocusTimer);
@@ -3284,11 +3511,10 @@ function noteStackFocus() {
     publishLibraryAttention();
   }, STACK_FOCUS_PAUSE_MS);
 }
-let openStackFrames = [];
+// (openStackFrames, the open stack's frames in the order shown, is displayedStack().frames)
 
 /// The open stack changed (opened, closed, or the collection left): say so at once.
-function publishOpenStack(frames) {
-  openStackFrames = frames || [];
+function publishOpenStack() {
   if (!openStackFrames.length) {
     clearTimeout(stackFocusTimer);
     stackFocusTimer = null;
@@ -3301,8 +3527,11 @@ function publishOpenStack(frames) {
 // one message per quiet 150 ms says which frames they hold. It only observes and
 // publishes: no repaint, no reflow.
 const ATTENTION_DEBOUNCE_MS = 150;
+// loose: a framework handle (observer, directive, animation frame): not state
 let visibleObserver = null;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let attentionTimer = null;
+// loose: which cards the IntersectionObserver says are on screen
 const visibleKeys = new Set();
 
 function observeVisibleStacks() {
@@ -3327,19 +3556,35 @@ function scheduleAttention() {
   attentionTimer = setTimeout(publishLibraryAttention, ATTENTION_DEBOUNCE_MS);
 }
 
+/// The body's classes that say what is open, written HERE and nowhere else, from the store (view-state step VS5): loupe-open (a stack is
+/// open: level 2 or 3), preview-view-open (level 3), fullview-open (full-view is open), winnow-view (Winnow is on) and, for the stack column's
+/// geometry (measured, so held by stackCol), stack-col and sc-one-wide. Called where the store changed in a handler that lays out at once
+/// (the layout code that follows reads the result), and by a store renderer after every change.
+function applyBodyClasses() {
+  const v = SL.getState().view.library;
+  const cl = document.body.classList;
+  cl.toggle("loupe-open", v.level >= 2 && !!v.stack);
+  cl.toggle("preview-view-open", v.level === 3);
+  cl.toggle("fullview-open", !!v.full);
+  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
+  cl.toggle("stack-col", !!stackCol);
+  cl.toggle("sc-one-wide", !!(stackCol && stackCol.oneWide));
+}
+SL.render((next, prev) => {
+  if (next.view.library === prev.view.library) return;
+  applyBodyClasses();
+});
+
 function removeLoupe(keepColumn) {
   previewViewClose(true);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
-  document.body.classList.remove("loupe-open");
+  openGrouping = null;
   // the stack column goes, unless another stack is about to be put in the drawer
   if (!keepColumn) leaveStackColumn();
-  openGrouping = null;
-  openLoupeG = null;
-  openDrawerGd = null;
+  applyBodyClasses();
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
 }
 
 /// Mark the card of the open stack (outline and full brightness; the rest are dimmed by `body.loupe-open`), or clear
@@ -3408,14 +3653,15 @@ function stackColumnTop() {
 
 /// While the stacks are a column: { l1, sb, viewScroll } (a card's width at level 1, the view's scrollbar, where the
 /// view was scrolled); null at level 1.
+// loose: the stack column's measured geometry: layout, not view
 let stackCol = null;
 
 function setStackColumnVars(l1) {
   const plan = stackColumnPlan(views.library.offsetWidth, l1);
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
-  document.body.classList.toggle("sc-one-wide", plan.n === 1); // the cards are stacked: a drop beside one is above or below (#750)
-  if (stackCol) stackCol.oneWide = plan.n === 1; // asked of this, not of the class
+  if (stackCol) stackCol.oneWide = plan.n === 1; // the cards are stacked: a drop beside one is above or below (#750); asked of this, not of the class
+  applyBodyClasses();
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
   st.setProperty("--sc-pad", `${SC_PAD}px`);
@@ -3455,6 +3701,23 @@ function flipFrom(first, ms = SC_SLIDE_MS) {
   }
 }
 
+// How long a photo that left the flag filter takes to shrink away, and the others to slide into its place.
+const FLAG_SLIDE_MS = 200;
+/// A tile that left the filter, shrinking to nothing where it was: `node` is a clone of its figure (it has no data-file or data-key, so nothing
+/// looks it up), put in the body at `rect`, and removed when it has finished. Nothing renderer-owned is touched.
+function shrinkAway(rect, node) {
+  if (prefersReducedMotion()) return;
+  node.removeAttribute("data-file");
+  node.removeAttribute("data-path");
+  node.removeAttribute("data-key");
+  node.classList.add("flag-shrink");
+  Object.assign(node.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", pointerEvents: "none", zIndex: "60", transformOrigin: "50% 50%" });
+  document.body.appendChild(node);
+  const a = node.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(0)", opacity: 0 }], { duration: FLAG_SLIDE_MS, easing: "ease-out", fill: "forwards" });
+  a.onfinish = () => node.remove();
+  setTimeout(() => node.remove(), FLAG_SLIDE_MS + 100);
+}
+
 /// The drawer's frames and where they are, for the move between the drawer and the frame column.
 function frameRects(loupe) {
   const m = new Map();
@@ -3490,7 +3753,7 @@ function enterStackColumn() {
   const l1 = stackTile ? stackTile.getBoundingClientRect().width : level1CardWidth(view.offsetWidth - sb);
   const first = cardRects();
   stackCol = { l1, sb, viewScroll: view.scrollTop };
-  document.body.classList.add("stack-col");
+  applyBodyClasses();
   view.scrollTop = 0; // the crumbs come back into view: the column starts under them
   setStackColumnVars(l1);
   scrollColumnToOpenStack();
@@ -3503,10 +3766,9 @@ function leaveStackColumn() {
   const first = cardRects();
   const { viewScroll } = stackCol;
   stackCol = null;
-  document.body.classList.remove("stack-col");
+  applyBodyClasses();
   const st = document.body.style;
   for (const k of ["--sc-n", "--sc-card", "--sc-w", "--sc-pad", "--sc-gap-x", "--sc-gap-y", "--sc-top"]) st.removeProperty(k);
-  document.body.classList.remove("sc-one-wide");
   views.library.scrollTop = viewScroll;
   flipFrom(first);
 }
@@ -3543,11 +3805,10 @@ function closeLoupe() {
   markOpenStack(null);
   switchSeq++; // a switch still fading out does not open anything after this
   switchTarget = null;
-  document.body.classList.remove("loupe-open");
   openGrouping = null;
+  applyBodyClasses();
   focusFile = null;
-  loupeFrames = [];
-  publishOpenStack(null);
+  publishOpenStack();
   leaveStackColumn(); // the cards grow back as the drawer leaves
   // Restore the two-level crumb.
   if (openCollection) {
@@ -3603,6 +3864,7 @@ function probeDrawerAspects(panel) {
   if (needsLayout) scheduleDrawerLayout();
 }
 
+// loose: a framework handle (observer, directive, animation frame): not state
 let _drawerLayoutRaf = 0;
 function scheduleDrawerLayout() {
   if (_drawerLayoutRaf) return;
@@ -3907,13 +4169,12 @@ window.addEventListener("resize", () => {
   if (stackOpen()) scheduleDrawerLayout();
 });
 
-// Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
-// reorder it. Set on open, cleared on close.
-let openLoupeG = null;
+// (openLoupeG, the open stack, is the whole stack data.stacks[view.library.stack], not its best-of-stack winner: ui/state/page.js. It is
+// derived and live; nothing assigns it, and it is null when no stack is open.)
 
-// React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
-// If it's the collection we're showing, repaint winner covers on the grid and
-// re-order + re-trophy the open drawer. Uses the scores already in hand.
+// The ranks of the collection on screen are ready (the `quality/ranked` message with neither frames nor done, below): repaint the winner
+// covers on the grid and re-order + re-trophy the open drawer. Uses the scores already in hand, it fetches none: a message from another
+// sender repaints with the scores this page already holds.
 function refreshRanking(path) {
   if (!openCollection || openCollection.path !== path) return;
   updateCovers();
@@ -3968,11 +4229,11 @@ function reorderOpenDrawer() {
   }
   const panel = loupe.querySelector(".frame-panel");
   if (!panel) return;
-  const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
+  settleDrawerOrder(); // ranks arrived, a filter or a sort changed: sort afresh
+  const gd = displayedStack();
   const scrollEl = loupe.querySelector(".loupe-scroll");
   const st = scrollEl ? scrollEl.scrollTop : 0;
   const newPanel = drawerRender(loupe, gd);
-  loupeFrames = gd.frames;
   wireFrameFigures(gd, newPanel);
   probeDrawerAspects(newPanel);
   layoutDrawer();
@@ -4017,6 +4278,47 @@ function neighbourStack(fromKey, dir) {
   const candidates = shown.filter(after);
   return (dir > 0 ? candidates[0] : candidates[candidates.length - 1]) || null;
 }
+
+/// The screen follows a move the store made under a flag filter (#783; the rule is in ui/state/reconcile.js): a flag took the cursor's photo
+/// out of the filter, so the next photo has the cursor (and the preview and the full picture), or took the last passing photo out of the
+/// open stack, so the next stack is open on its first photo, in the same view. Only what the screen does not already show is done: a switch
+/// the user made has set the drawer's key (or `switchTarget`) already.
+SL.render((next, prev) => {
+  const L = next.view.library, P = prev.view.library;
+  if (L.flagFilter === "all" && P.flagFilter === "all") return;
+  if (L.stack === P.stack && L.photo === P.photo && L.full === P.full) return;
+  if (!onScreen("library")) return;
+  const drawn = document.querySelector(".stack-loupe:not(.leaving)");
+  if (P.stack && L.stack !== P.stack) {
+    if (!drawn) return;
+    if (!L.stack) {
+      // no stack has a photo that passes: back to the grid, which says so
+      if (fullViewIsOpen()) fullViewClose(false);
+      closeLoupe();
+      renderCollectionLive();
+      return;
+    }
+    if (switchTarget === L.stack || drawn.dataset.key === L.stack) return; // the screen is there, or on its way
+    const target = groupings.find((x) => x.key === L.stack);
+    if (!target) return;
+    if (fullViewIsOpen()) {
+      // the drawer behind is switched at once, then full-view opens on the photo it landed on (Back returns to this stack)
+      const fromPreview = !!(P.full && P.full.fromPreview);
+      fullViewClose(false);
+      expandStack(target, null, { focus: "first", instant: true, select: true });
+      if (L.photo) fullViewOpen(L.photo, target, { fromPreview });
+      return;
+    }
+    switchStack(target, drawn, { focus: "first", preview: L.level === 3, select: true, winnow: !!P.winnow.on });
+    return;
+  }
+  // the same stack: the cursor moved to the next photo (Winnow shows the page that holds it)
+  if (L.photo !== P.photo) {
+    previewViewFollow();
+    if (winnowOn()) winnowShowFocus();
+  }
+  if (fullViewIsOpen()) fullViewFollow();
+});
 
 /// Say that Ctrl+Right or Ctrl+Left has nowhere to go: in the drawer's header, and as a hint.
 function sayStackEnd(dir) {
@@ -4145,11 +4447,14 @@ window.addEventListener(
 );
 
 /// A switch's number: a click on another stack while one is fading goes to the newest.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let switchSeq = 0;
 /// The stack a switch in progress is going to (a second click on it does nothing).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let switchTarget = null;
 /// When the last switch began: a double-click on a stack is a click (which switches) and then a dblclick (which opens,
 /// or closes the stack that is open); the second half must not close what the first just opened.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let lastSwitchAt = -1e9;
 const SWITCH_OUT_MS = 150;
 const SWITCH_IN_MS = 200;
@@ -4193,14 +4498,15 @@ function expandStack(g0, stackEl, keep) {
   }
   removeLoupe(true);
   openGrouping = g.key;
-  openLoupeG = g;
+  // A stack that is not among the open collection's (one built outside the scan: a lone photo's) is put there, so the open stack is always the store's.
+  if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
   sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
-  publishOpenStack(g.frames);
+  publishOpenStack();
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
-  const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
-  loupeFrames = gd.frames;
+  settleDrawerOrder();
+  const gd = displayedStack();
   frameSelection = new Set();
   frameAnchor = null;
   // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
@@ -4208,10 +4514,11 @@ function expandStack(g0, stackEl, keep) {
   const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
+  if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   markOpenStack(g.key);
-  document.body.classList.add("loupe-open");
+  applyBodyClasses();
   enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
   const title = g.name || timeRange(g.start, g.end);
@@ -4225,6 +4532,7 @@ function expandStack(g0, stackEl, keep) {
   $("crumb-coll").onclick = () => closeLoupe();
 
   const loupe = document.createElement("div");
+  loupe.dataset.key = g.key; // which stack this drawer shows (the store's open stack is compared with it)
   // a switch puts the new stack in the drawer as it was: no slide in, the same height, the photos faded in below
   loupe.className = keep ? "stack-loupe" : "stack-loupe entering";
   loupe.innerHTML = `
@@ -4321,7 +4629,11 @@ function expandStack(g0, stackEl, keep) {
       // Delete the stack; its frames become single photos and stay that way
       // (grouping does not take them back). One Ctrl+Z restores the stack.
       // stackUpdate re-renders, which tears the loupe down.
-      await stackUpdate({ uuid: g.uuid, images: null });
+      try {
+        await stackUpdate({ uuid: g.uuid, images: null });
+      } catch (e) {
+        alert(`Could not dissolve this stack: ${e}`);
+      }
     };
   }
   wireFrameFigures(gd, panel);
@@ -4342,6 +4654,7 @@ function expandStack(g0, stackEl, keep) {
     if (fig) fig.scrollIntoView({ block: "nearest" });
     const landed = loupeFrames.find((f) => f.filename === focusFile);
     if (keep.preview && landed) previewViewOpen(landed.path, g);
+    if (keep.winnow) winnowToggle(true); // Winnow stays on, on its first page (#783)
   }
   // the drawer slides in from the right (its `entering` class comes off a frame later)
   requestAnimationFrame(() => loupe.classList.remove("entering"));
@@ -4373,9 +4686,21 @@ const filterOn = () => flagFilter !== "all";
 
 /// The filter for these letters ("pur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
-  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join("") || "pur";
+  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
+
+/// How many photos of the whole collection carry each flag (the Filter card's counts: not what the filter shows).
+function flagCounts() {
+  const n = { p: 0, u: 0, r: 0 };
+  for (const g of groupings) {
+    for (const f of g.frames || []) {
+      const v = flagOf(f.path);
+      n[v === 1 ? "p" : v === -1 ? "r" : "u"]++;
+    }
+  }
+  return n;
+}
 
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
@@ -4395,13 +4720,28 @@ const framePassesFilter = (filter, path) => {
 function visibleStacks(list, filter = flagFilter) {
   return sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf);
 }
+/// The reduced copy of a stack that a filter made, remembered per stack: while the frames that pass are the same, the copy is the same object, so a
+/// card drawn from it keeps its template (cardMemo compares the stack by identity).
+// loose: a cache of backend answers, rebuilt when asked: not view or data
+const filteredStacks = new WeakMap();
 function filterStacks(list, filter) {
   if (filter === "all") return list;
   const out = [];
   for (const g of list) {
     const frames = (g.frames || []).filter((f) => framePassesFilter(filter, f.path));
     if (!frames.length) continue;
-    out.push(frames.length === g.frames.length ? g : Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length }));
+    if (frames.length === g.frames.length) {
+      out.push(g);
+      continue;
+    }
+    const prev = filteredStacks.get(g);
+    if (prev && prev.filter === filter && prev.frames.length === frames.length && prev.frames.every((f, i) => f === frames[i])) {
+      out.push(prev.out);
+      continue;
+    }
+    const made = Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length });
+    filteredStacks.set(g, { filter, frames, out: made });
+    out.push(made);
   }
   return out;
 }
@@ -4409,8 +4749,37 @@ function filterStacks(list, filter) {
 /// Does one frame survive the current filter?
 const framePasses = (path) => framePassesFilter(flagFilter, path);
 
+// The EMPTY filter (nothing ticked) lasts EMPTY_FILTER_SECONDS and then everything is ticked again (#784, JW: "let a 'nothing selected' filter
+// apply for seven seconds ... that way if a user really does want to switch from A to B they will have plenty of time"). Ticking any box cancels it.
+// loose: a tuning constant that a test shortens
+let EMPTY_FILTER_SECONDS = 7;
+// loose: the empty filter's countdown (its timer and the seconds left): mechanics, the empty filter itself is view state
+let emptyFilter = null;
+function stopEmptyFilter() {
+  if (emptyFilter) clearInterval(emptyFilter.timer);
+  emptyFilter = null;
+  document.getElementById("library-body")?.style.removeProperty("--empty-secs");
+}
+function startEmptyFilter() {
+  stopEmptyFilter();
+  const state = { left: EMPTY_FILTER_SECONDS, timer: 0 };
+  emptyFilter = state;
+  const paint = () => document.getElementById("library-body")?.style.setProperty("--empty-secs", `"${state.left}"`);
+  paint();
+  state.timer = setInterval(() => {
+    state.left -= 1;
+    if (state.left > 0) return paint();
+    stopEmptyFilter();
+    if (flagFilter !== "") return;
+    if (openCollection) setFlagFilter("all");
+    else flagFilter = "all";
+  }, 1000);
+}
+
 function setFlagFilter(v) {
   flagFilter = v;
+  if (v === "") startEmptyFilter();
+  else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
   renderCollectionLive(stackOpen());
   reorderOpenDrawer();
@@ -4432,7 +4801,9 @@ function applyFlagFilter() {
   if (empty) {
     const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && filterOn());
+    empty.classList.toggle("no-flags", flagFilter === ""); // nothing chosen: the empty state says so (index.html)
   }
+  paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
 }
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
@@ -4459,7 +4830,7 @@ function loupeSubText(g) {
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
-function paintFlags(panel) {
+function paintFlags(panel, { selectionOnly = false } = {}) {
   if (drawerOwnsFigures(panel)) {
     drawerRefresh(panel);
   } else {
@@ -4474,13 +4845,23 @@ function paintFlags(panel) {
   paintLabels();
   previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
+  // A change of selection or cursor moves no flag: the filter (a pass over the whole collection) is for flag and filter changes (LIB-110).
+  if (selectionOnly) return;
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {
-    const want = drawerFrames(openLoupeG.frames).map((f) => f.filename).join("|");
+    const wantNames = drawerFrames(openLoupeG.frames).map((f) => f.filename);
+    const want = wantNames.join("|");
     const have = [...panel.querySelectorAll("figure[data-file]")].map((f) => f.dataset.file).join("|");
     if (want !== have) {
+      // A photo that left the filter shrinks away and the ones after it slide into the space (#783). The shrinking tile is a CLONE in an
+      // overlay (the real figure leaves the list now, so no timer ever removes a node the renderer owns); the slide is the others' FLIP.
+      const loupeEl = panel.closest(".stack-loupe");
+      const first = loupeEl && !prefersReducedMotion() ? frameRects(loupeEl) : null;
+      const leaving = first ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => !wantNames.includes(f.dataset.file)).map((f) => ({ rect: f.getBoundingClientRect(), node: f.cloneNode(true) })) : [];
       reorderOpenDrawer();
+      for (const l of leaving) shrinkAway(l.rect, l.node);
+      if (first) flipFrom(first, FLAG_SLIDE_MS);
       if (focusFile && !loupeFrames.some((f) => f.filename === focusFile)) focusFile = loupeFrames[0] ? loupeFrames[0].filename : null;
     }
   }
@@ -4562,6 +4943,7 @@ function advanceAfterFlag() {
 /// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a stack
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let gridRepainting = false;
 function paintGridFlags(onlyKeys) {
   // A SETTLED grid (no scan running, drawn by renderCollection for this collection, so lit's) is drawn from the stacks: what a card says
@@ -4726,14 +5108,14 @@ window.addEventListener("keydown", (e) => {
   const lib = document.getElementById("view-library");
   if (!lib || !onScreen("library")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.target.matches("input, textarea")) return;
+  if (e.target.matches("textarea, input:not([type=range])")) return; // (a range input has no text to undo: Ctrl+Z is the library's, as in Develop)
   const k = e.key.toLowerCase();
   if (k === "z" && !e.shiftKey) { e.preventDefault(); stepLibraryHistory(false); }
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
 });
 
-/// Right-click a grid card: flag the selection (pick/reject/clear), rename this
-/// stack or single (the single's only naming UI — #129), and merge when 2+ are
+/// Right-click a grid card: flag the selection (pick/reject/clear), name this
+/// stack (offered for a stack only: a single photo is not named), and merge when 2+ are
 /// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
 function showGridMenu(x, y, g) {
   hideFrameMenu();
@@ -4792,7 +5174,11 @@ function showGridMenu(x, y, g) {
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
-    await mergeAndActivate([...selectedGroupings]);
+    try {
+      await mergeAndActivate([...selectedGroupings]);
+    } catch (e) {
+      alert(`Could not merge these stacks: ${e}`);
+    }
   };
 }
 
@@ -4865,7 +5251,7 @@ function setCoverFromFrame(filename) {
   // has left the collection.
   const setCopies = (cover, expect) => {
     if (openCollection && samePath(openCollection.path, path) && (expect === undefined || openCollection.cover === expect)) {
-      openCollection.cover = cover;
+      patchOpenCollection({ cover });
     }
     for (const c of collections) if (samePath(c.path, path) && (expect === undefined || c.cover === expect)) c.cover = cover;
   };
@@ -4944,6 +5330,7 @@ window.addEventListener("keydown", (e) => {
 // Closing the window while photos are still being moved: the backend cancels the
 // close and says so; ask, without blocking, and quit only on a Yes (JW,
 // 2026-08-30). Any failure of the dialog answers no (askUser).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let closePromptOpen = false;
 listen("app://close-blocked", async () => {
   if (closePromptOpen) return;
@@ -5084,7 +5471,10 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="clear"]').onclick = () => {
     hideFrameMenu();
     clearFrameSelection();
-    renderCollection();
+    // in place: the drawer stays and the grid is not rebuilt (LIB-80)
+    const panel = stackOpen() ? document.querySelector(".stack-loupe .frame-panel") : null;
+    if (panel) paintFrameSelection(panel);
+    else renderCollection();
   };
 }
 
@@ -5153,7 +5543,9 @@ window.addEventListener("keydown", (e) => {
 // While one is live the drawer is not repainted: replacing the panel removes the
 // figure that holds the pointer capture, its release handler never runs, and the
 // ghost stays on screen for good (#318). A repaint that arrives meanwhile waits.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let frameDragLive = null;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let drawerRepaintWaiting = false;
 
 /// Do the drawer repaint that waited for a frame drag to end.
@@ -5182,7 +5574,10 @@ function wireFrameDrag(fig, g0, panel) {
         frameAnchor = fig.dataset.file;
         paintFrameSelection(panel);
       }
-      fig.setPointerCapture(st.pid);
+      st.files = [...frameSelection]; // the gesture keeps what it is dragging: a fact that changes the stack, or the selection, mid-drag does not change it
+      try {
+        fig.setPointerCapture(st.pid);
+      } catch (_) {}
       const ghost = document.createElement("div");
       ghost.className = "drag-ghost frame-ghost";
       ghost.textContent = `${frameSelection.size} photo${frameSelection.size === 1 ? "" : "s"}`;
@@ -5219,7 +5614,7 @@ function wireFrameDrag(fig, g0, panel) {
     drawerRepaintWaiting = false; // a drop rebuilds the drawer itself
 
     const path = openCollection.path; // the collection this drop was made in, kept across the awaits (#303)
-    const files = [...frameSelection];
+    const files = s.files || [...frameSelection];
     // Dropped on a different stack from inside the open drawer: capture what
     // we need to keep the drawer open and fly the moved frame(s) into place,
     // BEFORE the invoke — positions are only valid pre-move.
@@ -5302,6 +5697,7 @@ function groupingOfCard(card) {
 /// Driven by pointer events rather than HTML5 drag-and-drop: the webview hosts
 /// a native file-drop target that swallows dragstart/drop, and pointer events
 /// also give us a ghost that actually follows the cursor.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let dragState = null;
 
 /// Last resort: a drag's cleanup lives on the .stack element, so if that
@@ -5378,7 +5774,9 @@ function wireStackDrag(g0, stack) {
       target: null,
       pointerId: e.pointerId,
     };
-    stack.setPointerCapture(e.pointerId);
+    try {
+      stack.setPointerCapture(e.pointerId); // throws when the pointer is no longer active (a touch lifted first)
+    } catch (_) {}
   });
 
   stack.addEventListener("pointermove", (e) => {
@@ -5519,7 +5917,10 @@ function wireStackDrag(g0, stack) {
 /// without scrolling back up. The buttons delegate to the real ones rather
 /// than duplicating their handlers, so there is one definition of what
 /// "Check sharpness" does.
+// loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
+// loose: the compact header's resize handler, kept so the next bar can remove it
+let compactPlace = null;
 
 function mountCompactHeader(c) {
   if (compactObserver) {
@@ -5542,18 +5943,42 @@ function mountCompactHeader(c) {
            <span>Grouping <b id="scan-compact-num">…</b> / ${c.count}</span>
            <div class="scan-track"><div class="scan-fill" id="scan-compact-fill"></div></div>
          </div>`
-      : `<span class="spacer"></span>`) +
-    `<button class="btn" data-act="sharpness">Check sharpness</button>`;
+      : `<span class="spacer"></span>`);
   view.appendChild(bar);
+  // The full header's menus, in its order (Filter, Sort, Stack, Utilities): each docked button opens the SAME card (#785)
+  for (const home of $("library-body").querySelectorAll(".collection-head .hmenu")) {
+    const id = home.dataset.menu;
+    if (home.classList.contains("frame-only") && home.closest(".collection-head").classList.contains("no-frames")) continue; // hidden in the full header too
+    const wrap = document.createElement("div");
+    wrap.className = `hmenu dock-hmenu ${home.className.replace(/\bhmenu\b/, "").trim()}`;
+    wrap.dataset.menu = id;
+    const btn = home.querySelector(".hbtn").cloneNode(true);
+    btn.id = `dock-menu-${id}`;
+    btn.setAttribute("aria-expanded", "false");
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      toggleDockedMenu(id, wrap);
+    };
+    wrap.appendChild(btn);
+    bar.appendChild(wrap);
+  }
+  // A card the docked bar had open stays under its button when the header is drawn again (ticking a box redraws it): the bar is shown now
+  // (the observer below sets it right a moment later)
+  if (dockedMenu && SL.getState().view.library.menu === dockedMenu) {
+    const wrap = bar.querySelector(`.dock-hmenu[data-menu="${dockedMenu}"]`);
+    if (wrap && dockCard(dockedMenu, wrap)) bar.hidden = false;
+    else dockedMenu = null;
+  }
 
   const place = () => {
     bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
   };
   place();
+  if (compactPlace) window.removeEventListener("resize", compactPlace); // the last bar's handler goes with the bar
+  compactPlace = place;
   window.addEventListener("resize", place);
 
   bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
-  bar.querySelector('[data-act="sharpness"]').onclick = () => $("check-sharpness")?.click();
 
   // Reveal it exactly when the real header leaves, and hide it when it
   // returns — no scroll-position maths, no threshold to tune.
@@ -5561,6 +5986,7 @@ function mountCompactHeader(c) {
     ([entry]) => {
       bar.hidden = entry.isIntersecting;
       if (!bar.hidden) place();
+      else returnDockedCards(true); // the full header is back in view: a card open from the bar goes home, still open
     },
     { root: view, threshold: 0 }
   );
@@ -5721,7 +6147,7 @@ function updateGroupingMergeBar() {
     document.body.appendChild(bar);
   }
   bar.innerHTML =
-    `<span>${selectedGroupings.size} stacks selected</span>` +
+    `<span>${plural(selectedGroupings.size, "stack")} selected</span>` +
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
@@ -5737,7 +6163,7 @@ function updateGroupingMergeBar() {
 // --- opening an image, with a way back to its grouping -----------------
 // Where Develop was opened from, so there is a back-link and prev/next through
 // the stack without returning to the grid each time.
-let developContext = null;
+// (developContext is view.develop.context in the store: ui/state/page.js. Change its fields with patchDevelopContext, never by assignment.)
 
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
@@ -5917,11 +6343,14 @@ function renderDevelopNav() {
   // that could not ellipsize were forcing it to ~1100 px at the 900 px minimum
   // window, which is what pushed the slider panel off the right edge.
   el.innerHTML = "";
-  renderInfoCard(developContext);
+  // The label names the photo the viewport is SHOWING, not the one a held key has asked for (#508): `shown` is set only while
+  // a held key is previewing, and null otherwise (the label then follows the position, as it always did).
+  const index = developShownIndex();
+  renderInfoCard({ ...developContext, index });
 
   // The window title carries the identity instead: filename first (the taskbar
   // truncates from the right), then the position, then the collection.
-  const { collection, frames, index } = developContext;
+  const { collection, frames } = developContext;
   const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
   setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
 }
@@ -5968,9 +6397,10 @@ async function stepDevelop(delta) {
   if (!developContext) return;
   clearTimeout(heldStepTimer); // a step now supersedes a held key's pending open
   heldStepTimer = null;
+  patchDevelopContext({ shown: null });
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
-  developContext.index = next;
+  patchDevelopContext({ index: next });
   const frame = developContext.frames[next];
   Bus.send("recent.photo.add", { path: frame.path });
   renderDevelopNav();
@@ -5981,22 +6411,86 @@ async function stepDevelop(delta) {
 /// opens a frame only when the key has been quiet for HELD_STEP_MS, so holding
 /// never queues decodes for the frames it passes (#227).
 const HELD_STEP_MS = 150;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let heldStepTimer = null;
 function stepDevelopHeld(delta) {
   if (!developContext) return;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
-  developContext.index = next;
-  renderDevelopNav();
+  // Until a preview lands the viewport still shows the photo it showed when the hold began (#508).
+  if (developContext.shown == null) patchDevelopContext({ shown: developContext.index });
+  patchDevelopContext({ index: next });
+  heldSteps++;
+  pumpHeldPreview();
   clearTimeout(heldStepTimer);
   heldStepTimer = setTimeout(() => {
     heldStepTimer = null;
     if (!developContext) return;
     const frame = developContext.frames[developContext.index];
-    if (!frame || frame.path === currentDevelopPath) return;
+    // The viewport may be showing another photo's preview even when the asked one is the open photo (held away and back).
+    const previewing = developContext.shown != null && developContext.shown !== developContext.index;
+    patchDevelopContext({ shown: null });
+    if (!frame || (frame.path === currentDevelopPath && !previewing && !heldPreviewed)) { renderDevelopNav(); return; }
+    slog(`held key: ${heldPreviews} previews shown over ${heldSteps} steps`);
+    heldSteps = 0;
+    heldPreviews = 0;
+    heldPreviewed = false;
     Bus.send("recent.photo.add", { path: frame.path });
     loadDevelopPhoto(frame.path);
+    renderDevelopNav();
   }, HELD_STEP_MS);
+}
+
+/// Held-key previews (#508): while a key is held, the next photo's cached preview goes onto the Develop viewport through
+/// `open_preview` (the path preview-view's Edit uses), at most one per frame and only the latest asked photo, and the label
+/// is updated when the viewport has it, so it never names a photo that is not on screen. The full open still waits for the
+/// key to be quiet. `heldSteps`/`heldPreviews` are the counts logged at that point.
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
+let heldSteps = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
+let heldPreviews = 0;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
+let heldPreviewed = false;
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
+let heldPumpBusy = false;
+// loose: a timer or a request token: bookkeeping for one async job, not state
+let heldPumpFrame = 0;
+function pumpHeldPreview() {
+  if (heldPumpBusy || heldPumpFrame) return;
+  // A frame, or 50 ms if none comes (a hidden or occluded page gets no animation frames): the pump never stalls on that.
+  let fired = false;
+  const turn = async () => {
+    if (fired) return;
+    fired = true;
+    heldPumpFrame = 0;
+    if (!developContext || heldStepTimer === null) return; // the key is up: the full open took over
+    const i = developContext.index;
+    if (developContext.shown === i) return;
+    const frame = developContext.frames[i];
+    heldPumpBusy = true;
+    try {
+      await invoke("open_preview", { path: frame.path });
+      if (developContext && heldStepTimer !== null) {
+        patchDevelopContext({ shown: i });
+        heldPreviews++;
+        heldPreviewed = true;
+        renderDevelopNav();
+      }
+    } catch (_) {
+      // best effort: the label stays on the photo that is still showing
+    } finally {
+      heldPumpBusy = false;
+    }
+    if (developContext && heldStepTimer !== null && developContext.shown !== developContext.index) pumpHeldPreview();
+  };
+  heldPumpFrame = requestAnimationFrame(turn);
+  setTimeout(turn, 50);
+}
+
+/// The position the Develop label names: the photo the viewport shows (see `stepDevelopHeld`).
+function developShownIndex() {
+  const c = developContext;
+  return c.shown != null ? c.shown : c.index;
 }
 
 /// Read the stored edits of the frames one or two arrows from the open one, so
@@ -6012,6 +6506,7 @@ function prefetchNeighbors() {
 // Hovering a frame reads its edit, so opening it has the sliders ready. Edits
 // only, and only once the pointer has rested ~120 ms: sweeping across a grid reads
 // the one it stops on, and starts no decode (audit DEV-2).
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let hoverPeekTimer = null;
 document.addEventListener("mouseover", (e) => {
   const fig = e.target && e.target.closest && e.target.closest("figure[data-path]");
@@ -6083,10 +6578,12 @@ listen("viewport://mouse-back", () => goBack());
 // one is empty, so put the photo on screen back, with its saved edit. Once
 // per photo per half minute: a photo that panics every time it loads would
 // otherwise reopen, panic and rebuild the GPU device forever.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let lastViewportReopen = { path: null, at: 0 };
 const VIEWPORT_REOPEN_GAP_MS = 30000;
 // A rebuild while Develop is hidden (Library, Analysis) cannot reopen anything the
 // user can see: it is owed, and the Develop tab pays it (#340).
+// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let viewportReopenOwed = false;
 listen("viewport://reset", () => {
   if (!currentDevelopPath) return;
@@ -6305,7 +6802,33 @@ document.addEventListener(
 // ====================================================================== home
 // Larger-tile landing: Import, recent collections, random stacks, recent photos.
 
-let homeData = null;
+/// Home's state is in the store: data.home.data is what home_data answered, data.home.counts the image count of every collection. A fact
+/// changes it and a store renderer draws Home from it (below); nothing about Home is kept in a variable.
+const homeNow = () => SL.getState().data.home;
+SL.render((next, prev) => {
+  if (next.data.home === prev.data.home) return;
+  if (onScreen("home") && next.data.home.data) {
+    renderHome();
+    // First real screen is up — dismiss the startup light-field (idempotent).
+    try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
+  }
+});
+
+/// The population the tile sizes come from, derived from the held counts (once per set of counts).
+// loose: a cache of backend answers, rebuilt when asked: not view or data
+let homeDerived = { counts: null, byPath: new Map(), hist: null };
+function homeCountsDerived() {
+  const counts = homeNow().counts;
+  if (homeDerived.counts !== counts) {
+    const byPath = new Map();
+    for (const [p, n] of counts) {
+      byPath.set(p, n);
+      byPath.set(pathKey(p), n);
+    }
+    homeDerived = { counts, byPath, hist: counts.length ? buildCountHistogram(counts.map((r) => r[1])) : null };
+  }
+  return homeDerived;
+}
 
 /// One flowing grid of square tiles, filling the screen with no scroll:
 /// Import first, then recent collections, then stacks, then recent photos, in
@@ -6316,7 +6839,7 @@ async function showHome() {
   const host = $("home-body");
   // Render whatever we have instantly (no flash), but always refetch so a stack
   // or collection just created in the library shows up without a manual refresh.
-  if (homeData) renderHome();
+  if (homeNow().data) renderHome();
   else host.innerHTML = '<div class="home-empty">Loading…</div>';
   // Home shows tiles from every collection, so it needs the whole catalog's
   // undecodable list — not the per-collection slice the library view uses.
@@ -6330,27 +6853,15 @@ async function showHome() {
   // Fetched, not awaited, so the screen paints immediately; the tiles re-size to
   // their real bins when it lands. Cached across visits (only recomputed here).
   invoke("collection_image_counts")
-    .then((rows) => {
-      homeCounts = rows || [];
-      homeCountByPath = new Map();
-      for (const [p, n] of homeCounts) {
-        homeCountByPath.set(p, n);
-        homeCountByPath.set(pathKey(p), n);
-      }
-      homeHist = buildCountHistogram(homeCounts.map((r) => r[1]));
-      if (onScreen("home")) renderHome();
-    })
+    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
     .catch(() => {});
   try {
-    homeData = await invoke("home_data");
+    SL.dispatch({ type: "fact/home.loaded", home: await invoke("home_data") });
   } catch (e) {
-    if (!homeData) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
+    if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
     return;
   }
-  renderHome();
-  // First real screen is up — dismiss the startup light-field (idempotent).
-  try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
 }
 
 // Rebuild on resize so the column count and fillers match the window — but
@@ -6358,6 +6869,7 @@ async function showHome() {
 // drag, so re-running renderHome (which rebuilds the grid and the pack sim) on
 // every resize event just makes it jitter. Wait until the drag pauses, then do
 // one clean re-render.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let homeResizeTimer = null;
 window.addEventListener("resize", () => {
   if (!onScreen("home")) return;
@@ -6468,19 +6980,17 @@ const HOME_BINS = 10;
 const HOME_UNIT_TARGET = 112; // preferred px per cell; the real cell stretches to fill width
 const HOME_GAP = 12; // px gap between cells
 
-let homeCounts = []; // [[canonPath, count], ...] for every collection in the catalog
-let homeCountByPath = new Map();
-let homeHist = null; // { bin(count)->0..9, lo, hi, width, tally, n } or null until fetched
 
 // Filler thumbnails are verified to load BEFORE they're drawn, so a broken or
 // missing thumbnail never lands in the grid (and there's no flash-then-remove).
 // Results are cached across renders so each candidate is checked at most once.
-const fillerStatus = new Map(); // path -> "ok" | "bad"
-function validateFiller(path) {
+// loose: a cache of backend answers, rebuilt when asked: not view or data
+const thumbStatus = new Map(); // path -> "ok" | "bad"
+function validateThumb(path) {
   return new Promise((resolve) => {
     const im = new Image();
-    im.onload = () => { fillerStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
-    im.onerror = () => { fillerStatus.set(path, "bad"); resolve(); };
+    im.onload = () => { thumbStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
+    im.onerror = () => { thumbStatus.set(path, "bad"); resolve(); };
     im.src = thumbSrc(path);
   });
 }
@@ -6492,8 +7002,8 @@ function validateFiller(path) {
 // unknowns and re-renders, so a broken thumbnail is dropped, not drawn.
 function homeFrames(list) {
   const s = (list || []).filter(homeShowable);
-  const ok = s.filter((p) => fillerStatus.get(p) === "ok");
-  return ok.length ? ok : s.filter((p) => fillerStatus.get(p) !== "bad");
+  const ok = s.filter((p) => thumbStatus.get(p) === "ok");
+  return ok.length ? ok : s.filter((p) => thumbStatus.get(p) !== "bad");
 }
 
 /// Build the 10-bin histogram of per-folder image counts as **equal-frequency
@@ -6549,15 +7059,17 @@ function tierForBin(b) {
 /// on-disk count the card already carries if the catalog has no row yet.
 function countForCollection(c) {
   const key = pathKey(c.path);
-  const n = homeCountByPath.get(c.path);
-  return n != null ? n : homeCountByPath.get(key) != null ? homeCountByPath.get(key) : c.count || 0;
+  const byPath = homeCountsDerived().byPath;
+  const n = byPath.get(c.path);
+  return n != null ? n : byPath.get(key) != null ? byPath.get(key) : c.count || 0;
 }
 
 /// The size descriptor for one collection tile, from its image count: the tier
 /// name plus its landscape/portrait cell spans and nominee count. Falls back to
 /// the medium tier until the histogram has been fetched.
 function collectionTileSize(c) {
-  const tier = homeHist ? tierForBin(homeHist.bin(countForCollection(c))) : "medium";
+  const hist = homeCountsDerived().hist;
+  const tier = hist ? tierForBin(hist.bin(countForCollection(c))) : "medium";
   return { tier, ...TILE_TIERS[tier] };
 }
 
@@ -6736,7 +7248,7 @@ function wireSlideshow(tile, samplePaths) {
 }
 
 function renderHome() {
-  const d = homeData;
+  const d = homeNow().data;
   const host = $("home-body");
   if (!d) return;
 
@@ -6821,7 +7333,7 @@ function renderHome() {
   // background and re-render when they resolve, so a broken/missing thumbnail is
   // never drawn (and the grid still fills, since only good ones are counted).
   const shown = [...essential];
-  const good = pool.filter((p) => fillerStatus.get(p) === "ok");
+  const good = pool.filter((p) => thumbStatus.get(p) === "ok");
   for (let i = 0; i < fillersNeeded && i < good.length; i++) {
     shown.push({ type: "filler", path: good[i] });
   }
@@ -6833,14 +7345,14 @@ function renderHome() {
   // marks it `bad` and the re-render swaps it for a good one (or hides it).
   const toValidate = new Set();
   if (good.length < fillersNeeded) {
-    pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
+    pool.filter((p) => !thumbStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
   }
   for (const t of essential) {
     const lists = t.type === "coll" ? [t.c.sample, t.c.stacks] : t.type === "stack" ? [t.p.sample] : [];
-    for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!fillerStatus.has(p)) toValidate.add(p); });
+    for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!thumbStatus.has(p)) toValidate.add(p); });
   }
   if (toValidate.size) {
-    Promise.all([...toValidate].map(validateFiller)).then(() => {
+    Promise.all([...toValidate].map(validateThumb)).then(() => {
       if (onScreen("home")) renderHome();
     });
   }
@@ -6855,7 +7367,7 @@ function renderHome() {
         if (t.type === "import") {
           // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
           // one-click Finish (it needs the card), and nothing is copied unasked (#551)
-          const cut = (homeData && homeData.unfinished_imports) || 0;
+          const cut = (homeNow().data && homeNow().data.unfinished_imports) || 0;
           return `<div class="home-tile home-import" data-t="import"${cut ? ` title="${cut === 1 ? "An import didn't finish" : `${cut} imports didn't finish`}: open Import to finish ${cut === 1 ? "it" : "them"} (the card is needed)"` : ""}>
             <div class="art"><span class="big">+</span></div>
             <div class="cap">Import photos${cut ? `<br><small class="home-unfinished">${cut === 1 ? "1 import didn't finish" : `${cut} imports didn't finish`}</small>` : ""}</div></div>`;

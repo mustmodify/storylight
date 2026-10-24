@@ -149,8 +149,8 @@ is the first user; a preset applied to a stack or a paste to the selection call 
 ## Photo borders (JW, 2026-10-04, #719)
 
 One rule for every photo tile (the stack drawer, Winnow, preview-view, the grid's stack cards): the only colours are red
-(rejected), green (picked, and the trophy) and gold (`--accent`: a selected or active photo that is unflagged); otherwise no
-border. 2px on the active photo, 1px on every other bordered one, nothing thicker, no growth on hover, no outline, ring or shadow
+(rejected) and green (picked), from the flag only, and gold (`--accent`) only for the ACTIVE photo when it is unflagged (#782); the trophy
+has no colour of its own and a selection shows by the wash and the width; otherwise no border. 2px on the active photo, 1px on every other bordered one, nothing thicker, no growth on hover, no outline, ring or shadow
 besides it; always a 2px gap between the photo and its border (the photo is inset 4px in its tile). The file name, the trophy and
 the pick or reject icon go in a line UNDER the photo (name left, icons right, 14px), not over it. The full rule, and what it
 replaced, is in docs/app.md ("Photo borders").
@@ -162,7 +162,7 @@ left beside the photo at the pane's full height holds a 220px column and its 16p
 the photo, and the two are centred as one group. Top to bottom: the file name and the trophy, the caption, dim details (when,
 exposure, lens), the flag control. **Under**: otherwise the info sits under the photo at its width (220px at least), in three
 lines (name and trophy; the caption, one line with an ellipsis; the flag control) and no details. There is no flag icon and no
-panel border: the photo alone has a 2px outline with a 2px gap when it is picked (or the trophy) or rejected, and none when it is
+panel border: the photo alone has a 2px outline with a 2px gap when it is picked or rejected, and none when it is
 unflagged (this replaces the gold of "Photo borders" for this one photo). Edit stays the round button at the pane's lower right.
 
 - **The flag control** is one button that says the state in words (Picked green, Rejected red, Unflagged dim) with a chevron.
@@ -185,16 +185,18 @@ unflagged (this replaces the gold of "Photo borders" for this one photo). Edit s
   and live inside `#banners` (body grid row 2), so several can show at once;
   being in flow they need no z-index tier. Add a new one there.
 - **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
-  toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
-  listener that ignores clicks inside the panel or on its button. Copy that
-  pattern; don't add bespoke close logic.
+  toggled by `.hidden`, and closed by a `pointerdown` "click-away" listener (on `window` for the tasks panel, on `document`
+  for the health breakdown) that ignores clicks inside the panel or on its button, and by Escape. Copy that
+  pattern (pointerdown with `contains()` on the panel and its button, plus Escape); don't add bespoke close logic.
 - **Context menus** (`.ctx-menu`, `.decode-menu`) are fixed, positioned at the
   cursor, and dismissed on the next click; capture-phase + `stopPropagation` so
   the menu's own clicks don't self-dismiss.
 - **Settings** is a tab (`#view-settings`, after Analysis; #674), not a dialog: the sections on the left, the open
   one on the right, each setting saved when it changes, a refusal said under its field. A small question the app must
   ask (the HDR undo) is still a real `<dialog>` — use `.showModal()`/`.close()` and the browser's top layer +
-  `::backdrop`; don't hand-roll a modal for those.
+  `::backdrop`; don't hand-roll a modal for those. A `<dialog>` or any overlay over Develop must also suspend the native
+  viewport (`suspendViewportForOverlay`, above), since the photo paints over it. **Confirmations** ("Delete?", "Discard?")
+  are `askUser()`, never `confirm()` (the dialog plugin does not make `confirm` ask).
 - **The stack drawer** (`.stack-loupe`) is the right of two columns, deliberately **not** a
   full-screen swap: the stacks shrink into the **stack column** down the left (scrollable,
   and a live drop target: dragging a frame out onto a stack is the point) and the drawer

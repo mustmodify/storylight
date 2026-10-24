@@ -14,7 +14,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 const COLL: &str = "e:/photography/2026/zoo";
 
 fn seeded(name: &str) -> Catalog {
-    let (cat, _) = Catalog::open_at(&tmp(name), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp(name), None).unwrap();
     cat.collection_add(COLL, "Zoo", "import").unwrap();
     cat
 }

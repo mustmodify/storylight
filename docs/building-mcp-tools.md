@@ -39,6 +39,11 @@ Two places, both required (and a third if the tool decodes pictures):
 caps that at 64). `every_tool_name_is_lowercase_snake_and_short` in the relay
 crate checks every entry.
 
+**A read tool must end in `_get`, `_list`, `_search` or `_render`.** The relay decides from the name whether a call may be sent again
+when the connection drops before the reply: those four endings are reads and are retried; any other name, a new one included, counts
+as a write and is never resent (the caller is told the change may or may not have been applied, and to check with a read). A read named
+any other way is simply not retried.
+
 **The dev tools** (`todo_list`, `claim_add`, ...) are not the app's: they are
 the separate MCP server `storylight-dev` (`crates/devtools`), so they are not in
 `tools.json` and the app serves none of them. A name is the noun first and the
@@ -91,7 +96,7 @@ one preview decode.
 | `frame_issues(path)` | `Vec<Issue { kind, score, detail }>`; **acceptability** = min score, 4.0 if none |
 | `rank_breakdown(path)` | `(sharp, exposure, contrast, colour, rank)` — four 0..1 sub-scores + the 0..4 `rank_score` |
 | `assess_sharpness(path)` | `Option<Sharpness { overall, best_region }>` (raw variance of Laplacian; uncached) |
-| `grade(score)` / `grade_histogram(label, &scores)` (mcp.rs) | the letter, and an A..F text histogram |
+| `storylight_grade::letter(points)` / `grade_histogram(label, &scores)` (mcp.rs) | the report-card letter of a 0..4 score (the one rule, in `crates/grade`), and an A..F text histogram |
 
 Acceptability answers "is it usable?"; `rank_score` answers "which is best?" —
 don't collapse them (@docs/design/best-of-stack.md).
@@ -143,6 +148,7 @@ Read to see them); exit 1 = tool error, 3 = app not running. `list <tool>` print
 
 - [ ] Entry in `tools.json`, `verb_noun` name, description written for the
       calling model (returns / costs / when to use).
+      A read ends in `_get`, `_list`, `_search` or `_render`, or the relay will not retry it.
 - [ ] Handler + `tools/call` arm; errors read as instructions.
 - [ ] Addresses resources by uuid + filename, never rowid or raw path.
 - [ ] Decodes pictures? Add its name to `is_heavy` in `mcp.rs`.

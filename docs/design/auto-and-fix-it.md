@@ -2,7 +2,7 @@
 
 Status: **agreed shape; Auto is built, Fix it is not.** Conversation 2026-08-09 (JW + Claude).
 Built since: Auto fix with its Strength slider (#71, #737, in the stack drawer's Utilities
-menu); the model-free semantic tags (@TODO.md #120, 2026-08-22) and the people and face tags
+menu); the model-free semantic tags (todo #120, 2026-08-22) and the people and face tags
 and boxes from the local model runtime (ort in crates/vision, #80: `tags.rs`, `subjects.rs`,
 `presenter.rs`; drawn in the Analysis view) — see "Semantic tags" below. Not built: Fix it
 (a corrected picture from a model), the other scene tags, skin-aware sharpening. Decisions are attributed per

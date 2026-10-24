@@ -163,8 +163,7 @@ shot (`work::capture_order`: the capture time the catalog holds, else the file's
 time, else the name, #225), ahead of any chore of its collection. Each fingerprint
 streams into the scan's `ScanBuffer`; the ticker and the partial stacks are as before;
 the final clustering is `scan_collection_into`'s own last step, run by
-`library_scan_progress`, which still awaits the final groupings (#168 is its own
-item). `control/pause` holds the collection's queued jobs in place
+`scan_job` for the folder's one owner (`grouping.rs`, #168: below). `control/pause` holds the collection's queued jobs in place
 (`WorkQueue::set_collection_hold`) instead of workers sleeping on a flag. There is no
 scan hold on the chores any more: the UI starts a collection's chores after the
 grouping reply (`afterGrouping`), and a scan's jobs sort ahead of a chore's. Measured
@@ -218,19 +217,33 @@ tasks. Capping threads would not have fixed that; isolation does.
   with `completed_grouping(cat, path)` (Some = skip the scan), list the files
   to group with `media_files(path, &cat.entered_files(path))` *before*
   clustering, and save through `persist_and_read(cat, path, groupings,
-  &attempted, incremental)`, as `library_scan_progress` and `scan_now` do. To
+  &attempted, incremental)`, as `scan_job` and `scan_now` do (the only two; a test fails if a third function does). To
   have a folder grouped again, clear its entries (`Catalog::reset_collection_structure`).
   Tests: `grouping_marker_tests` in library_cmds.rs.
-  A **generation token** (`scanId`) rides every progress/partial event and
-  result; the UI ignores anything from a generation it has left. Stale results
-  are suppressed at the paint, never at the work.
+  **Grouping is a message (#168).** The Library sends `grouping.ensure {path, params}`
+  (`Bus.send`, nothing waits on a reply) and the folder's one owner, `grouping.rs`,
+  answers with facts keyed by the folder and its **job number**: `grouping/phase`,
+  `grouping/progress`, `grouping/partial`, `grouping/alive` (every 2 s while the job
+  runs, paused or not), and the end, `grouping/done {path, job, stacks, skipped}` or
+  `grouping/failed {path, job, error}`. A complete folder answers `done` at once
+  (`skipped`); a second ask for a folder with a job running joins it (one scan); a
+  reset waits for the job (`wait_idle`). **`Bus.request` is not used** (it gives up at
+  60 s; a scan can take minutes, #434): the screen listens for the folder it shows,
+  ignores a fact from a job number it has seen end (late), and paints nothing for a
+  folder that is not on screen. A job it has heard nothing from for 10 s is logged,
+  checked against `tasks_list` (running: keep waiting; not: ask again), and after three
+  silent spells in a row the bar says "Grouping stalled" and an error is logged. Stale
+  results are suppressed at the paint, never at the work. The bridge keeps only the
+  newest `grouping/partial` and `grouping/progress` of a folder in a batch for the
+  window, which is safe only because a partial is a whole snapshot of the stacks so
+  far, never a delta; `phase`, `done`, `failed` and `alive` are never dropped.
 - **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
   completed frames into a shared buffer; every ~1.2s the command's ticker
-  clusters the snapshot (pure distance math, cheap) and emits
-  `library://scan-partial`. The collection view renders stacks *as they form* —
+  clusters the snapshot (pure distance math, cheap) and publishes
+  `grouping/partial`. The collection view renders stacks *as they form* —
   new stacks materialize, moved stacks slide, absorbed stacks fly into their new
   stack — and everything is interactive mid-scan: open a stack, flag picks and
-  rejects, while the rest streams in. An open loupe is never yanked by a
+  rejects, while the rest streams in. An open drawer is never yanked by a
   partial; the grid catches up when it closes.
 - **Task registry** (`app/src-tauri/src/tasks.rs`): every background operation
   registers kind, label, progress (n of total), state, timings, and a result or
@@ -358,13 +371,12 @@ pause pipe was a stopgap for.
   broadcast of where it is, for the wanted list's decodes and, with its
   `collection`, `open` and `visible` fields, for the work queue (a debounced
   IntersectionObserver over the grid's tiles publishes `visible`, 150 ms); no
-  reply; the latest supersedes. **Still direct Tauri commands, not requests:** the grouping scan
-  (`library_scan_progress` carries its progress), `library_recycle_file`,
-  `ingest_import` and `library_add_collection`; they
+  reply; the latest supersedes. **Still direct Tauri commands, not requests:**
+  `library_recycle_file`, `ingest_import` and `library_add_collection`; they
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`
   request now.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
-  progress firehose stays on its own dedicated `library://scan-progress` event.
+  progress firehose is `grouping/progress`, replaceable per folder in the bridge.
   Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family
   by prefix (`scan/`) or one topic exactly.
 - **Health on the bus.** A monitor **service** (`app/src-tauri/src/health.rs`)
@@ -450,13 +462,13 @@ Findings from a read-only audit, ranked; state of each:
   protocol serves the on-disk JPEG cache directly (async URI scheme handler,
   ≤4 concurrent cold generations, cache hits bypass the permit); the webview's
   own image cache manages eviction. `thumbCache`, the pump machinery, and the
-  loupe's ~27MB of `src` strings are deleted; imgs are plain
+  drawer's ~27MB of `src` strings are deleted; imgs are plain
   `loading="lazy"` URLs.
 - **[fixed] Ledger I/O amplification** — every pick/reject parsed and
   pretty-rewrote the whole JSON ledger. The SQLite catalog landed: a flag is
   one UPSERT into WAL (readers never block the writer), the scan ticker's
   decoration data is prefetched once per scan instead of re-parsed per tick,
-  and the XMP sidecar writer is a separate 2 s debounce thread.
+  and the XMP sidecar writer is a separate 2 s debounce thread (`SidecarWriter` in the catalog crate, `writer.rs`, #103; the app wakes it from the bus).
 - **[fixed] Transient decode peak** — the half-res f32 buffer chained into an
   f16 buffer (~225MB per open); the GPU demosaic uploads the Bayer plane
   directly and writes f16 on the GPU, so neither CPU buffer exists anymore.

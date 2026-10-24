@@ -1,5 +1,6 @@
 //! Tauri commands for the library view: catalog → collection → grouping → image.
 
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 use storylight_ingest as ing;
@@ -8,12 +9,12 @@ use storylight_library as lib;
 use crate::applog;
 use crate::CatalogState;
 
-/// Scope tag for grouping-level names / merges / splits in the catalog.
-const SCOPE: &str = "grouping";
+// Scope tag for grouping-level names / merges / splits in the catalog, defined once (LIB-87).
+use crate::mutations::name::SCOPE;
 
 /// The bus topic that pauses/resumes a collection's background scan. Carries
 /// `{ path, paused }`. A running scan subscribes to it (see
-/// `library_scan_progress`) and reacts to the one addressed to its own
+/// `scan_job`) and reacts to the one addressed to its own
 /// collection: a broadcast, so there is no map of running scans to keep, and any
 /// subscriber (a future re-prioritiser, the panel) can watch it.
 const TOPIC_PAUSE: &str = "control/pause";
@@ -41,7 +42,7 @@ pub fn resume_background(path: &str) {
 
 /// The mailbox key for a collection: its canonical key, so the UI's path matches
 /// the scan's whatever the slashes, the case or a trailing separator.
-fn pathkey_of(path: &str) -> String {
+pub(crate) fn pathkey_of(path: &str) -> String {
     ing::pathkey::canon(path)
 }
 
@@ -601,7 +602,14 @@ pub fn library_open(
 /// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
 /// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
 pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
-    read_stacks(cat, path)
+    let stacks = read_stacks(cat, path)?;
+    // The photos of a collection that is opened get their content keys in the background, so most exist before anyone asks (#50).
+    for g in &stacks {
+        for f in &g.frames {
+            storylight_ingest::contentkey::queue(std::path::Path::new(&f.path));
+        }
+    }
+    Ok(stacks)
 }
 
 /// The grouping parameters (the Similarity slider's value) chosen for a collection, or the defaults when none was (#304).
@@ -649,6 +657,8 @@ pub(crate) fn scan_now(
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let path = path.to_string();
+    // A scan of this folder in flight owns its grouping: this re-cluster goes after it, not over it (#168).
+    crate::grouping::wait_idle(&path);
     seed_sidecars(cat, &path);
     let name = crate::applog::base(&path).to_string();
     // The synchronous scan path (new-collection / reset) announces itself on the
@@ -656,7 +666,7 @@ pub(crate) fn scan_now(
     // has no generation token — it doesn't stream partials to suppress).
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(cat, &path)?;
-    // Listed before the scan, as in library_scan_progress.
+    // Listed before the scan, as in scan_job.
     let attempted = media_files(&path, &Default::default());
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
@@ -678,29 +688,22 @@ pub(crate) fn scan_now(
     Ok(result)
 }
 
-/// Like `library_scan`, but runs off the UI thread — on the dedicated index
-/// pool, so the foreground stays snappy — and streams its work back live:
+/// One grouping job for `path`, run by the owner (`crate::grouping`) as job number `job` (#168). Off the UI thread, on the
+/// dedicated index pool, and it reports through the `grouping/*` facts (see `crate::grouping`):
 ///
-/// - `library://scan-progress` `(scan_id, done, total)` at ~12 fps for the bar;
-/// - `library://scan-partial` `{scan_id, groupings}` every ~1.2 s with the
-///   clusters formed *so far*, so the user can start culling the first stacks
-///   while the rest of a 1300-frame import is still being fingerprinted;
+/// - `grouping/progress` at ~12 fps for the bar (replaceable per folder in the bridge);
+/// - `grouping/partial` every ~1.2 s with the clusters formed *so far* (a whole snapshot), so the user can start culling the first
+///   stacks while the rest of a 1300-frame import is still being fingerprinted;
 /// - a registered task in the tasks registry, visible in the tasks button.
 ///
-/// `scan_id` is the frontend's generation token, echoed back in every event so
-/// a departed collection's late events can be recognised and ignored — while
-/// the scan itself still runs to completion and banks the fingerprint cache.
-#[tauri::command]
-pub async fn library_scan_progress(
-    app: tauri::AppHandle,
-    cat: tauri::State<'_, CatalogState>,
+/// A screen that has moved on does not stop it: the scan runs to completion and banks the fingerprint cache.
+pub(crate) async fn scan_job(
+    cat: Arc<storylight_catalog::Catalog>,
     path: String,
     params: Option<lib::GroupingParams>,
-    scan_id: Option<u64>,
+    job: u64,
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-    use std::sync::Arc;
-    use tauri::Emitter;
 
     // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
     struct ScanDone(String);
@@ -711,21 +714,6 @@ pub async fn library_scan_progress(
     }
     let _scan_done = ScanDone(path.clone());
 
-    // Grouping is complete for this folder when every photo in it has an
-    // entry (JW, 2026-08-29): reply with the stored stacks and run no scan.
-    // Entries are written only when a scan has finished, so a scan that is
-    // abandoned or fails leaves its photos without, and the next visit scans.
-    let done = {
-        let (cat_m, path_m) = (cat.0.clone(), path.clone());
-        tauri::async_runtime::spawn_blocking(move || completed_grouping(&cat_m, &path_m))
-            .await
-            .map_err(err)?
-    };
-    if let Some(stacks) = done {
-        crate::applog::proc(&format!("grouping complete, no scan: {}", crate::applog::base(&path)));
-        return Ok(stacks);
-    }
-
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
     // open (#165). The "Reading Lightroom sidecars" label (#113) is set by the
@@ -735,34 +723,32 @@ pub async fn library_scan_progress(
     // deliberately fully interactive), so decoration is re-fetched for every
     // partial tick and for the final result — not snapshotted once — or a
     // mid-scan rename/merge/stack visibly reverts at the next repaint.
-    let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
+    let deco = Arc::new(fetch_decoration(&cat, &path)?);
     // Incremental cluster (listed before the bar's total is known, which counts only what this scan will handle, #308): images grouping has already handled (in a stack, or
     // loose in the collection) are left alone; only the ungrouped are
     // fingerprinted and clustered. On a first visit nothing has an entry, so
     // this clusters everything; when new files were added it groups just those.
-    let stacked: std::collections::HashSet<String> = cat.0.entered_files(&path).unwrap_or_default();
+    let stacked: std::collections::HashSet<String> = cat.entered_files(&path).unwrap_or_default();
     // The stacks that exist now; one the user makes during the scan may grow.
     let stacks_before: std::collections::HashSet<String> =
-        cat.0.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
+        cat.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
     // What this scan will handle, listed now: see persist_draft_stacks.
     let attempted = media_files(&path, &stacked);
 
-    let cat_for_ticker = cat.0.clone();
+    let cat_for_ticker = cat.clone();
     // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
     // folder: adding 20 photos to a grouped 4,000-photo folder is a 20-frame scan (#308).
     let total = attempted.len();
-    let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "grouping"));
-    let sid = scan_id.unwrap_or(0);
+    crate::bus_bridge::publish("grouping/phase", serde_json::json!({ "path": path, "job": job, "phase": "grouping", "total": total }));
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
     // Announce the scan on the bus (design §3, "everything is a message"). These
     // are lifecycle transitions — start / paused / resumed / done / failed — not
-    // the ~12 fps progress firehose, which stays on its own dedicated
-    // `library://scan-progress` event so the bus is never per-frame spam.
+    // the ~12 fps progress firehose, which is `grouping/progress` (replaceable per folder in the bridge).
     crate::bus_bridge::publish(
         "scan/start",
-        serde_json::json!({ "path": path, "name": name, "total": total, "scanId": sid }),
+        serde_json::json!({ "path": path, "name": name, "total": total, "job": job }),
     );
     let active = crate::tasks::Active::start(&crate::tasks::Spec {
         kind: "grouping",
@@ -805,7 +791,7 @@ pub async fn library_scan_progress(
             if paused.swap(want, Relaxed) != want {
                 crate::bus_bridge::publish(
                     if want { "scan/paused" } else { "scan/resumed" },
-                    serde_json::json!({ "path": mpath, "scanId": sid }),
+                    serde_json::json!({ "path": mpath, "job": job }),
                 );
             }
         })
@@ -815,7 +801,7 @@ pub async fn library_scan_progress(
     // stacks appear on screen while the scan is still running. Clustering a
     // snapshot is pure distance math — cheap enough to redo every tick.
     {
-        let (c, d, app) = (counter.clone(), done.clone(), app.clone());
+        let (c, d) = (counter.clone(), done.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
         let tick_paused = paused.clone();
@@ -823,9 +809,16 @@ pub async fn library_scan_progress(
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
-            let _ = app.emit("library://scan-progress", (sid, 0usize, total));
+            let mut last_alive = std::time::Instant::now();
+            crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": 0usize, "total": total }));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
+                // The heartbeat (#168): a screen that hears nothing from the job for a while asks whether it is alive. Sent
+                // while paused too: a pause is not a stall.
+                if last_alive.elapsed() >= crate::grouping::ALIVE_EVERY {
+                    last_alive = std::time::Instant::now();
+                    crate::bus_bridge::publish("grouping/alive", serde_json::json!({ "path": tick_path, "job": job, "done": c.load(Relaxed), "total": total }));
+                }
                 // Paused for a user action (the `control/pause` subscription flips
                 // this): emit nothing — no progress, no partial — so the scan
                 // never repaints over what the user is doing. The fingerprint
@@ -834,7 +827,7 @@ pub async fn library_scan_progress(
                     continue;
                 }
                 let n = c.load(Relaxed);
-                let _ = app.emit("library://scan-progress", (sid, n, total));
+                crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": n, "total": total }));
                 crate::tasks::progress(task, n);
 
                 // Partial delivery, adaptively: a scan that will finish in a
@@ -863,15 +856,16 @@ pub async fn library_scan_progress(
                             let fresh_deco = fetch_decoration(&tick_cat, &tick_path)
                                 .unwrap_or_else(|_| Decoration::default());
                             let decorated = apply_stored(partial, &tick_path, &fresh_deco);
-                            let _ = app.emit(
-                                "library://scan-partial",
-                                serde_json::json!({ "scanId": sid, "groupings": decorated, "done": frames_now, "total": total }),
+                            // The same snapshot as a fact, by folder: a whole picture of the stacks so far, never a delta.
+                            crate::bus_bridge::publish(
+                                "grouping/partial",
+                                serde_json::json!({ "path": tick_path, "job": job, "groupings": decorated, "done": frames_now, "total": total }),
                             );
                         }
                     }
                 }
             }
-            let _ = app.emit("library://scan-progress", (sid, total, total));
+            crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": total, "total": total }));
         });
     }
 
@@ -883,7 +877,7 @@ pub async fn library_scan_progress(
     // stream into `buf` (the ticker above clusters them for the partial stacks), and
     // this waits for the last one. The final clustering is `scan_collection_into`'s
     // own last step.
-    let known = cat.0.clone();
+    let known = cat.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
         if !std::path::Path::new(&scan_path).is_dir() {
             anyhow::bail!("collection folder is missing: {scan_path}");
@@ -917,7 +911,7 @@ pub async fn library_scan_progress(
             active.fail(&e);
             crate::bus_bridge::publish(
                 "scan/failed",
-                serde_json::json!({ "path": path, "name": name, "error": e, "scanId": sid }),
+                serde_json::json!({ "path": path, "name": name, "error": e, "job": job }),
             );
             return Err(e);
         }
@@ -925,7 +919,7 @@ pub async fn library_scan_progress(
     // Re-fetch: the initial `deco` may be a scan's worth of edits stale by
     // now (a rename/merge/stack made while this scan ran must show up here,
     // not revert).
-    let final_deco = fetch_decoration(&cat.0, &path).unwrap_or_else(|_| (*deco).clone());
+    let final_deco = fetch_decoration(&cat, &path).unwrap_or_else(|_| (*deco).clone());
     let clusters: Vec<Vec<String>> =
         groupings.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect()).collect();
     let decorated = apply_stored(groupings, &path, &final_deco);
@@ -953,7 +947,7 @@ pub async fn library_scan_progress(
     ));
     // Populate the store and return it read back, so the result carries stack
     // uuids for later mutations. On a blocking thread (it writes the catalog).
-    let cat_p = cat.0.clone();
+    let cat_p = cat.clone();
     let path_p = path.clone();
     let final_result = match tauri::async_runtime::spawn_blocking(move || {
         grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
@@ -964,7 +958,7 @@ pub async fn library_scan_progress(
         Ok(r) => r,
         Err(e) => {
             // the piles were not saved: the scan did not finish (#308)
-            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "scanId": sid }));
+            crate::bus_bridge::publish("scan/failed", serde_json::json!({ "path": path, "name": name, "error": e.to_string(), "job": job }));
             return Err(err(e));
         }
     };
@@ -977,7 +971,7 @@ pub async fn library_scan_progress(
             "stacks": final_result.len(),
             "total": total,
             "elapsedMs": fingerprint_ms,
-            "scanId": sid,
+            "job": job,
         }),
     );
     Ok(final_result)
@@ -988,7 +982,7 @@ pub async fn library_scan_progress(
 /// renamed file has no entry; so does a photo whose mid-scan stack was undone,
 /// so neither stays ungrouped. A dissolved or dragged-out photo is loose, so it
 /// stays put. Blocking.
-fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
+pub(crate) fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
     let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
     let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
@@ -1291,13 +1285,18 @@ fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
     }
-    let n = files.len();
-    (0..k.min(n))
-        .map(|i| i * (n - 1) / k.max(1))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|i| ing::pathkey::from_path(&files[i]))
-        .collect()
+    spread_indices(files.len(), k).into_iter().map(|i| ing::pathkey::from_path(&files[i])).collect()
+}
+
+/// Up to `k` indices spread evenly over `0..n`, the first and the last included (one wanted is the middle one). It used to divide
+/// by `k` and so sampled only the first part of a small folder (LIB-76).
+fn spread_indices(n: usize, k: usize) -> Vec<usize> {
+    let count = k.min(n);
+    match count {
+        0 => Vec::new(),
+        1 => vec![(n - 1) / 2],
+        _ => (0..count).map(|i| i * (n - 1) / (count - 1)).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+    }
 }
 
 /// Everything the home screen shows: recent collections, a few random manual
@@ -2344,6 +2343,24 @@ mod recycle_tests {
 }
 
 #[cfg(test)]
+mod spread_tests {
+    use super::spread_indices;
+
+    /// LIB-76: the sample reaches the end of the folder, is never longer than asked or than the folder, and has no repeats.
+    #[test]
+    fn a_sample_is_spread_over_the_whole_folder_first_and_last_included() {
+        assert_eq!(spread_indices(10, 4), vec![0, 3, 6, 9]);
+        assert_eq!(spread_indices(3, 6), vec![0, 1, 2], "a small folder gives all it has");
+        assert_eq!(spread_indices(1, 6), vec![0]);
+        assert_eq!(spread_indices(7, 1), vec![3], "one wanted is the middle one");
+        assert_eq!(spread_indices(0, 6), Vec::<usize>::new());
+        let big = spread_indices(1500, 20);
+        assert_eq!((big.len(), big[0], *big.last().unwrap()), (20, 0, 1499));
+        assert!(big.windows(2).all(|w| w[0] < w[1]));
+    }
+}
+
+#[cfg(test)]
 mod grouping_marker_tests {
     use super::*;
 
@@ -2370,7 +2387,7 @@ mod grouping_marker_tests {
                 .save(dir.join(f))
                 .unwrap();
         }
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
         (TempRoot(root, cache), cat, dir, path)
@@ -2388,7 +2405,7 @@ mod grouping_marker_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         cat.collection_add(&shoot, "Sunrise", "registered").unwrap();
 
         let t = std::time::Instant::now();
@@ -2668,7 +2685,7 @@ mod new_collection_tests {
         }
         std::fs::write(src.join("img_0001.xmp"), b"<x:xmpmeta>one</x:xmpmeta>").unwrap();
         std::fs::write(src.join("IMG_0002.xmp"), b"<x:xmpmeta>two</x:xmpmeta>").unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         let sp = src.to_string_lossy().into_owned();
         cat.collection_add(&sp, "Shoot", "registered").unwrap();
         cat.replace_draft_stacks(
@@ -2968,7 +2985,7 @@ mod new_collection_tests {
             twin.save(dir.join(f)).unwrap();
         }
         other.save(dir.join("d.jpg")).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None).unwrap();
         // As the UI passes it: forward slashes.
         let path = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&path, "shoot", "registered").unwrap();
@@ -3000,7 +3017,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let media = shoot.join("IMG_000.CR3");
         std::fs::write(&media, b"raw").unwrap();
         storylight_catalog::xmp::write_sidecar(
@@ -3026,7 +3043,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let (a, b) = (shoot.join("IMG_000.CR3"), shoot.join("IMG_001.CR3"));
         for m in [&a, &b] {
             std::fs::write(m, b"raw").unwrap();
@@ -3057,7 +3074,7 @@ mod seed_fact_tests {
         let _ = std::fs::remove_dir_all(&root);
         let shoot = root.join("Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let mut keys = Vec::new();
         for (i, flag) in [1i8, -1].into_iter().enumerate() {
             let media = shoot.join(format!("IMG_00{i}.CR3"));
@@ -3111,10 +3128,12 @@ mod seed_fact_tests {
         assert_eq!(after, vec![(keys[0].clone(), 1), (keys[1].clone(), -1)]);
 
         // Seeding the same sidecars again changes nothing, so announces nothing.
-        let before = seen.lock().unwrap().len();
+        // (counting only this shoot's photos: the bus is shared by every test in the process, and another test's sidecar fact
+        // arriving in the wait below is not this seed's news)
+        let before = mine_now().len();
         seed_sidecars(&cat, &shoot.to_string_lossy());
         std::thread::sleep(std::time::Duration::from_millis(300)); // long enough for a fact to arrive, if one were sent
-        assert_eq!(seen.lock().unwrap().len(), before, "a second seed is not news");
+        assert_eq!(mine_now().len(), before, "a second seed is not news");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -3172,7 +3191,7 @@ mod describe_known_tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("Zoo");
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let path = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&path, "Zoo with Mia", "registered").unwrap();
         cat.collection_set_cover(&path, Some(&format!("{path}/pin.cr3"))).unwrap();
@@ -3206,7 +3225,7 @@ mod tile_dates_tests {
         let _ = std::fs::remove_dir_all(&root);
         let parent = root.join("Parent").to_string_lossy().replace('\\', "/");
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let mut rows = Vec::new();
         for (name, shot, copied) in [("Old", SEP_2020, 2_000_000_000u64), ("New", NOV_2023, 1_900_000_000u64)] {
             let dir = format!("{parent}/{name}");
@@ -3262,7 +3281,7 @@ mod walk_tests {
             std::fs::create_dir_all(parent.join(dir)).unwrap();
             std::fs::write(parent.join(dir).join(file), b"raw").unwrap();
         }
-        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         add_collection_core(&cat, &parent.to_string_lossy()).unwrap();
         let rows = || {
             let walked = cat.walked_collections().unwrap();
@@ -3299,7 +3318,7 @@ mod stack_name_tests {
         let root = std::env::temp_dir().join(format!("sl-stack-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
         cat.collection_add(&dir, "shoot", "registered").unwrap();
         let rows: Vec<ExifRow> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"]
@@ -3332,7 +3351,7 @@ mod brackets_tests {
         let root = std::env::temp_dir().join(format!("sl-brackets-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
         let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
         let rows: Vec<ExifRow> = frames
             .iter()

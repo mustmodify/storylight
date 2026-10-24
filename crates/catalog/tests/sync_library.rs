@@ -27,7 +27,7 @@ fn tree() -> PathBuf {
 }
 
 fn catalog() -> Catalog {
-    Catalog::open_at(&tmpdir("sync-cat").join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&tmpdir("sync-cat").join("catalog.slcat"), None).unwrap().0
 }
 
 fn sync(cat: &Catalog, root: &Path) -> SyncReport {

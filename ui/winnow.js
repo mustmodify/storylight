@@ -158,7 +158,7 @@ function winnowPassFigures() {
 function winnowMount(loupe, g) {
   const details = winnowState.details;
   winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end), details };
-  document.body.classList.remove("winnow-view");
+  applyBodyClasses();
   // The Utilities card's Winnow row (#672): a plain action, the same as the W key.
   const row = loupe.querySelector('[data-act="winnow"]');
   if (row) {
@@ -174,7 +174,7 @@ function winnowMount(loupe, g) {
 function winnowToggle(on = !winnowState.on) {
   if (!stackOpen()) return;
   winnowState.on = !!on;
-  document.body.classList.toggle("winnow-view", winnowState.on);
+  applyBodyClasses();
   if (!winnowState.on) winnowRelease();
   winnowState.page = 0;
   winnowState.pass = 1;
@@ -228,6 +228,7 @@ function winnowSetDetails(on) {
   layoutDrawer();
 }
 
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let winnowIdleTimer = null;
 /// The pointer moved: the controls show, and fade after WINNOW_IDLE_MS still.
 function winnowWake() {
@@ -370,6 +371,7 @@ function winnowRefresh() {
 
 // ---- press and hold: every frame at 100% around the matching point ----------------------
 
+// loose: the page the backend was last told about, to skip a repeat
 let winnowDeclared = ""; // the page the backend was last told about
 
 /// Tell the backend which page is on screen (nearest the cursor first), so it holds those
@@ -390,7 +392,8 @@ function winnowDeclarePage(page) {
 function winnowRelease() {
   winnowEndHold();
   clearTimeout(winnowIdleTimer);
-  document.body.classList.remove("winnow-view");
+  winnowState.on = false;
+  applyBodyClasses();
   document.querySelector(".stack-loupe")?.classList.remove("wv-idle");
   if (!winnowDeclared) return;
   winnowDeclared = "";
@@ -402,6 +405,7 @@ const winnowCropSrc = (path, cx, cy, size) =>
   `http://preview.localhost/?path=${encodeURIComponent(pathKey(path))}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
 
 // The hold in progress: { fig, start: {x, y}, timer, active, points: [{fig, path, cx, cy, matched, w, h}] }.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let winnowHold = null;
 
 /// Where a pointer is on a frame as fractions of the picture (the picture sits letterboxed in its cell).

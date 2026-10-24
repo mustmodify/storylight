@@ -554,13 +554,13 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   already shipped, so two sessions can't both get one; `chat.txt` is neither
   durable nor exclusive. `schema_claim_list` shows the claims and the
   current version (`CURRENT_VERSION` in crates/catalog/src/schema.rs is
-  the truth; do not write a number here). Mark it `landed` when
-  the migration is on main, or `released` if you drop it. Without the dev
+  the truth; do not write a number here). Mark it `landed` (with
+  `schema_claim_set`) when the migration is on main, or `released` if you drop it. Without the dev
   tools, ask JW rather than claim on the board.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
-  (@ARCHITECTURE.md, crate rules). **"Shipped" means run by any real catalog**,
+  (@ARCHITECTURE.md, "The crate workspace"). **"Shipped" means run by any real catalog**,
   JW's or anyone's: the check is that the main exe is older than the merge and
   there is no `catalog.slcat.pre-vN` beside the catalog (the app writes that
   backup before it migrates, `crates/catalog/src/schema.rs`). Until both hold,
@@ -576,7 +576,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 
 - **The UI is compiled into the binary, so front-end code can reach main
   without ever having run.** That has happened. Run **ui-smoke**
-  (@tools/ui-smoke/README.md): `node tools/ui-smoke/build.js out.html`, open
+  (@tools/ui-smoke/README.md): `node tools/ui-smoke/build.js "$TMPDIR/ui-smoke.html"` (a temp path: the page does not belong in the checkout), open
   the file, read "N/M passed". It also checks that every command the UI calls
   is registered, and that every request topic has a receiver.
 - **When you delete a DOM element, search for every remaining reference**
@@ -653,15 +653,10 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 ## 6a. After adding a pass over images, review the whole sequence
 
 A raw is big (an R5 file is about 45 MB, and its embedded JPEG is a 45 MP
-decode), and a collection has hundreds or thousands of them. Each pass was
-reasonable when it was added. Nobody reviewed them together. A trace on
-2026-08-23 found that opening a collection for the first time decodes the
-same embedded JPEG **three, probably four times** per frame: thumbnail and
-fingerprint, sharpness, image stats, and the rank score's differently-spelled
-thumbnail lookup. It also found that sidecars are parsed twice before stacks
-are shown, the heaviest pass starts before the stacks you are waiting for, and
-the grouping scan overwrites the EXIF capture date with the file's modified
-time. The trace and the fix plan are in TODO #165.
+decode), and a collection has hundreds or thousands of them. Each pass is
+reasonable when it is added; nobody reviews them together, and they add up to
+the same embedded JPEG decoded several times per frame (the trace of 2026-08-23,
+fixed under #165, commit 5f1558f; `analysis::measure` is the one decode now).
 
 So, whenever you add or change a chore that touches image files:
 
@@ -766,9 +761,9 @@ So:
   receiver publishes at least every couple of seconds while it works; the
   waiter logs a timeout after a few seconds of silence, checks directly
   whether the work is still alive (e.g. `tasks_list`), re-sends if it isn't,
-  and after repeated timeouts tells the user and logs an error. TODO #168
-  (grouping by message) is the planned worked example; it is not built yet, and
-  the UI still awaits `library_scan_progress`.
+  and after repeated timeouts tells the user and logs an error. Grouping
+  (#168) is the worked example: `grouping/alive` every 2 s from the job,
+  `checkGroupingAlive` in ui/library.js, docs/async.md.
 - **GPU work can run on another thread.** With the window thread deliberately
   blocked (not pumping messages), these ran from another thread with 0 hangs
   over three runs: present, swapchain resize, the histogram readback, an

@@ -19,7 +19,7 @@ const SRC: &str = "e:/photography/shoot";
 const DST: &str = "e:/photography/2026/moved";
 
 fn seeded(name: &str) -> Catalog {
-    let (cat, _) = Catalog::open_at(&tmp(name), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp(name), None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) }]).unwrap();
     cat.set_flag(&format!("{SRC}/a.cr3"), 1, Actor::User, SeqId::next()).unwrap();
@@ -68,7 +68,7 @@ fn adopting_is_all_or_nothing() {
 
 #[test]
 fn a_scan_reads_only_kept_stacks_as_authoritative() {
-    let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("kept"), None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3"]) }]).unwrap();
     cat.stack_create(SRC, &files(&["c.cr3", "d.cr3"]), Some("Kept")).unwrap();

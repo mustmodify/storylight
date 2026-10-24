@@ -1,7 +1,7 @@
 # slcli — Storylight command-line tools
 
-Headless companion to the Storylight app (spec §E-11.6). Shares the same Rust
-core crates, so anything it does the app can do later, and vice versa.
+Headless companion to the Storylight app (spec §E-11.6). It shares the `ingest` and `pipeline` crates with the app but is a
+standalone tool: it does not open the Storylight catalog, and it does not use the `metrics` or `library` crates.
 
 - **Binary:** `C:\Users\jw\storylight\target\debug\slcli.exe`
 - **Source:** `crates/cli/src/main.rs`
@@ -150,8 +150,9 @@ is the current one; a 2022 catalog and an older 2023 catalog sit alongside it.
 
 ## Sizing sheets for AI review
 
-Vision models downscale **each uploaded image** to roughly 1.15 MP (~1568 px long
-edge) regardless of what you send. That sets the real per-tile resolution:
+Claude's vision input downscales **each uploaded image** to roughly 1.15 MP (~1568 px long
+edge) regardless of what you send (Anthropic's vision guidance, as of 2026-11; not re-checked against a live client, and other
+vision models and clients differ: check before relying on it). That sets the real per-tile resolution:
 
 | Layout | Effective tile | Good for |
 |---|---|---|
@@ -185,7 +186,7 @@ full attachments to confirm focus on the finalists.
 
 ## Known limitations
 
-- Grouping is **time-gap only** so far. Spec L-5.9 calls for CLIP-family visual
+- Grouping is **time-gap only** so far. Spec L-5.9b calls for CLIP-family visual
   embeddings + perceptual hashing on top, so scenes survive gaps and split
   back-to-back subjects. Not built yet.
 - Bracket detection is exposure-only: it never compares pixels, so a bracket

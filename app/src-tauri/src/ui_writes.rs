@@ -105,6 +105,10 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     if s.select_wash > 60 {
         return Err("select_wash: 0-60 percent".into());
     }
+    // How long a Locked collection stays open once its password is entered (#707): the range is in the message
+    if !(1..=240).contains(&s.unlock_minutes) {
+        return Err("unlock_minutes: between 1 and 240 minutes".into());
+    }
     Ok(())
 }
 
@@ -161,7 +165,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-ui-writes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
         let receivers = init_on(bus, cat.clone());
         (bus, cat, receivers)
@@ -201,6 +205,9 @@ mod tests {
             assert!(high.starts_with(&format!("{field}:")) && high.contains("1-4"), "{high}");
         }
         assert!(refused(&|s| s.select_wash = 61).contains("0-60"));
+        // the privacy unlock window (#707): 1-240 minutes
+        assert!(refused(&|s| s.unlock_minutes = 0).starts_with("unlock_minutes:"));
+        assert!(refused(&|s| s.unlock_minutes = 241).contains("240"));
         assert_eq!(cat.settings().library_root, here, "the settings in force are as they were");
         assert_eq!(cat.settings().gap_secs, 3600);
         // empty folders are allowed (nothing chosen yet), and so is a folder pattern with subfolders

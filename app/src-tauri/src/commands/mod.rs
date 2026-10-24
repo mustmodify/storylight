@@ -1001,6 +1001,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         },
     });
     let reset = find("stack.reset").expect("stack.reset is a command");
+    receivers.push(crate::grouping::init(bus, cat.clone()));
     receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
     receivers
 }
@@ -1046,147 +1047,25 @@ mod tests {
                 c.id
             );
         }
-        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
-        for entry in std::fs::read_dir(&ui).unwrap() {
-            let p = entry.unwrap().path();
-            if p.extension().map_or(false, |e| e == "js" || e == "html") {
-                let text = std::fs::read_to_string(&p).unwrap();
-                assert!(!says_it(&text), "{} says the old word", p.display());
-            }
-        }
-    }
-
-    /// Every request the UI sends names a command, and so has a receiver.
-    #[test]
-    fn every_ui_request_topic_is_a_command() {
-        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
-        let mut sent = Vec::new();
-        for entry in std::fs::read_dir(&ui).unwrap() {
-            let p = entry.unwrap().path();
-            if p.extension().map_or(false, |e| e == "js") {
-                let text = std::fs::read_to_string(&p).unwrap();
-                for call in ["Bus.request(", "Bus.send("] {
-                    let mut rest = text.as_str();
-                    while let Some(i) = rest.find(call) {
-                        rest = &rest[i + call.len()..];
-                        // A literal topic, or `cond ? "a" : "b"`: every string literal up to the payload.
-                        let head: String = rest.chars().take_while(|c| *c != '{' && *c != ')').collect();
-                        for lit in head.split('"').skip(1).step_by(2) {
-                            sent.push((p.file_name().unwrap().to_string_lossy().into_owned(), lit.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(sent.len() >= 10, "the scan found the UI's requests: {sent:?}");
-        // A request is a command, or one of the UI's own writes (`ui_writes`).
-        let orphans: Vec<_> =
-            sent.iter().filter(|(_, t)| find(t).is_none() && !crate::ui_writes::TOPICS.contains(&t.as_str())).collect();
-        assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
-    }
-
-    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render cancel";
-
-    fn tool_well_named(name: &str) -> bool {
-        let parts: Vec<&str> = name.split('_').collect();
-        parts.len() >= 2
-            && TOOL_VERBS.split(' ').any(|v| v == *parts.last().unwrap())
-            && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()))
-    }
-
-    /// The query tools (tools.json) and the tools generated from the registry
-    /// all follow the one rule, noun first and the verb last, and no verb_noun
-    /// mutation tool survives.
-    #[test]
-    fn every_tool_name_follows_the_rule_and_no_retired_name_remains() {
-        let tools: Value = serde_json::from_str(include_str!("../../../../crates/mcp-proxy/tools.json")).unwrap();
-        let mut names: Vec<String> =
-            tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        names.extend(COMMANDS.iter().filter(|c| c.mcp.is_some()).map(|c| tool_name(c.id)));
-        let bad: Vec<&String> = names.iter().filter(|n| !tool_well_named(n)).collect();
-        assert!(bad.is_empty(), "tool names off the rule: {bad:?}");
-        for retired in ["update_frame", "create_stack", "update_stack", "delete_stack", "undo", "redo"] {
-            assert!(!names.iter().any(|n| n == retired), "{retired} was retired");
-        }
-        let mut sorted = names.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted.len(), names.len(), "a tool name appears twice: {names:?}");
+        // (The UI's own files are checked in tools/ui-smoke/contract-values.js.)
     }
 
     #[test]
-    fn a_generated_tool_is_its_commands_id_with_dots_as_underscores() {
-        assert_eq!(tool_name("photo.flag.set"), "photo_flag_set");
-        let c = for_tool("history_undo").expect("history.undo is offered to agents");
-        assert_eq!(c.id, "history.undo");
-        assert!(for_tool("stack_nonesuch").is_none(), "only a command with an agent face is a tool");
-        assert_eq!(for_tool("develop_set").unwrap().id, "develop.set");
-        assert!(for_tool("undo").is_none());
-        for c in COMMANDS.iter().filter(|c| c.mcp.is_some()) {
-            let a = c.mcp.as_ref().unwrap();
-            let v: Value = serde_json::from_str(a.params).unwrap_or_else(|e| panic!("{}: {e}", c.id));
-            assert_eq!(v["type"], "object", "{}", c.id);
-            assert!(!a.about.is_empty(), "{}", c.id);
-        }
-    }
-
-    /// Auto is "Auto fix" in the palette too, and its strength is "Auto fix strength" (JW, 2026-10-11, #737).
-    #[test]
-    fn auto_fix_is_called_auto_fix_in_the_palette() {
-        assert_eq!(find("develop.auto.run").expect("Auto fix is a command").label, "Auto fix");
-        assert_eq!(find("develop.auto.strength.set").expect("Auto fix strength is a command").label, "Auto fix strength");
-    }
-
-    /// Copy and paste of Develop settings are commands like the rest (#647): in the palette, with keys that can be rebound.
-    #[test]
-    fn copy_and_paste_settings_are_commands_with_rebindable_keys() {
-        let copy = find("develop.copy.open").expect("Copy settings is a command");
-        let paste = find("develop.paste.run").expect("Paste settings is a command");
-        assert_eq!((copy.label, paste.label), ("Copy settings", "Paste settings"));
-        assert_eq!(copy.bindings[0].keys, ["ctrl+shift+c"]);
-        assert_eq!(paste.bindings[0].keys, ["ctrl+shift+v"]);
-        assert_eq!((copy.bindings[0].action, paste.bindings[0].action), ("copySettings", "pasteSettings"));
-    }
-
-    /// #258: Develop's R and I are commands with keys the keymap can rebind, reaching the palette too.
-    #[test]
-    fn the_crop_tool_and_the_eyedropper_are_commands_with_rebindable_keys() {
-        let crop = find("develop.crop.toggle").expect("the crop tool is a command");
-        let drop = find("develop.eyedropper.toggle").expect("the eyedropper is a command");
-        assert_eq!((crop.bindings[0].action, crop.bindings[0].keys), ("crop", &["r"][..]));
-        assert_eq!((drop.bindings[0].action, drop.bindings[0].keys), ("eyedropper", &["i"][..]));
-        assert!(crop.mcp.is_none() && drop.mcp.is_none(), "screen state, not something for Claude to toggle");
-    }
-
-    #[test]
-    fn every_spec_schema_is_valid_json_and_an_object_schema() {
+    fn every_command_takes_an_object_of_params() {
         for c in COMMANDS {
             let v: Value = serde_json::from_str(c.params).unwrap_or_else(|e| panic!("{}: {e}", c.id));
             assert_eq!(v["type"], "object", "{}", c.id);
         }
     }
 
-    /// The UI ships a default table so keys work from the first frame; the
-    /// registry is the source and the table a copy. They must not drift.
+    /// The UI ships a default keymap so keys work from the first frame; the registry is the source and the UI's table a copy. The two are
+    /// compared in tools/ui-smoke/contract-values.js (#779), against the bindings written to tools/ui-smoke/rust-facts.json. This keeps the
+    /// registry's side: the bound actions are these, and each binding's params is a JSON object.
     #[test]
-    fn the_uis_compiled_in_keymap_equals_the_registry() {
-        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/library.js")).unwrap();
-        let block = |start: &str| -> Vec<(String, String)> {
-            let from = ui.find(start).unwrap_or_else(|| panic!("{start} not found in ui/library.js"));
-            let body = &ui[from + start.len()..];
-            let body = &body[..body.find("};").unwrap()];
-            body.lines().filter_map(|l| l.trim().split_once(": ")).map(|(k, v)| (k.to_string(), v.trim_end_matches(',').to_string())).collect()
-        };
-        let keymap = block("const KEYMAP = {");
-        let labels = block("const KEYMAP_LABELS = {");
+    fn the_default_bindings_are_the_twenty_actions_and_take_object_params() {
         let mut seen = 0;
         for c in COMMANDS {
             for b in c.bindings {
-                let want = format!("[{}]", b.keys.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "));
-                let got = keymap.iter().find(|(k, _)| k == b.action).unwrap_or_else(|| panic!("{} is not in the UI KEYMAP", b.action));
-                assert_eq!(got.1, want, "default keys for {}", b.action);
-                let lab = labels.iter().find(|(k, _)| k == b.action).unwrap_or_else(|| panic!("{} has no UI label", b.action));
-                assert_eq!(lab.1, format!("\"{}\"", b.label), "label for {}", b.action);
                 let p: Value = serde_json::from_str(b.params).unwrap();
                 assert!(p.is_object(), "{}: params is a JSON object", b.action);
                 seen += 1;
@@ -1203,7 +1082,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-lane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
@@ -1224,7 +1103,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-reset-lane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
         cat.collection_add("c:/shoot", "Shoot", "import").unwrap();
@@ -1276,7 +1155,7 @@ mod tests {
         })
         .save(d.join("hues.png"))
         .unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = d.join("hues.png").to_string_lossy().replace('\\', "/");
         let (blue, sat) = crate::mutations::develop::hue_at(&cat, &path, 1.0 / 6.0, 0.5).unwrap();
         assert!((blue - 218.6).abs() < 2.5, "a sky blue: {blue}");
@@ -1315,7 +1194,7 @@ mod tests {
         })
         .save(d.join("card.png"))
         .unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = d.join("card.png").to_string_lossy().replace('\\', "/");
         let pick = |x: f64, y: f64| {
             let m = Message::backend("develop.wb.eyedropper.run", json!({"path": path, "x": x, "y": y}));
@@ -1362,7 +1241,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-caption-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1399,7 +1278,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-tag-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1458,7 +1337,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-label-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
@@ -1500,7 +1379,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
         assert_eq!(execute(&spec, &cat, storylight_bus::bus(), &msg), Err("not now".to_string()));
     }
@@ -1512,7 +1391,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-paths-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let history = |c: &Catalog| c.history_list("library", 10).unwrap().len();
         let flag = find("photo.flag.set").unwrap();
@@ -1566,7 +1445,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
         let spec = find("photo.flag.set").unwrap();
         let send = |flag: Value| {
@@ -1614,7 +1493,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
         let (r, events, _) = timing::scope(|| execute(&spec, &cat, storylight_bus::bus(), &msg));
         r.unwrap();

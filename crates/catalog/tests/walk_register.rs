@@ -26,7 +26,7 @@ fn sources(cat: &Catalog) -> Vec<(String, bool)> {
 #[test]
 fn the_photo_folders_become_collections_marked_walk_and_the_scratch_ones_do_not() {
     let root = tree("walk");
-    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None).unwrap();
     let added = cat.walk_register(&root, true, true, &|| false).unwrap();
     assert_eq!(added.len(), 3, "{added:?}");
     assert_eq!(
@@ -41,14 +41,14 @@ fn the_photo_folders_become_collections_marked_walk_and_the_scratch_ones_do_not(
 #[test]
 fn a_folder_already_registered_keeps_its_source_and_the_root_is_registered_only_when_asked_and_holding_photos() {
     let root = tree("known");
-    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None).unwrap();
     cat.collection_add(&root.join("ShootA").to_string_lossy(), "ShootA", "registered").unwrap();
     let added = cat.walk_register(&root, true, true, &|| false).unwrap();
     assert_eq!(added.len(), 2, "ShootA was already there: {added:?}");
     assert!(sources(&cat).contains(&("ShootA".into(), false)), "it keeps its own mark: not walked");
     // a root that holds photos itself is registered with include_root, not without
     std::fs::write(root.join("top.cr3"), b"raw").unwrap();
-    let (cat2, _) = Catalog::open_at(&root.parent().unwrap().join("c2.slcat"), None, None).unwrap();
+    let (cat2, _) = Catalog::open_at(&root.parent().unwrap().join("c2.slcat"), None).unwrap();
     assert_eq!(cat2.walk_register(&root, true, false, &|| false).unwrap().len(), 3);
     assert_eq!(cat2.walk_register(&root, true, true, &|| false).unwrap().len(), 1, "now the root itself");
 }
@@ -56,7 +56,7 @@ fn a_folder_already_registered_keeps_its_source_and_the_root_is_registered_only_
 #[test]
 fn a_cancelled_walk_keeps_what_it_registered() {
     let root = tree("cancel");
-    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&root.parent().unwrap().join("c.slcat"), None).unwrap();
     // cancelled before the first folder: nothing
     assert!(cat.walk_register(&root, true, true, &|| true).unwrap().is_empty());
     // cancelled after two folders have been asked about: what was registered by then stays

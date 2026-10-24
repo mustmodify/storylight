@@ -15,7 +15,7 @@ fn catalog(tag: &str) -> Catalog {
     let d = std::env::temp_dir().join(format!("storylight-import-verified-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
 }
 
 fn record(destination: &str, imported_at: &str) -> ing::ImportRecord {

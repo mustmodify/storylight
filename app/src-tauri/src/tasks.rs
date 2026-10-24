@@ -1012,7 +1012,7 @@ mod cancel_tests {
         let d = std::env::temp_dir().join(format!("sl-taskcancel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let spec = Spec { kind: "test", label: "t".into(), resource: Resource::Io, class: Class::Action, total: 0, writes_disk: false, };
         let (mine, users) = (start(&spec), start(&spec));
         let (flag_mine, flag_users) = (storylight_pipeline::CancelFlag::default(), storylight_pipeline::CancelFlag::default());

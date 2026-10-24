@@ -52,17 +52,25 @@ function headerMenuHtml(id, label, icon, cardHtml, cls = "") {
   </div>`;
 }
 
-/// The Filter card: a checkbox per flag, any number at once. `letters` is the filter ("pur" =
-/// everything). The last box left checked cannot be cleared: showing nothing is not a filter.
-function filterCardHtml(letters) {
+/// The Filter card: a checkbox per flag, any number at once, none disabled. `letters` is the filter ("pur" = everything, "" =
+/// nothing: with no box checked no photo is shown). Each row shows how many photos of the whole collection have that flag
+/// (`counts` = { p, u, r }; kept current by `paintFilterCounts`), and the key at the right toggles the row while the card is open.
+function filterCardHtml(letters, counts = {}) {
   const on = (c) => String(letters).includes(c);
-  const only = ["p", "u", "r"].filter(on).length === 1;
-  return [["p", "Pick", "P"], ["u", "Unflagged", "U"], ["r", "Rejected", "X"]]
+  return [["p", "Picked", "P"], ["u", "Unflagged", "U"], ["r", "Rejected", "X"]]
     .map(
       ([c, name, key]) =>
-        `<label class="hrow"><input type="checkbox" data-flag="${c}"${on(c) ? " checked" : ""}${only && on(c) ? " disabled" : ""}> ${name} <kbd>${key}</kbd></label>`
+        `<label class="hrow"><input type="checkbox" data-flag="${c}"${on(c) ? " checked" : ""}> ${name} <span class="hcount" data-count="${c}">${counts[c] ?? ""}</span><kbd>${key}</kbd></label>`
     )
     .join("");
+}
+
+/// Keep the Filter card's counts current: the number of photos of the whole collection with each flag, not what the filter shows.
+function paintFilterCounts(counts) {
+  for (const c of ["p", "u", "r"]) {
+    const el = document.querySelector(`#card-filter .hcount[data-count="${c}"]`);
+    if (el) el.textContent = String(counts[c] ?? "");
+  }
 }
 
 /// The Sort card: one radio per order. `which` says which list it sorts ("collection" or "stack").
@@ -99,6 +107,9 @@ function importUtilitiesCardHtml() {
 
 // ------------------------------------------------------------------ wiring
 
+// loose: which card the docked bar opened (its id), so a re-render of the header (a ticked box redraws it) puts the card under the docked button again
+let dockedMenu = null;
+
 /// Close every open card.
 function closeHeaderMenus() {
   SL.dispatch({ type: "library.menu.set", id: null });
@@ -106,6 +117,45 @@ function closeHeaderMenus() {
     c.hidden = true;
     c.parentElement.querySelector(".hbtn")?.setAttribute("aria-expanded", "false");
   });
+  returnDockedCards();
+}
+
+/// The docked collection bar (#785) opens the header's OWN cards, not copies: a card is moved under the docked button while it is open and
+/// goes back to its place in the full header when it closes (`__home`). With `keepOpen` it stays open there (the full header came back
+/// into view while a card was open: the state, view.library.menu, is the same).
+function returnDockedCards(keepOpen = false) {
+  dockedMenu = null;
+  document.querySelectorAll(".dock-hmenu .hcard").forEach((card) => {
+    const home = card.__home;
+    if (!home || !home.isConnected) {
+      card.remove();
+      return;
+    }
+    home.appendChild(card);
+    if (keepOpen && !card.hidden) home.querySelector(".hbtn")?.setAttribute("aria-expanded", "true");
+  });
+}
+
+/// Put the header card `id` under a docked button `wrap` (a `.dock-hmenu`), open: the card of the full header, moved here.
+function dockCard(id, wrap) {
+  const card = document.getElementById(`card-${id}`);
+  if (!card) return false;
+  card.__home = card.__home || card.parentElement;
+  wrap.appendChild(card);
+  card.hidden = false;
+  wrap.querySelector(".hbtn").setAttribute("aria-expanded", "true");
+  dockedMenu = id;
+  return true;
+}
+
+/// Open (or close) the header card `id` under a docked button `wrap`.
+function toggleDockedMenu(id, wrap) {
+  const card = document.getElementById(`card-${id}`);
+  if (!card) return;
+  const wasOpen = !card.hidden && card.parentElement === wrap;
+  closeHeaderMenus();
+  if (wasOpen) return;
+  if (dockCard(id, wrap)) SL.dispatch({ type: "library.menu.set", id });
 }
 
 /// Is a card open? (Esc closes it before it goes back a level.)
@@ -133,6 +183,16 @@ window.addEventListener("keydown", (e) => {
     closeHeaderMenus();
     e.preventDefault();
     e.stopPropagation();
+  }
+  // With the Filter card open, P, U and X are its rows' keys: they toggle the row, as a click does (down to none), and flag nothing.
+  if (SL.getState().view.library.menu === "filter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const flag = { p: "p", u: "u", x: "r" }[String(e.key).toLowerCase()];
+    const box = flag && document.querySelector(`#card-filter input[data-flag="${flag}"]`);
+    if (box) {
+      box.click();
+      e.preventDefault();
+      e.stopPropagation();
+    }
   }
 }, true);
 document.addEventListener("click", (e) => {

@@ -16,7 +16,7 @@ use crate::CatalogState;
 /// Scope tag for event-level names / merges / splits in the catalog.
 const SCOPE: &str = "event";
 
-/// Held while a merge / unmerge / split / forget reads and rewrites the event
+/// Held while a merge / split / forget reads and rewrites the event
 /// edits. Those commands are async (they rescan the card, too slow for the
 /// main thread), so two quick ones could otherwise interleave and lose one.
 static EVENT_EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -56,8 +56,8 @@ fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &st
     let splits = cat.splits(SCOPE).map_err(err)?;
     let merges = cat.merges(SCOPE).map_err(err)?;
     let groups = ing::apply_splits(groups, &splits, volume_id);
-    let mut groups = ing::apply_merges(groups, &merges, volume_id);
     let names = cat.names(SCOPE).map_err(err)?;
+    let mut groups = ing::apply_merges(groups, &merges, volume_id, &names);
     let imports = cat.imports().map_err(err)?;
     ing::decorate(&mut groups, &names, &imports);
     Ok(groups)
@@ -68,6 +68,15 @@ fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &st
 pub(crate) fn set_event_name(cat: &storylight_catalog::Catalog, key: &str, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     cat.set_name(SCOPE, key, (!trimmed.is_empty()).then_some(trimmed)).map_err(err)?;
+    if trimmed.is_empty() {
+        // A merged event carries the name of any member (`apply_merges`), so unnaming it clears the members' names too, or the
+        // name would come straight back from the one that was not cleared.
+        for set in cat.merges(SCOPE).map_err(err)?.iter().filter(|set| set.iter().any(|k| k == key)) {
+            for member in set {
+                cat.set_name(SCOPE, member, None).map_err(err)?;
+            }
+        }
+    }
     // An imported event's name is also its collection's display name — keep
     // the collections row in step so a rename shows up in the library.
     if let Some(rec) = cat.import_get(key).map_err(err)? {
@@ -93,24 +102,6 @@ pub async fn ingest_merge(
         let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
         let mut merges = cat.merges(SCOPE).map_err(err)?;
         ing::record_merge(&mut merges, &keys);
-        cat.set_merges(SCOPE, &merges).map_err(err)?;
-        ingest_scan_now(&cat, &root, &volume_id)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn ingest_unmerge(
-    cat: tauri::State<'_, CatalogState>,
-    root: String,
-    volume_id: String,
-    key: String,
-) -> Result<Vec<ing::Group>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merges = cat.merges(SCOPE).map_err(err)?;
-        ing::forget_merge(&mut merges, &key);
         cat.set_merges(SCOPE, &merges).map_err(err)?;
         ingest_scan_now(&cat, &root, &volume_id)
     })
@@ -990,7 +981,7 @@ mod verify_tests {
     /// A catalog in a fresh folder.
     fn catalog(tag: &str) -> (Catalog, PathBuf) {
         let d = scratch(tag);
-        (Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0, d)
+        (Catalog::open_at(&d.join("c.slcat"), None).unwrap().0, d)
     }
 
     fn copied(name: &str) -> ing::CopiedFile {
@@ -1392,7 +1383,7 @@ mod prepare_tests {
     }
 
     fn catalog(root: &std::path::Path) -> std::sync::Arc<Catalog> {
-        std::sync::Arc::new(Catalog::open_at(&root.join("c.slcat"), None, None).unwrap().0)
+        std::sync::Arc::new(Catalog::open_at(&root.join("c.slcat"), None).unwrap().0)
     }
 
     fn collection_names(cat: &Catalog) -> Vec<String> {
@@ -1503,6 +1494,24 @@ mod prepare_tests {
         // Unnaming goes back to the folder's name.
         set_event_name(&cat, "k1", "").unwrap();
         assert_eq!(collection_names(&cat), vec!["2026-10-29 beach"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// IMP-38: unnaming a merged event also clears the names stored under its other members' keys, or the carried name would return.
+    #[test]
+    fn unnaming_a_merged_event_clears_its_members_names_too() {
+        let root = scratch("unname-merged");
+        let cat = catalog(&root);
+        cat.set_merges(SCOPE, &[vec!["a".to_string(), "b".to_string()]]).unwrap();
+        set_event_name(&cat, "b", "Sunset").unwrap();
+        set_event_name(&cat, "a", "Dawn").unwrap();
+        set_event_name(&cat, "a", "").unwrap();
+        assert!(cat.names(SCOPE).unwrap().is_empty(), "{:?}", cat.names(SCOPE).unwrap());
+        // a name for an event that is in no merge only touches itself
+        set_event_name(&cat, "c", "Zoo").unwrap();
+        set_event_name(&cat, "d", "Park").unwrap();
+        set_event_name(&cat, "c", "").unwrap();
+        assert_eq!(cat.names(SCOPE).unwrap().get("d").map(String::as_str), Some("Park"));
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -12,7 +12,7 @@ fn row(path: &str) -> ExifRow {
 
 #[test]
 fn a_collection_with_a_raw_lacking_camera_info_is_listed_once_and_the_others_are_not() {
-    let (cat, _) = Catalog::open_at(&tmp("camera-info-queue"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("camera-info-queue"), None).unwrap();
     for (path, name) in [("e:/p/never", "Never"), ("e:/p/done", "Done"), ("e:/p/jpegs", "Jpegs"), ("e:/p/broken", "Broken"), ("e:/p/mixed", "Mixed")] {
         cat.collection_add(path, name, "registered").unwrap();
     }

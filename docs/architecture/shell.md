@@ -25,19 +25,28 @@ no bundler, no framework**. Consequences:
   close its window and, if it is still open after 15 s, stops the build rather
   than killing it; it also stops that checkout's `storylight-mcp` relay
   outright, and leaves other checkouts' apps alone.
-- Script order (@ui/index.html): `loading.js`, `score.js`, `bus.js`, then
-  `main.js`; `library.js` and `develop.js` load after `main.js` and share its
-  globals (`$`, `esc`, `invoke`, `views`, `showView`, helpers). Order matters.
+- Script order (@ui/index.html): `loading.js`, `score.js`, `sort.js`, `header-menus.js`, `bus.js`; then the store
+  (`state/transforms.js`, `reconcile.js`, `restore.js`, `state.js`, `page.js`) and `nav.js`; then `main.js`, and after it
+  `library.js`, `cards.js`, `labels.js`, `scores.js`, `winnow.js`, `fullview.js`, `previewview.js`, `renderfill.js`,
+  `marks.js`, `hdr.js`, `palette-words.js`, `palette.js`, `develop.js`, `paste.js`, `masks.js`, `presets.js`, `analysis.js`
+  and `devboard.js`. They are classic scripts that share one global scope (`$`, `esc`, `invoke`, `views`, `showView`,
+  `SL`, helpers). Order matters: the store comes before `main.js` because timers and IPC replies ask it from the first
+  moment.
 
 ## The views
 
-Four, toggled by `showView(name)` (@ui/main.js), which shows one `.view` section
+Eight, toggled by `showView(name)` (@ui/main.js), which shows one `.view` section
 and hides the others:
 
 - **Home** (@ui/library.js `showHome`) — a screen-filling grid of square tiles.
 - **Import** (@ui/main.js) — card detection and verified import.
-- **Library** (@ui/library.js) — collections → groupings, culling.
+- **Library** (@ui/library.js) — collections → stacks, culling; the stack drawer, preview-view, full-view and
+  winnow-view are levels and modes inside it, not views.
 - **Develop** (@ui/main.js + @ui/develop.js) — the native viewport + Basic panel.
+- **Analysis** (@ui/analysis.js) — per-photo measurements and tags.
+- **Settings** (@ui/main.js) — the Settings tab, with the keymap editor.
+- **HDR** (@ui/hdr.js) — the HDR merge screen; no tab, opened from a bracket's badge.
+- **Dev** (@ui/devboard.js) — the developer board (dev mode only).
 
 `showView` also **hides the native viewport** whenever you leave Develop (it is a
 real window and would otherwise float over the page); it re-attaches on return.
@@ -74,6 +83,9 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   (the live save of an edit is the `develop.edit.set` request, below). The decodes ahead of the open photo are not a command: the UI
   reports its position on the bus (`attention/set`) and the wanted list
   (@app/src-tauri/src/decodes.rs) follows it.
+- **Every command is async** (`async fn` or `#[tauri::command(async)]`), because a plain command runs on the window's thread; the
+  few that stay synchronous are listed with their reasons in @app/src-tauri/src/window_thread_commands.rs and a test fails on any
+  other (CONTRIBUTING 6b).
 - **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,
   build info, keymap (`keymap_get`), `tasks_list`, Claude Code
   setup, the UI's small catalog writes (`keymap.set`, `ui.location.set`,
@@ -107,7 +119,8 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`); 
   `dragstart`/`drop`. Images must carry `draggable="false"` /
   `-webkit-user-drag:none` or a native image drag preempts ours (this was a real
   bug). See @ui/library.js `wireStackDrag` / `wireFrameDrag`.
-- **View state is mostly in memory.** The app opens on Home and the first
-  Library visit reopens the last collection (@docs/app.md, "Home"); the selection
-  is not restored. Grouping/stack edits are not lost —
-  they persist to the catalog as made (since #62).
+- **View state is one store**, `window.SL` (@ui/state/, design: @docs/design/view-state.md): what the screen shows
+  (`view`) and the catalog data it shows (`data`) change only through named transformations, and renderers draw from
+  it once per frame. The app opens on Home. Where the user was (collection, stack, level, photo) is saved as it
+  changes (`ui.location.set`) and the Library restores it; the selection is not restored. Grouping/stack edits are not
+  lost: they persist to the catalog as made (since #62).

@@ -319,15 +319,15 @@ split can create the anchor a merge refers to, are the Import screen's; the
 grouping merges and splits an older build stored are read-only migrated data.)
 
 **Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
-drawer, Winnow, preview-view, the grid's stack cards). The only colours are red (a rejected photo), green (a picked photo, and
-the trophy whatever its flag; rejects never win, so no red trophy) and gold (`--accent`: a selected or active photo that is
-unflagged); a plain photo has no border. A SELECTED photo or stack card and the ACTIVE photo (the focus cursor, the photo
+drawer, Winnow, preview-view, the grid's stack cards). The only colours come from the flag (JW 2026-10-18, #782): red (a rejected photo) and green (a picked photo), and gold
+(`--accent`) only for the ACTIVE photo when it is unflagged; a plain photo has no border. The trophy has no colour of its own (its
+icon on the line under the photo is its mark), and a selection shows by the wash and the width, not gold. A SELECTED photo or stack card and the ACTIVE photo (the focus cursor, the photo
 preview-view shows, the open stack card) have a 2px border in their colour (#772, JW 2026-10-11: "selected or active images have a
 thicker border"), a photo that is only flagged 1px; the widths are `--photo-border-w-flagged`, `-selected` and `-active`. A selected
 photo or stack card also has a flat gold wash over its picture (`--select-wash`, an alpha, .32; 0 drops it; JW: "a wash. That's a
 good idea"; the active photo has none unless it is also selected). Nothing thicker, no growth on hover, no outline, ring or shadow
 besides it. There is always a 2px gap between the photo and its border, and the photo is inset 4px in its tile (the gap plus the
-widest border), so nothing moves when a flag or the focus changes. A flagged photo or a trophy is never gold. This replaced #610's
+widest border), so nothing moves when a flag or the focus changes. A flagged photo is never gold. This replaced #610's
 flag borders and #669's thick current-frame borders. Under each photo in the drawer, Winnow and preview-view is ONE line: the
 file name on the left (ellipsized, red when rejected), then on the right the trophy and the pick or reject icon (14px; nothing for
 an unflagged photo), so the names line up down a column. The overlay badges and the hover caption are gone; the quality badge
@@ -556,8 +556,7 @@ white and lifts saturation, no tone is pushed to zero; negative: blends toward a
 veil colour); Encrisp is a second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
-without a fixed global setting. Params travel as eleven vec4s in a 176-byte
-uniform (the last two are the zoom trail's `view` window and outline).
+without a fixed global setting.
 **Zoom (2026-08-23, untried in the app):** double-click the photo to zoom
 2× there, up to 8×. The zoomed view is the **easel**; the zoomed-out levels are
 **context** panes in a 20% strip (top for landscape, left for portrait), each
@@ -931,8 +930,7 @@ by `collection path | first filename`.
 Forward-looking work (not started, or only partly) lives in @TODO.md instead
 of here — this list is what's built but incomplete or approximate.
 
-- **The catalog is new and lightly travelled.** Migration from the JSON ledger,
-  the corruption rebuild, and LR sidecar interop all work in tests and on this
+- **The catalog is new and lightly travelled.** The corruption rebuild, and LR sidecar interop all work in tests and on this
   machine, but haven't seen real-world mileage. The LR-import interop test
   (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
   against a real LR install yet.

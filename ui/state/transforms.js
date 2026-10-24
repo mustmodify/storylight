@@ -27,13 +27,40 @@
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
+        drawerOrder: [], // the file names of the open stack's drawer in the order it SHOWS them: set when the drawer is built or sorted again, not on every flag (a photo does not jump while it is being flagged)
         expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
       },
-      develop: { photo: null, tab: "info", tool: null, zoom: "fit", from: null },
+      // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
+      // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
+      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [],
+        // Where Develop was opened from, as it was when it opened: { collection, key, title, frames, index, from*, home, shown }. One value; the arrows
+        // walk its frames (the stack as it was), so it is not derived from live data. `photo` (above) is the photo open; `life` is its edit's life.
+        context: null,
+        life: { editLoaded: false, pictureReady: true, touched: false, pending: null },
+        // The Info card: the photo whose caption its field shows and what the catalog holds for it (to tell an edit from a blur with nothing new), and
+        // the Tech card's rows for the open photo, as the backend sent them (re-sorted on screen)
+        caption: { path: null, saved: "" },
+        techRows: [],
+        // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
+        // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
+        model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
+      // It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
+      hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null,
+        merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
+        preview: { status: "idle", task: null, image: null } },
+      analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
+      import: { device: null, expanded: [], selected: [] }, // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge
+      settings: { section: "import" },
+      // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
+      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
+      // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
+      titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, presetStrength: 100, presetPooled: false, autoFixStrength: 100 }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -46,6 +73,25 @@
       stackOf: {}, // photo path -> the key of the stack that holds it; kept by the fact/* transformations so every lookup is O(1)
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
+      // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
+      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
+      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
+      // The library. ONE copy of each collection: byPath holds the objects ({ name, path, count, cover, ... }) by path key, `order` is the listing as a
+      // list of keys, and `open` is the key of the open collection (it may be a collection the listing does not hold, opened from Home before the
+      // listing loaded: it is kept in byPath all the same). Also its sub-collections, the grouping parameters in force (the Stack menu's slider), and
+      // the hand orders held during a scan (collection path key -> a list of filename lists)
+      library: { order: [], byPath: {}, open: null, children: [], params: { gap_secs: 120, max_distance: 12 }, held: {}, scanning: false },
+      // The task registry's list as the backend last sent it, the library sync task's id (null when none runs), and task id -> the folder an export writes to
+      tasks: { list: [], sync: null, exports: {} },
+      // Per-photo marks that are about work in progress, keyed by the photo's path key: marked for change by an operation (key -> its name, for the dot's
+      // title), has a render of the photo as it is now (key -> true), and whose render is out of date (key -> false while the redraw is waited for, true
+      // once a render was asked)
+      marks: { change: {}, rendered: {}, stale: {} },
+      profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
+      analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
+      import: { devices: [], groups: [], skipped: [], importing: {}, verifies: {}, doneCards: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
+      settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
+      home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
     },
   });
 
@@ -145,6 +191,7 @@
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
+  def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
   def("library.numbers.set", (v, d, { on }) => same(lib(v, { numbers: !!on }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
@@ -156,7 +203,8 @@
   def("winnow.state.patch", (v, d, { patch }) => same(lib(v, { winnow: with_(v.library.winnow, patch) }), d));
 
   // --- view: full-view (the whole photo at one-to-one): the photo's place in the stack and where the picture is zoomed to ---
-  def("full.open", (v, d, { index, level, cx, cy }) => same(lib(v, { full: { index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5 } }), d));
+  // full-view: the stack it steps through (a key in data.stacks), the photos it steps through (paths, in the order it was opened with), where it is and whether Back returns to preview-view
+  def("full.open", (v, d, { stack, paths, index, level, cx, cy, fromPreview }) => same(lib(v, { full: { stack, paths, index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5, fromPreview: !!fromPreview } }), d));
   def("full.patch", (v, d, { patch }) => (v.library.full ? same(lib(v, { full: with_(v.library.full, patch) }), d) : same(v, d)));
   def("full.close", (v, d) => same(v.library.full === null ? v : lib(v, { full: null }), d));
 
@@ -184,7 +232,168 @@
     }
     return same(v, with_(d, { open: stacks, stacks: byKey, stackOf, order: { [keyOf(collection)]: stacks.map((s) => s.key) } }));
   });
+  /// One stack put among the open collection's stacks (replacing the one with its key): for a stack that was built outside the scan (a test's, a lone
+  /// photo's). A stack without a key is given "(open stack)". The open collection's order and list are not touched.
+  def("fact/stack.put", (v, d, { stack }) => {
+    const key = stack.key || "(open stack)";
+    const g = stack.key ? stack : Object.assign({}, stack, { key });
+    const stackOf = Object.assign({}, d.stackOf);
+    for (const p of S.stackPhotos(g)) stackOf[keyOf(p)] = key;
+    return same(v, with_(d, { stacks: Object.assign({}, d.stacks, { [key]: g }), stackOf }));
+  });
   /// The stacks last seen for a collection (not the open one), kept so re-entering it shows them at once.
+  const imp = (d, patch) => with_(d, { import: with_(d.import, patch) });
+  def("fact/analysis.overlay.loaded", (v, d, { overlay }) => same(v, with_(d, { analysis: with_(d.analysis, { overlay: overlay || null }) })));
+  /// A value in the HDR session set (or, with del, removed) at a path, copying only what lies along the path; the same value changes nothing.
+  const setIn = (obj, path, value, del) => {
+    if (!path.length) return value;
+    const [k, ...rest] = path;
+    const child = obj == null ? undefined : obj[k];
+    if (rest.length === 0 && del) {
+      if (obj == null || !(k in obj)) return obj;
+      const copy = Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
+      delete copy[k];
+      return copy;
+    }
+    const next = setIn(child, rest, value, del);
+    if (obj != null && obj[k] === next && k in obj) return obj;
+    const copy = obj == null ? {} : Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
+    copy[k] = next;
+    return copy;
+  };
+  /// A Develop screen option set at a path of view.develop (the same copy-on-write as hdr.set).
+  def("fact/app.set", (v, d, { path, value, del }) => {
+    const app = setIn(d.app, path, value, !!del);
+    return same(v, app === d.app ? d : with_(d, { app }));
+  });
+  def("fact/library.set", (v, d, { path, value, del }) => {
+    const library = setIn(d.library, path, value, !!del);
+    return same(v, library === d.library ? d : with_(d, { library }));
+  });
+  /// The listing of collections, in its order: each is kept by its path key (the one copy); the open collection stays even if the listing lacks it.
+  def("fact/library.collections.loaded", (v, d, { list }) => {
+    const lib = d.library;
+    const items = Array.isArray(list) ? list : [];
+    const order = items.map((c) => keyOf(c.path));
+    const byPath = {};
+    items.forEach((c, i) => (byPath[order[i]] = lib.byPath[order[i]] === c ? lib.byPath[order[i]] : c));
+    if (lib.open && lib.byPath[lib.open] && !(lib.open in byPath)) byPath[lib.open] = lib.byPath[lib.open];
+    const sameOrder = sameList(lib.order, order);
+    const sameMap = Object.keys(byPath).length === Object.keys(lib.byPath).length && Object.keys(byPath).every((k) => lib.byPath[k] === byPath[k]);
+    return sameOrder && sameMap ? same(v, d) : same(v, with_(d, { library: with_(lib, { order: sameOrder ? lib.order : order, byPath: sameMap ? lib.byPath : byPath }) }));
+  });
+  /// A collection is opened (null: none is). Its object replaces the one held under its key, so the listing's tile and the open one are the same copy.
+  def("fact/library.open.set", (v, d, { collection }) => {
+    const lib = d.library;
+    if (!collection) return same(v, lib.open === null ? d : with_(d, { library: with_(lib, { open: null }) }));
+    const k = keyOf(collection.path);
+    const byPath = lib.byPath[k] === collection ? lib.byPath : Object.assign({}, lib.byPath, { [k]: collection });
+    return same(v, with_(d, { library: with_(lib, { open: k, byPath }) }));
+  });
+  /// A few fields of the open collection changed (its count after a scan, its cover): the one copy changes, so the listing sees it too; the same values
+  /// change nothing, and no collection open = nothing.
+  def("fact/library.open.patch", (v, d, { patch }) => {
+    const lib = d.library;
+    const o = lib.open && lib.byPath[lib.open];
+    if (!o) return same(v, d);
+    const next = with_(o, patch);
+    return same(v, next === o ? d : with_(d, { library: with_(lib, { byPath: Object.assign({}, lib.byPath, { [lib.open]: next }) }) }));
+  });
+  def("title.set", (v, d, { parts }) => {
+    const list = Array.isArray(parts) ? parts : [];
+    return same(sameList(v.titleParts, list) ? v : with_(v, { titleParts: list.slice() }), d);
+  });
+  def("fact/tasks.set", (v, d, { path, value, del }) => {
+    const tasks = setIn(d.tasks, path, value, !!del);
+    return same(v, tasks === d.tasks ? d : with_(d, { tasks }));
+  });
+  def("fact/marks.set", (v, d, { path, value, del }) => {
+    const marks = setIn(d.marks, path, value, !!del);
+    return same(v, marks === d.marks ? d : with_(d, { marks }));
+  });
+  /// Many photos marked as having a render at once (the backend's answer for a whole collection): one change, not one per photo.
+  def("fact/marks.rendered.add", (v, d, { keys }) => {
+    const cur = d.marks.rendered;
+    let next = null;
+    for (const k of keys || []) if (!cur[k]) (next ||= Object.assign({}, cur))[k] = true;
+    return next ? same(v, with_(d, { marks: with_(d.marks, { rendered: next }) })) : same(v, d);
+  });
+  def("fact/profiles.loaded", (v, d, { model, names }) => {
+    const list = Array.isArray(names) ? names : [];
+    const had = d.profiles[model];
+    return had && sameList(had, list) ? same(v, d) : same(v, with_(d, { profiles: Object.assign({}, d.profiles, { [model]: list.slice() }) }));
+  });
+  /// What the open reply said about a photo's shape: the displayed aspect (width / height, EXIF orientation applied, before a user quarter-turn) and
+  /// the full sensor size, display-oriented. `patch` has any of aspect, w, h (null clears it).
+  def("fact/shape.set", (v, d, { path, patch }) => {
+    const k = keyOf(path);
+    const cur = d.photos[k] || {};
+    const shape = Object.assign({}, cur.shape);
+    let changed = false;
+    for (const f of Object.keys(patch || {})) {
+      const want = patch[f] === null ? undefined : patch[f];
+      if (shape[f] === want) continue;
+      changed = true;
+      if (want === undefined) delete shape[f];
+      else shape[f] = want;
+    }
+    if (!changed) return same(v, d);
+    const next = Object.assign({}, cur);
+    if (Object.keys(shape).length) next.shape = shape;
+    else delete next.shape;
+    const photos = Object.assign({}, d.photos);
+    if (Object.keys(next).length) photos[k] = next;
+    else delete photos[k];
+    return same(v, with_(d, { photos }));
+  });
+  def("develop.context.set", (v, d, { context }) => same(v.develop.context === (context || null) ? v : with_(v, { develop: with_(v.develop, { context: context || null }) }), d));
+  /// A few fields of the open context changed (the position, the shown position); the same values change nothing.
+  def("develop.context.patch", (v, d, { patch }) => {
+    const c = v.develop.context;
+    if (!c) return same(v, d);
+    const next = with_(c, patch);
+    return same(next === c ? v : with_(v, { develop: with_(v.develop, { context: next }) }), d);
+  });
+  def("develop.set", (v, d, { path, value, del }) => {
+    const dev = setIn(v.develop, path, value, !!del);
+    return same(dev === v.develop ? v : with_(v, { develop: dev }), d);
+  });
+  def("prefs.set", (v, d, { path, value, del }) => {
+    const prefs = setIn(v.prefs, path, value, !!del);
+    return same(prefs === v.prefs ? v : with_(v, { prefs }), d);
+  });
+  def("hdr.set", (v, d, { path, value, del }) => {
+    const hdr = setIn(v.hdr, path, value, !!del);
+    return same(hdr === v.hdr ? v : with_(v, { hdr }), d);
+  });
+  def("analysis.photo.set", (v, d, { path }) => same(with_(v, { analysis: with_(v.analysis, { photo: path || null }) }), d));
+  def("analysis.chips.set", (v, d, { chips }) => same(with_(v, { analysis: with_(v.analysis, { chips: sameList(v.analysis.chips, chips) ? v.analysis.chips : chips.slice() }) }), d));
+  def("analysis.subs.set", (v, d, { ids }) => same(with_(v, { analysis: with_(v.analysis, { subsOpen: sameList(v.analysis.subsOpen, ids) ? v.analysis.subsOpen : ids.slice() }) }), d));
+  /// The Import screen's keyed records (the background verify of each import, the finished-import cards) set or removed at a path.
+  def("fact/import.set", (v, d, { path, value, del }) => {
+    const next = setIn(d.import, path, value, !!del);
+    return same(v, next === d.import ? d : with_(d, { import: next }));
+  });
+  def("fact/import.devices.loaded", (v, d, { devices }) => same(v, imp(d, { devices: devices || [] })));
+  def("fact/import.groups.loaded", (v, d, { groups }) => same(v, imp(d, { groups: groups || [] })));
+  def("fact/import.skipped.loaded", (v, d, { skipped }) => same(v, imp(d, { skipped: skipped || [] })));
+  def("fact/import.progress.set", (v, d, { key, progress }) => {
+    const p = progress === undefined ? null : progress;
+    return d.import.importing[key] === p && key in d.import.importing ? same(v, d) : same(v, imp(d, { importing: Object.assign({}, d.import.importing, { [key]: p }) }));
+  });
+  def("fact/import.progress.clear", (v, d, { key }) => {
+    if (!(key in d.import.importing)) return same(v, d);
+    const next = Object.assign({}, d.import.importing);
+    delete next[key];
+    return same(v, imp(d, { importing: next }));
+  });
+  def("import.device.set", (v, d, { volumeId }) => same(with_(v, { import: with_(v.import, { device: volumeId || null }) }), d));
+  def("import.expanded.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { expanded: sameList(v.import.expanded, keys) ? v.import.expanded : keys.slice() }) }), d));
+  def("import.selected.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { selected: sameList(v.import.selected, keys) ? v.import.selected : keys.slice() }) }), d));
+  def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));
+  def("settings.section.set", (v, d, { section }) => same(with_(v, { settings: with_(v.settings, { section }) }), d));
+  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null }) })));
+  def("fact/home.counts.loaded", (v, d, { rows }) => same(v, with_(d, { home: with_(d.home, { counts: rows || [] }) })));
   def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
   def("fact/stacks.dropped", (v, d, { collection }) => {
     const k = keyOf(collection);
@@ -254,6 +463,11 @@
   };
   defField("dims", "dims", "dims");
   defField("labels", "label", "labels");
+  // What the grid card's cover and marks depend on besides the flags and scores: a photo's bracket role (the map of Lightroom's HDR sets; an
+  // "ignored" role hides a file Storylight cannot read), a file that cannot be decoded (the reason), and a copy that failed the verify (the reason)
+  defField("brackets", "bracket", "brackets");
+  defField("undecodables", "undecodable", "undecodable");
+  defField("verifyfails", "verifyFailed", "verifyFailed");
   defField("scores", "score", "scores");
   // The quality scores of the open collection, keyed by filename (not path: a collection's files are unique by name): filename -> the
   // record the scorer returned. `replace` as for the fields above.

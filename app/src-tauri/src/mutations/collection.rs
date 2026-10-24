@@ -110,7 +110,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sl-coll-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         (d, cat)
     }
 

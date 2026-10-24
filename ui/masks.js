@@ -132,7 +132,9 @@ const MASK_WORDS = {
 };
 
 /// The mask drawn red now, counting from 1 (0 = none). View state.
+// loose: a framework handle (observer, directive, animation frame): not state
 let maskOverlay = 0;
+// loose: gesture buffer for undo: undo's bookkeeping, not state
 let maskDragSnapshot = null;
 
 const maskId = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -200,6 +202,7 @@ function maskSliderHtml(attrs, out, label, tip, value, min, max, step, text, def
 }
 
 /// The hue range being set from the photo (the Pick button), or null: { mi, ci }. View state.
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let huePick = null;
 
 function componentHtml(c, ci, count, mi) {
@@ -268,6 +271,7 @@ const MASK_AI_GROUPS = [
 
 /// Which AI models are installed, from `models.list` (null until it has been read). A region group
 /// (sky...) needs the model that ships with the app; the subject needs the download.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let maskModels = null;
 const MASK_REGION_GROUPS = ["sky", "plants", "person", "water", "building", "ground"];
 
@@ -495,6 +499,7 @@ function wireMasksPanel(host) {
 // frame: zoomed in or straightened, the sliders still do it.
 
 const MASK_GRAB_PX = 16; // how near a handle counts as grabbing it, in client pixels
+// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let maskDrag = null;
 
 /// The mask range the handles belong to: the first gradient range of the mask being shown.

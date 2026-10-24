@@ -36,7 +36,7 @@ fn scan_load(cat: &Catalog, files: &[&str]) {
 
 #[test]
 fn the_scan_never_overwrites_an_exif_capture_time() {
-    let (cat, _) = Catalog::open_at(&tmp("keep"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("keep"), None).unwrap();
     cat.collection_add(COLL, "Shoot", "import").unwrap();
     let json = format!(r#"{{"model":"Canon EOS R5","captured_at":{EXIF_TIME}}}"#);
     cat.set_exif_rows(&[
@@ -60,7 +60,7 @@ fn the_scan_never_overwrites_an_exif_capture_time() {
 
 #[test]
 fn rows_the_scan_already_overwrote_are_restored() {
-    let (cat, _) = Catalog::open_at(&tmp("restore"), None, None).unwrap();
+    let (cat, _) = Catalog::open_at(&tmp("restore"), None).unwrap();
     cat.collection_add(COLL, "Shoot", "import").unwrap();
     cat.collection_add("e:/photography/other", "Other", "import").unwrap();
     let json = format!(r#"{{"captured_at":{EXIF_TIME}}}"#);

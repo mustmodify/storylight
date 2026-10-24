@@ -71,7 +71,7 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("sl-writer-hold-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let cat = Arc::new(Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap().0);
+    let cat = Arc::new(Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0);
     cat.set_stats_rows(&rows(n, 0)).unwrap(); // the photos exist, as in a library already opened
     println!("{n} stats rows of 450 bytes; flag presses issued meanwhile (every 2 ms)\n");
     println!("{:<34} {:>10} {:>16} {:>16} {:>8}", "stored as", "total ms", "longest flag ms", "median flag ms", "presses");

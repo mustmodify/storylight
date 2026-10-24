@@ -22,25 +22,26 @@
 
 const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let analysisAsk = 0; // which photo a late answer belongs to
-let analysisPath = null; // the photo the view is showing
+// (analysisPath, the photo the view is showing, and analysisOverlay, the shown report's boxes, are in the store: ui/state/page.js)
 const ANALYSIS_CHIPS_KEY = "sl.analysis.chips";
-let analysisOverlay = null; // the shown report's detected boxes, or null
 
-/// The box sets switched on (`person`, `face`, `animal`, an object's class), as a Set.
+/// The box sets switched on (`person`, `face`, `animal`, an object's class), as a Set: view.analysis.chips, remembered in browser storage
+/// (read into the store once, here, when the file loads).
 function analysisChipsOn() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ANALYSIS_CHIPS_KEY) || "[]");
-    return new Set(Array.isArray(saved) ? saved : []);
-  } catch (_) {
-    return new Set();
-  }
+  return new Set(SL.getState().view.analysis.chips);
 }
+try {
+  const saved = JSON.parse(localStorage.getItem(ANALYSIS_CHIPS_KEY) || "[]");
+  if (Array.isArray(saved) && saved.length) SL.dispatch({ type: "analysis.chips.set", chips: saved });
+} catch (_) {}
 
 function setAnalysisChip(boxes, on) {
   const set = analysisChipsOn();
   if (on) set.add(boxes);
   else set.delete(boxes);
+  SL.dispatch({ type: "analysis.chips.set", chips: [...set] });
   try { localStorage.setItem(ANALYSIS_CHIPS_KEY, JSON.stringify([...set])); } catch (_) {}
   drawAnalysisBoxes();
 }
@@ -131,7 +132,7 @@ function analysisRowsHtml(rows) {
 
 /// The collapsible subsections the user has opened this session (a subsection the report marks `collapsed` starts
 /// shut, #679).
-const analysisSubsOpen = new Set();
+// (analysisSubsOpen is a Set over view.analysis.subsOpen: ui/state/page.js)
 
 function analysisSubHtml(s) {
   const inner = analysisRowsHtml(s.rows) + (s.subsections || []).map(analysisSubHtml).join("");
@@ -180,6 +181,7 @@ function analysisTagSet(change) {
 }
 
 /// The words the "+" chip suggests, asked for once.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let analysisTagWords = null;
 function analysisTagVocabulary() {
   if (!analysisTagWords) analysisTagWords = invoke("tag_vocabulary").catch(() => []);
@@ -201,7 +203,7 @@ function analysisTagAddField(chip) {
       list.id = "an-tag-words";
       document.body.appendChild(list);
     }
-    list.innerHTML = words.map((w) => `<option value="${esc(w)}"></option>`).join("");
+    list.innerHTML = (words || []).map((w) => `<option value="${esc(w)}"></option>`).join("");
   });
   let done = false;
   const finish = (commit) => {
@@ -306,6 +308,29 @@ function paintAnalysis(report) {
   });
 }
 
+/// While a frame is measured (#535): the cards' shapes without values. When the machine is what holds the measuring up, one plain
+/// line says so ("Waiting: the computer is busy (processor at 95%)."), the same line everywhere something waits on the health gate
+/// (the health tick carries it); with a healthy machine there is no line, only the skeleton.
+function analysisSkeletonHtml() {
+  return (
+    `<div class="an-wait" id="an-wait" role="status"${analysisWaitLine() ? "" : " hidden"}>${esc(analysisWaitLine())}</div>` +
+    `<div class="an-skel" id="an-skel"><div class="an-skel-card"></div><div class="an-skel-card"></div><div class="an-skel-card"></div></div>`
+  );
+}
+
+function analysisWaitLine() {
+  return (typeof lastHealthTick !== "undefined" && lastHealthTick && lastHealthTick.waitLine) || "";
+}
+
+/// The health tick changed: keep the line on a skeleton that is still showing right.
+function refreshAnalysisWaitLine() {
+  const el = $("an-wait");
+  if (!el || !$("an-skel")) return; // the report is in, or nothing is being measured
+  const line = analysisWaitLine();
+  el.textContent = line;
+  el.hidden = !line;
+}
+
 function analysisEmpty(message) {
   analysisPath = null;
   analysisOverlay = null;
@@ -339,7 +364,7 @@ function renderAnalysis() {
     analysisOverlay = null;
     $("analysis-photo").innerHTML = `<img alt="${esc(fname)}" src="${esc(thumbSrc(path, ANALYSIS_PHOTO_PX))}">`;
     $("analysis-photo").querySelector("img").onload = drawAnalysisBoxes;
-    $("analysis-panel").innerHTML = `<div class="dev-note">Measuring&hellip;</div>`;
+    $("analysis-panel").innerHTML = analysisSkeletonHtml();
   }
   const ask = ++analysisAsk;
   invoke("photo_analysis", { path })
@@ -361,7 +386,7 @@ function stepAnalysis(delta) {
   if (typeof developContext === "undefined" || !developContext) return;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
-  developContext.index = next;
+  patchDevelopContext({ index: next });
   Bus.send("recent.photo.add", { path: developContext.frames[next].path });
   renderAnalysis();
 }

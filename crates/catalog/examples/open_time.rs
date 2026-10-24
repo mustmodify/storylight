@@ -29,7 +29,7 @@ fn copy_of(src: &Path, tag: &str) -> anyhow::Result<PathBuf> {
 
 fn timed_open(db: &Path) -> anyhow::Result<f64> {
     let t = Instant::now();
-    let (cat, _) = storylight_catalog::Catalog::open_at(db, None, None)?;
+    let (cat, _) = storylight_catalog::Catalog::open_at(db, None)?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     drop(cat);
     Ok(ms)

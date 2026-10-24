@@ -468,7 +468,7 @@ pub fn inputs_report(inputs: Vec<UiInput>) {
 
 /// The dev store's file, if dev mode is on.
 fn store_of(cat: &storylight_catalog::Catalog) -> Result<PathBuf, String> {
-    let s = crate::devtools::settings(cat);
+    let s = crate::devtools::settings(cat)?;
     if !s.dev_mode {
         return Err("The Efficiency tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
     }

@@ -165,7 +165,7 @@ impl Measured {
     }
 }
 
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("analysis")
 }
 
@@ -183,8 +183,43 @@ fn key(spelling: &str, mtime: u64, len: u64) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Where `path`'s record lives.
+/// Where `path`'s record lives (#50): by the file's CONTENT key, so a copy of a photo finds the record its original has. A record
+/// that exists only under the older path+mtime+size key ([`stamped_record_file`]) is linked under the content key the first time the
+/// file is asked about (a link, never a delete: the old record stays), so the switch measures nothing again. A file that cannot be
+/// read has no content key and keeps the older one.
 fn record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
+    let stamped = stamped_record_file(path, mtime, len);
+    // The foreground never waits for a hash while the older record is valid: serve it, and queue the file for the background chore
+    // that hashes it and links the record under the content key. A file with no older record hashes here (it is about to be measured).
+    let content = match storylight_ingest::contentkey::peek(path) {
+        Some(c) => c,
+        None if stamped.exists() => {
+            storylight_ingest::contentkey::queue(path);
+            return stamped;
+        }
+        None => match storylight_ingest::contentkey::resolve(path) {
+            Some(c) => c,
+            None => return stamped,
+        },
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(b"analysis-content-1");
+    h.update(content.as_bytes());
+    let file = cache_dir().join(format!("{}.json", h.finalize().to_hex()));
+    link_or_copy(&stamped, &file);
+    file
+}
+
+/// The background chore's half for the analysis record ([`storylight_ingest::contentkey::run_queue`]): with the key remembered,
+/// `record_file` links the older record under it.
+pub(crate) fn adopt(path: &Path) {
+    if let Some((mtime, len)) = stamp(path) {
+        let _ = record_file(path, mtime, len);
+    }
+}
+
+/// Where the record was kept before #50: the path (one spelling), the modified time and the size.
+fn stamped_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::key_from_path(path), mtime, len)))
 }
 
@@ -213,6 +248,35 @@ pub(crate) fn link_or_copy(old: &Path, new: &Path) {
 /// keyed case-insensitively.
 fn old_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(path), mtime, len)))
+}
+
+/// `m` as the bytes a record file holds. A float that is not finite is written by serde_json as `null`, which no `f32` reads back, so one NaN
+/// anywhere in a field made the whole record unreadable and the frame was decoded again on every pass (QLT-78). A measurement that would not
+/// read back is left out here (the next pass that wants it measures it again) and the rest of the record is kept.
+fn encode(m: &Measured) -> Option<Vec<u8>> {
+    fn reads_back<T: Serialize + serde::de::DeserializeOwned>(x: &Option<T>) -> bool {
+        x.as_ref().map_or(true, |v| serde_json::to_vec(v).ok().and_then(|b| serde_json::from_slice::<T>(&b).ok()).is_some())
+    }
+    let mut m = m.clone();
+    if !reads_back(&m.sharp) {
+        m.sharp = None;
+    }
+    if !reads_back(&m.stats) {
+        m.stats = None;
+    }
+    if !reads_back(&m.tone) {
+        m.tone = None;
+    }
+    if !reads_back(&m.blown) {
+        m.blown = None;
+    }
+    if !reads_back(&m.subjects) {
+        m.subjects = None;
+    }
+    if !reads_back(&m.raw_blown) {
+        m.raw_blown = None;
+    }
+    serde_json::to_vec(&m).ok()
 }
 
 fn read_record(file: &Path) -> Option<Measured> {
@@ -288,7 +352,7 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     let mut m = stored(path).unwrap_or_default();
     m.subjects = Some(s);
     let _ = fs::create_dir_all(cache_dir());
-    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    let Some(bytes) = encode(&m) else { return false };
     storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
 }
 
@@ -308,7 +372,7 @@ pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>)
     }
     m.raw_blown = raw;
     let _ = fs::create_dir_all(cache_dir());
-    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    let Some(bytes) = encode(&m) else { return false };
     storylight_ingest::write_atomic(&file, &bytes).is_ok()
 }
 
@@ -439,7 +503,7 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
 
     if m != before || moved {
         let _ = fs::create_dir_all(cache_dir());
-        if let Ok(bytes) = serde_json::to_vec(&m) {
+        if let Some(bytes) = encode(&m) {
             let _ = storylight_ingest::write_atomic(file, &bytes);
         }
     }
@@ -448,6 +512,21 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// QLT-78: a measurement with a non-finite number in it is left out of the stored record; the record still reads back, with the rest.
+    #[test]
+    fn a_non_finite_number_costs_its_measurement_not_the_whole_record() {
+        let m = Measured { tone: Some((f32::NAN, 0.5, 0.5)), undecodable: false, ..Measured::default() };
+        // as it was written before: unreadable
+        assert!(serde_json::from_slice::<Measured>(&serde_json::to_vec(&m).unwrap()).is_err(), "the premise: a NaN does not read back");
+        let kept = Measured { raw_blown: Some(crate::rawcheck::RawBlown::Unavailable), ..m.clone() };
+        let back: Measured = serde_json::from_slice(&super::encode(&kept).unwrap()).unwrap();
+        assert!(back.tone.is_none(), "the bad measurement is dropped");
+        assert_eq!(back.raw_blown, Some(crate::rawcheck::RawBlown::Unavailable), "the rest of the record is kept");
+        // a record with nothing wrong is written as it is
+        let fine = Measured { tone: Some((0.1, 0.2, 0.3)), ..Measured::default() };
+        assert_eq!(super::encode(&fine).unwrap(), serde_json::to_vec(&fine).unwrap());
+    }
+
     use super::*;
 
     /// Every frame `measure` decoded, by canonical path.
@@ -501,9 +580,11 @@ pub(crate) mod tests {
         });
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
+        // Every frame has pixels of its own: the caches key on content (#50), so two frames of one picture would share a record.
+        let seed = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
         let img = image::RgbImage::from_fn(1200, 800, |x, y| {
             let check = if (x / 40 + y / 40) % 2 == 0 { 200 } else { 40 };
-            image::Rgb([check, (x % 256) as u8, (y % 256) as u8])
+            image::Rgb([check, ((x + seed) % 256) as u8, ((y + seed / 7) % 256) as u8])
         });
         let p = dir.join(format!("{name}.jpg"));
         img.save(&p).unwrap();
@@ -533,7 +614,7 @@ pub(crate) mod tests {
         let (m, l) = stamp(&from).unwrap();
         fs::create_dir_all(cache_dir()).unwrap();
         fs::write(record_file(&from, m, l), b"{\"kept\":1}").unwrap();
-        assert!(!record_file(&to, m, l).exists());
+        // (the record is keyed by content now: the moved file already has `from`'s record, and carry changes nothing)
         carry(&from, &to);
         assert_eq!(fs::read(record_file(&to, m, l)).unwrap(), b"{\"kept\":1}");
         assert!(record_file(&from, m, l).exists(), "the old record stays");
@@ -723,6 +804,38 @@ pub(crate) mod tests {
         let (in_action, in_action_bg) = crate::off_pool_for_claim(|| (now(), crate::in_background_mode()));
         assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
         assert!(!in_action_bg, "...and its normal I/O");
+    }
+
+    /// #50: a record made under the older path+mtime+size key is linked under the content key on first ask: nothing is measured again,
+    /// and the older record is still there. A copy of the file (another folder, a newer modified time) finds the record by content.
+    #[test]
+    fn a_record_under_the_older_key_is_adopted_and_a_copy_finds_it_by_content() {
+        let p = frame("adopt-record");
+        let first = measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1);
+        let (mtime, len) = stamp(&p).unwrap();
+        // what the cache held before the switch: the record under the stamped key only
+        let (stamped, content) = (stamped_record_file(&p, mtime, len), record_file(&p, mtime, len));
+        assert_ne!(stamped, content);
+        fs::rename(&content, &stamped).unwrap();
+        assert!(!content.exists());
+        storylight_ingest::contentkey::forget_memo(&p); // a process that has not seen the file yet
+        crate::register_cache_adopters();
+        let hashed = storylight_ingest::contentkey::hashed_here();
+        assert_eq!(measure(&p, ALL), first, "the older record is found and served at once");
+        assert_eq!(decodes_of(&p), 1, "not measured again");
+        assert_eq!(storylight_ingest::contentkey::hashed_here(), hashed, "no hash in the foreground for a file with a valid older record");
+        // the background chore hashes the file and links the record under its content key
+        storylight_ingest::contentkey::run_queue(None);
+        assert!(storylight_ingest::contentkey::hashed_here() > hashed);
+        assert!(content.exists() && stamped.exists(), "linked under the content key, and the older record is never deleted");
+        assert_eq!(measure(&p, ALL), first);
+        assert_eq!(decodes_of(&p), 1);
+
+        let copy = moved(&p, "adopt-record-copy");
+        fs::OpenOptions::new().write(true).open(&copy).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        assert_eq!(measure(&copy, ALL), first, "a copy finds the original's record");
+        assert_eq!(decodes_of(&copy), 0, "by content, with no decode of its own");
     }
 
     #[test]

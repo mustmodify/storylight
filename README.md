@@ -93,16 +93,17 @@ cheap; a bare decision can only be overturned by authority.
 JW (and photographers generally) use these interchangeably. The code
 standardizes on the **bold** one — match it in code, tests, and MCP tools.
 
-- **stack** — also *stack*. A run of visually similar frames inside a collection.
-  (Legacy note: the code and some catalog scopes still carry the older word
-  *grouping* for compatibility — read it as "stack".)
+- **stack** — also *pile* (the older word; JW settled on "stack", and P is Pick: @docs/naming.md). A run of visually
+  similar frames inside a collection. (Legacy note: some code identifiers, catalog scopes and the frozen docs in `docs/old`
+  still carry the older words *pile* and *grouping* — read both as "stack".)
+- **frame** — one photo as a stack holds it. The MCP tools say *frame* and *stack*; the file itself is an *image*.
 - **entry** — an element's place in the catalog tree (schema v14): its parent
   (a collection or a stack) and its *position* there. A photo is *in a stack*,
   *loose* (placed directly in the collection), or has *no entry* (grouping
   hasn't reached it). *Placed* means it has a position from the user's drag.
 - **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
   on disk. Collections are a **tree** (folders nest), even though the Library
-  view currently flattens them (@TODO.md #61).
+  view currently flattens them (todo #61).
 - **catalog** — the whole library's SQLite store (`catalog.slcat`), one per
   library; the UI calls it *Library*. This is the container *above* collections,
   not a synonym for one — the hierarchy is **catalog → collection → stack →
@@ -126,7 +127,7 @@ Read them off this table:
 
 | Score | Grade | What it means (health language) | Band |
 |------:|:-----:|---|---|
-| 4.3 | A+ | Obnoxiously, unrealistically good — the ceiling; rarely reached | Teal |
+| 4.3 | A+ | Obnoxiously, unrealistically good — the anchor of the colour ramp, **not reachable today**: scores stop at 4.0 | Teal |
 | 4.0 | A | Serious athlete / perfection | Teal |
 | 3.7 | A− | Extraordinarily healthy | Teal |
 | 3.3 | B+ | Healthy, with a little polish left | Green |
@@ -143,8 +144,12 @@ Read them off this table:
 Notes that are load-bearing, not decoration:
 
 - **3.0 / B is the target, not 4.0.** A B is healthy and totally acceptable —
-  a good, desirable score. 4.0 is perfection and 4.3 is unrealistic; don't treat
-  anything under an A as a problem.
+  a good, desirable score. 4.0 is perfection; don't treat anything under an A as a
+  problem.
+- **The code's letters are the five report-card bands, and scores stop at 4.0.** `grade::letter` gives A (3.5 and up), B (2.5),
+  C (1.5), D (0.7) and F; a score is clamped to 0..4 (`crates/metrics`). The plus and minus rows above are the human vocabulary
+  for reading a number, and **A+ (4.3) is not reachable**: the row exists as the top anchor of the continuous colour ramp, which
+  is why it is in the table at all.
 - **There is no F+.** Anything below **0.7** is a complete failure — one grade,
   `F`, all the way down to 0.
 - **Five colour bands**, at these boundaries (the health monitor's traffic
@@ -225,11 +230,11 @@ are:
 - **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
   the core, and — the one clever bit — composites a **native GPU window** inside
   the webview for the photo itself. Web tech for the chrome and configurability;
-  a native DirectX surface for colour fidelity and sub-millisecond slider
-  latency. Why this and not a pure browser or pure native app is argued in
+  a native DirectX surface for colour fidelity and single-digit-millisecond
+  slider latency (0.5 ms render, 2.4 ms round trip). Why this and not a pure browser or pure native app is argued in
   @docs/SPEC.md §2; the short answer is that the browser owns your keyboard and
   colour pipeline, and pure-native makes the configurable UI slow to build.
-- **Four views**: Home, Import, Library, Develop.
+- **The views**: Home, Import, Library, Develop and Analysis (plus Settings and the HDR merge screen); the map of them is @docs/architecture/shell.md.
 
 Read @ARCHITECTURE.md next — it's the one-screen map, and it `@`-links down into
 a document per subsystem (@docs/architecture/pipeline.md, ingest.md, library.md,
@@ -262,13 +267,14 @@ touches it; skip it unless you're building an album.
   678-frame concert.
 - **Sharpness/quality scoring**: 0–4 per frame (0 worst, 4 best — the same
   report-card score the system-health metrics use, where 4 is an A and 0 an F),
-  validated against hand-labelled examples, structured as a composite of
+  calibrated against hand-labelled frames of one shoot (on two shoots JW flagged, the scores did not predict his picks on
+  people: they are a usability filter, not a ranking of taste; the numbers are in todo #780), structured as a composite of
   "issues" (the frame's score is its weakest issue): soft, blown, and, from the
   person and face passes, subject-blown, face-dark/bright, face-darker-than-
   background, face-uneven-light, face-soft and eyes-closed. It cannot see
   expression, gesture or the moment.
 - The full **Basic develop panel** runs per-pixel in one WGSL shader, fed by a
-  **GPU compute demosaic** (a few ms; the old CPU loop was ~950 ms). Edits
+  **GPU compute demosaic** (a few ms). Edits
   persist per photo in the catalog and mirror to LR-compatible XMP sidecars.
 - **Background work never gets in the way**: index passes run on an isolated
   thread pool, keep running when you navigate away, stream partial results
@@ -310,16 +316,15 @@ Be honest with yourself about these; they're where the dragons are.
   (`catalog.slcat`) with LR-compatible XMP sidecars; Develop edits persist per
   photo. It landed recently — treat its edges (migration, corruption rebuild,
   sidecar interop) as needing real-world mileage. See @docs/architecture/data.md.
-- **Colour is managed now, and it wasn't before.** Until 2026-08-15 the
-  pipeline showed raw camera RGB as though it were already sRGB — no camera
-  matrix at all, which was the single biggest reason a photo looked different
-  here than in another raw developer. It now applies the camera's own measured
-  profile, picks the matrix for the light the photo was shot under, and can
-  read Adobe's `.dcp` profiles complete with their tone curve and
-  hue/saturation tables. Selectable in Develop. @docs/design/color-profiles.md
+- **Colour is camera-profiled, and the display side is not.** The pipeline applies the camera's own measured profile, picks the
+  matrix for the light the photo was shot under, and reads Adobe's `.dcp` profiles with their tone curve and hue/saturation
+  tables (selectable in Develop; @docs/design/color-profiles.md). What is NOT known or done: the viewport is plain SDR sRGB
+  (nothing reads the monitor's ICC profile; no 10-bit or HDR output), the demosaic works in linear sRGB so wide-gamut colour can
+  clip, and the Camera Matching profiles' look (their value-axis encoding and the order of their look table and tone curve)
+  has not been compared with Lightroom (todos #361, #360). @docs/app.md "Known gaps".
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
-  quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
-  Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.
+  quad to one pixel at half resolution in a few ms.
+  Quality-grade interpolation (AMaZE/RCD) is still ahead.
 - **Texture/Clarity/Dehaze/Encrisp are approximations, not the reference
   algorithms.** They're real neighbour-pixel ops now (a GPU blur pyramid), but
   Clarity/Texture use a local-contrast ratio rather than a true Local
@@ -467,7 +472,7 @@ skills are how it learns.
 ## How to compile and run
 
 You need the Rust toolchain (stable, MSVC), Node is **not** required at runtime
-(only for occasional `node -c` syntax checks during development), and WebView2
+(it is required for development: the ui-smoke check and the `node --check` syntax checks), and WebView2
 (ships with Windows 11).
 
 ```bash
@@ -479,7 +484,7 @@ The first build downloads ONNX Runtime (~31 MB, from cdn.pyke.io, cached in
 `%LOCALAPPDATA%\ort.pyke.io`) and links it into the exe, for person and face
 detection. The detection models are not in git: fetch them once with
 `powershell -File crates\vision\fetch-models.ps1` (into the repo's `models\`,
-~81 MB, each sha256 checked). Without them the app works and the Analysis view
+~92 MB, each sha256 checked; `-Trial` adds the 1.4 GB trial set, which the app does not use). Without them the app works and the Analysis view
 says the detector isn't available.
 
 There is no separate front-end build — the UI is embedded at compile time, so a

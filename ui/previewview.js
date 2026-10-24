@@ -6,7 +6,8 @@
 // right of the stack column, and the photo takes the rest of the width. Always called "preview-view" in
 // names: a bare "preview" is the raw's embedded JPEG and the rendered picture.
 
-let previewView = null; // { g, path } while it is showing
+// (previewView, { g, path } while preview-view shows, is DERIVED: level 3 of the open stack, on the photo the cursor is on; ui/state/page.js. Open it with
+// library.level.set 3 and library.photo.move; nothing assigns it.)
 
 /// The remembered side/bottom flip of the old dock (#656) is gone with the dock (#705): clear what it left behind.
 try {
@@ -20,6 +21,8 @@ try {
 const PV_DOUBLE_CLICK_MS = 260;
 
 const previewViewIsOpen = () => !!previewView;
+// loose: the path the preview-view pane is showing right now (its picture), so a cursor that moves can tell the pane to follow
+let pvShown = null;
 const previewViewStackId = (g) => g.uuid || g.key;
 
 // The picture pane (#731). JW, 2026-10-11: "we have ALL THIS SPACE on the sides... could we put the info on the
@@ -81,6 +84,7 @@ function previewViewEl() {
   return el;
 }
 
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 let pvThumbAspect = 0; // the shown photo's shape from its thumbnail, only when nothing better is known
 
 /// The shown photo's width / height from the catalog's dimensions, or from the drawer's frame; 0 when neither knows.
@@ -129,6 +133,7 @@ function pvPlaceInside(el) {
 // ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
 // JW: "the caption should look like normalish text maybe with an underline or something. Click on it and you can edit.
 // Not 'hey this is a text box'". The catalog side is develop.js's captionFetch / captionWrite / onCaptionChanged.
+// loose: the caption field in preview-view: DOM bookkeeping
 let pvCap = null; // { host, path, saved, field }
 
 function pvCaptionInit(host) {
@@ -261,7 +266,9 @@ function pvCaptionEnd(keep) {
 }
 
 // ---- the details: when it was taken and how (the Technical card's rows) --------------------------------------------
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let pvShotAsk = 0;
 function pvDetailsShow(path) {
   const ask = ++pvShotAsk;
@@ -345,6 +352,7 @@ function pvFlagMenuOutside(e) {
 // The pane starts where the drawer ends and the picture is placed inside the pane, so both depend on the sizes of two boxes that change after
 // preview-view opens (the drawer slides in and settles its layout; Back from Develop opens the drawer and the preview in one go, #1399).
 // Placing once at open measured them too early. So the pane is placed again whenever either box changes size.
+// loose: a framework handle (observer, directive, animation frame): not state
 let pvObserver = null;
 function pvWatch(loupe, el) {
   if (typeof ResizeObserver !== "function") return;
@@ -422,10 +430,10 @@ function previewViewOpen(path, g) {
   if (!previewView) {
     const loupe = document.querySelector(".stack-loupe:not(.leaving)");
     const first = loupe ? frameRects(loupe) : null;
-    previewView = { g, path };
+    SL.dispatch({ type: "library.photo.move", path }); // the photo shown is the cursor's
     SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view open is level 3
     previewViewEl();
-    document.body.classList.add("preview-view-open");
+    applyBodyClasses();
     slog("preview-view open");
     previewViewShow(path);
     layoutDrawer(); // the drawer is the frame column now
@@ -459,7 +467,8 @@ function frameNameOf(path) {
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.
 function previewViewShow(path) {
   if (!previewView) return;
-  previewView.path = path;
+  SL.dispatch({ type: "library.photo.move", path });
+  pvShown = path;
   const el = previewViewEl();
   const pic = el.querySelector(".pv-pic");
   pic.classList.remove("shown");
@@ -482,7 +491,7 @@ function previewViewPaintFlag() {
   if (!previewView) return;
   const root = document.getElementById("preview-view");
   if (!root) return;
-  // The flag control says it in words (#731); the photo's outline (green for a pick and the trophy, red for a reject,
+  // The flag control says it in words (#731); the photo's outline (green for a pick, red for a reject,
   // none unflagged) and the trophy after the name follow the flag and the stack's winner (#719). No glow here (that is
   // full-view's).
   const word = flagWord(previewView.path);
@@ -498,12 +507,13 @@ function previewViewPaintFlag() {
 function previewViewFollow() {
   if (!previewView) return;
   const f = loupeFrames.find((x) => x.filename === focusFile);
-  if (f && f.path !== previewView.path) previewViewShow(f.path);
+  if (f && f.path !== pvShown) previewViewShow(f.path);
 }
 
 /// A plain click on a frame. Opening it moves the drawer, so a first click waits out a possible
 /// second (a double click opens full-view and must not have moved anything); once it is open,
 /// clicking another frame shows it at once.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let pvOpenTimer = null;
 function previewViewClick(path, g) {
   clearTimeout(pvOpenTimer);
@@ -532,9 +542,9 @@ function previewViewClose(quiet) {
   pvFlagMenuClose();
   if (pvCap && pvCap.field) pvCaptionEnd(true);
   const shown = previewView.path;
-  previewView = null;
+  pvShown = null;
+  if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1); preview-view is no longer open
   pvUnwatch();
-  if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1)
   const el = document.getElementById("preview-view");
   if (el) {
     el.hidden = true;
@@ -542,7 +552,7 @@ function previewViewClose(quiet) {
     pic.removeAttribute("src");
     pic.classList.remove("shown");
   }
-  document.body.classList.remove("preview-view-open");
+  applyBodyClasses();
   if (loupe) {
     layoutDrawer();
     scrollFrameColumnTo(shown, PV_FRAME_FRAC); // the shown frame a third of the way down the drawer, then the slide

@@ -53,9 +53,10 @@ function windowTitleFor(parts, devMode, info) {
   return `${title} — ${[info.branch, info.hash].filter(Boolean).join("@")}${built}`;
 }
 
+// loose: the title last set, to skip a repeat write
 let lastWindowTitle = "";
-let titleParts = [];
-let devModeOn = false; // set by applyDevMode (ui/devboard.js)
+// (titleParts, the window title's parts, is view.titleParts)
+// (devModeOn, set by applyDevMode in ui/devboard.js, is data.app.devModeOn)
 function setWindowTitle(...parts) {
   titleParts = parts.filter(Boolean);
   refreshWindowTitle();
@@ -74,6 +75,7 @@ function refreshWindowTitle() {
 /// scan carries; a frame read back from the catalog has none and falls back to its
 /// `epoch`. (A scan's epoch is the capture time, which an edit does not change.)
 /// Used only to version the thumbnail URL below; unknown paths simply get no version.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const thumbVersions = new Map();
 
 /// Record the versions of a batch of frames (anything with `path` and `mtime` or `epoch`).
@@ -84,9 +86,17 @@ function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
     const v = f && (f.mtime || f.epoch);
-    if (v != null && f.path) thumbVersions.set(pathKey(f.path), v);
+    if (v == null || !f.path) continue;
+    const k = pathKey(f.path);
+    if (thumbVersions.get(k) !== v) {
+      thumbVersions.set(k, v);
+      thumbVersionsEpoch++;
+    }
   }
 }
+/// Counts the changes to thumbVersions, so a drawing that depends on thumbSrc (a stack card's pictures) can tell its URLs are as they were.
+// loose: a timer or a request token: bookkeeping for one async job, not state
+let thumbVersionsEpoch = 0;
 
 /// Thumbnail URL on the thumb:// protocol (the webview addresses it as
 /// http://thumb.localhost/). The on-disk JPEG cache serves it; the browser's
@@ -153,12 +163,18 @@ function cropFocus(hints, imgAspect, boxAspect) {
   return horizontal ? { x: pct, y: 50 } : { x: 50, y: pct };
 }
 
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const cropHintsOf = new Map(); // path key -> hints, or null when none were stored when last asked (kept for the session)
+// loose: a queue or set of work in flight: bookkeeping, not state
 const cropAsked = new Set(); // path keys whose answer is in or on its way
+// loose: the thumbnails in the page that are cropped: DOM bookkeeping
 const cropImgs = new Set(); // the thumbnails in the page that crop
+// loose: a queue or set of work in flight: bookkeeping, not state
 const cropWaiting = new Set(); // the ones held back (invisible) until their hints arrive or CROP_WAIT_MS pass
 const CROP_WAIT_MS = 150;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropAskQueued = false;
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropReleaseTimer = null;
 
 /// The path key a `thumb://` address was made for (`thumbSrc`), or null for any other picture.
@@ -266,6 +282,7 @@ for (const id of ["view-home", "view-library", "palette"]) {
   if (el) cropObserver.observe(el, { childList: true, subtree: true });
 }
 // the box changes shape with the window: the window slides again
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let cropResizeTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(cropResizeTimer);
@@ -290,6 +307,7 @@ if (window.Bus) window.Bus.on("quality/ranked", (p) => {
 
 /// How many times a photo's render has landed this session (#645): part of its tile's address, so
 /// a new render is a new address and the webview's per-address image cache cannot hold the old one.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const renderTicks = new Map();
 /// The key a path has everywhere in the app: the backend's `pathkey::canon` (slashes forward, no trailing slash,
 /// ASCII capitals lowercased and nothing else). JavaScript's toLowerCase also lowercases É, Ö, Å, so a key made
@@ -343,7 +361,9 @@ function fitTileImg(img, path, cssW, cssH) {
 // waits `flyAnimationDelayMs` past the screen-drawn mark before animating
 // (flyAnimationsReady below, used by renderCollectionLive in library.js). Tunable at
 // runtime (e.g. from devtools); there is no settings UI for it.
+// loose: a tuning constant that a test shortens
 let flyAnimationDelayMs = 500;
+// loose: when the screen was first drawn: a timing report
 let screenDrawnAt = document.readyState === "complete" ? performance.now() : null;
 if (screenDrawnAt == null) {
   window.addEventListener("load", () => (screenDrawnAt = performance.now()), { once: true });
@@ -417,9 +437,11 @@ function formatScore(s) {
   return Number(s).toPrecision(3);
 }
 
+// loose: the last health report heard: a timing report
 let lastHealthTick = null;
 function updateHealthPill(h) {
   lastHealthTick = h;
+  if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
   const pill = $("health-pill");
   const dot = $("health-dot");
   const num = $("health-num");
@@ -462,7 +484,8 @@ const RED_NOTICE_TEXT = {
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
 };
 const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
-let redNoticeDismissed = null; // the reason the user dismissed, if any
+// (redNoticeDismissed, the reason the user dismissed, if any, is view.prefs.redNoticeDismissed)
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let redNoticeClearSince = null; // when the notice last went clear, while dismissed
 function updateRedNotice(h, now = Date.now()) {
   const el = $("red-notice");
@@ -487,7 +510,7 @@ $("red-notice-close")?.addEventListener("click", () => {
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
 // folders; 0 clears it. Dismissable until more fail.
-let sidecarNoticeDismissed = 0; // the count the user dismissed
+// (sidecarNoticeDismissed, the count the user dismissed, is view.prefs.sidecarNoticeDismissed)
 function updateSidecarNotice(p) {
   const el = $("sidecar-notice");
   if (!el) return;
@@ -523,7 +546,7 @@ const HEALTH_ROWS = [
 // built, so a worktree build and the main-checkout build (same name, different
 // binaries) are obvious. Fetched once; an older build without the command just
 // leaves it null and the footer is skipped.
-let buildInfo = null;
+// (buildInfo, the build's version info, is data.app.buildInfo)
 async function startBuildInfo() {
   try { buildInfo = await invoke("build_info"); } catch { return; }
   refreshWindowTitle(); // in developer mode the title names the build
@@ -700,6 +723,7 @@ for (const type of ["mousedown", "mouseup"]) {
 // many places. Reading them costs nothing, and we only
 // invoke when the answer actually changes — the backend holds the value in
 // memory, so there is nothing to keep warm.
+// loose: the screen before this one, for a transition
 let lastScreen = null;
 
 function deriveScreen() {
@@ -744,14 +768,9 @@ const fmtBytes = (b) => {
   return Math.round(b / 1e3) + " KB";
 };
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+/// "August 29, 2026 · 4:02pm" from "2026-08-08 12:27:46"; "" for a missing time (dayPart and timePart below degrade the same way).
 function prettyDate(s) {
-  // "2026-08-08 12:27:46"
-  const [d, t] = s.split(" ");
-  const [y, m, day] = d.split("-").map(Number);
-  let [hh, mm] = t.split(":").map(Number);
-  const ap = hh >= 12 ? "pm" : "am";
-  hh = hh % 12 || 12;
-  return `${MONTHS[m - 1]} ${day}, ${y} · ${hh}:${String(mm).padStart(2, "0")}${ap}`;
+  return [dayPart(s), timePart(s)].filter(Boolean).join(" · ");
 }
 /// "August 29, 2026 · 4:02pm – 5:30pm", or with both dates when a shoot runs
 /// past midnight. The date belongs here even when it is also the title, because
@@ -830,12 +849,6 @@ function sampleAcross(shots, k) {
 
 // ------------------------------------------------------------------ state
 
-let devices = [];
-let device = null;
-let groups = [];
-let settings = null;
-let expanded = new Set();
-let selected = new Set();
 // ------------------------------------------------------------------ devices
 
 async function loadDevices() {
@@ -857,7 +870,7 @@ async function loadDevices() {
       (d) => `<div class="device-chip ${d.volume_id === device.volume_id ? "active" : ""}"
                    data-vol="${esc(d.volume_id)}">
         <b>${esc(d.label)}</b>
-        <small>${esc(d.root)} · ${d.file_count} files · ${fmtBytes(d.total_bytes)}</small>
+        <small>${esc(d.root)} · ${plural(d.file_count, "file")} · ${fmtBytes(d.total_bytes)}</small>
       </div>`
     )
     .join("");
@@ -865,7 +878,7 @@ async function loadDevices() {
     c.onclick = () => {
       device = devices.find((d) => d.volume_id === c.dataset.vol);
       groups = []; // another card: the events of the last one are not its own
-      loadDevices().then(scan);
+      loadDevices(); // (it ends by reading the chosen card)
     };
   });
   await scan();
@@ -887,7 +900,7 @@ async function markRunningImports() {
 
 /// The files on the card that an import leaves behind: not raws, pictures or the camera's own kinds
 /// (HIF, CRM, WAV), which are copied along (#295).
-let cardSkipped = [];
+/// (cardSkipped is data.import.skipped.)
 
 /// The notice above the events for those files: how many, and which, so a card is never formatted with
 /// something on it that nothing imported.
@@ -906,15 +919,23 @@ function skippedDeleteWarning(list) {
     `${list.length === 1 ? "is" : "are"} not imported and not touched here. If you format the card afterwards, ${list.length === 1 ? "it is" : "they are"} lost.`;
 }
 
+// loose: a request token: the card read the screen is waiting for, so a slow answer for an earlier read does not land over a later one
+let scanSeq = 0;
 async function scan() {
   if (!device) return;
+  const mine = ++scanSeq;
   if (!groups.length) $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`; // events already shown stay until the read answers (#675)
   try {
-    groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
-    cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    const read = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    const skipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    if (mine !== scanSeq) return; // a later read has been asked for: its answer is the one to show
+    groups = read;
+    cardSkipped = skipped;
     await markRunningImports();
+    if (mine !== scanSeq) return;
     render();
   } catch (e) {
+    if (mine !== scanSeq) return;
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
   }
 }
@@ -943,6 +964,7 @@ function render() {
 /// off) is not unfinished.
 function importUnfinished(g) {
   const r = g.imported;
+  if (importing.has(g.key)) return false; // a running import has no finish time yet: it has not broken off
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 
@@ -1113,11 +1135,16 @@ function wireGroup(g) {
   const forget = act("forget");
   if (forget)
     forget.onclick = async () => {
-      groups = await invoke("ingest_forget_edits", {
-        root: device.root,
-        volumeId: device.volume_id,
-        key: g.key,
-      });
+      try {
+        groups = await invoke("ingest_forget_edits", {
+          root: device.root,
+          volumeId: device.volume_id,
+          key: g.key,
+        });
+      } catch (e) {
+        alert(`Could not reset this event: ${e}`);
+        return;
+      }
       render();
     };
 
@@ -1127,29 +1154,35 @@ function wireGroup(g) {
   const op = act("open");
   if (op)
     op.onclick = async () => {
+      let c;
       try {
-        const c = await invoke("library_describe", { path: g.imported.destination });
-        if (!c.present) throw new Error(`Folder is missing:
-${g.imported.destination}`);
-        await enterCollection(c);
-        showView("library");
+        c = await invoke("library_describe", { path: g.imported.destination });
+        if (c.present) {
+          await enterCollection(c);
+          showView("library");
+          return;
+        }
       } catch (e) {
-        // A moved or renamed folder is recoverable — offer to relink it.
-        const relink = await askUser(
-          `${e}
+        // not a missing folder: nothing moved, so there is nothing to relink
+        alert(`Could not open the collection: ${e}`);
+        return;
+      }
+      // A moved or renamed folder is recoverable — offer to relink it.
+      const relink = await askUser(
+        `Folder is missing:
+${g.imported.destination}
 
 Has this collection moved? Choose its new folder to relink it.`,
-          { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
-        );
-        if (!relink) return;
-        const dir = await open({ directory: true, title: "Locate this collection" });
-        if (!dir) return;
-        try {
-          await invoke("ingest_relink", { key: g.key, newPath: dir });
-          await scan();
-        } catch (e2) {
-          alert(e2);
-        }
+        { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
+      );
+      if (!relink) return;
+      const dir = await open({ directory: true, title: "Locate this collection" });
+      if (!dir) return;
+      try {
+        await invoke("ingest_relink", { key: g.key, newPath: dir });
+        await scan();
+      } catch (e2) {
+        alert(e2);
       }
     };
 
@@ -1162,12 +1195,17 @@ Has this collection moved? Choose its new folder to relink it.`,
     root.querySelectorAll(".thumbs.all img.thumb").forEach((img) => {
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
-        groups = await invoke("ingest_split", {
-          root: device.root,
-          volumeId: device.volume_id,
-          key: g.key,
-          filename: img.dataset.file,
-        });
+        try {
+          groups = await invoke("ingest_split", {
+            root: device.root,
+            volumeId: device.volume_id,
+            key: g.key,
+            filename: img.dataset.file,
+          });
+        } catch (e) {
+          alert(`Could not split this event: ${e}`);
+          return;
+        }
         expanded.delete(g.key);
         render();
       };
@@ -1181,6 +1219,7 @@ Has this collection moved? Choose its new folder to relink it.`,
 // The latest ingest_destination question per event (by group key). The command
 // is async, so two answers for one event can arrive in either order; only the
 // answer to the latest question is shown.
+// loose: a cache of backend answers, rebuilt when asked: not view or data
 const destinationAsked = new Map();
 function askDestination(g, destEl) {
   const n = (destinationAsked.get(g.key) || 0) + 1;
@@ -1202,10 +1241,18 @@ function beginRename(g, root) {
   el.replaceWith(input);
   input.focus();
   input.select();
+  let settled = false; // Enter, Escape and the blur of the input being removed all end the edit: the first one counts (as in the Library's renames)
   const commit = async (save) => {
+    if (settled) return;
+    settled = true;
+    input.onblur = null;
     if (save) {
-      await Bus.request("ingest.name.set", { key: g.key, name: input.value });
-      g.name = input.value.trim() || null;
+      try {
+        await Bus.request("ingest.name.set", { key: g.key, name: input.value });
+        g.name = input.value.trim() || null;
+      } catch (e) {
+        alert(`Could not rename this event: ${e}`);
+      }
     }
     render();
   };
@@ -1233,11 +1280,16 @@ function updateMergeBar() {
     <button class="btn" id="do-merge">Merge into one</button>
     <button class="link" id="clear-merge">Cancel</button>`;
   $("do-merge").onclick = async () => {
-    groups = await invoke("ingest_merge", {
-      root: device.root,
-      volumeId: device.volume_id,
-      keys: [...selected],
-    });
+    try {
+      groups = await invoke("ingest_merge", {
+        root: device.root,
+        volumeId: device.volume_id,
+        keys: [...selected],
+      });
+    } catch (e) {
+      alert(`Could not merge these events: ${e}`);
+      return;
+    }
     selected.clear();
     updateMergeBar();
     render();
@@ -1253,13 +1305,13 @@ function updateMergeBar() {
 
 /// Groups with an import running, by key -> its latest progress (null before
 /// the first). Outlives render(), which rebuilds every group's DOM.
-const importing = new Map();
+/// (importing is a Map-like over data.import.importing; see ui/state/page.js.)
 /// The background verify of fresh copies, by `verifyKey(key, destination)`:
 /// `{ done, total, ended: null }` while it runs (`done` is the file it is on,
 /// counted from 0), then `{ ended: <the ingest://verified event> }`. An
 /// import's reply starts one when the setting is on and files were copied.
 /// Outlives render().
-const verifies = new Map();
+// (verifies, the background verify of each import by verifyKey, is data.import.verifies)
 const verifyKey = (key, destination) => `${key}\n${destination}`;
 const verifyRunning = (key, destination) => {
   const v = verifies.get(verifyKey(key, destination));
@@ -1273,7 +1325,7 @@ function forgetEndedVerifies(key) {
 }
 /// The done card on screen for each event, `{ outcome, wasCopy }`: what is put
 /// back when its verify ends.
-const doneCards = new Map();
+// (doneCards, the finished-import cards by event key, is data.import.doneCards)
 
 listen("ingest://verify-progress", (e) => {
   const p = e.payload;
@@ -1580,6 +1632,7 @@ async function confirmDelete(g) {
 }
 
 /// Events whose delete is running (one at a time per event; another event may go).
+// loose: a queue or set of work in flight: bookkeeping, not state
 const deletingFromCard = new Set();
 
 // ------------------------------------------------------------------ settings
@@ -1588,7 +1641,7 @@ const deletingFromCard = new Set();
 /// kept because no identical copy was found, or could not be removed.
 function deleteSummary(r) {
   const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
-  let msg = `Deleted ${r.deleted} files from the card.`;
+  let msg = `Deleted ${plural(r.deleted, "file")} from the card.`;
   if (r.missing.length)
     msg += `\n\nKept ${r.missing.length} on the card, because there is no identical copy of them in the imported folder: ${list(r.missing)}. They were left on the card.`;
   if ((r.not_on_card || []).length)
@@ -1598,7 +1651,7 @@ function deleteSummary(r) {
 }
 
 async function loadSettings() {
-  settings = await invoke("ingest_settings");
+  SL.dispatch({ type: "fact/settings.loaded", settings: await invoke("ingest_settings") });
   applyBorderSettings();
 }
 
@@ -1650,20 +1703,27 @@ document.querySelectorAll("#settings-nav button").forEach((b) => {
 });
 
 /// The section last shown, kept in browser storage (a per-viewer choice); Import the first time.
-let settingsSection = "import";
 try {
   const saved = localStorage.getItem("settingsSection");
-  if (SETTINGS_SECTIONS.includes(saved)) settingsSection = saved;
+  if (SETTINGS_SECTIONS.includes(saved)) SL.dispatch({ type: "settings.section.set", section: saved });
 } catch (e) {}
 
-function showSettingsSection(name) {
-  if (!SETTINGS_SECTIONS.includes(name)) return;
-  settingsSection = name;
-  try { localStorage.setItem("settingsSection", name); } catch (e) {}
+/// The Settings tab shows the section the store names: the panes and the nav follow it.
+function paintSettingsSection() {
+  const name = SL.getState().view.settings.section;
   document.querySelectorAll(".settings-pane").forEach((p) => (p.hidden = p.dataset.section !== name));
   document.querySelectorAll("#settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.section === name));
 }
-showSettingsSection(settingsSection);
+SL.render((next, prev) => {
+  if (next.view.settings !== prev.view.settings) paintSettingsSection();
+});
+
+function showSettingsSection(name) {
+  if (!SETTINGS_SECTIONS.includes(name)) return;
+  SL.dispatch({ type: "settings.section.set", section: name });
+  try { localStorage.setItem("settingsSection", name); } catch (e) {}
+}
+paintSettingsSection();
 
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
@@ -1676,6 +1736,10 @@ function fillSettingsForm() {
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("advance-on-flag").checked = settings.advance_on_flag === true;
+  $("allow-archiving").checked = settings.allow_archiving !== false;
+  $("allow-sensitive").checked = settings.allow_sensitive !== false;
+  $("allow-locked").checked = settings.allow_locked === true;
+  $("unlock-minutes").value = String(Number.isFinite(settings.unlock_minutes) ? settings.unlock_minutes : 10);
   $("advance-on-flag-help").textContent = advanceHelpText();
   for (const key of Object.keys(BORDER_FIELDS)) $(BORDER_FIELDS[key][0]).value = String(borderValue(key));
   $("export-folder").value = settings.export_folder || "";
@@ -1777,7 +1841,7 @@ $("claude-setup").onclick = async () => {
 
 /// The dev settings as last read, or null when they could not be read, in
 /// which case Save leaves them alone rather than overwrite them with blanks.
-let devSettings = null;
+// (devSettings, the developer settings in force, is data.app.devSettings)
 
 async function loadDevSettings() {
   devSettings = null;
@@ -1789,7 +1853,7 @@ async function loadDevSettings() {
 }
 
 // Where the dev-tools MCP server stands on this machine (SettingsView.server).
-let devServer = null;
+// (devServer, the dev server's status, is data.app.devServer)
 
 /// The reminder under "Developer mode" (JW, 2026-09-06): Claude Code needs the
 /// dev tools server added as its own MCP server. Shown only while the box is
@@ -1847,13 +1911,17 @@ function devSettingsFromForm() {
 
 function updateTmplPreview() {
   const root = $("lib-root").value || "<library>";
+  // as `destination_for` does: every placeholder, and no empty segment
   const rel = $("tmpl")
-    .value.replace("{name}", "Oak Chorus Prom")
-    .replace("{yyyy}", "2026")
-    .replace("{mm}", "08")
-    .replace("{dd}", "29")
-    .replace("{date}", "2026-08-29");
-  $("tmpl-preview").textContent = `Example: ${root}\\${rel.replace(/\//g, "\\")}`;
+    .value.replaceAll("{name}", "Oak Chorus Prom")
+    .replaceAll("{yyyy}", "2026")
+    .replaceAll("{mm}", "08")
+    .replaceAll("{dd}", "29")
+    .replaceAll("{date}", "2026-08-29")
+    .split(/[\\/]/)
+    .filter((part) => part)
+    .join("\\");
+  $("tmpl-preview").textContent = `Example: ${root}\\${rel}`;
 }
 function syncGapPreset() {
   const v = String($("gap").value);
@@ -1906,6 +1974,10 @@ function settingsFromForm() {
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     advance_on_flag: $("advance-on-flag").checked,
+    allow_archiving: $("allow-archiving").checked,
+    allow_sensitive: $("allow-sensitive").checked,
+    allow_locked: $("allow-locked").checked,
+    unlock_minutes: Number($("unlock-minutes").value),
     border_flagged: Number($("border-flagged").value),
     border_selected: Number($("border-selected").value),
     border_active: Number($("border-active").value),
@@ -1935,6 +2007,7 @@ function showSettingsProblem(e) {
 
 // Each setting saves when it changes (#674): no Save button. A refusal is said next to the field, the field keeps
 // what was typed, and the settings in force stay as they were (SHL-32: they are the app's only once the save succeeded).
+// loose: the settings save queue: a promise chain
 let settingsSaving = Promise.resolve();
 function saveSettings() {
   settingsSaving = settingsSaving.then(async () => {
@@ -1947,14 +2020,14 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    settings = next;
+    SL.dispatch({ type: "fact/settings.loaded", settings: next });
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
@@ -1989,7 +2062,9 @@ const statsEl = $("stats");
 
 // Overlays currently open over Develop, by name (and the element each draws in, when it gave one) — see
 // suspendViewportForOverlay.
+// loose: overlay elements of the viewport: DOM bookkeeping
 const viewportOverlays = new Map();
+// loose: a framework handle (observer, directive, animation frame): not state
 const overlayWatchers = new Map(); // name -> the ResizeObserver on its element
 
 /// Whether two boxes (anything with left, top, right and bottom) share any area: boxes that only touch do not (#718).
@@ -2012,6 +2087,7 @@ function overlayOverPhoto(r) {
 /// The still of the picture that stands where the native photo was, while an overlay is over it (#718): the photo is a
 /// native window that paints above every HTML element, so it is taken out of the way, and this picture of it (one fit
 /// draw and readback on the render thread) is shown in its place so the photo seems to stay.
+// loose: a timer or a request token: bookkeeping for one async job, not state
 let stillSeq = 0;
 function showViewportStill(r) {
   const img = $("viewport-still");
@@ -2122,7 +2198,7 @@ function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
 // export folder, a setting (settings.export_folder; JW item 143). The first export asks for it
 // when it is not set; "Change folder..." and the Settings screen set the same value. The backend
 // runs the export as a task; the Tasks panel shows it, and when it ends a dialog says what happened.
-const exportsRunning = new Map(); // task id -> the folder it writes to
+// (exportsRunning, task id -> the folder it writes to, is data.tasks.exports)
 
 // Ask for the export folder and save it as the setting. The folder, or null when the person
 // cancelled or it could not be saved (that is said).
@@ -2141,7 +2217,7 @@ async function chooseExportFolder() {
     try { await window.__TAURI__.dialog.message(`The export folder was not saved: ${(e && e.message) || e}`, { title: "Export", kind: "error" }); } catch (_) {}
     return null;
   }
-  settings = next;
+  SL.dispatch({ type: "fact/settings.loaded", settings: next });
   return dest;
 }
 
@@ -2184,8 +2260,9 @@ Bus.on("task/", async (payload, msg) => {
 // anything runs, and a dropdown panel listing every queued/running/finished
 // task with live progress. Everything here is fed by `tasks://changed` events.
 
-let tasksList = [];
+// (tasksList, the task registry's list, is data.tasks.list)
 /// Tasks whose Cancel was pressed (ids), so the button says so until the task ends.
+// loose: a queue or set of work in flight: bookkeeping, not state
 const tasksCancelling = new Set();
 
 /// Ask the backend to stop task `id` (the generic task.cancel).
@@ -2295,7 +2372,7 @@ window.addEventListener("keydown", (e) => {
 // written first. Checked on every focus rather than once at startup: Lightroom
 // is usually launched *after* Storylight is already open, and focus is exactly
 // the moment the user came back from doing something else.
-let lrWarningDismissed = false;
+// (lrWarningDismissed is view.prefs.lrWarningDismissed)
 
 async function checkLightroom() {
   let running = false;

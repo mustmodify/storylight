@@ -239,7 +239,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         (root, cat, coll)
     }

@@ -211,7 +211,7 @@ mod tests {
         ramp(0.7).save(&dark).unwrap();
         ramp(1.1).save(&bright).unwrap();
         let (dark, bright) = (dark.to_string_lossy().into_owned(), bright.to_string_lossy().into_owned());
-        let cat = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0;
+        let cat = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
         let list = vec![dark.clone(), bright.clone(), dark.clone()];
         let mut steps = Vec::new();
         let solves = solve_all(&cat, &bright, &list, 1.0, &CancelFlag::default(), &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));

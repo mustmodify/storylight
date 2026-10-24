@@ -73,7 +73,7 @@ fn main() {
     // A fresh catalog for each round (the photos exist, as in a library already opened once,
     // and none is placed yet: a placed photo is not taken by a draft stack).
     let fresh = |round: usize| -> Arc<Catalog> {
-        let cat = Arc::new(Catalog::open_at(&dir.join(format!("t{round}.slcat")), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&dir.join(format!("t{round}.slcat")), None).unwrap().0);
         cat.collection_add(DIR, "shoot", "registered").unwrap();
         cat.set_stats_rows(&stats(0)).unwrap();
         cat

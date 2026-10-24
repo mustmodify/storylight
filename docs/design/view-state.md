@@ -1,6 +1,7 @@
 # View state: one JSON of what the screen shows, changed only by named transformations
 
-Status: agreed with JW 2026-10-11 ("ok", plus one central, tested home for transformations); lit-html for drawing. JW: "investigate a redux-like reset. I would rather rip off the
+Status: BUILT 2026-10-18 (#766, #767; VS0-VS8 all landed). All UI state is in one store (view + data), changed only by named, tested transformations, with reconcile after every change and static checks against new loose state. The measures are in §7. Not yet seen in JW's running app: the first build after 497f7c09 is the real test. One open product question: whether reopening Storylight lands on Welcome (today's behaviour, the one built) or goes straight back to where he was. That's JW's call, and it's a one-line change.
+Agreed with JW 2026-10-11 ("ok", plus one central, tested home for transformations); lit-html for drawing. JW: "investigate a redux-like reset. I would rather rip off the
 bandaid as early as possible ... I don't need redux. I need 'a json with view state' and 'known transformations'."
 The inventory below was made read-only on main the same day.
 
@@ -95,8 +96,17 @@ data = {                       // mirrors of the catalog, keyed; changed only by
   - an optimistic data change tagged with the request's id.
   The reply or fact for that id confirms it, and a refusal rolls it back.
 - **Reconcile**: after every data change, one rule fixes the view.
-  - If the open stack no longer exists, open the stack that now holds `view.library.photo`.
+  - If the open stack no longer exists, open the stack that now holds `view.library.photo` With no cursor, open the stack (of two photos or more) that holds the MOST of the old open stack's photos, a tie going to the earliest in order; none survives, the grid (Tech Lead 1630; this replaced the drawer's own `stackHolding` fallback, VS8 7c).
   - If the cursor's photo is gone, move it to its neighbour.
+  - Under a flag filter (`view.library.flagFilter`, #783): when a flag takes the cursor's photo out of the filter and the open stack
+    still has photos that pass, the NEXT one in the drawer's shown order (else the previous) inherits the cursor, the selection of
+    one, the preview at level 3 and the full-view picture; the flagged photo alone leaves a multi-selection. When no photo of the open
+    stack passes, the next stack in the grid's order that has a passing photo (else the previous one, else the grid) opens at the
+    same level on its first passing photo (a stack opens picks first), selected alone. Undo brings the photo or the stack back but
+    does not move the view back: view moves are not undo steps (§3.4). An EMPTY filter (nothing ticked) moves nothing at all (#784): it lasts `EMPTY_FILTER_SECONDS` (7), nothing is shown, and then
+    everything is ticked again; ticking a box within the time is the switch from one filter to another, and the rule above then runs for
+    the new filter. The screen's part is `SL.render` in ui/library.js (the next
+    stack is a stack switch; the photo that left shrinks away as a clone in an overlay and the others slide, 200 ms).
   - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
     dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the
     grid if that stack is now empty.
@@ -369,3 +379,27 @@ So the per-stack inputs are two thirds of the cost; lit's own value checks are u
 | renderCollection: from nothing / unchanged / one stack changed | 38.8 / 23.1 / 13.9 (a loaded moment; 19-22 / 13-15 / 14-16 on the quieter runs) | |
 
 Every press is at the floor: a frame, with the handler under a millisecond. A selection change draws the drawer's template again from the store (`figureCtx` once per render, then one `figureState` per figure); for 200 figures that is the 7.2 ms in the Ctrl-click handler, inside one frame. The synthetic 200-frame stack is built from the frames of several real stacks of the baseline collection (`tools/ui-smoke/baseline.js`, case 7).
+
+### 7.8 VS6, the card's inputs in the store and the card memoized (Dev-2, 2026-10-18; two runs, noop floor 48-63 ms: a loaded machine)
+
+The grid card's cover and marks read the flags and hand scores (already in `data.photos`), the quality scores (`data.quality`), and three things that were still loose objects: a photo's bracket role (`bracketMap`), the files that cannot be decoded (`undecodable`) and the copies that failed the verify (`verifyFailed`). They are now `data.photos[path].bracket|undecodable|verifyFailed`. A card's template is remembered while the stack object, the `data.photos` entry of each of its frames, `data.quality`, the opened brackets, the flag filter and the thumbnail versions are the same objects; an unchanged stack costs those comparisons.
+
+| renderCollection, 156 stacks | before (7.6) | now |
+|---|---|---|
+| from nothing | 19-22 ms | 16-21 ms |
+| unchanged | 13.1 ms | 6.4-6.8 ms |
+| one stack changed | 14-16 ms | 5.8-8.6 ms |
+
+What is left of the unchanged 6.5 ms: lit's `repeat` over 156 items with the comparisons (3.0-3.4 ms), `tagGroupingFrames` (0.4-0.6), `visibleStacks` (0.3-0.4), the header (0.3). With a flag filter on, `filterStacks` makes new stack objects each time, so the memo misses; that case costs what it did.
+
+### 7.9 VS8 7a, no silent dispatch: the baseline moved, and why (Dev-2, 2026-10-18; two runs each, Chrome, 156 stacks)
+
+| median ms | before 7a | after 7a |
+|---|---|---|
+| renderCollection from nothing | 11.4 / 12.4 | 17-19 |
+| unchanged | 4.9 / 5.2 | 5.3 / 5.9 |
+| one stack changed | 5.1 / 5.2 | 5.4 / 5.6 |
+| P press (grid, drawer, preview-view), 200-frame drawer | 0.3-0.6 | 0.3-0.6 |
+| big stack ctrl-click | 3.5 | 3.6 / 3.9 |
+
+One CPU profile of 40 from-nothing renders on the 7a tree against the same tree with the old (silent) `state.js` and `page.js`: the extra time is `getBoundingClientRect` (251 ms against 1.7 ms, 6 ms a render), called from `place()` in `mountCompactHeader`, which reads the layout of the grid just drawn. Nothing is done twice and no renderer of ours redoes work. The cause is the harness: its setup showed the Library with silent writes, so the view never got its `active` class and the grid was `display: none` (a card measured 0 x 0, scroll height 0); after 7a the setup is drawn, the view is active, the 156 cards are laid out (256 x 324 px, scroll height 12,262 px) and the first read pays for that layout. So the old from-nothing numbers left the layout out, the app always paid it, and the new number is the honest one. The harness now measures a visible Library; the other cases did not move because they never forced a layout.

@@ -16,7 +16,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.slcat");
-    let cat = Catalog::open_at(&file, None, None).unwrap().0;
+    let cat = Catalog::open_at(&file, None).unwrap().0;
     cat.collection_add(DIR, "shoot", "registered").unwrap();
     let path = |i: usize| format!("{DIR}/IMG_{i:05}.cr3");
     let stats: Vec<StatsRow> =

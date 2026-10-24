@@ -2,15 +2,13 @@
 
 Up: @ARCHITECTURE.md · Source: @crates/catalog/src/lib.rs (`Catalog`),
 @crates/catalog/src/schema.rs (`CURRENT_VERSION`, the migration ladder),
-@crates/catalog/src/xmp.rs (sidecars),
-@crates/catalog/src/migrate.rs (the one-shot JSON-ledger migration)
+@crates/catalog/src/xmp.rs (sidecars)
 
 The catalog is real now: **all persistent state lives in one WAL-mode SQLite
 database**, `%APPDATA%\Storylight\catalog.slcat` (SPEC's `.slcat`, @docs/SPEC.md
 §L-5.1), plus content-addressed caches and per-photo XMP sidecars. The old JSON
-ledger is retired; on first run after the update it is migrated in a single
-transaction and renamed to `ingest-ledger.json.migrated` (rename happens last,
-so a crash mid-migration retries losslessly).
+ledger is gone (nothing reads an `ingest-ledger.json` any more; the migration
+from it was deleted in the pre-release clean-up).
 
 ## The hierarchy
 
@@ -34,9 +32,9 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | Library-root breadcrumb | `%APPDATA%\Storylight\library-root.txt` | written on every settings save — the DB must never be the only place that knows where the library is |
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
-| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by path+mtime+size; written atomically |
-| Analysis cache | `%LOCALAPPDATA%\Storylight\analysis\<key>.json` | one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
-| Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by path+mtime+size (@crates/library/src/lib.rs) |
+| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by the file's content key (its size and a hash of its first and last 256 KB, @crates/ingest/src/contentkey.rs, #50), the size asked for and the multi-exposure and DNG markers; an entry made under the older path+mtime+size key is linked under the new one the first time it is asked for, and the older entry ages out in the size-capped sweep; written atomically |
+| Analysis cache | `%LOCALAPPDATA%\Storylight\analysis\<key>.json` | keyed by the content key (#50; older records are adopted like thumbnails; a capped sweep at launch); one JSON record per frame: sharpness, image stats, subjects, raw blown check (@crates/library/src/analysis.rs; the old `sharpness\<blake3>.txt` files are only read as a legacy fallback) |
+| Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by the content key (#50; older ones adopted; capped sweep at launch) (@crates/library/src/lib.rs) |
 | Logs | `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log` | daily files, pruned after 5 days (@app/src-tauri/src/applog.rs) |
 
 ## The schema (one line each; the current version is `CURRENT_VERSION` in @crates/catalog/src/schema.rs)
@@ -135,14 +133,15 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
 - `develop_edits` — per-photo `DevelopEdit` JSON (UI units; new sliders are
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
-- `meta` — `schema_version`, `migrated_from`.
+- `meta` — `schema_version` and small keyed values.
 
 **Every table also carries `created_at` and `updated_at`** (schema v5), in
 unix seconds, maintained by the database rather than by whoever is writing:
 `created_at` from a column `DEFAULT` on a fresh catalog and an `AFTER INSERT`
 trigger on a migrated one, `updated_at` from an `AFTER UPDATE` trigger, since
 SQLite has no `ON UPDATE` clause. **Any** write touches `updated_at` — it means
-what it means in Rails, with no exceptions. A writer that sets it explicitly
+what it means in Rails, with two deliberate exceptions (v13+): `history` is an append-only log with only `created_at`
+(fractional seconds), and `last_change` has neither column. A writer that sets it explicitly
 wins; the triggers are guarded with `WHEN NEW.updated_at IS OLD.updated_at`.
 
 **`photos` and `develop_edits` also carry `edited_at`** (schema v6): `REAL`
@@ -200,8 +199,8 @@ for after-commit effects, empty so far), with no migration of old rows — see
 Rails stamps timestamps in code because ActiveRecord is a single door every
 write passes through. There is no equivalent here — 44 hand-written write
 statements in this crate alone, four separate insert paths for `photos`
-(flagging, decode failures, sidecar seeding, ledger migration), reached from
-the app, `slcli`, the MCP server and migrations. A rule in one writer would not
+(flagging, decode failures, sidecar seeding), reached from
+the app, `slcli`, the MCP server and the schema ladder. A rule in one writer would not
 cover the others, which is the same reason v4 stamps `uuid` from a trigger.
 It is a hybrid rather than either/or: every trigger is guarded with
 `WHEN NEW.<col> IS OLD.<col>`, so a call site that sets the column explicitly
@@ -251,6 +250,14 @@ flushed on exit. Content, all attribute-form on one `rdf:Description`:
   Saturation, ProcessVersion 11.0. **Never `crs:Temperature`/`Tint`** — ours
   are −100..100 relative, LR's absolute Kelvin; writing them would corrupt
   LR's white balance.
+- The crop: `crs:HasCrop`, `CropLeft/Top/Right/Bottom` and `CropAngle`, written only when the edit HAS a crop (an uncropped photo
+  claims nothing and leaves a Lightroom crop alone). Lightroom stores the kept rectangle's coordinates in the camera's own frame,
+  where we store insets in the displayed frame, so the mapping goes through the file's `tiff:Orientation` (without it nothing of
+  the geometry is claimed); `CropAngle` is minus the straighten. It is converted both ways, so a crop made in Lightroom reads back.
+- What is claimed, and what is left to Lightroom: a `crs` slider is claimed only when its value is non-zero (a zero would overwrite
+  Lightroom's own value for a property we never touched); `xmp:Label` has three states (nothing set claims nothing, an empty
+  label clears it, a name writes it); `crs:ProcessVersion` is written only where the sidecar has none (a raw edited in
+  Lightroom 15.4 must not say 11.0 after a Storylight write, #327); the caption goes in `dc:description` the same way.
 - `storylight:` namespace (`http://storylight.app/xmp/1.0/`): `Flag`,
   `ParamsVersion`, `Params` = the full DevelopEdit JSON — the authoritative
   round-trip payload; crs is interop-only.

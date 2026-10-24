@@ -168,13 +168,13 @@ fn history_list(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, Strin
     let mut out = format!(
         "History for '{scope}', newest first. `history_undo` reverses the newest applied step; `history_redo` re-applies the most recently undone.
 
-id | when (unix) | who | what | state
+id | when | who | what | state
 "
     );
     for h in rows {
         let state = if h.undone { "undone (redo-able)" } else { "applied" };
-        out.push_str(&format!("{} | {:.0} | {} | {} | {state}
-", h.id, h.created_at, h.actor, h.label));
+        out.push_str(&format!("{} | {} | {} | {} | {state}
+", h.id, fmt_stamp(Some(h.created_at as i64)), h.actor, h.label));
     }
     Ok(text_reply(out))
 }
@@ -422,6 +422,34 @@ fn prepend_text(mut reply: Value, note: &str) -> Value {
     reply
 }
 
+/// What a tool that measures on demand (#535) says when it had to wait: nothing under a second, else how long and, when the machine
+/// was the hold-up, why (the health gate's own cause, the same words as the UI's "Waiting:" line), so Claude can tell JW.
+fn wait_note(waited: std::time::Duration, cause: Option<&str>) -> Option<String> {
+    if waited <= std::time::Duration::from_secs(1) {
+        return None;
+    }
+    let secs = waited.as_secs_f64().round() as u64;
+    Some(match cause {
+        Some(c) => format!("Measured after waiting {secs} s: {c}."),
+        None => format!("Measured after waiting {secs} s."),
+    })
+}
+
+/// Run a tool that may measure frames now, and add [`wait_note`] to the end of its text when it waited.
+fn with_wait_note(run: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let mut reply = run()?;
+    let cause = crate::health::latest().and_then(|h| h.wait_cause());
+    if let Some(note) = wait_note(started.elapsed(), cause.as_deref()) {
+        if let Some(t) = reply.pointer_mut("/content/0/text") {
+            if let Some(old) = t.as_str() {
+                *t = Value::String(format!("{old}\n{note}\n"));
+            }
+        }
+    }
+    Ok(reply)
+}
+
 /// A text histogram of scores by grade (A..F, the README's bands), with the
 /// range and median — what an assistant needs to choose a sensible `min_score`
 /// rather than guess one. Empty input reads as such.
@@ -459,7 +487,8 @@ fn grade_histogram(label: &str, scores: &[f32]) -> String {
 fn frame_file(dir: &str, name: &str) -> Option<std::path::PathBuf> {
     let bare = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
     let p = std::path::Path::new(dir).join(name);
-    (bare && p.is_file()).then_some(p)
+    // a photo, not any file in the folder: a sidecar or a stray file would get a flag row (MCP-29)
+    (bare && p.is_file() && storylight_ingest::is_media_path(&p)).then_some(p)
 }
 
 /// The catalog flag as the word the culling UI uses (P/X/U -> pick/reject/-).
@@ -1450,6 +1479,16 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
 
 /// A tool's `flag` word as the stored flag: pick 1, reject -1, unflagged 0; "any" or anything
 /// else is `None` (no filter).
+/// The `flag` argument of a listing: unset or "any" is no filter; pick, reject or unflagged filter; anything else is refused, not read
+/// as "any" (which returned every frame to a caller who mistyped a filter, MCP-27).
+fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
+    match flag.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(f) if f.eq_ignore_ascii_case("any") => Ok(None),
+        Some(f) => parse_flag_filter(f).map(Some).ok_or_else(|| format!("flag is pick, reject, unflagged or any, not '{f}'.")),
+    }
+}
+
 fn parse_flag_filter(s: &str) -> Option<i8> {
     match s.trim().to_ascii_lowercase().as_str() {
         "pick" | "picked" | "p" => Some(1),
@@ -3186,7 +3225,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
-                        stack_rank_get(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize)
+                        with_wait_note(|| stack_rank_get(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize))
                     }
                     None => Err("stack_id is required (see sheet_list).".into()),
                 },
@@ -3196,7 +3235,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            frame_metrics_get(&ctx.catalog, id, &names)
+                            with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -3230,7 +3269,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            frame_analysis_get(&ctx.catalog, id, &names)
+                            with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -3239,13 +3278,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => {
                         let sort = text("sort").map(|s| s.trim().to_ascii_lowercase());
                         match sort.as_deref() {
-                            None | Some("name" | "time") => frame_list(
-                                &ctx.catalog,
-                                id,
-                                text("flag").and_then(parse_flag_filter), // "any" / unset: None
-                                sort.as_deref() == Some("time"),
-                                int("limit").unwrap_or(200).clamp(1, 5000) as usize,
-                            ),
+                            None | Some("name" | "time") => match flag_filter_arg(text("flag")) {
+                                Ok(flag) => frame_list(
+                                    &ctx.catalog,
+                                    id,
+                                    flag,
+                                    sort.as_deref() == Some("time"),
+                                    int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                                ),
+                                Err(e) => Err(e),
+                            },
                             Some(other) => Err(format!("sort is 'name' (the default) or 'time', not '{other}'.")),
                         }
                     }
@@ -3617,7 +3659,7 @@ mod tests {
         use windows::Win32::System::Pipes::ConnectNamedPipe;
         let dir = std::env::temp_dir().join(format!("sl-mcp-idle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let name = format!(r"\\.\pipe\storylight-mcp-test-idle-{}", std::process::id());
         let raw = crate::mcp_pipe::create_instance(&name, true).unwrap().0 as isize;
@@ -3708,7 +3750,7 @@ mod tests {
     fn every_listed_tool_is_dispatched() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         for t in listed_tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
@@ -3729,7 +3771,7 @@ mod tests {
     fn command_list_names_every_command_and_command_run_refuses_an_unknown_one() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let (listing, is_err) = call(&ctx, "command_list", json!({}));
         assert!(!is_err, "{listing}");
@@ -3752,11 +3794,14 @@ mod tests {
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::write(coll.join("a.cr3"), b"x").unwrap();
+        std::fs::write(coll.join("a.xmp"), b"x").unwrap();
+        std::fs::write(coll.join("notes.txt"), b"x").unwrap();
         std::fs::write(root.join("outside.cr3"), b"x").unwrap();
         let dir = coll.to_string_lossy().into_owned();
 
         assert!(frame_file(&dir, "a.cr3").is_some());
         assert!(frame_file(&dir, "missing.cr3").is_none());
+        assert!(frame_file(&dir, "a.xmp").is_none() && frame_file(&dir, "notes.txt").is_none(), "a sidecar or a stray file is not a frame (MCP-29)");
         for bad in [r"..\outside.cr3", "../outside.cr3", "..", r"sub\a.cr3", "", r"C:\x.cr3"] {
             assert!(frame_file(&dir, bad).is_none(), "{bad:?} must not resolve");
         }
@@ -3794,7 +3839,7 @@ mod tests {
     fn connection() -> (std::sync::mpsc::Sender<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
         let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         let (to_app, app_in) = std::sync::mpsc::channel::<Vec<u8>>();
         let (from_app, replies) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -3933,7 +3978,7 @@ mod tests {
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let link = root.join("harmless");
         let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&coll).output();
@@ -3963,7 +4008,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_pixel(32, 32, image::Rgb([90, 90, 90])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4005,7 +4050,7 @@ mod tests {
         std::fs::write(out.join("x.jpg"), b"keep me").unwrap(); // a file already in the output folder
         let original = std::fs::read(coll.join("a.jpg")).unwrap();
 
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let mut settings = cat.settings();
         settings.library_root = root.join("lib").to_string_lossy().into_owned();
@@ -4066,7 +4111,7 @@ mod tests {
         pic(512, 200).save(coll.join("big.png")).unwrap();
         pic(256, 100).save(coll.join("exact.png")).unwrap();
 
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4109,7 +4154,7 @@ mod tests {
         for (i, f) in ["plain.png", "cropped.png", "bright.png"].iter().enumerate() {
             pic(40 * i as u8).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4170,7 +4215,7 @@ mod tests {
         for f in ["_T1A9999.png", "_T1A0001.png", "_T1A0002.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 7])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         (root, cat, cid, dir)
@@ -4331,7 +4376,7 @@ mod tests {
             .save(coll.join(f))
             .unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4438,7 +4483,7 @@ mod tests {
         for f in ["ramp.png", "pushed.png"] {
             image::RgbImage::from_fn(256, 16, |x, _| image::Rgb([x as u8; 3])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4504,7 +4549,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::new(8, 8).save(coll.join("a.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4524,7 +4569,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sl-mcp-render-args-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Shoot")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&root.join("Shoot").to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4549,7 +4594,7 @@ mod tests {
         for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4563,6 +4608,13 @@ mod tests {
         assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
+        // MCP-27: a filter that is not a flag is refused, not read as "any"; "any" and "unflagged" are what they say.
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "sparkly"}));
+        assert!(e && t.contains("sparkly") && t.contains("unflagged"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "any"}));
+        assert!(!e && t.contains("A.png") && t.contains("b.png"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "unflagged"}));
+        assert!(!e && !t.contains("A.png | pick") && !t.contains("b.png | reject"), "{t}");
 
         let (t, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
         assert!(!e, "{t}");
@@ -4590,7 +4642,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([200, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4629,7 +4681,7 @@ mod tests {
         for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
             image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 40])).save(coll.join(f)).unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4684,7 +4736,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::from_pixel(256, 192, image::Rgb([60, 60, 60])).save(coll.join("dark.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4721,7 +4773,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         image::RgbImage::from_pixel(32, 32, image::Rgb([120, 120, 120])).save(coll.join("a.png")).unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4747,7 +4799,7 @@ mod tests {
         image::RgbImage::from_fn(800, 600, |x, y| if x < 400 && y < 300 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) })
             .save(coll.join("a.png"))
             .unwrap();
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
@@ -4830,7 +4882,7 @@ mod tests {
         for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(coll.join(f), b"x").unwrap();
         }
-        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
@@ -4868,6 +4920,9 @@ mod tests {
         // The history names the assistant, and undo walks it back step by step.
         let (t, _) = call(&ctx, "history_list", json!({}));
         assert!(t.contains("assistant"), "history should attribute the edits: {t}");
+        // MCP-44: the time is a date and a time of day, not raw unix seconds.
+        assert!(t.contains("id | when | who"), "{t}");
+        assert!(t.lines().any(|l| l.split(" | ").nth(1).is_some_and(|w| w.len() == 19 && w.as_bytes()[4] == b'-' && w.as_bytes()[13] == b':')), "a row has a formatted time: {t}");
         call(&ctx, "history_undo", json!({}));
         assert_eq!(stacks().len(), 1, "undo restores the dissolved stack");
         assert_eq!(stacks()[0].2.len(), 4);
@@ -5303,5 +5358,37 @@ mod listing_tags_tests {
         assert!(shown.iter().all(|k| tags[k] == ["night"]));
         // a shown row with no stored facts has no tags and costs nothing
         assert!(tags_of_shown(&facts, ["e:/none.cr3".to_string()], |_, _, _| unreachable!()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wait_note_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// #535: a tool that measured on demand says how long it waited, and why when the machine was the hold-up; nothing under a second.
+    #[test]
+    fn a_wait_over_a_second_is_reported_with_the_machines_cause() {
+        assert_eq!(wait_note(Duration::from_millis(900), Some("the computer is busy (processor at 95%)")), None);
+        assert_eq!(wait_note(Duration::from_secs(1), None), None, "exactly a second is not over it");
+        assert_eq!(
+            wait_note(Duration::from_millis(3600), Some("the computer is busy (processor at 95%)")).as_deref(),
+            Some("Measured after waiting 4 s: the computer is busy (processor at 95%).")
+        );
+        assert_eq!(wait_note(Duration::from_secs(2), None).as_deref(), Some("Measured after waiting 2 s."), "a healthy machine names no cause");
+    }
+
+    #[test]
+    fn a_slow_tool_gets_the_note_at_the_end_of_its_text_and_a_fast_one_does_not() {
+        let slow = with_wait_note(|| {
+            std::thread::sleep(Duration::from_millis(1100));
+            Ok(text_reply("Frame metrics\n".to_string()))
+        })
+        .unwrap();
+        let text = slow.pointer("/content/0/text").and_then(Value::as_str).unwrap();
+        assert!(text.starts_with("Frame metrics\n") && text.contains("Measured after waiting 1 s"), "{text}");
+        let fast = with_wait_note(|| Ok(text_reply("Frame metrics\n".to_string()))).unwrap();
+        assert_eq!(fast.pointer("/content/0/text").and_then(Value::as_str), Some("Frame metrics\n"));
+        assert!(with_wait_note(|| Err("no".to_string())).is_err());
     }
 }

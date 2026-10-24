@@ -1,6 +1,6 @@
 // Shared per-pixel colour pipeline: white balance, exposure, tone,
 // contrast, tone curve, Texture/Clarity/Dehaze/Encrisp, and colour boost.
-// Concatenated (by Rust, at shader-module build time -- see pipeline.rs)
+// Concatenated (by Rust, at shader-module build time -- see `display_pipeline` and `HistogramPass::new` in lib.rs)
 // onto both display.wgsl's fragment shader and histogram.wgsl's compute
 // shader, so the histogram always reflects exactly what's on screen instead
 // of drifting from a hand-duplicated copy of this math. Position-dependent

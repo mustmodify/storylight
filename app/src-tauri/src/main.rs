@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod cache_keys;
 mod clipboard;
 mod commands;
 mod cutout;
@@ -20,6 +21,7 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod grouping;
 mod pause;
 mod resume;
 mod exif_queue;
@@ -35,8 +37,6 @@ mod ui_writes;
 mod work;
 #[cfg(test)]
 mod window_thread_commands;
-#[cfg(test)]
-mod ui_dialogs;
 mod uistate;
 
 // Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
@@ -220,142 +220,23 @@ static STARTUP_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// the Arc is shared with the XMP sidecar writer thread.
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
 
-/// Serializes sidecar drains: the periodic writer thread and the exit-flush
-/// both call `drain_sidecars`, and two drains at once would write the same
-/// sidecars twice over each other.
-struct DrainLock(std::sync::Arc<Mutex<()>>);
-
 // ------------------------------------------------------------- xmp sidecars
 
-/// The sidecars that could not be written, and when each may be tried again (#331). A failed write used
-/// to be retried by every pass (about every 30 s, and once more at exit) for as long as the session ran,
-/// on a locked card or a read-only share, with nobody told. Now each path waits 1 minute after its first
-/// failure, then twice as long after each next one, up to 30 minutes; a write that works forgets it.
-#[derive(Default)]
-struct SidecarFailures {
-    by_path: std::collections::HashMap<String, (u32, std::time::Instant)>,
-    /// The count last announced on the bus, so only a change is announced.
-    announced: usize,
-}
+/// Where the sidecar drain (the catalog crate's `writer`, #103) reports: the app log, and the bus for the UI's notice.
+struct AppDrainSink;
 
-impl SidecarFailures {
-    const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
-    /// May `path` be tried at `now`?
-    fn due(&self, path: &str, now: std::time::Instant) -> bool {
-        self.by_path.get(path).map_or(true, |(_, next)| now >= *next)
+impl storylight_catalog::writer::DrainSink for AppDrainSink {
+    fn warn(&self, message: &str) {
+        applog::warn("xmp", message);
     }
-
-    /// `path`'s write failed at `now`. True the first time (that is when it is logged).
-    fn failed(&mut self, path: &str, now: std::time::Instant) -> bool {
-        let n = self.by_path.get(path).map_or(0, |f| f.0) + 1;
-        let wait = Self::FIRST_WAIT.saturating_mul(1u32 << (n - 1).min(16)).min(Self::MAX_WAIT);
-        self.by_path.insert(path.to_string(), (n, now + wait));
-        n == 1
-    }
-
-    fn written(&mut self, path: &str) {
-        self.by_path.remove(path);
-    }
-
-    /// Up to three folders holding unwritable sidecars, for the notice.
-    fn folders(&self) -> Vec<String> {
-        let mut dirs: Vec<String> = self
-            .by_path
-            .keys()
-            .map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        dirs.truncate(3);
-        dirs
-    }
-
-    /// Tell the UI when the number of unwritable sidecars changed (0 clears its notice).
-    fn announce(&mut self) {
-        let count = self.by_path.len();
-        if count != self.announced {
-            self.announced = count;
-            crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": self.folders() }));
-        }
+    fn unwritable(&self, count: usize, folders: &[String]) {
+        crate::bus_bridge::publish("sidecars/unwritable", serde_json::json!({ "count": count, "folders": folders }));
     }
 }
-
-/// The failures of this session's drains, shared by the writer thread and the exit drain (which hold the
-/// drain lock, so the two never use it at once).
-static SIDECAR_FAILURES: Mutex<Option<SidecarFailures>> = Mutex::new(None);
 
 /// The longest the drain at exit may take: it runs on the event loop's thread, and an offline share can
 /// make each file wait for the network's timeout.
 const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// The shared drain: this session's failures table, and the exit's time budget if `budget` is given.
-fn drain_sidecars_shared(cat: &storylight_catalog::Catalog, budget: Option<std::time::Duration>) -> usize {
-    let mut guard = SIDECAR_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    drain_sidecars(cat, guard.get_or_insert_with(SidecarFailures::default), now, budget.map(|b| now + b))
-}
-
-/// Write every stale sidecar (dirty flag or develop edit). Returns how many were written. Missing
-/// media files (unplugged drive) stay dirty and retry on a later drain; a write that fails is logged
-/// once, announced to the UI, and retried only when its backoff is over ([`SidecarFailures`]). Past
-/// `deadline` the rest wait for the next drain.
-fn drain_sidecars(
-    cat: &storylight_catalog::Catalog,
-    failures: &mut SidecarFailures,
-    now: std::time::Instant,
-    deadline: Option<std::time::Instant>,
-) -> usize {
-    // Settings live in the catalog, so this is re-read each drain rather than
-    // captured once — toggling it in Settings takes effect on the next pass,
-    // with no restart and no thread to tear down.
-    if !cat.settings().store_lightroom_sidecars {
-        return 0; // rows stay dirty, and are written if it is switched back on
-    }
-    let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
-    // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
-    let still: std::collections::HashSet<&String> = dirty.iter().collect();
-    failures.by_path.retain(|p, _| still.contains(p));
-    let mut written = 0usize;
-    for path in dirty.iter().cloned() {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            break;
-        }
-        if !failures.due(&path, now) {
-            continue; // it failed lately: not again yet
-        }
-        let media = PathBuf::from(&path);
-        if !media.is_file() {
-            continue; // removable-media path — recover when it comes back
-        }
-        let Ok((state, stamps)) = cat.sidecar_state(&path) else { continue };
-        // Nothing worth a sidecar and none exists: just clear the mark
-        // (an unflag on a photo that never had one).
-        if state.flag == 0
-            && state.label.is_none()
-            && state.params_json.is_none()
-            && !storylight_catalog::xmp::sidecar_path(&media).exists()
-        {
-            let _ = cat.sidecar_mark_clean(&path, &stamps);
-            continue;
-        }
-        match storylight_catalog::xmp::write_sidecar(&media, &state) {
-            Ok(()) => {
-                let _ = cat.sidecar_mark_clean(&path, &stamps);
-                failures.written(&path);
-                written += 1;
-            }
-            Err(e) => {
-                if failures.failed(&path, now) {
-                    applog::warn("xmp", &format!("sidecar write failed for {path}: {e}"));
-                }
-            }
-        }
-    }
-    failures.announce();
-    written
-}
 
 /// The viewport is a native Win32 child window (see module doc), so its mouse
 /// input never reaches the WebView2 DOM — a JS `mouseup` listener for the
@@ -1869,7 +1750,7 @@ fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, Str
 /// Dev mode's settings for Settings > Advanced, with the folders they resolve
 /// to (or why they don't). Runs git once, so off the window's thread.
 #[tauri::command(async)]
-fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> devtools::SettingsView {
+fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::SettingsView, String> {
     devtools::view(&cat.0)
 }
 
@@ -1881,7 +1762,7 @@ fn dev_settings_save(
     settings: devtools::DevSettings,
 ) -> Result<devtools::SettingsView, String> {
     devtools::save_settings(&cat.0, &settings)?;
-    Ok(devtools::view(&cat.0))
+    devtools::view(&cat.0)
 }
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
@@ -2323,6 +2204,13 @@ fn main() {
             ));
         }
     });
+    // The analysis and signature records: capped so the records of changed and deleted files cannot pile up (#50).
+    let _ = std::thread::Builder::new().name("record-sweep".into()).spawn(|| {
+        let (n, bytes) = storylight_library::sweep_record_caches();
+        if n > 0 {
+            applog::sys(&format!("record caches swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
+        }
+    });
     // The same for the rendered pictures of full-view and the preview-view (#605).
     let _ = rendered::sweep_on_launch(storylight_ingest::rendered::RENDERED_MAX_BYTES);
     tauri::Builder::default()
@@ -2409,17 +2297,7 @@ fn main() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
                     }
                 }
-                if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
-                    // The counts the migration produced are stored beside the
-                    // source name (#105 — they used to be computed and dropped),
-                    // so a "my stack names are gone" report has something to read.
-                    match catalog.meta_get("migrated_summary").ok().flatten() {
-                        Some(s) => applog::sys(&format!("catalog open (migrated from {from}: {s})")),
-                        None => applog::sys(&format!("catalog open (migrated from {from})")),
-                    }
-                } else {
-                    applog::sys("catalog open");
-                }
+                applog::sys("catalog open");
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
                 // Retire collections today's scan rules would never have created —
                 // scratch directories and app output that were registered before
@@ -2438,6 +2316,13 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
+                {
+                    let (cat, peeker) = (catalog.clone(), catalog.clone());
+                    storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key), move |p| peeker.content_key_peek(p));
+                    storylight_library::register_cache_adopters();
+                    cache_keys::init();
+                }
                 // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
                 // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
                 // first screen has had its work, so the launch itself is no slower.
@@ -2460,71 +2345,20 @@ fn main() {
                         }
                     });
                 }
-                let drain_lock = std::sync::Arc::new(Mutex::new(()));
-                // XMP sidecar writer. **Woken by the message bus**, not by a
-                // poll: the events that dirty a sidecar announce themselves on
-                // the bus (`photo.flag.`, `develop.`), so the drain subscribes
-                // and sleeps until one arrives (an idle app runs no queries). A
-                // flag or a crop reaches its sidecar once the debounce allows.
-                //
-                // The long timeout is a backstop, not the mechanism: a row stays
-                // dirty when its write could not happen (media missing, a failed
-                // write) and nothing announces its retry, so the loop must still
-                // come round on its own eventually. Missing a wake therefore
-                // costs a late write, never a lost one, and the Exit handler
-                // flushes once more regardless.
+                // XMP sidecar writer (the catalog crate's `SidecarWriter`, #103). **Woken by the message bus**, not by a
+                // poll: the events that dirty a sidecar announce themselves on the bus (`photo.flag.`, `develop.`), so the
+                // drain subscribes and sleeps until one arrives (an idle app runs no queries). A flag or a crop reaches its
+                // sidecar once the debounce allows; the Exit handler flushes once more regardless.
                 {
-                    let cat = catalog.clone();
-                    let drain_lock = drain_lock.clone();
-                    // Pair: the flag says "something happened", the condvar is
-                    // what the thread parks on. Held by both the subscription
-                    // and the loop, so it outlives this scope.
-                    let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                    let writer = storylight_catalog::writer::SidecarWriter::spawn(catalog.clone(), std::sync::Arc::new(AppDrainSink), |n| {
+                        applog::proc(&format!("xmp sidecars written: {n}"));
+                    });
                     for topic in ["photo.flag.", "develop."] {
-                        let wake = wake.clone();
+                        let writer = writer.clone();
                         // The subscription is RAII, so it must be leaked to live
                         // as long as the app: there is nowhere here to own it.
-                        std::mem::forget(storylight_bus::bus().subscribe(
-                            storylight_bus::Filter::prefix(topic),
-                            move |_m| {
-                                let (lock, cv) = &*wake;
-                                *lock.lock().expect("sidecar wake lock poisoned") = true;
-                                cv.notify_all();
-                            },
-                        ));
+                        std::mem::forget(storylight_bus::bus().subscribe(storylight_bus::Filter::prefix(topic), move |_m| writer.wake()));
                     }
-                    std::thread::spawn(move || {
-                        const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
-                        const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
-                        let (lock, cv) = &*wake;
-                        loop {
-                            {
-                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
-                                while !*fired {
-                                    let (g, timeout) =
-                                        cv.wait_timeout(fired, BACKSTOP).expect("sidecar wake poisoned");
-                                    fired = g;
-                                    if timeout.timed_out() {
-                                        break;
-                                    }
-                                }
-                                *fired = false;
-                            }
-                            // Still debounce: a rubber-band flag over 200 frames
-                            // is one message, but a burst of separate gestures
-                            // should still coalesce into one drain.
-                            std::thread::sleep(DEBOUNCE);
-                            {
-                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
-                                *fired = false; // anything during the debounce is covered by this drain
-                            }
-                            let _guard = drain_lock.lock().expect("drain lock poisoned");
-                            let n = drain_sidecars_shared(&cat, None);
-                            if n > 0 {
-                                applog::proc(&format!("xmp sidecars written: {n}"));
-                            }
-                        }
-                    });
                 }
                 // The screen the UI reports, read by the MCP server's `screen_get`
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
@@ -2545,7 +2379,7 @@ fn main() {
                 }
                 // Command timing (dev mode only): the collector and the bus sink.
                 timing::init();
-                timing::configure(&devtools::settings(&catalog));
+                timing::configure(&devtools::settings(&catalog).unwrap_or_default());
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
@@ -2566,7 +2400,6 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
-                app.manage(DrainLock(drain_lock));
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
@@ -2638,7 +2471,6 @@ fn main() {
             ingest_cmds::ingest_skipped,
             ingest_cmds::ingest_importing,
             ingest_cmds::ingest_merge,
-            ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
             ingest_cmds::ingest_forget_edits,
             ingest_cmds::ingest_relink,
@@ -2650,7 +2482,6 @@ fn main() {
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
-            library_cmds::library_scan_progress,
             library_cmds::library_open,
             clipboard::photo_clipboard_set,
             library_cmds::library_seed_sidecars,
@@ -3047,12 +2878,7 @@ fn exit_work(app: &tauri::AppHandle) {
     run_once(&EXIT_WORK_STARTED, || {
         wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
         if let Some(cat) = app.try_state::<CatalogState>() {
-            if let Some(lock) = app.try_state::<DrainLock>() {
-                let _guard = lock.0.lock().expect("drain lock poisoned");
-                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-            } else {
-                drain_sidecars_shared(&cat.0, Some(EXIT_DRAIN_BUDGET));
-            }
+            storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -3094,59 +2920,6 @@ mod exit_work_tests {
 
 #[cfg(test)]
 mod tests {
-    /// #331: a sidecar that cannot be written is tried again when its backoff is over, not on every pass.
-    /// The write fails here because a folder stands where the sidecar goes.
-    #[test]
-    fn an_unwritable_sidecar_waits_out_its_backoff_and_is_written_when_it_can_be() {
-        use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("sl-sidecar-backoff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap();
-        let media = dir.join("IMG_0001.CR3");
-        std::fs::write(&media, b"raw").unwrap();
-        let key = media.to_string_lossy().into_owned();
-        cat.set_flag(&key, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-        let blocker = storylight_catalog::xmp::sidecar_path(&media);
-        std::fs::create_dir_all(&blocker).unwrap();
-
-        let (t0, mut failures) = (Instant::now(), super::SidecarFailures::default());
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0, None), 0, "the write fails");
-        assert_eq!(failures.by_path.len(), 1);
-        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1, "it stays dirty");
-
-        // The problem goes away, but the path is still inside its minute: not tried.
-        std::fs::remove_dir_all(&blocker).unwrap();
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(10), None), 0, "not retried inside its backoff");
-        assert_eq!(cat.sidecar_dirty().unwrap().len(), 1);
-        assert!(!blocker.exists());
-
-        // Its time comes: written, and forgotten.
-        assert_eq!(super::drain_sidecars(&cat, &mut failures, t0 + Duration::from_secs(61), None), 1);
-        assert!(cat.sidecar_dirty().unwrap().is_empty() && blocker.is_file());
-        assert!(failures.by_path.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// #331: the wait doubles with each failure, to a cap, and a photo that is no longer dirty is dropped.
-    #[test]
-    fn the_backoff_doubles_to_a_cap() {
-        use std::time::{Duration, Instant};
-        let t = Instant::now();
-        let mut f = super::SidecarFailures::default();
-        assert!(f.failed("a", t), "the first failure is the one that is logged");
-        assert!(!f.due("a", t + Duration::from_secs(59)) && f.due("a", t + Duration::from_secs(60)));
-        assert!(!f.failed("a", t), "the second is not logged again");
-        assert!(!f.due("a", t + Duration::from_secs(119)) && f.due("a", t + Duration::from_secs(120)));
-        for _ in 0..20 {
-            f.failed("a", t);
-        }
-        assert!(!f.due("a", t + Duration::from_secs(30 * 60 - 1)) && f.due("a", t + Duration::from_secs(30 * 60)), "capped at 30 minutes");
-        assert!(f.due("other", t), "a path that never failed is always due");
-        f.written("a");
-        assert!(f.due("a", t));
-    }
-
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
     #[test]
     fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {
@@ -3275,7 +3048,7 @@ mod tests {
         let png = dir.join("a.png");
         image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(&png).unwrap();
         let path = png.to_string_lossy().into_owned();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy1.png"));
@@ -3340,7 +3113,7 @@ mod tests {
         let dir = scratch("open-portrait-jpeg");
         let jpg = dir.join("portrait.jpg");
         jpeg_with_orientation(&jpg, 16, 8, 6);
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, _, _) = pool_of_one();
         let (_, decoded, hit) = tauri::async_runtime::block_on(open(&cat, &pool, &jpg.to_string_lossy(), None))
@@ -3391,7 +3164,7 @@ mod tests {
         for p in [&a, &b] {
             image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(p).unwrap();
         }
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy.png"));
@@ -3433,7 +3206,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-stored-edit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
         cat.develop_set("E:/Photos/a.cr3", r#"{"exposure":0.5,"crop_left":0.25}"#).unwrap();
         cat.develop_set("E:/Photos/bad.cr3", "{not json").unwrap();
 
@@ -3533,123 +3306,58 @@ mod tests {
         assert_eq!(noise_color_for(&old, true), DEFAULT_RAW_COLOR_NR);
     }
 
-    /// #407: until the page paints, the window shows its own background, white by default: the same dark colour as
-    /// the splash (`#sl-loading` in ui/index.html) takes the white flash out of every launch.
-    #[test]
-    fn the_window_starts_in_the_splash_colour() {
-        const CONF: &str = include_str!("../tauri.conf.json");
-        const HTML: &str = include_str!("../../../ui/index.html");
-        let conf: serde_json::Value = serde_json::from_str(CONF).unwrap();
-        let colour = conf["app"]["windows"][0]["backgroundColor"].as_str().expect("the main window sets backgroundColor");
-        let at = HTML.find("#sl-loading {").expect("the splash rule");
-        let rule = &HTML[at..][..HTML[at..].find('}').unwrap()];
-        assert!(rule.to_lowercase().contains(&format!("background: {}", colour.to_lowercase())), "{colour} is not the splash background in {rule}");
+    /// What the UI-side contract checks (tools/ui-smoke/contract-values.js) need from the compiled program: the keymap registry's default
+    /// bindings, DevelopEdit's serde field names, the sidecar's crs keys, `range_of`, the setting groups, and a few constants. The checks
+    /// that compare the UI with these live in node, where they run on every UI change (#779); this test keeps the file they read in step
+    /// with the Rust side. Out of date, it fails and says how to write it: `SL_WRITE_UI_FACTS=1` and run this test.
+    fn ui_facts() -> serde_json::Value {
+        use serde_json::json;
+        let edit = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
+        let mut fields: Vec<String> = edit.as_object().expect("an object").keys().cloned().collect();
+        fields.sort();
+        let ranges: serde_json::Map<String, serde_json::Value> = crate::mutations::develop::normalize(&serde_json::Value::Null)
+            .keys()
+            .filter_map(|k| crate::mutations::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
+            .collect();
+        let bindings: Vec<serde_json::Value> = crate::commands::COMMANDS
+            .iter()
+            .flat_map(|c| c.bindings.iter())
+            .map(|b| json!({ "action": b.action, "label": b.label, "keys": b.keys }))
+            .collect();
+        let groups: Vec<serde_json::Value> = crate::mutations::develop::GROUPS
+            .iter()
+            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
+            .collect();
+        let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
+        let grouping = storylight_library::GroupingParams::default();
+        json!({
+            "bindings": bindings,
+            "crs_keys": crs,
+            "develop_fields": fields,
+            "grouping_params": { "gap_secs": grouping.gap_secs, "max_distance": grouping.max_distance },
+            "raw_color_nr_default": super::DEFAULT_RAW_COLOR_NR,
+            "raw_exts": storylight_ingest::RAW_EXTS,
+            "raw_sharpen_default": super::DEFAULT_RAW_SHARPEN,
+            "setting_groups": groups,
+            "slider_ranges": ranges,
+        })
     }
 
-    /// The number `const <name> = <n>;` declares in develop.js.
-    fn develop_js_const(name: &str) -> f32 {
-        const JS: &str = include_str!("../../../ui/develop.js");
-        let decl = format!("const {name} = ");
-        let at = JS.find(&decl).unwrap_or_else(|| panic!("develop.js declares {name}")) + decl.len();
-        JS[at..][..JS[at..].find(';').expect("declaration ends")].trim().parse().expect("a number")
-    }
-
-    /// The UI shows the same defaults the backend renders with, or a raw would
-    /// open showing one value and rendering another.
     #[test]
-    fn develop_js_raw_sharpening_default_matches() {
-        assert_eq!(develop_js_const("RAW_SHARPEN_DEFAULT"), super::DEFAULT_RAW_SHARPEN);
-        assert_eq!(develop_js_const("RAW_COLOR_NR_DEFAULT"), super::DEFAULT_RAW_COLOR_NR);
-    }
-
-    /// The UI's copy of the raw extensions (`ui/library.js`; Develop's
-    /// sharpening default and the can't-open message use it) must list
-    /// exactly ingest's `RAW_EXTS`.
-    #[test]
-    fn library_js_raw_exts_match_ingest() {
-        const JS: &str = include_str!("../../../ui/library.js");
-        let decl = "const RAW_EXTS = [";
-        let at = JS.find(decl).expect("library.js declares RAW_EXTS") + decl.len();
-        let list = &JS[at..][..JS[at..].find(']').expect("array ends")];
-        let js: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).collect();
-        assert_eq!(js, storylight_ingest::RAW_EXTS);
-    }
-
-    /// The UI sends its own grouping parameters with every scan and reset
-    /// (`groupingParams` in `ui/library.js`, the Similarity slider's start), so the
-    /// library's default only matters when it equals them: #580 changed the
-    /// default and the app kept grouping at the old one.
-    #[test]
-    fn library_js_grouping_params_match_the_librarys_default() {
-        const JS: &str = include_str!("../../../ui/library.js");
-        let decl = "let groupingParams = {";
-        let at = JS.find(decl).expect("library.js declares groupingParams") + decl.len();
-        let body = &JS[at..][..JS[at..].find('}').expect("object ends")];
-        let field = |name: &str| -> i64 {
-            let from = body.find(name).unwrap_or_else(|| panic!("groupingParams has {name}")) + name.len();
-            body[from..].trim_start_matches([':', ' ']).split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
-        };
-        let default = storylight_library::GroupingParams::default();
-        assert_eq!(field("gap_secs"), default.gap_secs, "gap_secs");
-        assert_eq!(field("max_distance"), i64::from(default.max_distance), "max_distance");
-    }
-
-    /// The THIRD copy (#102): the front end names these fields too, and that
-    /// copy was the one nothing checked.
-    ///
-    /// `DevelopEdit` is `#[serde(default)]`, so a key the UI sends that the
-    /// struct does not have is **silently dropped** — no error, no warning, the
-    /// slider just stops doing anything. That is the same class of bug as the
-    /// XMP one above, with an even quieter failure, and today's crop work
-    /// widened the surface by seven fields.
-    ///
-    /// Scanned rather than parsed: the UI is a plain script with no build step,
-    /// so there is nothing to import. Both shapes it uses are covered — a
-    /// slider row's `k: "name"` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
-    #[test]
-    fn develop_js_sends_only_fields_that_exist() {
-        const JS: &str = include_str!("../../../ui/develop.js");
-        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
-        let obj = json.as_object().expect("serialises to an object");
-
-        let mut keys: Vec<String> = Vec::new();
-
-        // Slider rows: `{ k: "exposure", label: ... }`.
-        for (i, _) in JS.match_indices("k: \"") {
-            let rest = &JS[i + 4..];
-            if let Some(end) = rest.find('"') {
-                keys.push(rest[..end].to_string());
-            }
+    fn ui_facts_are_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ui-smoke/rust-facts.json");
+        let want = format!("{}\n", serde_json::to_string_pretty(&ui_facts()).expect("facts serialise"));
+        if std::env::var_os("SL_WRITE_UI_FACTS").is_some() {
+            std::fs::write(&path, &want).expect("write rust-facts.json");
+            return;
         }
-
-        // The non-slider block: `const DEVELOP_EXTRA_DEFAULTS = { crop_left: 0, ... };`
-        let start = JS
-            .find("const DEVELOP_EXTRA_DEFAULTS = {")
-            .expect("DEVELOP_EXTRA_DEFAULTS is where develop.js keeps its non-slider fields");
-        let block = &JS[start..];
-        let end = block.find("};").expect("DEVELOP_EXTRA_DEFAULTS is not closed");
-        for line in block[..end].lines().skip(1) {
-            let t = line.trim();
-            if let Some(name) = t.split(':').next() {
-                let name = name.trim();
-                if !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
-                {
-                    keys.push(name.to_string());
-                }
-            }
-        }
-
-        assert!(keys.len() > 20, "the scan found only {} keys — develop.js changed shape and this test is now blind", keys.len());
-        keys.sort();
-        keys.dedup();
-        for key in keys {
-            assert!(
-                obj.contains_key(&key),
-                "ui/develop.js sends `{key}`, but DevelopEdit has no such field — \
-                 serde(default) drops it silently, so that control would just stop working"
-            );
-        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(
+            have == want,
+            "tools/ui-smoke/rust-facts.json is out of date: the UI checks in tools/ui-smoke/contract-values.js read it. Write it with \
+             `SL_WRITE_UI_FACTS=1 scripts\\test.ps1 -p storylight --bin storylight ui_facts_are_current`, then run `node tools/ui-smoke/build.js out.html` \
+             to see whether the UI still agrees."
+        );
     }
 }
 

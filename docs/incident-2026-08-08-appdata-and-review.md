@@ -60,11 +60,9 @@ from earlier in the session, before the incident:
    noise during a diagnosis, and worth changing regardless.
 
 Additionally, the review's initial framing added some narrative noise: three
-findings were labeled "wipe suspects" while the incident was live. They are
-real code weaknesses (re-migration guard, decorative schema versioning,
-non-transactional multi-step commands — see CODE-REVIEW-FINDINGS.md), but the
-incident was environmental, not code. The findings file has been corrected to
-say so.
+findings were labeled "wipe suspects" while the incident was live. They were real code weaknesses (re-migration guard,
+decorative schema versioning, non-transactional multi-step commands — see CODE-REVIEW-FINDINGS.md), since fixed or
+tracked there, but the incident was environmental, not code. The findings file has been corrected to say so.
 
 ## Rules going forward (for any agent working on this repo)
 

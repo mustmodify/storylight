@@ -8,7 +8,7 @@ fn cat(tag: &str) -> Catalog {
     let d = std::env::temp_dir().join(format!("storylight-hdr-mosaic-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
 }
 
 fn by() -> By {
@@ -124,7 +124,7 @@ fn a_catalog_one_schema_older_gains_the_table_and_keeps_what_it_had() {
         let has: bool = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='hdr_mosaics'", [], |r| r.get::<_, i64>(0)).unwrap() > 0;
         assert!(!has, "v16 has no hdr_mosaics");
     }
-    let c = Catalog::open_at(&path, None, None).unwrap().0;
+    let c = Catalog::open_at(&path, None).unwrap().0;
     c.hdr_mosaic_put(MERGE, META, REGIONS, &[7]).unwrap();
     assert_eq!(c.hdr_mosaic_get(MERGE).unwrap().unwrap().label, vec![7]);
 }

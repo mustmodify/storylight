@@ -10,7 +10,7 @@ fn open(tag: &str) -> Catalog {
     let dir = std::env::temp_dir().join(format!("storylight-develop-backup-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    Catalog::open_at(&dir.join("catalog.slcat"), None, None).unwrap().0
+    Catalog::open_at(&dir.join("catalog.slcat"), None).unwrap().0
 }
 
 fn backup(cat: &Catalog) -> Option<String> {
