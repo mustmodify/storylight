@@ -28,6 +28,12 @@ enum Cmd {
     Sheets(SheetsArgs),
 }
 
+/// `--per-sheet`: at least one image a sheet (0 made `chunks` panic, MCP-34).
+fn per_sheet_arg(s: &str) -> Result<usize, String> {
+    let n: usize = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
+    if n >= 1 { Ok(n) } else { Err("must be at least 1".into()) }
+}
+
 #[derive(clap::Args)]
 struct SheetsArgs {
     /// Directory containing photos
@@ -38,14 +44,14 @@ struct SheetsArgs {
     /// New group when the gap between shots exceeds this many seconds
     #[arg(long, default_value_t = 90.0)]
     gap: f64,
-    /// Grid columns per sheet
-    #[arg(long, default_value_t = 3)]
+    /// Grid columns per sheet (at least 1)
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     cols: u32,
-    /// Tile box size in px (images are fitted inside a tile×tile box)
-    #[arg(long, default_value_t = 800)]
+    /// Tile box size in px (images are fitted inside a tile×tile box; at least 200)
+    #[arg(long, default_value_t = 800, value_parser = clap::value_parser!(u32).range(200..))]
     tile: u32,
-    /// Maximum images per sheet (a group spanning more gets multiple pages)
-    #[arg(long, default_value_t = 9)]
+    /// Maximum images per sheet (a group spanning more gets multiple pages; at least 1)
+    #[arg(long, default_value_t = 9, value_parser = per_sheet_arg)]
     per_sheet: usize,
     /// Recurse into subdirectories
     #[arg(long)]
@@ -871,6 +877,20 @@ fn render_sheet(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// MCP-34: numeric options that would panic or wrap are refused by the parser, with the range in the message.
+    #[test]
+    fn sheet_options_that_would_panic_are_refused_by_the_parser() {
+        let parse = |extra: &[&str]| Cmd::try_parse_from(["slcli", "sheets", "c:/x"].iter().chain(extra));
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--per-sheet", "1", "--cols", "1", "--tile", "200"]).is_ok());
+        let e = parse(&["--per-sheet", "0"]).err().expect("per-sheet 0").to_string();
+        assert!(e.contains("per-sheet") && e.contains("at least 1"), "{e}");
+        assert!(parse(&["--cols", "0"]).is_err());
+        assert!(parse(&["--tile", "199"]).is_err());
+        assert!(parse(&["--tile", "0"]).is_err());
+        assert!(parse(&["--per-sheet", "x"]).is_err());
+    }
 
     fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("slcli-guard-{}", std::process::id()));
