@@ -325,7 +325,7 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   less for sky (b1 sky coverage differed from m2f's by 2.5 points on
   average) and person (where BiRefNet is used instead).
 - **Cost:** m2f is 47x b1's file size, ~24x its CPU time (3.0 s vs 0.13 s)
-  and 4.5x on DirectML back-to-back (355 vs 79 ms; per frame 565 vs 278 ms, 2x),
+  and 4.5x on DirectML back-to-back (355 vs 79 ms: three runs in a row on one frame, n=3, so the GPU stays clocked up; per frame 565 vs 278 ms, 2x; the cold path and a per-frame DirectML loop were not measured, so session creation plus first-run time is the test of whether a machine can use it on demand),
   plus a 3-4 s session start. BiRefNet
   is the expensive one either way: 5.7 s (lite) on the CPU, and it could
   not run on DirectML on this 6 GB card with the app open.
@@ -408,6 +408,8 @@ not separately broken.
   automatically on m2f's mask, which may favour edges m2f found.
 - The refinement timings are of unoptimised single-thread code; the app's
   cost is unknown until it is built properly.
+- The colour key was tuned on the same test frames it was judged on (no held-out set). Not tried: closed-form matting and dense-CRF
+  refinement, which should be compared with it before JW rules on recommendation 1.
 - Whether BiRefNet's DirectML failure is VRAM (the card was 35-70% used by
   other programs) or something in the export; whether it affected JW's app.
 - Which nodes of the semantic models run on the CPU under DirectML.

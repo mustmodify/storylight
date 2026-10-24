@@ -1,9 +1,10 @@
 # Messaging for changes, and undo
 
-Status (2026-08-23): **flags, stack edits, stack/single names, collection cover,
+Status (2026-10-18): **flags, stack edits, stack/single names, collection cover,
 Reset to drafts and Develop edits are requests and undoable** (Develop with one
-history per photo). Not yet tried in the running app. Labels still to move once
-they have a UI setter (today they only arrive from sidecars). Code: `crates/bus` (Requests),
+history per photo); the HDR merge and tag edits record history too (the `mutations/` files that call
+`history::record`), each change stored as an op and its inverse (schema v15 and later). Colour labels now have a UI setter (#111).
+The in-app check of the undo flows is on JW's first-run list, not yet done. Code: `crates/bus` (Requests),
 `app/src-tauri/src/mutations/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
 
 **Develop has two writers of the edit row.** During a drag the UI saves live: the

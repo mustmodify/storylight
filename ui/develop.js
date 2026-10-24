@@ -1,10 +1,6 @@
 // Storylight Develop panel — the Basic sliders and friends.
 // Loaded after main.js; owns the right-hand panel and the render pump.
 
-/// Every develop control. `k` is the key sent to the backend; `min/max/def`
-/// are UI units; `fmt` renders the readout. Labels favour plain language over
-/// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
-/// name kept as a tooltip so muscle memory still finds it.
 // The Develop panel's six groups, in JW's order (2026-08-23), shown as a nav
 // directly under the histogram. One group is visible at a time.
 //
@@ -48,6 +44,10 @@ const DEV_TAB_KEY = "sl.develop.tab";
 const RAW_SHARPEN_DEFAULT = 40;
 const RAW_COLOR_NR_DEFAULT = 25;
 
+/// Every develop control. `k` is the key sent to the backend; `min/max/def`
+/// are UI units; `fmt` renders the readout. Labels favour plain language over
+/// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
+/// name kept as a tooltip so muscle memory still finds it.
 const DEVELOP_SECTIONS = [
   {
     tab: "color",
