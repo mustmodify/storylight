@@ -5,6 +5,14 @@
 // in no message, log or history. The page holds a typed password only inside the box below, and clears the fields the moment the
 // command has answered. Whether a lock is open is the backend's (its unlock window lives in the app's memory); the page asks.
 
+/// Locked is not offered until its pictures are covered (S4): no "Allow Locked" in Settings and no Locked box on the Utilities card. S4 turns
+/// this on. (Board 1887: a green build between S3 and S4 would let a locked collection's pictures through the protocols.)
+const LOCKED_AVAILABLE = false;
+(() => {
+  const row = document.getElementById("allow-locked-row");
+  if (row) row.hidden = !LOCKED_AVAILABLE;
+})();
+
 const COLLECTION_SETS = [
   { id: "library", label: "Library", hint: "Every collection that is neither Archived nor Sensitive" },
   { id: "archived", label: "Archived", hint: "Collections kept off Welcome and the Library" },
@@ -84,7 +92,7 @@ function privacyRowsHtml(info) {
       `<label class="hrow"><input type="checkbox" data-privacy="sensitive"${info.sensitive ? " checked" : ""}${inherited ? " disabled" : ""}> Sensitive${from(inherited ? info.sensitive_from : null)}</label>`
     );
   }
-  if (s.allow_locked === true || info.own_locked) {
+  if (LOCKED_AVAILABLE && (s.allow_locked === true || info.own_locked)) {
     const inherited = info.locked && !info.own_locked;
     rows.push(
       `<label class="hrow"><input type="checkbox" data-privacy="locked"${info.locked ? " checked" : ""}${inherited ? " disabled" : ""}> Locked${from(inherited ? info.lock_owner : null)}</label>`
