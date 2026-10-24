@@ -29,13 +29,13 @@ Code first; docs-only merges are lower priority.
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
-Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authoring sessions have ended. The full write-ups are in the commit message of this change.
+Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authoring sessions have ended. The write-ups are in the todo store (#176, #178, #179, #180, #189 to #191) and in commit 8eed96b.
 
 - **Dev mode** (`b83e540`..`50456a3`, `f2b5337`):
   - **LOW:** the TODO-import race, holding leases need no check-in, `max_builds` lives per catalog, and `update_schema_claim` has no state guard.
 - **Subjects** (`ffa0667`..`0af5822`):
-  - **LOW-MED, unverified:** DirectML is hard-linked, so the app may not start where DirectML is missing.
-  - **LOW:** `fetch-models.ps1` downloads 1.4 GB, and the provider default differs between two places.
+  - **LOW-MED, checked 2026-10-18 (#189):** DirectML is hard-linked (a normal import of the exe, no delay-load), and left as is: ort's copy-dylibs puts `DirectML.dll` beside the exe, and a future bundle must carry it (#175).
+  - **LOW:** the provider default differs between two places (#191). `fetch-models.ps1` now fetches the ~92 MB analysis set, and the 1.4 GB trial set only with `-Trial` (#190, fixed).
 - **Analysis view / blown area** (`3993197`, `a002671`, `967127c`):
   - **MED-HIGH:** blown area is measured on the embedded JPEG and caps exposure and acceptability with a hard `min`, so highlights the raw can recover score as unusable. JW to rule on the interim behaviour.
   - **MED:** arrow-stepping the Analysis view queues decodes that are never cancelled.
@@ -72,6 +72,8 @@ Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authorin
 - There is no keyboard way to reorder.
 
 ## Docs only
+
+(Retired with the rest of this file: docs-only merges are no longer queued anywhere. The lines below stop at the 2026-08-23 commits.)
 
 - `1df3ff5`, `42a45dc` — CONTRIBUTING.md created, then §1 build throttling and §6a.
 - `ee20269` — docs/design/focus-map.md.
