@@ -286,6 +286,9 @@
     .an-gradehead span { width: 30px; text-align: right; }
     .an-row-plain { grid-template-columns: minmax(0, 1fr) auto; }
     .an-status { color: #e8a87c; font-size: 12px; line-height: 1.4; }
+    /* While a frame is measured (#535): the cards' shapes without values, and, when the machine is the hold-up, one plain line. */
+    .an-skel-card { height: 64px; border-radius: 8px; background: var(--faint); opacity: 0.12; margin-bottom: 8px; }
+    .an-wait { color: var(--faint); font-size: 12px; line-height: 1.4; margin-bottom: 8px; }
 
     /* import */
     #view-import { grid-template-rows: 1fr; overflow-y: auto; }
