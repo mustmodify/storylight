@@ -87,6 +87,15 @@ impl Catalog {
         Ok(())
     }
 
+    /// The collections that own a lock (their own password), by path. Everything at or under one is locked until its window is open; the
+    /// pictures' protocols ask this on every request, so it is one small query on a reader and usually returns nothing.
+    pub fn locked_roots(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM collections WHERE lock_hash IS NOT NULL AND removed_at IS NULL")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// The folder that owns the lock on this collection and the hash its password is checked against, or `None` when it is not locked.
     pub fn collection_lock(&self, path: &str) -> Result<Option<(String, String)>> {
         let key = pathkey::canon(path);

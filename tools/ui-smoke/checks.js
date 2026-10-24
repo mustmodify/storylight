@@ -449,6 +449,57 @@
   });
 
 
+  // --- #707: typing a password flags, labels and scores nothing (Code Reviewer, board 1882) ---
+  section("privacy password box keys", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    let pending = null;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pw", uuid: "u-pw", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PW" };
+      expandStack(g, null);
+      openInDevelop = () => {};
+      libraryWas = onScreen("library");
+      setScreen("library"); // the drawer's keys belong to the Library
+      focusFile = "a.cr3";
+      frameSelection.clear();
+      const edits = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^photo\.(flag|label|score)\.set$/.test(c.args.topic)).length;
+      const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      // the control: the same keys on the page DO change the focused photo
+      const before = edits();
+      key(document.body, "p");
+      key(document.body, "7");
+      ok("(control) with no box open, P and 7 on the page flag and label the focused photo", edits() === before + 2, String(edits() - before));
+      // the password box open: every letter and digit a password may hold goes to the field and nowhere else
+      const typed = [..."pxuPXUc0123456789"];
+      pending = askPassword({ title: "Unlock x", text: "y", twice: false, okLabel: "Unlock", submit: async () => {} });
+      const field = $("privacy-password");
+      const again = edits();
+      for (const k of typed) key(field, k);
+      key($("privacy-password-again"), "p");
+      ok("typing p, x, u, c and the digits in the password box flags, labels and scores nothing", edits() === again, String(edits() - again));
+      $("privacy-cancel").click();
+    } finally {
+      if (pending) $("privacy-cancel").click();
+      if ($("privacy-dialog").open) $("privacy-dialog").close();
+      if (fullViewIsOpen()) fullViewClose();
+      goBack();
+      toggleScreen("library", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      Object.assign(labelMap, saved.labels);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- hand scores and the one winner rule (#710) -----------------------------------------
   section("hand scores and the winner rule", () => {
     const saved = { q: { ...qualityScores }, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
@@ -11089,6 +11140,132 @@
       results.push({ name: "the import-action-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the import-action-view's Options (#794 S2): delete from the card once verified, the folder, and a merge that cannot be left behind ---
+    try {
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: CANNED.ingest_merge, forget: CANNED.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        CANNED.ingest_devices = [{ volume_id: "v-opts", label: "CARD", root: "D:/", file_count: 6, total_bytes: 60 }];
+        showView("import");
+        await wait(60);
+        const mk = (key, name, hh, n) => {
+          const shots = Array.from({ length: n }, (_, i) => ({ path: `D:/DCIM/100CANON/${key}-${i}.CR3`, filename: `${key}-${i}.CR3`, captured: `2026-10-05 ${hh}:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+          return { key, name, start: shots[0].captured, end: shots[n - 1].captured, count: n, total_bytes: 10 * n, shots, content_hash: "h-" + key, imported: null, changed_since_import: false };
+        };
+        const a = mk("smoke|opts|a", "Hike", "09", 2), b = mk("smoke|opts|b", null, "13", 1);
+        CANNED.ingest_scan = [a, b];
+        await scan();
+        basketClear();
+        const row = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        const panel = () => document.getElementById("import-basket");
+        const told = [];
+        window.alert = (m) => told.push(String(m));
+        const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
+        enterCollection = async () => {};
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Hike" }) });
+        CANNED.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
+
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
+        ok("the panel has an Options step between what is in the import and the confirm", [...panel().querySelectorAll(".basket-step")].map((s) => s.dataset.step).join() === "contents,options,confirm" && stepOpen("options"));
+        ok("Delete from card after the import is confirmed is off, and the folder is the default", panel().querySelector("[data-basket-delete]").checked === false && panel().querySelector("#basket-target").value === "");
+        // delete after, the folder left as it is
+        const del = panel().querySelector("[data-basket-delete]");
+        del.checked = true;
+        del.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /deleted afterwards, once every copy is verified/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        let n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp = calls("ingest_import", n0)[0];
+        ok("the import is verified whatever the setting says, in the default folder", !!imp && imp.args.forceVerify === true && !imp.args.overrideDest, JSON.stringify(imp && imp.args));
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
+        await wait(60);
+        const del1 = calls("ingest_delete_from_card", n0)[0];
+        ok("once every copy is verified the originals are deleted, with the event's own files", !!del1 && del1.args.key === a.key && del1.args.shots.length === 2, JSON.stringify(del1 && del1.args.key));
+        ok("...and what was deleted is said", told.some((m) => /Deleted 2 files from the card/.test(m)), JSON.stringify(told));
+        importing.delete(a.key);
+
+        // a bad copy: nothing is deleted
+        told.length = 0;
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const del2 = panel().querySelector("[data-basket-delete]");
+        del2.checked = true;
+        del2.dispatchEvent(new Event("change", { bubbles: true }));
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: false, checked: 2, bad: ["x.CR3"], moved: [] });
+        await wait(60);
+        ok("a bad copy: nothing is deleted from the card, and it says so", calls("ingest_delete_from_card", n0).length === 0 && told.some((m) => /not all verified/.test(m)), JSON.stringify(told));
+        importing.delete(a.key);
+
+        // not ticked: a verify ends and the card is left alone
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp3 = calls("ingest_import", n0)[0];
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
+        await wait(40);
+        ok("without the tick nothing is forced and nothing is deleted", !!imp3 && imp3.args.forceVerify === false && calls("ingest_delete_from_card", n0).length === 0);
+        importing.delete(a.key);
+
+        // the folder the user chose goes to the import
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const tgt = panel().querySelector("#basket-target");
+        tgt.value = "E:/Elsewhere/Hike day";
+        tgt.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("the folder typed is kept and shown in the confirm", basketState().target === "E:/Elsewhere/Hike day" && /E:\/Elsewhere\/Hike day/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp4 = calls("ingest_import", n0)[0];
+        ok("...and is the import's folder", !!imp4 && imp4.args.overrideDest === "E:/Elsewhere/Hike day", JSON.stringify(imp4 && imp4.args.overrideDest));
+        importing.delete(a.key);
+
+        // an import that cannot start: the merge is undone and the basket is as it was (Tech Lead 1891)
+        told.length = 0;
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => Promise.reject("the folder could not be made") });
+        const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
+        CANNED.ingest_merge = [merged];
+        CANNED.ingest_forget_edits = [a, b];
+        groups = [a, b];
+        window.render();
+        basketClear();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        row(b.key).querySelector('[data-act="basket-add"]').click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(150);
+        const forgot = calls("ingest_forget_edits", n0)[0];
+        ok("an import that cannot start undoes its merge", calls("ingest_merge", n0).length === 1 && !!forgot && forgot.args.key === a.key, JSON.stringify(forgot && forgot.args));
+        ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
+        ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+      } finally {
+        basketClear();
+        window.alert = saved.alert;
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget], ["ingest_delete_from_card", saved.del]]) {
+          if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
+        }
+        deleteAfter.clear();
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "the import-action-view options (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
@@ -14203,6 +14380,27 @@
         ok("the root is named for the set", document.querySelector("#library-body .screen-name").textContent === "Library");
         const lockedCard = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
         ok("a locked collection shows a lock and no cover", lockedCard && lockedCard.classList.contains("locked") && !!lockedCard.querySelector(".lock-mark") && !lockedCard.querySelector("img[src]"));
+        ok("...a generic padlock picture stands where the cover was (no img at all)", !!lockedCard.querySelector(".lock-art") && !lockedCard.querySelector("img"));
+        // the Sensitive set shows blurred covers; the Library does not blur
+        CANNED.library_collections = [tile("E:/priv/s1", "Sens", { sensitive: true, cover: "E:/priv/s1/a.cr3" })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "sensitive" });
+        await renderLibraryRoot();
+        const senseImg = document.querySelector("#library-body .coll-card img");
+        ok("in the Sensitive set the cover is the blurred copy (thumb:// with blur=1)", senseImg && /[?&]blur=1/.test(senseImg.getAttribute("src")), senseImg && senseImg.getAttribute("src"));
+        CANNED.library_collections = [tile("E:/priv/a1", "Arch", { archived: true, cover: "E:/priv/a1/a.cr3" })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "archived" });
+        await renderLibraryRoot();
+        ok("the Archived set shows its covers plain (archiving is clutter, not privacy)", !/blur=1/.test(document.querySelector("#library-body .coll-card img").getAttribute("src")));
+        ok("thumbSrc blurs only when asked", /[?&]blur=1/.test(thumbSrc("E:/x/a.cr3", 320, true)) && !/blur/.test(thumbSrc("E:/x/a.cr3", 320)));
+        // a child tile that is locked and shut: name and padlock, no frames
+        const closedChild = { path: "E:/priv/c", name: "Hidden child", count: 0, sample: [], stacks: [], locked: true, closed: true, sensitive: false };
+        const openChild = { ...closedChild, name: "Open child", closed: false, count: 3, sample: ["E:/priv/c/a.cr3"] };
+        ok("a shut locked child tile is a name and a padlock", /lock-art/.test(collectionTile(closedChild, 0, "a", 3)) && !/<img/.test(collectionTile(closedChild, 0, "a", 3)) && /Hidden child/.test(collectionTile(closedChild, 0, "a", 3)));
+        ok("...and an open one is drawn as any other", /<img/.test(collectionTile(openChild, 0, "a", 3)) && !/lock-art/.test(collectionTile(openChild, 0, "a", 3)));
+        ok("isClosedTile: locked and shut only", isClosedTile(closedChild) && !isClosedTile(openChild) && !isClosedTile({ locked: false }) && isClosedTile({ locked: true, unlocked_secs: null }) && !isClosedTile({ locked: true, unlocked_secs: 30 }));
+        CANNED.library_collections = [tile("E:/priv/open", "Open"), tile("E:/priv/secret", "Secret", { locked: true })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        await renderLibraryRoot();
 
         // switching the set
         window.__SL_CALLS.length = 0;
@@ -14214,7 +14412,7 @@
 
         // the password box: a wrong password stays in the box and is cleared; the right one closes it
         const dlg = $("privacy-dialog");
-        lockedCard.click();
+        [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent)).click();
         await wait(20);
         const cardNow = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
         ok("opening a locked collection asks for its password first", dlg.open && /Unlock Secret/.test($("privacy-title").textContent) && $("privacy-password-again").hidden && !openCollection, String(dlg.open));
@@ -14664,7 +14862,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 142; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

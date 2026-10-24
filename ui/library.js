@@ -816,8 +816,8 @@ async function renderLibraryRoot() {
     collections
       .map(
         (c, i) =>
-          `<div class="coll-card ${c.present ? "" : "missing"}${c.locked && !c.unlocked_secs ? " locked" : ""}" data-i="${i}">
-             <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
+          `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
+             ${isClosedTile(c) ? LOCK_ART_HTML : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
              <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
              <small>${c.present ? "" : "Not found on disk · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
@@ -7195,14 +7195,20 @@ function childCollectionsHtml() {
 
 function wireChildCollections() {
   $("library-body").querySelectorAll(".child-colls .home-coll").forEach((el) => {
-    el.onclick = () => {
+    el.onclick = async () => {
       const child = childCollections[Number(el.dataset.i)];
-      if (child) enterCollection(child);
+      if (!child) return;
+      if (isClosedTile(child) && !(await unlockCollectionIfNeeded(child))) return; // a locked child asks its password first (#707)
+      enterCollection(child);
     };
   });
 }
 
 function collectionTile(c, i, style, nomineeCount = 4, size = null) {
+  if (isClosedTile(c)) {
+    // a Locked collection that is not open: its name and a padlock, no frames, no strip (#707)
+    return `<div class="home-tile home-coll style-${style}${size ? ` sized tier-${size.tier}` : ""} locked" data-t="coll" data-i="${i}"><div class="art"><div class="cover">${LOCK_ART_HTML}</div></div><div class="cap">${esc(c.name)}</div></div>`;
+  }
   const s = homeFrames(c.sample);
   const a = s[0] || "";
   const b = s[1] || a;

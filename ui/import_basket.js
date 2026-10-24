@@ -4,14 +4,21 @@
 // click from reopening, and more than one may be open. The basket lives in the view-state store (view.import.basket), so it survives
 // leaving the Import screen and coming back (docs/design/view-state.md).
 //
-// S1: what is in the import, and the confirm. The options (delete after confirming, rename, Auto WB and colour, the target folder)
-// and the go/stay choice come in later slices.
+// Steps so far: what is in the import, the options (S2: delete from the card once the import is confirmed, and the target folder)
+// and the confirm. Rename, Auto WB and colour (S3, S4) and the go/stay choice (S5) come in later slices.
 
 /// The steps of the panel, in order: [id, title].
 const BASKET_STEPS = [
   ["contents", "What's in the import"],
+  ["options", "Options"],
   ["confirm", "Confirm"],
 ];
+
+/// Imports that are to delete the card's originals once they are verified (#794 S2), by import key: the shots to delete. An
+/// import in here is verified whatever the setting says, and the originals go only when every copy has been read back and
+/// matches (`ingest://verified`, below), through the same delete-from-card path as the Delete from card button.
+// loose: work waiting on a backend event: bookkeeping, not view state
+const deleteAfter = new Map();
 
 function basketState() {
   return SL.getState().view.import.basket;
@@ -53,6 +60,15 @@ function basketClear() {
   render();
 }
 
+/// Put a basket back as it was (`snap` is a copy of `basketState()`): after an import that could not start.
+function basketRestore(snap) {
+  SL.dispatch({ type: "import.basket.clear" });
+  snap.keys.forEach((key) => SL.dispatch({ type: "import.basket.add", key }));
+  if (snap.edited) SL.dispatch({ type: "import.basket.name.set", name: snap.name });
+  SL.dispatch({ type: "import.basket.deleteAfter.set", on: snap.deleteAfter });
+  SL.dispatch({ type: "import.basket.target.set", target: snap.target });
+}
+
 /// The first event was renamed on the left (beginRename): the import's name follows when the user had set one here.
 function basketNameFromEvent(key, name) {
   const b = basketState();
@@ -84,6 +100,7 @@ function basketStatsHtml(gs) {
 }
 
 function basketStepBodyHtml(id, gs, title) {
+  const b = basketState();
   if (id === "contents") {
     return `<ul class="basket-sets">${gs
       .map(
@@ -93,11 +110,39 @@ function basketStepBodyHtml(id, gs, title) {
       )
       .join("")}</ul>`;
   }
+  if (id === "options") {
+    return `<label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
+      <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
+      <label class="basket-field" for="basket-target">Folder</label>
+      <div class="basket-target-row">
+        <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
+        <button class="link" data-basket-browse>Choose…</button>
+      </div>`;
+  }
   const count = gs.reduce((n, g) => n + g.count, 0);
-  const into = `${settings.library_root ? settings.library_root.replace(/[\\/]+$/, "") : "your library folder"}`;
+  const into = b.target.trim() || (settings.library_root ? settings.library_root.replace(/[\\/]+$/, "") : "your library folder");
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
-      into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.</div>
+      into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
+    b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
+  }</div>
     <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`;
+}
+
+/// The folder the import would go to if the user does not choose one, shown in the folder field as its placeholder.
+function basketFillDefaultFolder(gs, title) {
+  const el = $("basket-target");
+  if (!el) return;
+  if (!basketNamed(gs)) {
+    el.placeholder = "Name this import to choose its folder";
+    return;
+  }
+  const start = gs.map((g) => g.start).sort()[0];
+  invoke("ingest_destination", { name: title, start })
+    .then((d) => {
+      const now = $("basket-target");
+      if (now) now.placeholder = d;
+    })
+    .catch(() => {});
 }
 
 /// Draw the panel (and make room for it): called whenever the screen is drawn.
@@ -114,9 +159,9 @@ function renderBasket() {
   }
   const b = basketState();
   const title = basketTitle(gs);
-  // A title being typed must not be redrawn from under the caret.
-  const typing = document.activeElement && document.activeElement.id === "basket-title";
-  const typed = typing ? document.activeElement.value : null;
+  // A field being typed in must not be redrawn from under the caret.
+  const active = document.activeElement && aside.contains(document.activeElement) ? document.activeElement : null;
+  const typing = active && (active.id === "basket-title" || active.id === "basket-target") ? { id: active.id, value: active.value } : null;
   aside.innerHTML = `
     <div class="basket-head">
       <input id="basket-title" class="event-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name">
@@ -130,11 +175,14 @@ function renderBasket() {
         <div class="basket-step-body">${b.open.includes(id) ? basketStepBodyHtml(id, gs, title) : ""}</div>
       </section>`
     ).join("")}`;
-  const input = $("basket-title");
-  if (typed !== null) {
-    input.value = typed;
-    input.focus();
+  if (typing) {
+    const el = $(typing.id);
+    if (el) {
+      el.value = typing.value;
+      el.focus();
+    }
   }
+  const input = $("basket-title");
   input.onkeydown = (e) => {
     if (e.key === "Enter") input.blur();
     if (e.key === "Escape") {
@@ -158,6 +206,28 @@ function renderBasket() {
     };
   });
   aside.querySelectorAll("[data-basket-remove]").forEach((x) => (x.onclick = () => basketRemove(x.dataset.basketRemove)));
+  const del = aside.querySelector("[data-basket-delete]");
+  if (del)
+    del.onchange = () => {
+      SL.dispatch({ type: "import.basket.deleteAfter.set", on: del.checked });
+      renderBasket();
+    };
+  const target = $("basket-target");
+  if (target) {
+    target.onchange = () => {
+      SL.dispatch({ type: "import.basket.target.set", target: target.value.trim() });
+      renderBasket();
+    };
+    basketFillDefaultFolder(gs, title);
+  }
+  const browse = aside.querySelector("[data-basket-browse]");
+  if (browse)
+    browse.onclick = async () => {
+      const dir = await open({ directory: true, title: "Choose the folder for this import" });
+      if (!dir) return;
+      SL.dispatch({ type: "import.basket.target.set", target: dir });
+      renderBasket();
+    };
   const go = aside.querySelector("[data-basket-import]");
   if (go) go.onclick = importBasket;
 }
@@ -179,7 +249,8 @@ async function basketRename(value) {
 }
 
 /// Import everything in the basket as one collection: several events are merged into one (the merge the old per-row checkbox
-/// made), the merged event gets the import's name, and it is imported as one event, one folder, one collection.
+/// made), the merged event gets the import's name, and it is imported as one event, one folder, one collection. If the import
+/// cannot start, the merge is undone and the basket is as it was, so nothing is left half done on the left.
 async function importBasket() {
   const gs = basketGroups();
   if (!gs.length) return;
@@ -193,9 +264,11 @@ async function importBasket() {
     if (t) t.focus();
     return;
   }
+  const snap = JSON.parse(JSON.stringify(basketState()));
   const name = basketTitle(gs).trim();
   const keys = gs.map((g) => g.key);
   let target = gs[0];
+  let merged = false;
   if (gs.length > 1) {
     try {
       groups = await invoke("ingest_merge", { root: device.root, volumeId: device.volume_id, keys });
@@ -203,6 +276,7 @@ async function importBasket() {
       alert(`Could not merge these events: ${e}`);
       return;
     }
+    merged = true;
     // The merged event keeps the earliest member's key.
     target = groups.find((g) => keys.includes(g.key));
     if (!target) {
@@ -210,15 +284,61 @@ async function importBasket() {
       return;
     }
   }
+  const ownName = (gs.find((g) => g.key === target.key) || {}).name || "";
   try {
     await Bus.request("ingest.name.set", { key: target.key, name });
     target.name = name;
   } catch (e) {
     alert(`Could not name this import: ${e}`);
+    if (merged) await basketUndoMerge(target.key, ownName, snap);
     return;
   }
+  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter };
+  if (snap.deleteAfter) deleteAfter.set(target.key, target.shots);
   SL.dispatch({ type: "import.basket.clear" });
   render();
   const root = document.querySelector(`.event[data-key="${CSS.escape(target.key)}"]`);
-  if (root) await runImport(target, root, false);
+  if (!root) return;
+  const r = await runImport(target, root, false, null, opts);
+  // It did not start (the folder could not be made, the backend refused): nothing was copied and no record was made.
+  if (r && !r.started && r.failed && !importing.has(target.key)) {
+    deleteAfter.delete(target.key);
+    if (merged) await basketUndoMerge(target.key, ownName, snap);
+    else basketRestore(snap);
+    render();
+    alert(`The import could not start: ${r.failed}`);
+  }
 }
+
+/// An import that could not start leaves its events merged: undo the merge (the same request as the reset on an event), give the
+/// first one back its own name, and put the basket back as it was.
+async function basketUndoMerge(key, ownName, snap) {
+  try {
+    groups = await invoke("ingest_forget_edits", { root: device.root, volumeId: device.volume_id, key });
+    await Bus.request("ingest.name.set", { key, name: ownName });
+  } catch (e) {
+    slog(`could not undo the merge of ${key}: ${e}`, "error");
+  }
+  basketRestore(snap);
+  render();
+}
+
+// The copies of an import that is to delete from the card have been checked: the originals go only if every copy was read back
+// and matched, through the same path as the Delete from card button (it compares each file with its copy again and refuses a
+// card that is the same drive as the copy).
+listen("ingest://verified", async (e) => {
+  const ev = e.payload;
+  const shots = deleteAfter.get(ev.key);
+  if (!shots) return;
+  deleteAfter.delete(ev.key);
+  if (!ev.ok || !ev.checked || (ev.bad || []).length) {
+    alert("The copies were not all verified, so nothing was deleted from the card.");
+    return;
+  }
+  try {
+    alert(deleteSummary(await invoke("ingest_delete_from_card", { key: ev.key, shots })));
+    await loadDevices();
+  } catch (err) {
+    alert(`Not deleted from the card: ${err}`);
+  }
+});

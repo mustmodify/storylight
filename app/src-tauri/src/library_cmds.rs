@@ -127,16 +127,18 @@ fn portrait_of(cat: &storylight_catalog::Catalog, path: &str) -> Option<bool> {
 #[tauri::command(async)]
 pub fn library_child_collections(
     cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
     path: String,
 ) -> Result<Vec<CollCard>, String> {
-    child_cards(&cat.0, &path)
+    child_cards(&cat.0, &state, &path)
 }
 
-fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<CollCard>, String> {
+fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, path: &str) -> Result<Vec<CollCard>, String> {
     let prefix = ing::pathkey::dir_prefix(path);
     // A child that is Archived or Sensitive when its parent is not shows in its own set, not under the parent (#707).
     let privacy = cat.collection_privacy_all().map_err(err)?;
     let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
+    let now = std::time::Instant::now();
     let mut out: Vec<CollCard> = cat
         .collections()
         .map_err(err)?
@@ -151,6 +153,23 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
             if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
                 return None;
             }
+            let mine = privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default();
+            // A locked collection that is not open shows its name and nothing of what is in it (#707): no frames, no count, no dates.
+            if mine.locked && !state.is_open(&mine, now) {
+                return Some(CollCard {
+                    count: 0,
+                    start: String::new(),
+                    end: String::new(),
+                    sample: Vec::new(),
+                    stacks: Vec::new(),
+                    portrait: None,
+                    path: ing::pathkey::canon(&p),
+                    name,
+                    locked: true,
+                    closed: true,
+                    sensitive: mine.sensitive,
+                });
+            }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)
             let mut c = lib::describe_collection_from(&p, &name, cover.as_deref(), &files);
             apply_exif_dates(cat, &mut c); // #307: the shoot's dates, as on Welcome
@@ -163,6 +182,9 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
                 portrait: portrait_of(cat, &p),
                 path: c.path,
                 name: c.name,
+                locked: mine.locked,
+                closed: false,
+                sensitive: mine.sensitive,
             })
         })
         .collect();
@@ -1220,6 +1242,11 @@ pub struct CollCard {
     /// loading six thumbnails off-DOM to measure them. `None` when the EXIF pass
     /// has not reached this folder — the UI then falls back to probing.
     pub portrait: Option<bool>,
+    /// Locked (#707): the page shows a generic icon and asks the password; a locked tile that is not open carries no frames.
+    pub locked: bool,
+    /// Locked and not open now: the tile is a name and an icon, and a click asks the password.
+    pub closed: bool,
+    pub sensitive: bool,
 }
 
 /// A photo file that exists ([`ing::is_media_path`] checks the name only). The name is checked first: a sidecar or
@@ -1396,6 +1423,9 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
                 // One aggregate over the stored dimensions replaces six off-DOM
                 // thumbnail loads per tile (#141); None until the EXIF pass runs.
                 portrait: portrait_of(&cat.0, p),
+                locked: false, // (Welcome leaves Locked collections out altogether)
+                closed: false,
+                sensitive: false,
             }
         })
         .collect();
@@ -3318,11 +3348,31 @@ mod tile_dates_tests {
     #[test]
     fn child_tiles_carry_the_shoot_dates_the_order_and_the_orientation() {
         let (root, cat, parent) = catalog("child");
-        let cards = child_cards(&cat, &parent).unwrap();
+        let st = crate::privacy::PrivacyState::default();
+        let cards = child_cards(&cat, &st, &parent).unwrap();
         let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["New", "Old"], "sorted by the shoot date");
         assert!(cards[0].start.starts_with("2023-11"), "{}", cards[0].start);
         assert_eq!(cards[0].portrait, Some(true), "the stored dimensions say portrait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #707: a Locked child that is not open is a name and nothing else (no frames, no count, no dates); open, it is described as any other.
+    #[test]
+    fn a_locked_child_tile_shows_its_name_and_nothing_of_what_is_inside_until_it_is_open() {
+        let (root, cat, parent) = catalog("childlock");
+        let st = crate::privacy::PrivacyState::default();
+        let old = format!("{parent}/Old");
+        cat.set_collection_lock(&old, Some(&ing::password::hash_with("pw", 1000).unwrap())).unwrap();
+        let shut = child_cards(&cat, &st, &parent).unwrap();
+        let tile = shut.iter().find(|c| c.name == "Old").unwrap();
+        assert!(tile.locked && tile.closed && tile.sample.is_empty() && tile.stacks.is_empty() && tile.count == 0 && tile.start.is_empty() && tile.portrait.is_none(), "{:?}", (tile.count, &tile.start));
+        let other = shut.iter().find(|c| c.name == "New").unwrap();
+        assert!(!other.locked && other.count > 0, "an unlocked sibling is described as usual");
+        st.unlock(&old, 10, std::time::Instant::now());
+        let open = child_cards(&cat, &st, &parent).unwrap();
+        let tile = open.iter().find(|c| c.name == "Old").unwrap();
+        assert!(tile.locked && !tile.closed && tile.count > 0 && !tile.start.is_empty(), "open for its window: described, and still marked locked");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
