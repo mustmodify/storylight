@@ -1257,18 +1257,13 @@ pub fn tags_of(s: &Subjects) -> Vec<String> {
     t
 }
 
-/// The tags the faces' expressions and gaze give (#788): `smiling`, `laughing`, `eyes-closed`, `mouth-open`, `squinting`,
-/// `brows-raised` and `looking-at-camera`, each once, when any face the eye models read has it. `neutral` is not a tag.
-/// The words are `crate::expression`'s, worked out here from the stored numbers.
+/// The tags the faces' expressions give (#788): `smiling` and `eyes-closed`, each once, when any face the eye models
+/// read has it. Only the words checked against real faces are tags (`crate::expression::SHIPPED_WORDS`); the others
+/// show as numbers in the Analysis rows. Worked out here from the stored numbers.
 pub fn expression_tags_of(s: &Subjects) -> Vec<String> {
-    use crate::expression::{expression_words, gaze_call, GazeCall};
     let mut t: Vec<String> = Vec::new();
     for e in s.faces.iter().filter_map(|f| f.eyes.as_ref()) {
-        let mut words: Vec<&str> = expression_words(e).into_iter().filter(|w| *w != "neutral").collect();
-        if gaze_call(e) == Some(GazeCall::Camera) {
-            words.push("looking at camera");
-        }
-        for w in words {
+        for w in crate::expression::shipped_words(e) {
             let tag = w.replace(' ', "-");
             if !t.contains(&tag) {
                 t.push(tag);
@@ -1476,7 +1471,7 @@ mod tests {
         assert_eq!(tags_of(&s), ["person", "people"]);
     }
 
-    /// #788: the expression and gaze tags come from any face the eye models read, each once; neutral is no tag.
+    /// #788: the expression tags come from any face the eye models read, each once; only the checked words are tags.
     #[test]
     fn expression_tags_come_from_any_read_face_each_once() {
         use crate::expression::{Expression, Gaze};
@@ -1494,13 +1489,14 @@ mod tests {
             sharp: None,
             eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g }),
         };
-        let smile = Expression { smile: [0.8; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.0; 3] };
+        let smile = Expression { smile: [0.8; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.9; 3] };
         let neutral = Expression { smile: [0.0; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.0; 3] };
         let away = Gaze { yaw: 0.0, across: [0.3; 2], down: [0.0; 2] };
         let ahead = Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] };
         let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![face_with(Some(smile.clone()), Some(away)), face_with(Some(smile), Some(ahead.clone())), face_with(Some(neutral), None)], tiled: false, persons_searched: false, objects: vec![], eye_cap: 20 };
-        assert_eq!(expression_tags_of(&s), ["smiling", "looking-at-camera"]);
-        assert_eq!(tags_of(&s), ["face", "smiling", "looking-at-camera"]);
+        // Brows raised and a look at the camera are measured but not tags (they did not read right on real faces).
+        assert_eq!(expression_tags_of(&s), ["smiling"]);
+        assert_eq!(tags_of(&s), ["face", "smiling"]);
         let none = Subjects { faces: vec![face_with(None, None)], ..s };
         assert!(expression_tags_of(&none).is_empty(), "a record from before expressions has no such tags");
     }

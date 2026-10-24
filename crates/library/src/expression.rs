@@ -74,6 +74,28 @@ pub fn expression_words(e: &Eyes) -> Vec<&'static str> {
     out
 }
 
+/// The words that are checked against faces and shipped (#788, the Tech Lead's 1849 rule: 16 of 20 right on JW's faces
+/// before a word becomes a tag). On Witchy with Jo and Into The Orchard (face_words_probe, 2026-10-24): "smiling" read
+/// about 17 of 20 right, and "eyes closed" is the eyes-closed issue's own rule. "laughing" and "mouth open" had too
+/// few faces to judge (3 and 11 over the threshold), and "squinting" (mostly turned or lowered faces), "brows raised"
+/// (about 3 of 20: head turns read as raised brows) and "looking at camera" (about 1 of 10 near the limit: lowered lids
+/// put the iris at the lids' middle) failed. Those stay in this file for later, with their numbers shown in the Analysis
+/// rows, but are no tags and no words in the row.
+pub const SHIPPED_WORDS: [&str; 2] = ["smiling", "eyes closed"];
+
+/// The shipped words only, for a face's row and the tags.
+pub fn shipped_words(e: &Eyes) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for w in expression_words(e) {
+        // A laugh is a smile with the mouth open; the word "laughing" itself is not shipped.
+        let w = if w == "laughing" { "smiling" } else { w };
+        if SHIPPED_WORDS.contains(&w) && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
 /// How many degrees of gaze a shift of the iris by one eye width is worth. An eyeball turns about 12 mm in its socket
 /// while the visible eye is about 30 mm wide, so an iris 0.2 eye-widths (6 mm) off centre is asin(6/12) = 30 degrees
 /// of gaze: 150 degrees per eye-width.

@@ -1009,24 +1009,27 @@ impl SectionPresenter for FaceSection {
                         text_row(
                             &id("expression"),
                             "Expression",
-                            face.eyes.as_ref().filter(|e| e.expression.is_some()).map(|e| crate::expression::expression_words(e).join(", ")),
+                            face.eyes.as_ref().and_then(|e| {
+                                let x = e.expression.as_ref()?;
+                                let words = crate::expression::shipped_words(e);
+                                let nums = format!(
+                                    "smile {:.2} / {:.2}, jaw open {:.2}, squint {:.2} / {:.2}, brows {:.2} / {:.2} / {:.2}",
+                                    x.smile[0], x.smile[1], x.mouth_open, x.squint[0], x.squint[1], x.brows[0], x.brows[1], x.brows[2]
+                                );
+                                Some(if words.is_empty() { nums } else { format!("{}: {nums}", words.join(", ")) })
+                            }),
                             None,
-                            "From MediaPipe's Blendshapes: smile, jaw open, eye squint and raised brows, each 0 to 1; the words and thresholds are in the tag tips. A dash when the eye models aren't installed, the face is under 64 px, or the frame was measured before expressions were read.",
+                            "MediaPipe's Blendshapes for the face, each 0 to 1 (smile and squint left / right, brows inner / outer left / outer right). Only 'smiling' (smile 0.45 or more) and 'eyes closed' are named: on JW's faces the other readings (squint, raised brows, jaw open) did not match what the faces showed, so they are numbers only. A dash when the eye models aren't installed, the face is under 64 px, or the frame was measured before expressions were read.",
                         ),
                         text_row(
                             &id("gaze"),
                             "Looking",
                             face.eyes.as_ref().and_then(|e| e.gaze.as_ref().map(|g| {
                                 let (x, y) = crate::expression::gaze_degrees(e, g);
-                                let call = match crate::expression::gaze_call(e) {
-                                    Some(crate::expression::GazeCall::Camera) => "at the camera".to_string(),
-                                    Some(crate::expression::GazeCall::Away(d)) => format!("away, {d}"),
-                                    None => "not read (eyes shut or the mesh unsure)".to_string(),
-                                };
-                                format!("{call} ({x:+.0} across, {y:+.0} down, head yaw {:+.0} deg)", g.yaw)
+                                format!("{x:+.0} across, {y:+.0} down (head yaw {:+.0} deg)", g.yaw)
                             })),
                             None,
-                            "Where the face points plus where the irises sit in the eyes, in degrees from straight at the lens (positive to the viewer's right and down). A rough estimate from the mesh's depth, so a guide rather than a measurement.",
+                            "A rough estimate in degrees from straight at the lens, positive to the viewer's right and down: the head's turn from the mesh plus where the irises sit in the eyes. Numbers only: as a 'looking at the camera' call it was wrong on most faces near its limit (lowered lids put the iris at the lids' middle), so it is not a tag.",
                         ),
                         text_row(
                             &id("landmarks"),
@@ -1575,17 +1578,17 @@ mod tests {
         f.eyes = eyes(Some(Expression { smile: [0.8, 0.8], mouth_open: 0.5, squint: [0.0; 2], brows: [0.0; 3] }), Some(Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] }));
         let r = report(with_subjects(vec![], vec![f]));
         let face_sec = sec(&r, "face");
-        assert_eq!(find(face_sec, "face1_expression").unwrap().value, Some(Value::Text("laughing".into())));
-        assert!(matches!(&find(face_sec, "face1_gaze").unwrap().value, Some(Value::Text(t)) if t.starts_with("at the camera")));
+        assert!(matches!(&find(face_sec, "face1_expression").unwrap().value, Some(Value::Text(t)) if t.starts_with("smiling: smile 0.80 / 0.80, jaw open 0.50")), "{:?}", find(face_sec, "face1_expression").unwrap().value);
+        assert!(matches!(&find(face_sec, "face1_gaze").unwrap().value, Some(Value::Text(t)) if t.starts_with("+0 across, +0 down")));
         let tags = tag_names(&r);
-        assert!(tags.contains(&"laughing".to_string()) && tags.contains(&"looking-at-camera".to_string()), "{tags:?}");
+        assert!(tags.contains(&"smiling".to_string()) && !tags.contains(&"laughing".to_string()) && !tags.contains(&"looking-at-camera".to_string()), "{tags:?}");
 
         let mut old = face(140.0);
         old.eyes = eyes(None, None);
         let r = report(with_subjects(vec![], vec![old]));
         assert_eq!(find(sec(&r, "face"), "face1_expression").unwrap().value, None);
         assert_eq!(find(sec(&r, "face"), "face1_gaze").unwrap().value, None);
-        assert!(!tag_names(&r).contains(&"laughing".to_string()));
+        assert!(!tag_names(&r).contains(&"smiling".to_string()));
     }
 
     #[test]

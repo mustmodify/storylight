@@ -885,7 +885,7 @@ fn photo_search(
             out.push_str(&format!("... and {} more\n", total - limit));
         }
     } else {
-        out.push_str("\n(The known tags. Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject, once the person and face detectors have measured the frame: person, people, face, no-people. Expression, from the face models: smiling, laughing, eyes-closed, mouth-open, squinting, brows-raised, looking-at-camera. Object, from the same detector run: animal, bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book.)\n");
+        out.push_str("\n(The known tags. Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject, once the person and face detectors have measured the frame: person, people, face, no-people. Expression, from the face models: smiling, eyes-closed. Object, from the same detector run: animal, bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book.)\n");
     }
     Ok(text_reply(out))
 }
@@ -3221,7 +3221,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         words,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    _ => Err("tag, caption or text is required. caption: words a photo's caption has (any order, part of a word is enough). text: words in a photo's filename, caption or tags. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; expression: smiling/laughing/eyes-closed/mouth-open/squinting/brows-raised/looking-at-camera; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
+                    _ => Err("tag, caption or text is required. caption: words a photo's caption has (any order, part of a word is enough). text: words in a photo's filename, caption or tags. ".to_string() + &"tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; expression: smiling/eyes-closed; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".to_string()),
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
