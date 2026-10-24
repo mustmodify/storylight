@@ -428,7 +428,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const parsed = paletteParseShow(rest);
     const inLibrary = onScreen("library");
     const names = { p: "picked", u: "unflagged", r: "rejected" };
-    const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
+    const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : parsed.letters === "" ? "show nothing" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
     return {
       p,
       rows: [{ kind: parsed.error ? "note" : "selection", label }],

@@ -78,6 +78,7 @@ const cases = [
     args: { stackAnchor: "k3" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.selection.stackAnchor, o.view.library.selection.anchor], ["k3", "e:/x/a1.cr3"]); } },
   { type: "library.select", name: "selecting what is already selected changes nothing", before: state((s) => { withStacks(s); s.view.library.selection.stacks = ["a"]; }), args: { stacks: ["a"] }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "library.size.set", name: "sets the size", before: state(), args: { size: "l" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.size, "l"); } },
+  { type: "library.flagFilter.set", name: "the filter may be empty: no flag chosen, nothing shown", before: state(), args: { filter: "" }, touches: ["view.library"], expect: (o) => { is(o.view.library.flagFilter === ""); } },
   { type: "library.flagFilter.set", name: "sets the filter", before: state(), args: { filter: "p" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.flagFilter, "p"); } },
   { type: "library.sort.set", name: "sets one sort and keeps the other", before: state(), args: { which: "stack", key: "name" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.sort, { collection: "time", stack: "name" }); } },
   { type: "winnow.state.set", name: "a fresh state for a stack fills in what is missing", before: state(), args: { state: { on: true, id: "u1", title: "T" } }, touches: ["view.library"],
