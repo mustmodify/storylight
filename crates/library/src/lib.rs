@@ -26,6 +26,7 @@ pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
     Some(s.persons.iter().map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).collect())
 }
 pub mod subjects;
+pub mod expression;
 pub mod ai_mask;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
@@ -191,6 +192,11 @@ pub fn media_listing(dir: &str) -> Vec<MediaEntry> {
         .collect()
 }
 
+/// Whether a path is an Adobe DNG (#792: the automatic cover choices avoid one while anything else can be drawn).
+pub fn is_dng(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng"))
+}
+
 /// How many media files a folder holds directly: the entry's file type only, nothing statted.
 pub fn count_media(dir: &str) -> usize {
     std::fs::read_dir(dir)
@@ -212,17 +218,21 @@ pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&s
     let mut first: Option<i64> = None;
     let mut last: Option<i64> = None;
     let mut cover: Option<(i64, String)> = None;
+    // The earliest DNG, used only when the folder holds nothing else (#792).
+    let mut dng_cover: Option<(i64, String)> = None;
     for f in files {
         bytes += f.size;
         if let Some(s) = f.mtime {
             first = Some(first.map_or(s, |a: i64| a.min(s)));
             last = Some(last.map_or(s, |b: i64| b.max(s)));
-            // Cover = the earliest frame (the one before the shoot got going).
-            if cover.as_ref().map_or(true, |(t, _)| s < *t) {
-                cover = Some((s, storylight_ingest::pathkey::from_path(&f.path)));
+            // Cover = the earliest frame (the one before the shoot got going), never a DNG while another kind is there.
+            let slot = if is_dng(&f.path) { &mut dng_cover } else { &mut cover };
+            if slot.as_ref().map_or(true, |(t, _)| s < *t) {
+                *slot = Some((s, storylight_ingest::pathkey::from_path(&f.path)));
             }
         }
     }
+    let cover = cover.or(dng_cover);
     let count = files.len();
     let fmt = |e: Option<i64>| {
         e.and_then(|s| DateTime::from_timestamp(s, 0))
@@ -252,6 +262,22 @@ mod media_listing_tests {
 
     /// #299: one listing says what the three old reads said: the folder's own media files (not its subfolders'
     /// or other kinds), counted, sized and dated, and the count alone agrees.
+    /// #792: the automatic cover of a collection is never a DNG while it holds another kind of photo; a folder of DNGs only still
+    /// has a DNG cover, and a cover the user set stands.
+    #[test]
+    fn a_collections_automatic_cover_skips_dngs_unless_they_are_all_there_is() {
+        let entry = |name: &str, mtime: i64| MediaEntry { path: PathBuf::from(format!("C:/shoot/{name}")), size: 1, mtime: Some(mtime) };
+        let mixed = [entry("a.dng", 1), entry("b.CR3", 5), entry("c.jpg", 9)];
+        let c = describe_collection_from("C:/shoot", "Shoot", None, &mixed);
+        assert!(c.cover.as_deref().is_some_and(|p| p.ends_with("b.CR3")), "the earliest non-DNG, not the earlier DNG: {:?}", c.cover);
+        let only = [entry("x.DNG", 7), entry("y.dng", 3)];
+        let c = describe_collection_from("C:/shoot", "Shoot", None, &only);
+        assert!(c.cover.as_deref().is_some_and(|p| p.ends_with("y.dng")), "all DNGs: the earliest DNG: {:?}", c.cover);
+        let c = describe_collection_from("C:/shoot", "Shoot", Some("C:/shoot/a.dng"), &mixed);
+        assert_eq!(c.cover.as_deref(), Some("C:/shoot/a.dng"), "a cover the user set is never overridden");
+        assert!(is_dng(Path::new("x/y.DnG")) && !is_dng(Path::new("x/y.cr3")) && !is_dng(Path::new("dng")));
+    }
+
     #[test]
     fn a_listing_is_the_folders_own_media_files_and_describes_the_collection() {
         let d = std::env::temp_dir().join(format!("sl-listing-{}", std::process::id()));
@@ -2077,7 +2103,7 @@ mod rank_tests {
     }
 
     fn eyes(blink: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None, expression: None, gaze: None })
     }
 
     /// The burst JW described: frame A has the sharper background, frame B the
@@ -2116,7 +2142,7 @@ mod rank_tests {
     }
 
     fn eyes_pitched(blink: f32, pitch: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch) })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch), expression: None, gaze: None })
     }
 
     /// In a stack, lowered lids held across the burst are a pose (no cost);

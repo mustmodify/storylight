@@ -1527,7 +1527,7 @@ mod tests {
     #[test]
     fn a_face_only_record_shows_faces_and_eyes_and_no_people() {
         let mut f = face(140.0);
-        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0) });
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0), expression: None, gaze: None });
         let mut m = with_subjects(vec![], vec![f]);
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
