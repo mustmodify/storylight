@@ -68,9 +68,10 @@ Each crate is a subsystem with its own architecture note:
 | `ingest` | card detection, event grouping, verified import | @docs/architecture/ingest.md |
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual stacks, quality scoring | @docs/architecture/library.md |
-| `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
+| `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf (it depends only on `grade`), consumed by the shell | @docs/design/task-system.md §7 |
 | `bus` | the message bus — broadcasts (facts, alive messages only) and requests (one receiver, a reply) that any subsystem and the JS UI ride; user actions are request receivers in `app/src-tauri/src/mutations/` (topics listed in @docs/design/messaging.md); a leaf, like `metrics` | @docs/async.md "The message bus" |
-| `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
+| `grade` | the report-card letter read off a 0–4 score: the one rule the photo rubrics (`library`) and the health metrics (`metrics`) share; depends on nothing | `crates/grade/src/lib.rs` |
+| `cli` | `slcli` — a standalone contact-sheet tool (scene split by capture-time gaps, Lightroom catalog read); it uses `ingest` and `pipeline` and does not open the Storylight catalog | @docs/slcli.md |
 | `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
 | `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A dependency of `library` (its `subjects` module runs RT-DETRv2 + YuNet on the CPU inside the analysis decode); ONNX Runtime is downloaded at build time and linked statically; the models are downloaded, not in git (@crates/vision/MODELS.md). Also the masking trial's ADE20K semantic segmentation, BiRefNet foreground masks and guided-filter / colour-key edge refinement (`segment`, `refine`, `tile`, `ade20k`; compiled in, called only by the `mask_trial` example) | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |

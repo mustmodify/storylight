@@ -576,7 +576,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 
 - **The UI is compiled into the binary, so front-end code can reach main
   without ever having run.** That has happened. Run **ui-smoke**
-  (@tools/ui-smoke/README.md): `node tools/ui-smoke/build.js out.html`, open
+  (@tools/ui-smoke/README.md): `node tools/ui-smoke/build.js "$TMPDIR/ui-smoke.html"` (a temp path: the page does not belong in the checkout), open
   the file, read "N/M passed". It also checks that every command the UI calls
   is registered, and that every request topic has a receiver.
 - **When you delete a DOM element, search for every remaining reference**

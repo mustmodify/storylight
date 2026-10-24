@@ -1,7 +1,7 @@
 # slcli — Storylight command-line tools
 
-Headless companion to the Storylight app (spec §E-11.6). Shares the same Rust
-core crates, so anything it does the app can do later, and vice versa.
+Headless companion to the Storylight app (spec §E-11.6). It shares the `ingest` and `pipeline` crates with the app but is a
+standalone tool: it does not open the Storylight catalog, and it does not use the `metrics` or `library` crates.
 
 - **Binary:** `C:\Users\jw\storylight\target\debug\slcli.exe`
 - **Source:** `crates/cli/src/main.rs`

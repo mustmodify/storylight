@@ -91,7 +91,7 @@ one preview decode.
 | `frame_issues(path)` | `Vec<Issue { kind, score, detail }>`; **acceptability** = min score, 4.0 if none |
 | `rank_breakdown(path)` | `(sharp, exposure, contrast, colour, rank)` — four 0..1 sub-scores + the 0..4 `rank_score` |
 | `assess_sharpness(path)` | `Option<Sharpness { overall, best_region }>` (raw variance of Laplacian; uncached) |
-| `grade(score)` / `grade_histogram(label, &scores)` (mcp.rs) | the letter, and an A..F text histogram |
+| `storylight_grade::letter(points)` / `grade_histogram(label, &scores)` (mcp.rs) | the report-card letter of a 0..4 score (the one rule, in `crates/grade`), and an A..F text histogram |
 
 Acceptability answers "is it usable?"; `rank_score` answers "which is best?" —
 don't collapse them (@docs/design/best-of-stack.md).

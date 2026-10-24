@@ -556,8 +556,7 @@ white and lifts saturation, no tone is pushed to zero; negative: blends toward a
 veil colour); Encrisp is a second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
-without a fixed global setting. Params travel as eleven vec4s in a 176-byte
-uniform (the last two are the zoom trail's `view` window and outline).
+without a fixed global setting.
 **Zoom (2026-08-23, untried in the app):** double-click the photo to zoom
 2× there, up to 8×. The zoomed view is the **easel**; the zoomed-out levels are
 **context** panes in a 20% strip (top for landscape, left for portrait), each

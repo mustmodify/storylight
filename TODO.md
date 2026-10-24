@@ -30,5 +30,4 @@ history now: **editing it changes nothing**. Edit todos only with the tools.
 The data is in `storylight-dev.sqlite` in the repo's `.git` folder
 (`C:\Users\jw\storylight\.git\` on JW's machine), not in the photo catalog. The
 last version of this file, full text, is @docs/old/TODO-2026-08-29.md (frozen;
-the app imported it). The planned mutations refactor that used to sit at the
-top of this file is @docs/design/mutations-refactor.md.
+the app imported it). The planned mutations refactor is @docs/design/mutations-refactor.md.

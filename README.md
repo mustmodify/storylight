@@ -319,7 +319,7 @@ Be honest with yourself about these; they're where the dragons are.
   hue/saturation tables. Selectable in Develop. @docs/design/color-profiles.md
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
   quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
-  Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.
+  Quality-grade interpolation (AMaZE/RCD) is still ahead.
 - **Texture/Clarity/Dehaze/Encrisp are approximations, not the reference
   algorithms.** They're real neighbour-pixel ops now (a GPU blur pyramid), but
   Clarity/Texture use a local-contrast ratio rather than a true Local
