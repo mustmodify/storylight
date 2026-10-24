@@ -243,7 +243,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   `grouping/partial`. The collection view renders stacks *as they form* —
   new stacks materialize, moved stacks slide, absorbed stacks fly into their new
   stack — and everything is interactive mid-scan: open a stack, flag picks and
-  rejects, while the rest streams in. An open loupe is never yanked by a
+  rejects, while the rest streams in. An open drawer is never yanked by a
   partial; the grid catches up when it closes.
 - **Task registry** (`app/src-tauri/src/tasks.rs`): every background operation
   registers kind, label, progress (n of total), state, timings, and a result or
@@ -462,7 +462,7 @@ Findings from a read-only audit, ranked; state of each:
   protocol serves the on-disk JPEG cache directly (async URI scheme handler,
   ≤4 concurrent cold generations, cache hits bypass the permit); the webview's
   own image cache manages eviction. `thumbCache`, the pump machinery, and the
-  loupe's ~27MB of `src` strings are deleted; imgs are plain
+  drawer's ~27MB of `src` strings are deleted; imgs are plain
   `loading="lazy"` URLs.
 - **[fixed] Ledger I/O amplification** — every pick/reject parsed and
   pretty-rewrote the whole JSON ledger. The SQLite catalog landed: a flag is
