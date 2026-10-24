@@ -98,6 +98,13 @@ data = {                       // mirrors of the catalog, keyed; changed only by
 - **Reconcile**: after every data change, one rule fixes the view.
   - If the open stack no longer exists, open the stack that now holds `view.library.photo` With no cursor, open the stack (of two photos or more) that holds the MOST of the old open stack's photos, a tie going to the earliest in order; none survives, the grid (Tech Lead 1630; this replaced the drawer's own `stackHolding` fallback, VS8 7c).
   - If the cursor's photo is gone, move it to its neighbour.
+  - Under a flag filter (`view.library.flagFilter`, #783): when a flag takes the cursor's photo out of the filter and the open stack
+    still has photos that pass, the NEXT one in the drawer's shown order (else the previous) inherits the cursor, the selection of
+    one, the preview at level 3 and the full-view picture; the flagged photo alone leaves a multi-selection. When no photo of the open
+    stack passes, the next stack in the grid's order that has a passing photo (else the previous one, else the grid) opens at the
+    same level on its first passing photo (a stack opens picks first), selected alone. Undo brings the photo or the stack back but
+    does not move the view back: view moves are not undo steps (§3.4). The screen's part is `SL.render` in ui/library.js (the next
+    stack is a stack switch; the photo that left shrinks away as a clone in an overlay and the others slide, 200 ms).
   - At level 2 or 3 the cursor must be in the open stack (Tech Lead's ruling, 2026-10-11). A photo that still exists but was
     dragged out of the open stack counts as gone from this view: the cursor moves to its neighbour in the open stack, or to the
     grid if that stack is now empty.

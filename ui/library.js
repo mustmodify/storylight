@@ -3701,6 +3701,23 @@ function flipFrom(first, ms = SC_SLIDE_MS) {
   }
 }
 
+// How long a photo that left the flag filter takes to shrink away, and the others to slide into its place.
+const FLAG_SLIDE_MS = 200;
+/// A tile that left the filter, shrinking to nothing where it was: `node` is a clone of its figure (it has no data-file or data-key, so nothing
+/// looks it up), put in the body at `rect`, and removed when it has finished. Nothing renderer-owned is touched.
+function shrinkAway(rect, node) {
+  if (prefersReducedMotion()) return;
+  node.removeAttribute("data-file");
+  node.removeAttribute("data-path");
+  node.removeAttribute("data-key");
+  node.classList.add("flag-shrink");
+  Object.assign(node.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", pointerEvents: "none", zIndex: "60", transformOrigin: "50% 50%" });
+  document.body.appendChild(node);
+  const a = node.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(0)", opacity: 0 }], { duration: FLAG_SLIDE_MS, easing: "ease-out", fill: "forwards" });
+  a.onfinish = () => node.remove();
+  setTimeout(() => node.remove(), FLAG_SLIDE_MS + 100);
+}
+
 /// The drawer's frames and where they are, for the move between the drawer and the frame column.
 function frameRects(loupe) {
   const m = new Map();
@@ -4800,10 +4817,18 @@ function paintFlags(panel, { selectionOnly = false } = {}) {
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {
-    const want = drawerFrames(openLoupeG.frames).map((f) => f.filename).join("|");
+    const wantNames = drawerFrames(openLoupeG.frames).map((f) => f.filename);
+    const want = wantNames.join("|");
     const have = [...panel.querySelectorAll("figure[data-file]")].map((f) => f.dataset.file).join("|");
     if (want !== have) {
+      // A photo that left the filter shrinks away and the ones after it slide into the space (#783). The shrinking tile is a CLONE in an
+      // overlay (the real figure leaves the list now, so no timer ever removes a node the renderer owns); the slide is the others' FLIP.
+      const loupeEl = panel.closest(".stack-loupe");
+      const first = loupeEl && !prefersReducedMotion() ? frameRects(loupeEl) : null;
+      const leaving = first ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => !wantNames.includes(f.dataset.file)).map((f) => ({ rect: f.getBoundingClientRect(), node: f.cloneNode(true) })) : [];
       reorderOpenDrawer();
+      for (const l of leaving) shrinkAway(l.rect, l.node);
+      if (first) flipFrom(first, FLAG_SLIDE_MS);
       if (focusFile && !loupeFrames.some((f) => f.filename === focusFile)) focusFile = loupeFrames[0] ? loupeFrames[0].filename : null;
     }
   }

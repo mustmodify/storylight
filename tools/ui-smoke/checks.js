@@ -13945,6 +13945,20 @@
         ok("(set up: the drawer is open on the first photo, Unflagged only)", openKey() === "fn1" && focusName() === "a1.cr3", `${openKey()} ${focusName()}`);
         await pick();
         ok("drawer: picking the photo under the cursor hands the cursor to the next one (#783)", focusName() === "a2.cr3" && [...frameSelection].join() === "a2.cr3" && !document.querySelector('.stack-loupe figure[data-file="a1.cr3"]'), `${focusName()} sel=${[...frameSelection]}`);
+        // the shrink: a clone in an overlay, the real figure gone at once; gone when it has finished
+        await setup(2);
+        applyFlag(1);
+        await wait(40);
+        if (prefersReducedMotion()) {
+          ok("(reduced motion: no shrink, the state moves the same way)", !document.querySelector(".flag-shrink") && focusName() === "a2.cr3");
+        } else {
+          const ghost = document.querySelector(".flag-shrink");
+          ok("the photo that left the filter shrinks away as a CLONE with no data-file or data-key, and its real figure is already gone (#783)", !!ghost && !ghost.dataset.file && !ghost.dataset.key && !ghost.hasAttribute("data-path") && !document.querySelector('.stack-loupe figure[data-file="a1.cr3"]'), ghost ? ghost.outerHTML.slice(0, 120) : "no clone");
+          await wait(500);
+          ok("...and the clone is gone when it has finished", !document.querySelector(".flag-shrink"));
+        }
+        await setup(2);
+        await pick();
         await pick(); await pick();
         ok("drawer: picking the last photo moves on to the previous... then the stack empties and the NEXT stack opens on its first photo", openKey() === "fn2" && focusName() === "b1.cr3" && [...frameSelection].join() === "b1.cr3", `${openKey()} ${focusName()} sel=${[...frameSelection]}`);
         ok("...at the same level (the drawer, no preview)", stackOpen() && !previewViewIsOpen() && SL.getState().view.library.level === 2);
