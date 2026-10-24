@@ -1,6 +1,7 @@
 # View state: one JSON of what the screen shows, changed only by named transformations
 
-Status: agreed with JW 2026-10-11 ("ok", plus one central, tested home for transformations); lit-html for drawing. JW: "investigate a redux-like reset. I would rather rip off the
+Status: BUILT 2026-10-18 (#766, #767; VS0-VS8 all landed). All UI state is in one store (view + data), changed only by named, tested transformations, with reconcile after every change and static checks against new loose state. The measures are in §7. Not yet seen in JW's running app: the first build after 497f7c09 is the real test. One open product question: whether reopening Storylight lands on Welcome (today's behaviour, the one built) or goes straight back to where he was. That's JW's call, and it's a one-line change.
+Agreed with JW 2026-10-11 ("ok", plus one central, tested home for transformations); lit-html for drawing. JW: "investigate a redux-like reset. I would rather rip off the
 bandaid as early as possible ... I don't need redux. I need 'a json with view state' and 'known transformations'."
 The inventory below was made read-only on main the same day.
 
