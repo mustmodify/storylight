@@ -14140,8 +14140,9 @@
         openCollection = tile("E:/priv/open", "Open");
         await loadPrivacyRows(openCollection);
         const boxes = Object.fromEntries([...document.querySelectorAll("#privacy-rows input[data-privacy]")].map((i) => [i.dataset.privacy, i]));
-        ok("the Utilities card has a box for each feature that is on (Archived, Locked; Sensitive is off)", Object.keys(boxes).sort().join() === "archived,locked", Object.keys(boxes).join());
-        ok("a flag inherited from a folder above is ticked and disabled, saying where from", boxes.archived && boxes.archived.checked && boxes.archived.disabled && /from priv/.test($("privacy-rows").textContent) && !boxes.locked.checked);
+        ok("the Utilities card has a box for each feature that is on (Archived, and Locked once it is offered; Sensitive is off)", Object.keys(boxes).sort().join() === (LOCKED_AVAILABLE ? "archived,locked" : "archived"), Object.keys(boxes).join());
+        ok("Locked is not offered until S4: Allow Locked is hidden in Settings and there is no Locked box, even for a collection that has a lock", LOCKED_AVAILABLE || ($("allow-locked-row").hidden && getComputedStyle($("allow-locked-row")).display === "none" && !privacyRowsHtml({ archived: false, sensitive: false, locked: true, own_archived: false, own_sensitive: false, own_locked: true, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }).includes('data-privacy="locked"')));
+        ok("a flag inherited from a folder above is ticked and disabled, saying where from", boxes.archived && boxes.archived.checked && boxes.archived.disabled && /from priv/.test($("privacy-rows").textContent) && !(boxes.locked && boxes.locked.checked));
         CANNED.collection_privacy_get = { ...CANNED.collection_privacy_get, archived: false, archived_from: null };
         await loadPrivacyRows(openCollection);
         window.__SL_CALLS.length = 0;
