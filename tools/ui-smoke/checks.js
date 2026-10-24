@@ -13700,6 +13700,67 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-105: the header's stack count leaves out cards that are going away, and says "1 stack" ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = body.innerHTML;
+      try {
+        body.innerHTML = '<div class="collection-head"><div class="event-meta"><span>a</span><span>b</span><span>c</span></div></div><div class="groupings"><div class="grouping"></div><div class="grouping"></div><div class="grouping"></div></div>';
+        const container = body.querySelector(".groupings");
+        container.children[2].__away = true; // collapsed into another stack: still in the list, no longer a card
+        paintStacksCount(container);
+        const span = body.querySelector(".event-meta span:nth-child(3)");
+        ok("the header counts the cards that are not going away (LIB-105)", span.textContent === "2 stacks", span.textContent);
+        container.children[1].__away = true;
+        paintStacksCount(container);
+        ok("...and says '1 stack' for one", span.textContent === "1 stack", span.textContent);
+      } finally {
+        body.innerHTML = saved;
+      }
+    } catch (e) {
+      results.push({ name: "stack count (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-116: a refused Dissolve or grid-menu Merge is said, not left as an unhandled rejection ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, alert: window.alert, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings) };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/ds/" + n + ".cr3", captured: "10:0" + n.length })) });
+      const alerts = [];
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/ds", name: "ds", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("ds1", ["a", "b", "c"]), mk("ds2", ["x", "y"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        tagGroupingFrames();
+        groupings.forEach((g) => wireGrouping(g));
+        window.alert = (m) => alerts.push(String(m));
+        window.__SL_BUS_FAIL = { "stack.set": "refused" };
+        selectedGroupings.clear();
+        selectedGroupings.add("ds1");
+        selectedGroupings.add("ds2");
+        body.querySelector('.grouping[data-key="ds2"] .stack').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+        document.querySelector('#frame-menu [data-mact="merge"]').click();
+        await wait(80);
+        ok("a refused grid-menu Merge is said (LIB-116)", alerts.some((m) => /refused/.test(m)), JSON.stringify(alerts));
+        alerts.length = 0;
+        expandStack(groupings[0], null);
+        document.querySelector('.stack-loupe [data-act="dissolve"]').click();
+        await wait(80);
+        ok("a refused Dissolve is said (LIB-116)", alerts.some((m) => /refused/.test(m)), JSON.stringify(alerts));
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        hideFrameMenu();
+        window.alert = saved.alert; window.__SL_BUS_FAIL = saved.fail;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        selectedGroupings.clear(); saved.sel.forEach((k) => selectedGroupings.add(k));
+      }
+    } catch (e) {
+      results.push({ name: "refused dissolve and merge (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-107/130: at the Library root no scan of an open collection is running, and a late partial for the collection that was left throws nothing ---
     try {
       const saved = { coll: openCollection, scan: scanActive, html: document.getElementById("library-body").innerHTML };
