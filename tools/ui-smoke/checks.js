@@ -13700,6 +13700,33 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-74: the compact header's resize listener is added once per bar and removed with it, not once per render ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection };
+      const add = window.addEventListener, remove = window.removeEventListener;
+      let live = 0;
+      window.addEventListener = function (type, fn, o) { if (type === "resize") live++; return add.call(this, type, fn, o); };
+      window.removeEventListener = function (type, fn, o) { if (type === "resize") live--; return remove.call(this, type, fn, o); };
+      try {
+        showView("library");
+        openCollection = { path: "E:/lib74", name: "lib74", count: 0, total_bytes: 0, start: "", end: "", present: true };
+        body.innerHTML = '<div class="collection-head"></div>';
+        mountCompactHeader(openCollection);
+        live = 0;
+        for (let i = 0; i < 5; i++) mountCompactHeader(openCollection);
+        ok("five more renders of the compact header add no resize listener (LIB-74)", live === 0, String(live));
+      } finally {
+        window.addEventListener = add;
+        window.removeEventListener = remove;
+        document.querySelector(".coll-compact")?.remove();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+      }
+    } catch (e) {
+      results.push({ name: "compact header listener (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
     try {
       const body = document.getElementById("library-body");
@@ -13749,7 +13776,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 137; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 138; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

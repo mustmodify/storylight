@@ -5783,6 +5783,8 @@ function wireStackDrag(g0, stack) {
 /// "Check sharpness" does.
 // loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
+// loose: the compact header's resize handler, kept so the next bar can remove it
+let compactPlace = null;
 
 function mountCompactHeader(c) {
   if (compactObserver) {
@@ -5813,6 +5815,8 @@ function mountCompactHeader(c) {
     bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
   };
   place();
+  if (compactPlace) window.removeEventListener("resize", compactPlace); // the last bar's handler goes with the bar
+  compactPlace = place;
   window.addEventListener("resize", place);
 
   bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
