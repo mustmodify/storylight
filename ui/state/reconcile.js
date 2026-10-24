@@ -6,7 +6,11 @@
 //     dragged into another one: it moves to its neighbour in the open stack, or to the grid if that stack is now empty;
 //   - the open stack is gone: open the stack that now holds the cursor's photo; with no cursor, the stack (of two photos or more) that holds
 //     the MOST of the open stack's photos, a tie going to the earliest in order; else go back to the grid;
-//   - the selection loses members that are gone.
+//   - the selection loses members that are gone;
+//   - under a flag filter (#783): when a flag takes the cursor's photo out of the filter, the NEXT photo of the open stack that still passes
+//     (else the previous one) inherits the cursor, the selection of one, the full-view picture and, at level 3, the preview; when no photo of the
+//     open stack passes, the next stack in the grid's order that has a passing photo opens (else the previous one, else the grid), at the same
+//     level, on its first passing photo, selected alone. Undo brings the photo back but does not move the view back (view moves are not undo steps).
 //
 // Pure, like the transformations: (view, data, prevData) -> view, the very same object when nothing needed fixing. Every lookup is
 // O(1) through data.stackOf (photo -> stack key), so a structural change with all 1,797 photos selected costs microseconds.
@@ -14,10 +18,17 @@
   "use strict";
   const S = root.SLState || (root.SLState = {});
 
-  S.reconcile = (view, data, prev) => {
+  /// The letters of the flags a filter shows ("all" = "pur", "picks" = "p", "keep" = "pu", "" = none; else the letters themselves).
+  const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
+  S.filterLetters = (filter) => (FILTER_LETTERS[filter] !== undefined ? FILTER_LETTERS[filter] : String(filter));
+
+  S.reconcile = (view, data, prev, prevView) => {
+    const filtering = view.library.flagFilter !== "all";
+    // A flag or the filter changed under a filter: the open stack's photos may have left it (#783).
+    const filterMoved = filtering && !!prev && (prev.photos !== data.photos || (!!prevView && prevView.library.flagFilter !== view.library.flagFilter));
     // Nothing structural changed: nothing can have gone. (An identity test, so it is free on the many data changes that are only
     // flags.)
-    if (prev && prev.stacks === data.stacks && prev.order === data.order) return view;
+    if (prev && prev.stacks === data.stacks && prev.order === data.order && !filterMoved) return view;
     const lib0 = view.library;
     if (!lib0.stack && !lib0.photo && !lib0.selection.stacks.length && !lib0.selection.photos.length) return view;
 
@@ -75,14 +86,77 @@
       }
     }
 
+    // ---- under a flag filter: a photo left it, or the whole open stack did (#783) ----
+    let drawerOrder = lib0.drawerOrder;
+    let full = lib0.full;
+    if (filtering && stack && data.stacks[stack] && level >= 2) {
+      const letters = S.filterLetters(lib0.flagFilter);
+      const flagOf = (p) => (data.photos[k(p)] || {}).flag || 0;
+      const passes = (p) => letters.includes(flagOf(p) === 1 ? "p" : flagOf(p) === -1 ? "r" : "u");
+      const frames = (s) => (s.frames || (s.photos || []).map((p) => ({ path: p, filename: String(p).split(/[\\/]/).pop() })));
+      // the open stack's photos in the order the drawer shows them (settled when it was built; a flag does not reorder it)
+      const here = frames(data.stacks[stack]);
+      const byName = new Map(here.map((f) => [f.filename, f.path]));
+      const shown = lib0.drawerOrder.map((n) => byName.get(n)).filter(Boolean);
+      for (const f of here) if (!shown.includes(f.path)) shown.push(f.path);
+      const passing = shown.filter(passes);
+      if (passing.length && photo && stackOf[k(photo)] === stack && !passes(photo)) {
+        // A: the cursor's photo left the filter and the stack has others: the next (else the previous) takes its place
+        const at = shown.indexOf(photo);
+        const next = passing.find((p) => shown.indexOf(p) > at) || passing.filter((p) => shown.indexOf(p) < at).pop();
+        if (next) {
+          const held = selection.photos.some((p) => k(p) === k(photo));
+          if (held) {
+            const rest = selection.photos.filter((p) => k(p) !== k(photo));
+            selection = Object.assign({}, selection, { photos: rest.length ? rest : [next], anchor: rest.length ? selection.anchor : next });
+          }
+          if (full && full.stack === stack) {
+            const i = full.paths.findIndex((p) => k(p) === k(next));
+            if (i >= 0) full = Object.assign({}, full, { index: i, level: 0, cx: 0.5, cy: 0.5 });
+          }
+          photo = next;
+        }
+      } else if (!passing.length) {
+        // B: nothing of the open stack passes: the next stack in the grid's order that has a passing photo opens (else the previous one)
+        const order = data.open && data.open.length ? data.open.map((s) => s.key) : Object.values(data.order).flat();
+        const at = order.indexOf(stack);
+        const sortedAll = root.sortStacks ? root.sortStacks(order.map((key) => data.stacks[key]).filter(Boolean).map((s) => Object.assign({}, s, { frames: frames(s) })), lib0.sort.collection, flagOf) : order.map((key) => data.stacks[key]).filter(Boolean);
+        const candidates = sortedAll.filter((s) => frames(s).length >= 2 && frames(s).some((f) => passes(f.path)));
+        const idx = (s) => order.indexOf(s.key);
+        const after = candidates.filter((s) => idx(s) > at);
+        const before = candidates.filter((s) => idx(s) < at);
+        const target = after[0] || before[before.length - 1] || null;
+        if (target) {
+          const fs = frames(target);
+          const ordered = root.sortFrames ? root.sortFrames(fs, lib0.sort.stack, flagOf) : fs;
+          const names = ordered.filter((f) => passes(f.path)).map((f) => f.filename);
+          const first = ordered.find((f) => passes(f.path));
+          stack = target.key;
+          photo = first.path;
+          drawerOrder = names;
+          selection = Object.assign({}, selection, { photos: [first.path], anchor: first.path });
+          if (full) {
+            const paths = ordered.filter((f) => passes(f.path)).map((f) => f.path);
+            full = Object.assign({}, full, { stack: target.key, paths, index: 0, level: 0, cx: 0.5, cy: 0.5 });
+          }
+        } else {
+          stack = null;
+          level = 1;
+          photo = null;
+          selection = Object.assign({}, selection, { photos: [] });
+          full = null;
+        }
+      }
+    }
+
     const keptStacks = selection.stacks.filter((k) => data.stacks[k]);
     const keptPhotos = selection.photos.filter((p) => stackOf[k(p)]);
     if (keptStacks.length !== selection.stacks.length || keptPhotos.length !== selection.photos.length) {
       selection = Object.assign({}, selection, { stacks: keptStacks, photos: keptPhotos });
     }
 
-    if (stack === lib0.stack && level === lib0.level && photo === lib0.photo && selection === lib0.selection) return view;
-    return Object.assign({}, view, { library: Object.assign({}, lib0, { stack, level, photo, selection }) });
+    if (stack === lib0.stack && level === lib0.level && photo === lib0.photo && selection === lib0.selection && drawerOrder === lib0.drawerOrder && full === lib0.full) return view;
+    return Object.assign({}, view, { library: Object.assign({}, lib0, { stack, level, photo, selection, drawerOrder, full }) });
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = S;
