@@ -14,9 +14,39 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 | G | #544 baseline exposure at four ISOs | 4 | yes |
 | H | #543 the slider ends, -100 and +100 | 28 | yes (small, quick) |
+| I | #361/#360 Camera Matching profile check | 2 | yes (two clicks) |
 
-91 exports are needed, 121 with A+. Nothing here is urgent: the builds that use
-them come after your four priorities.
+## STILL NEEDED (checked 2026-10-24 against the 273 files in `lr-export`): 30 exports
+
+The Tech Lead read the Lightroom settings embedded in every export already in
+`C:\Users\jw\storylight-wt\_pictures\lr-export\`. **Batches A, A+, B, C, D, E, F and G are DONE**,
+under your own file names (see "What's already there" below). Only two batches are left:
+
+| Batch | What | Exports |
+|---|---|---|
+| H | The slider ends, -100 and +100, on `_T1A4597-2` and `_T1A4849-2` (section H below). The files there stop at -80 / +80, and you do use the ends (your own `_T1A2651` edit has Highlights -100). | 28 |
+| I | One R5 raw, zeroed, under Camera Standard and under Adobe Standard (section I below) | 2 |
+
+That's 30 exports, about ten minutes. Everything else below is kept for reference.
+
+### What's already there (by batch)
+
+- **A and A+, sliders:** `_T1A3847` (Blacks, Highlights, Shadows and Whites at -20/-60/+40, Contrast at -20/-60/+40/+80, exposure steps) and
+  `_T1A4849-2` and `_T1A4597-2` (every Light slider at -20/-40/-60/+40/+80, plus Vibrance, Saturation, Clarity and Dehaze). Other values
+  than the table below, but they cover the same range, and calib543 already used them.
+- **B, lens:** `_T1A7428` (15 mm), `_T1A7420` (25 mm; its "on" export has profile correction only), `_T1A7405` (35 mm), `_T1A1176` (70 mm), `_T1A0983`
+  (200 mm) and the optional `_T1A5907`, each with corrections on and off (and some with each correction alone).
+- **C, Auto:** 35 raws with Lightroom's Auto, most of them also with Auto WB then Auto: BH1A5221, _T1A0257, 0646, 0983, 0995, 1081, 1176, 2651, 3152,
+  3445, 4030, 4128, 4357, 4847-2, 4883-2, 5273, 5330, 5338, 5365, 5811, 5864, 5907, 6115, 6160, 6246, 7251, 7295, 7405, 7407, 7420, 7904,
+  8244, 8270, 8766, 9034. That's more than the 28 asked for.
+- **D, detail:** `_T1A8902` (Sharpening 80, Radius 2.0, Detail 75, Masking 50, Luminance 30), `_T1A7296` (Luminance 30/60/90 and zeroed),
+  `_T1A4849-2` (Luminance 30/60), `_T1A7747` (night, zeroed, plus Luminance 20-80).
+- **E, demosaic:** `_T1A8902`, `_T1A4849-2` and `_T1A8651`, with sharpening and noise reduction off.
+- **F, HDR:** `_T1A5939-HDR`, zeroed.
+- **G, baseline exposure by ISO:** zeroed exports at ISO 100, 125, 160, 200, 400, 640, 800, 1000, 1600, 2000, 2500, 3200, 10000 and 12800
+  (for example `_T1A8244` at 400, `_T1A7407` at 1600, `_T1A7428` at 3200, `_T1A6115` at 12800). That's a wider spread than the four asked for.
+
+(The earlier plan below asked for 93 exports, 123 with A+. Nothing here is urgent.)
 
 ## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
 
@@ -300,6 +330,24 @@ folder). One slider at a time, the others at 0, and each slider at **-100 and
 Fourteen files per raw, 28 in all, into the one folder; the `end <slider>
 <value>` text in the name is what the builder reads (the embedded settings
 confirm the value). Virtual copies, same export preset as every batch.
+
+## I. Camera Matching profile check (#361, #360; added 2026-10-24)
+
+Two fixes to how Storylight draws Lightroom's Camera Matching profiles
+(Camera Standard, Landscape, ...) are built but held, because nothing has
+compared them with Lightroom yet. One raw, two exports:
+
+- Any Canon R5 raw with colour and a range of tones, for example
+  `E:\Photography\2026\Roadside Flowers\_T1A8270.CR3` (any similar photo is fine;
+  keep its own file name).
+
+| State | File name |
+|---|---|
+| Zeroed, profile **Camera Standard** | `<raw> camera standard zeroed.jpg` |
+| Zeroed, profile **Adobe Standard** | `<raw> adobe standard zeroed.jpg` |
+
+"Zeroed" as above (virtual copy, lens corrections off). Two files, into the one
+folder.
 
 ## When you're done
 
