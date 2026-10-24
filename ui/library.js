@@ -754,6 +754,7 @@ function libraryRootHeadHtml() {
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
   invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
@@ -1240,12 +1241,20 @@ function onPhotoAdded(p) {
     updateGroupingMergeBar();
     paintGridFlags();
     applyFlagFilter();
-    const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-    if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+    paintStacksCount(container);
   }
   scheduleRegroup(p.collection);
 }
 if (window.Bus) window.Bus.on("photo.added", onPhotoAdded);
+
+/// The header's count of stacks, from the cards in `container` that are not going away (a card collapsed into another stays in the
+/// list until the next render, hidden and marked `__away`).
+function paintStacksCount(container) {
+  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+  if (!stacksEl) return;
+  const n = [...container.children].filter((c) => !c.__away).length;
+  stacksEl.textContent = plural(n, "stack");
+}
 
 /// Group what has landed: once ARRIVE_FIRST_PASS_AT photos are in, then at most
 /// one pass per ARRIVE_REGROUP_EVERY_MS, and one when the import has ended.
@@ -2478,8 +2487,7 @@ function applyPartialLive(next0) {
   paintQualityBadges();
   paintGridFlags();
   applyFlagFilter();
-  const stacksEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
-  if (stacksEl) stacksEl.textContent = `${container.children.length} stacks`;
+  paintStacksCount(container);
   paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
@@ -2734,7 +2742,7 @@ function renderCollection(keepLoupe = false) {
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
-        <span>${shown.length} stacks</span>
+        <span>${plural(shown.length, "stack")}</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       ${scanActive ? `
@@ -4558,7 +4566,11 @@ function expandStack(g0, stackEl, keep) {
       // Delete the stack; its frames become single photos and stay that way
       // (grouping does not take them back). One Ctrl+Z restores the stack.
       // stackUpdate re-renders, which tears the loupe down.
-      await stackUpdate({ uuid: g.uuid, images: null });
+      try {
+        await stackUpdate({ uuid: g.uuid, images: null });
+      } catch (e) {
+        alert(`Could not dissolve this stack: ${e}`);
+      }
     };
   }
   wireFrameFigures(gd, panel);
@@ -5045,7 +5057,11 @@ function showGridMenu(x, y, g) {
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
-    await mergeAndActivate([...selectedGroupings]);
+    try {
+      await mergeAndActivate([...selectedGroupings]);
+    } catch (e) {
+      alert(`Could not merge these stacks: ${e}`);
+    }
   };
 }
 
@@ -5338,7 +5354,10 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="clear"]').onclick = () => {
     hideFrameMenu();
     clearFrameSelection();
-    renderCollection();
+    // in place: the drawer stays and the grid is not rebuilt (LIB-80)
+    const panel = stackOpen() ? document.querySelector(".stack-loupe .frame-panel") : null;
+    if (panel) paintFrameSelection(panel);
+    else renderCollection();
   };
 }
 
@@ -5783,6 +5802,8 @@ function wireStackDrag(g0, stack) {
 /// "Check sharpness" does.
 // loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
+// loose: the compact header's resize handler, kept so the next bar can remove it
+let compactPlace = null;
 
 function mountCompactHeader(c) {
   if (compactObserver) {
@@ -5813,6 +5834,8 @@ function mountCompactHeader(c) {
     bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
   };
   place();
+  if (compactPlace) window.removeEventListener("resize", compactPlace); // the last bar's handler goes with the bar
+  compactPlace = place;
   window.addEventListener("resize", place);
 
   bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
@@ -5984,7 +6007,7 @@ function updateGroupingMergeBar() {
     document.body.appendChild(bar);
   }
   bar.innerHTML =
-    `<span>${selectedGroupings.size} stacks selected</span>` +
+    `<span>${plural(selectedGroupings.size, "stack")} selected</span>` +
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
