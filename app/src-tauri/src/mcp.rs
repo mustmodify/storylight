@@ -422,6 +422,34 @@ fn prepend_text(mut reply: Value, note: &str) -> Value {
     reply
 }
 
+/// What a tool that measures on demand (#535) says when it had to wait: nothing under a second, else how long and, when the machine
+/// was the hold-up, why (the health gate's own cause, the same words as the UI's "Waiting:" line), so Claude can tell JW.
+fn wait_note(waited: std::time::Duration, cause: Option<&str>) -> Option<String> {
+    if waited <= std::time::Duration::from_secs(1) {
+        return None;
+    }
+    let secs = waited.as_secs_f64().round() as u64;
+    Some(match cause {
+        Some(c) => format!("Measured after waiting {secs} s: {c}."),
+        None => format!("Measured after waiting {secs} s."),
+    })
+}
+
+/// Run a tool that may measure frames now, and add [`wait_note`] to the end of its text when it waited.
+fn with_wait_note(run: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let mut reply = run()?;
+    let cause = crate::health::latest().and_then(|h| h.wait_cause());
+    if let Some(note) = wait_note(started.elapsed(), cause.as_deref()) {
+        if let Some(t) = reply.pointer_mut("/content/0/text") {
+            if let Some(old) = t.as_str() {
+                *t = Value::String(format!("{old}\n{note}\n"));
+            }
+        }
+    }
+    Ok(reply)
+}
+
 /// A text histogram of scores by grade (A..F, the README's bands), with the
 /// range and median — what an assistant needs to choose a sensible `min_score`
 /// rather than guess one. Empty input reads as such.
@@ -3197,7 +3225,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
-                        stack_rank_get(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize)
+                        with_wait_note(|| stack_rank_get(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize))
                     }
                     None => Err("stack_id is required (see sheet_list).".into()),
                 },
@@ -3207,7 +3235,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            frame_metrics_get(&ctx.catalog, id, &names)
+                            with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -3241,7 +3269,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            frame_analysis_get(&ctx.catalog, id, &names)
+                            with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -5330,5 +5358,37 @@ mod listing_tags_tests {
         assert!(shown.iter().all(|k| tags[k] == ["night"]));
         // a shown row with no stored facts has no tags and costs nothing
         assert!(tags_of_shown(&facts, ["e:/none.cr3".to_string()], |_, _, _| unreachable!()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wait_note_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// #535: a tool that measured on demand says how long it waited, and why when the machine was the hold-up; nothing under a second.
+    #[test]
+    fn a_wait_over_a_second_is_reported_with_the_machines_cause() {
+        assert_eq!(wait_note(Duration::from_millis(900), Some("the computer is busy (processor at 95%)")), None);
+        assert_eq!(wait_note(Duration::from_secs(1), None), None, "exactly a second is not over it");
+        assert_eq!(
+            wait_note(Duration::from_millis(3600), Some("the computer is busy (processor at 95%)")).as_deref(),
+            Some("Measured after waiting 4 s: the computer is busy (processor at 95%).")
+        );
+        assert_eq!(wait_note(Duration::from_secs(2), None).as_deref(), Some("Measured after waiting 2 s."), "a healthy machine names no cause");
+    }
+
+    #[test]
+    fn a_slow_tool_gets_the_note_at_the_end_of_its_text_and_a_fast_one_does_not() {
+        let slow = with_wait_note(|| {
+            std::thread::sleep(Duration::from_millis(1100));
+            Ok(text_reply("Frame metrics\n".to_string()))
+        })
+        .unwrap();
+        let text = slow.pointer("/content/0/text").and_then(Value::as_str).unwrap();
+        assert!(text.starts_with("Frame metrics\n") && text.contains("Measured after waiting 1 s"), "{text}");
+        let fast = with_wait_note(|| Ok(text_reply("Frame metrics\n".to_string()))).unwrap();
+        assert_eq!(fast.pointer("/content/0/text").and_then(Value::as_str), Some("Frame metrics\n"));
+        assert!(with_wait_note(|| Err("no".to_string())).is_err());
     }
 }
